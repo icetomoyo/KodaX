@@ -182,7 +182,7 @@ export async function runNaturalRuntime(directory: string, id: NaturalCaseId | P
         const combined = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
         combined.throwIfAborted();
         const attribution = currentProviderRequestAttribution();
-        const kind = tools.some(tool => ['report_stall_judgment', 'commit_episode_learning_review'].includes(tool.name)) ? 'auxiliary'
+        const kind = tools.some(tool => ['report_stall_judgment', 'memory_reflect'].includes(tool.name)) ? 'auxiliary'
           : attribution?.kind === 'actor_turn' && attribution.actorPath !== '/root' ? 'child' : 'root';
         if (counts.requests >= limits.calls) {
           events.push({ kind: 'provider-budget-rejected', contextKind: kind, runIndex: runs.length,
@@ -229,7 +229,7 @@ export async function runNaturalRuntime(directory: string, id: NaturalCaseId | P
         options: { provider: providerName, model: options.model ?? 'fixture', agentMode: 'ama', workMode: modes.workMode,
           lsp: false, reasoningMode: options.reasoning ?? 'off', effort: options.effort ?? 'none', maxIter: limits.calls + 1, maxOutputTokens: options.maxOutputTokens ?? 4096, abortSignal: signal, disablePromptCache: true,
           guardrails: [boundary],
-          learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }),
+          noteReflection: 'off',
           context: { executionCwd: workspace, gitRoot: workspace, shellExecution: execution.shellExecution,
             skillsPrompt: '', skillRegistry: new SkillRegistry(workspace), repoIntelligenceMode: 'off', resolveShellPermissionMode: () => turn.permissionMode },
           events: { onToolUseStart: (tool, meta) => { events.push({ kind: 'start', ...tool, meta }); }, onToolResult: (receipt, meta) => { events.push({ kind: 'result', ...receipt, meta }); } },

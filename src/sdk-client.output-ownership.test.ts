@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { registerCustomProviders } from '@kodax-ai/llm';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 import { createClassicPlaneDisplayDiffer } from '../packages/repl/src/interactive/classic-plane-display.js';
 import { clientViewToHistoryItems } from '../packages/repl/src/ui/client-plane.js';
@@ -105,7 +105,7 @@ it.each([
     await printing;
     expect(writes.filter(text => text.startsWith('assistant:')).map(text => text.slice('assistant:'.length)).join('')).toBe(answer);
     // Include the finished Run's background memory work in the restart baseline.
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     expect(answerCalls).toBe(continuation ? 2 : 1);
     const callsBeforeRestart = calls;
     closeObservation(); await active.client.close(); await active.host.close(); await active.runtime.close();
@@ -121,7 +121,7 @@ it.each([
     release(); closeObservation?.();
     if (runId && sessionId && !completed) await active.client.call('session.cancel', { requestId: createRequestId(), sessionId, ifRunId: runId });
     await active.client.close(); await active.host.close(); await active.runtime.close();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     registerCustomProviders([]); vi.unstubAllEnvs();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

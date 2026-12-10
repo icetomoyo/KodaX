@@ -7,7 +7,7 @@ import {
   KodaXBaseProvider, registerModelProvider,
   type KodaXProviderConfig, type KodaXStreamResult, type KodaXToolDefinition,
 } from '@kodax-ai/llm';
-import { LEARNING_REVIEW_TOOL, awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import type { KodaXSessionData } from '@kodax-ai/agent';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
@@ -142,12 +142,7 @@ class HoldingProvider extends KodaXBaseProvider {
   constructor(private readonly hold: () => Promise<void>) { super(); }
   async stream(_messages: unknown, tools: KodaXToolDefinition[]): Promise<KodaXStreamResult> {
     // Episode reviews are background requests after a Run, not the Run being held.
-    if (tools.some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) return {
-      textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
-        type: 'tool_use', id: 'review', name: LEARNING_REVIEW_TOOL.name,
-        input: { memoryPlan: { actions: [], warnings: [] } },
-      }],
-    };
+    if (tools.some(tool => tool.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     await this.hold();
     return { textBlocks: [{ type: 'text', text: 'Fixture released.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
   }
@@ -193,7 +188,7 @@ it('rejects a new promotion while busy but returns an already committed receipt 
     release();
     for (const runId of runIds) await runtime.runs.await(runId);
     await runtime.close();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     unregister();
     vi.unstubAllEnvs();
     await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

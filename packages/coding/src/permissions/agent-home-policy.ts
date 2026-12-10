@@ -129,7 +129,7 @@ function isGovernedMemoryRelativePath(relative: string, destructiveAncestors = f
     || relative === 'notes' || relative.startsWith('notes/') || /^projects\/[^/]+\/notes(?:\/|$)/u.test(relative);
 }
 
-/** Write-only policy: Memory inspection is readable; Control Plane owns mutation. */
+/** File and shell tools may inspect notes and legacy memories. The memory tool owns note mutation. */
 export function isGovernedMemoryMutationTarget(targetPath: string, cwd = process.cwd(), agentHome = getAgentConfigHome(), destructiveAncestors = false): boolean {
   const home = path.resolve(agentHome);
   const lexical = path.resolve(cwd, expandHome(targetPath));
@@ -253,7 +253,7 @@ export function agentHomeWriteRefusal(
   executionCwd = process.cwd(),
 ): string | undefined {
   if (activeAgentHomes().some((agentHome) => isGovernedMemoryMutationTarget(targetPath, executionCwd, agentHome))) {
-    return `[Blocked] ${targetPath} is KodaX Memory. The Control Plane is its only writer, so record durable facts with memory_intent instead.`;
+    return `[Blocked] ${targetPath} is KodaX Memory. Use the memory tool to record durable notes.`;
   }
   if (isAgentHomeHardMutationTarget(targetPath, executionCwd)) {
     return `[Blocked] ${targetPath} is live KodaX Host state. A direct write can break the running Host or change its grants, so no approval applies. Tell the user what should change instead.`;

@@ -34,9 +34,7 @@ import {
   hashCwd,
   hashMemoryIdentityComponent,
   isAutoManagedMemoryFile,
-  matchesMemoryApplicability,
   parseMemoryTypeFromFilename,
-  resolveMemoryEntrypoint,
   resolveMemoryRoot,
   resolveScopedMemoryRoot,
   sanitizeProjectKey,
@@ -108,7 +106,7 @@ describe('hashCwd', () => {
   });
 });
 
-describe('resolveMemoryRoot / resolveMemoryEntrypoint', () => {
+describe('resolveMemoryRoot', () => {
   let tempHome: string;
 
   beforeEach(() => {
@@ -208,10 +206,7 @@ describe('resolveMemoryRoot / resolveMemoryEntrypoint', () => {
     expect(segments[keyIdx]).toMatch(/^local-[0-9a-f]{16}$/);
   });
 
-  it('resolveMemoryEntrypoint returns <root>/MEMORY.md', () => {
-    const entrypoint = resolveMemoryEntrypoint(tempHome);
-    expect(entrypoint.endsWith(path.join('memory', 'MEMORY.md'))).toBe(true);
-  });
+
 });
 
 describe('FEATURE_260 scoped memory identity', () => {
@@ -235,28 +230,6 @@ describe('FEATURE_260 scoped memory identity', () => {
     projectId: 'project-kodax',
     sessionId: 'session-1',
   } as const;
-
-  it('requires every selector field to match exactly', () => {
-    expect(matchesMemoryApplicability(identity, {
-      tenantId: identity.tenantId,
-      projectId: identity.projectId,
-      userId: identity.userId,
-    })).toBe(true);
-
-    for (const [field, replacement] of [
-      ['tenantId', 'other-tenant'],
-      ['workspaceId', 'other-workspace'],
-      ['userId', 'other-user'],
-      ['agentId', 'other-agent'],
-      ['projectId', 'other-project'],
-      ['sessionId', 'other-session'],
-    ] as const) {
-      expect(matchesMemoryApplicability(identity, {
-        tenantId: identity.tenantId,
-        [field]: replacement,
-      })).toBe(false);
-    }
-  });
 
   it('uses full lowercase SHA-256 components and never leaks raw identity', () => {
     const hash = hashMemoryIdentityComponent('tenant', identity.tenantId);

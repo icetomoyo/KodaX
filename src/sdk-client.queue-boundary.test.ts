@@ -8,7 +8,7 @@ import {
   type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult, type KodaXToolDefinition,
   type KodaXProviderStreamOptions, type KodaXReasoningRequest,
 } from '@kodax-ai/llm';
-import { LEARNING_REVIEW_TOOL, awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 
@@ -36,12 +36,7 @@ it.each((['deliver', 'skill-barrier', 'withdraw-race', 'stop', 'failure'] as con
     };
     async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[], _system: string,
       _reasoning?: boolean | KodaXReasoningRequest, options?: KodaXProviderStreamOptions): Promise<KodaXStreamResult> {
-      if (tools.some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) return {
-        textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
-          type: 'tool_use', id: 'review', name: LEARNING_REVIEW_TOOL.name,
-          input: { memoryPlan: { actions: [], warnings: [] } },
-        }],
-      };
+      if (tools.some(tool => tool.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
       requests.push(structuredClone(messages));
       if (requests.length === 1) {
         await firstGate;
@@ -141,7 +136,7 @@ it.each((['deliver', 'skill-barrier', 'withdraw-race', 'stop', 'failure'] as con
     releaseFirst();
     releaseSecond();
     await runtime.close();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     clearRuntimeModelProviders();
     registerCustomProviders([]);
     vi.unstubAllEnvs();

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { KodaXBaseProvider, registerModelProvider, type KodaXMessage, type KodaXToolDefinition, type KodaXStreamResult } from '@kodax-ai/llm';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime } from './runtime-fixture.js';
 import { measureModelFields } from './first-turn-uniform-costs.js';
 import { inputHash, type FrozenInput } from './first-turn-eval-support.js';
@@ -100,7 +100,7 @@ it.each(['agent', 'coding', 'script'] as const)('keeps %s URL/report work direct
     const run = async (prompt: string) => {
       const handle = await runtime.runs.start({ sessionId: session.id, mode: 'managed_task', prompt,
         options: { agentMode: 'ama', reasoningMode: 'off', lsp: false,
-          learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }),
+          noteReflection: 'off',
           context: { repoIntelligenceMode: 'off', skillsPrompt: '' },
           events: { onToolResult: value => {
             const content = typeof value.content === 'string' ? value.content : JSON.stringify(value.content);
@@ -154,7 +154,7 @@ it.each(['agent', 'coding', 'script'] as const)('keeps %s URL/report work direct
     await fs.writeFile(path.join(directory, 'summary.json'), JSON.stringify(summary, null, 2), { flag: 'wx' });
     process.stdout.write(JSON.stringify({ artifact, summary: path.join(directory, 'summary.json'), ...summary }) + '\n');
   } finally {
-    await runtime.close(); await awaitLatestCodingMemoryReviewDrain(5_000); unregister(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
+    await runtime.close(); await awaitNoteWork(5_000); unregister(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
     if (path.dirname(root) !== path.resolve(os.tmpdir()) || !path.basename(root).startsWith('kodax-deferred-direct-')) throw new Error('Unsafe fixture cleanup');
     await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
   }

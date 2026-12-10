@@ -29,6 +29,10 @@ export function auditRuntimeTarball(tarballPath, options = {}) {
   }
   const pkg = JSON.parse(runTar(['-xOf', tarPath, 'package/package.json']));
   if (pkg.name !== '@kodax-ai/kodax') throw new Error('Expected the single @kodax-ai/kodax distribution.');
+  if (Object.hasOwn(pkg.exports, './experimental-memory') ||
+    archiveEntries.some(entry => entry.startsWith('package/dist/sdk-experimental-memory.'))) {
+    throw new Error('Tarball contains the retired experimental-memory SDK entry.');
+  }
   const artifactEntries = [
     'package/dist/artifacts/dist/runtime-entry.js',
     'package/dist/artifacts/dist/docx.browser.js',
@@ -56,8 +60,9 @@ export function auditRuntimeTarball(tarballPath, options = {}) {
   for (const entry of entries) {
     const source = runTar(['-xOf', tarPath, entry]);
     for (const retired of ['You are a verification sidecar for an autonomous coding agent.',
-      'emit_sidecar_verdict', 'KODAX_VERIFIER_LOG', 'KODAX_VERIFIER_PROVIDER', 'KODAX_VERIFIER_MODEL']) {
-      if (source.includes(retired)) throw new Error(`${entry}: retired verifier runtime remains: ${retired}`);
+      'emit_sidecar_verdict', 'KODAX_VERIFIER_LOG', 'KODAX_VERIFIER_PROVIDER', 'KODAX_VERIFIER_MODEL',
+      'commit_episode_learning_review', 'memory-review-inbox', 'KODAX_MEMORY_NOTES']) {
+      if (source.includes(retired)) throw new Error(`${entry}: retired runtime remains: ${retired}`);
     }
   }
   return { tarball: absoluteTarball, bundleEntries: entries.length };

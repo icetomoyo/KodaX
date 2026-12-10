@@ -8,7 +8,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { startRuntimeFixtureProcess } from './fixtures/runtime-fixture-process.mjs';
 import { KodaXBaseProvider, registerModelProvider } from '../dist/sdk-llm.js';
-import { runKodaX, awaitLatestCodingMemoryReviewDrain } from '../dist/sdk-coding.js';
+import { runKodaX, awaitNoteWork } from '../dist/sdk-coding.js';
 import { FileSessionStorage } from '../dist/sdk-repl.js';
 import { ensureKodaXHostClient } from '../dist/sdk-client.js';
 import { waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
@@ -25,10 +25,6 @@ if (process.argv[2] === '--run-fixture') {
     supportsThinking = false;
     config = { model: 'fixture', apiKeyEnv: 'KODAX_RECOVERY_UNUSED' };
     async stream(messages, tools) {
-      if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
-        return { textBlocks: [], thinkingBlocks: [], toolBlocks: [{ type: 'tool_use', id: 'review', name: 'commit_episode_learning_review',
-          input: { memoryPlan: { actions: [], warnings: [] } } }], stopReason: 'tool_use' };
-      }
       // The note memory's background reflection, which writes nothing here.
       if (tools.some(tool => tool.name === 'memory_reflect')) {
         return { textBlocks: [{ type: 'text', text: 'Nothing to note.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
@@ -46,7 +42,7 @@ if (process.argv[2] === '--run-fixture') {
     context: { executionCwd: folder, gitRoot: folder, configHome, repoIntelligenceMode: 'off' },
     session: { id: sessionId, resume: true, storage },
   }, mode === 'crash' ? 'Continue and preserve prior history.' : 'Resume the saved task.');
-  await awaitLatestCodingMemoryReviewDrain(5_000);
+  await awaitNoteWork(5_000);
   const saved = await storage.load(sessionId);
   process.send({ success: result.success, lastText: result.lastText, calls,
     title: saved.title, errorMetadata: saved.errorMetadata, messages: saved.messages,
@@ -122,7 +118,7 @@ if (process.argv[2] === '--run-fixture') {
         let body = ''; for await (const chunk of request) body += chunk;
         const input = JSON.parse(body);
         assert.equal(request.headers.authorization, 'Bearer explicit-fixture-credential');
-        const review = input.tools?.some(tool => tool.function?.name === 'commit_episode_learning_review');
+        const review = input.tools?.some(tool => tool.function?.name === 'memory_reflect');
         if (!review) {
           wireInputs.push(input);
           assert.ok(body.includes('Previously completed evidence'));
@@ -133,12 +129,10 @@ if (process.argv[2] === '--run-fixture') {
             return;
           }
         }
-        const delta = review ? { tool_calls: [{ index: 0, id: 'review', type: 'function', function: {
-          name: 'commit_episode_learning_review', arguments: JSON.stringify({ memoryPlan: { actions: [], warnings: [] } }),
-        } }] } : { content: 'Completed after cold Host recovery.' };
+        const delta = { content: review ? 'Nothing to note.' : 'Completed after cold Host recovery.' };
         response.writeHead(200, { 'content-type': 'text/event-stream' });
         response.end(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk',
-          choices: [{ index: 0, delta, finish_reason: review ? 'tool_calls' : 'stop' }],
+          choices: [{ index: 0, delta, finish_reason: 'stop' }],
           usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
         })}\n\ndata: [DONE]\n\n`);
       })().catch(error => { errors.push(error); response.destroy(error); });

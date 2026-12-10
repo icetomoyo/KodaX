@@ -1,8 +1,6 @@
 /**
  * FEATURE_308 — file-backed note store for ONE scope root (a directory the
- * caller resolves). Pure fs: no dependency on the legacy memory-control
- * package, so the new store and the old system coexist until the old code is
- * removed.
+ * caller resolves).
  *
  * Guarantees: secrets are rejected before anything is written; every file
  * write is temp-file + rename (never a torn file); MEMORY.md is rewritten only

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import {
   clearRuntimeModelProviders,
   KodaXBaseProvider,
@@ -42,7 +42,7 @@ type ProviderRole = 'parent' | 'critic' | 'unused';
 const cleanup: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
-  await awaitLatestCodingMemoryReviewDrain(5_000);
+  await awaitNoteWork(5_000);
   clearRuntimeModelProviders();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -90,18 +90,8 @@ class ScriptedCriticHostProvider extends KodaXBaseProvider {
     _reasoning?: Parameters<KodaXBaseProvider['stream']>[3],
     streamOptions?: KodaXProviderStreamOptions,
   ): Promise<KodaXStreamResult> {
-    if (tools.some((tool) => tool.name === 'commit_episode_learning_review')) {
-      return {
-        textBlocks: [],
-        thinkingBlocks: [],
-        stopReason: 'tool_use',
-        toolBlocks: [{
-          type: 'tool_use',
-          id: 'memory-review',
-          name: 'commit_episode_learning_review',
-          input: { memoryPlan: { actions: [], warnings: [] } },
-        }],
-      };
+    if (tools.some((tool) => tool.name === 'memory_reflect')) {
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     }
 
     this.calls.push({
@@ -210,7 +200,7 @@ async function createHostFixture(input: {
   );
   const unregisterParent = registerModelProvider(input.parentProviderName, () => parentProvider);
   cleanup.push(async () => {
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     unregisterParent();
   });
 
@@ -226,7 +216,7 @@ async function createHostFixture(input: {
     );
     const unregisterDeep = registerModelProvider(input.deepProviderName, () => deepProvider!);
     cleanup.push(async () => {
-      await awaitLatestCodingMemoryReviewDrain(5_000);
+      await awaitNoteWork(5_000);
       unregisterDeep();
     });
   }
@@ -242,7 +232,7 @@ async function createHostFixture(input: {
     );
     const unregisterAmbient = registerModelProvider(input.ambientProviderName, () => ambientProvider!);
     cleanup.push(async () => {
-      await awaitLatestCodingMemoryReviewDrain(5_000);
+      await awaitNoteWork(5_000);
       unregisterAmbient();
     });
   }

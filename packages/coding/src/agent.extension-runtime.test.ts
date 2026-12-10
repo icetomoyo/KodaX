@@ -16,7 +16,7 @@ import { clearRuntimeModelProviders } from '@kodax-ai/llm';
 import { runTestLeaf as runLeafAgent } from './agent-runtime/test-leaf.js';
 import { createExtensionRuntime, getActiveExtensionRuntime } from './extensions/index.js';
 import { REFLECT_TOOL_NAME } from './memory/note-reflection.js';
-import { awaitLatestCodingMemoryReviewDrain } from './memory-runtime.js';
+import { awaitNoteWork } from './memory/note-work-queue.js';
 import { allowAll } from './agent-runtime/permission-gate.js';
 
 const TEST_PROVIDER_NAME = 'feature-034-test-provider';
@@ -201,7 +201,7 @@ describe('runLeafAgent extension runtime integration', () => {
     // Persisted foreground runs leave a real review drain behind. Keep its
     // provider/environment alive until settlement instead of leaking it into
     // the next test's foreground call snapshot.
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     expect(Feature034TestProvider.reviewsInFlight).toBe(0);
     clearRuntimeModelProviders();
     delete process.env[TEST_PROVIDER_API_KEY_ENV];
@@ -393,7 +393,7 @@ describe('runLeafAgent extension runtime integration', () => {
       },
       'first persisted run',
     );
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     // One user turn gives note memory nothing to reflect on.
     expect(Feature034TestProvider.completedReviews).toBe(0);
 
@@ -432,7 +432,7 @@ describe('runLeafAgent extension runtime integration', () => {
       },
       'second persisted run',
     );
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
 
     const secondSaved = storage.snapshots.get('feature-034-persisted-session') as {
       extensionState?: Record<string, Record<string, unknown>>;
@@ -634,7 +634,7 @@ describe('runLeafAgent extension runtime integration', () => {
       // Reproduce the next beforeEach reset while the previous review is late.
       Feature034TestProvider.calls = [];
       let drained = false;
-      const draining = awaitLatestCodingMemoryReviewDrain(5_000).then(() => { drained = true; });
+      const draining = awaitNoteWork(5_000).then(() => { drained = true; });
       await Promise.resolve();
       expect(drained).toBe(false);
       expect(Feature034TestProvider.reviewsInFlight).toBe(1);
@@ -645,7 +645,7 @@ describe('runLeafAgent extension runtime integration', () => {
       expect(Feature034TestProvider.calls).toHaveLength(0);
     } finally {
       releaseReview();
-      await awaitLatestCodingMemoryReviewDrain(5_000);
+      await awaitNoteWork(5_000);
       await runtime.dispose();
     }
   }, 30_000);

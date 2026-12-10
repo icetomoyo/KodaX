@@ -31,9 +31,8 @@ for (const agentMode of [undefined, 'ama'] as const) for (const kind of ['defaul
       readonly supportsThinking = false;
       readonly config: KodaXProviderConfig = { model: 'fixture', apiKeyEnv: 'KODAX_HOST_CATALOG_KEY', supportsThinking: false };
       async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[], system: string): Promise<KodaXStreamResult> {
-        if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
-          return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{ type: 'tool_use', id: 'review',
-            name: 'commit_episode_learning_review', input: { memoryPlan: { actions: [], warnings: [] } } }] };
+        if (tools.some(tool => tool.name === 'memory_reflect')) {
+          return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
         }
         const surfaces = [system, ...messages.flatMap(message => typeof message.content === 'string' ? [message.content]
           : message.content.filter(block => block.type === 'text').map(block => block.text))];

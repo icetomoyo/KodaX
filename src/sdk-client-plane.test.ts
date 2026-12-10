@@ -42,11 +42,8 @@ class ProbeProvider extends KodaXBaseProvider {
     streamOptions?: KodaXProviderStreamOptions,
   ): Promise<KodaXStreamResult> {
     // Episode learning is a separate background role, not another user round.
-    if (tools.some((tool) => tool.name === 'commit_episode_learning_review')) {
-      return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
-        type: 'tool_use', id: 'fixture-learning-review', name: 'commit_episode_learning_review',
-        input: { memoryPlan: { actions: [], warnings: [] } },
-      }] };
+    if (tools.some((tool) => tool.name === 'memory_reflect')) {
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     }
     return new Promise<KodaXStreamResult>((resolve) => this.finish((result) => {
       // Real providers stream text through the callbacks before resolving; the view keys on these deltas.

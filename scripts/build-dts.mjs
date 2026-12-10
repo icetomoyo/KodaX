@@ -91,12 +91,6 @@ const internalSubpathDtsResolver = {
     if (id === '@kodax-ai/coding/client-contract') {
       return path.join(repoRoot, 'packages/coding/src/client-contract.ts');
     }
-    if (id === '@kodax-ai/agent/experimental-memory') {
-      return path.join(repoRoot, 'packages/agent/src/experimental-memory/index.ts');
-    }
-    if (id === '@kodax-ai/agent/memory-control') {
-      return path.join(repoRoot, 'packages/agent/src/memory-control/index.ts');
-    }
     if (id === '@kodax-ai/agent/media') {
       return path.join(repoRoot, 'packages/agent/src/media/index.ts');
     }

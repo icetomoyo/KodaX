@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { vi } from 'vitest';
-import { awaitLatestCodingMemoryReviewDrain, NEXT_STEP_SUGGESTION_PROMPT, SESSION_TITLE_SYSTEM_PROMPT } from '@kodax-ai/coding';
+import { awaitNoteWork, NEXT_STEP_SUGGESTION_PROMPT, SESSION_TITLE_SYSTEM_PROMPT } from '@kodax-ai/coding';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 import { KodaXBaseProvider, KodaXProviderError, registerModelProvider, type KodaXProviderConfig, type KodaXStreamResult } from '@kodax-ai/llm';
 import type { InkClientPlane } from '@kodax-ai/repl';
@@ -73,12 +73,7 @@ function scriptedModel(mode: ModelMode): ScriptedModel {
         if (mode === 'stall') await hold('suggestion', signal);
         return { textBlocks: [{ type: 'text', text: '把关卡做成可编辑的 JSON' }], toolBlocks: [], thinkingBlocks: [] };
       }
-      if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
-        return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
-          type: 'tool_use', id: 'review', name: 'commit_episode_learning_review',
-          input: { memoryPlan: { actions: [], warnings: [] } },
-        }] };
-      }
+      if (tools.some(tool => tool.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
       if (mode === 'hold') await hold('turn', signal);
       if (mode === 'reject' && messages.some(message => message.role === 'assistant')) {
         throw new KodaXProviderError('Invalid request: content rejected', MODEL, { httpStatus: 400 });
@@ -138,7 +133,7 @@ export async function replHost(mode: ModelMode) {
   const unregister = registerModelProvider(MODEL, () => model.provider());
   cleanup.push(async () => {
     model.releaseAll();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     unregister();
     vi.unstubAllEnvs();
   });

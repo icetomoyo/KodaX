@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { createKodaXRuntime } from "./runtime-fixture.js";
 import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders,
   type KodaXMessage, type KodaXToolDefinition, type KodaXStreamResult } from '@kodax-ai/llm';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import { RUNTIME_HOST_SLOT, resolveRuntimeDaemonPaths } from '../src/runtime-daemon/state.js';
 
@@ -166,7 +166,7 @@ it('selects each work mode before the first Run and locks it after the Run settl
       const finished = await run.result;
       expect(finished, `${mode}: ${JSON.stringify(finished)}`).toMatchObject({ phase: 'completed' });
       expect(requests).toBe(mode === 'script' ? 2 : 1);
-      await awaitLatestCodingMemoryReviewDrain(5_000);
+      await awaitNoteWork(5_000);
       const settled = await runtime.sessions.getSettingsVersioned(session.id);
       expect(settled).toMatchObject({ workModeLocked: true });
       const nextMode = workMode === 'coding' ? 'agent' : 'coding';
@@ -221,7 +221,7 @@ it('selects each work mode before the first Run and locks it after the Run settl
       .rejects.toMatchObject({ code: 'conflict' });
     expect(fetcher).not.toHaveBeenCalled();
   } finally {
-    release(); await runtime.close(); await awaitLatestCodingMemoryReviewDrain(5_000);
+    release(); await runtime.close(); await awaitNoteWork(5_000);
     clearRuntimeModelProviders(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
     if (path.dirname(homeDir) !== path.resolve(os.tmpdir()) || !path.basename(homeDir).startsWith('kodax-mode-settings-')) throw new Error('Unsafe cleanup');
     await rm(homeDir, { recursive: true, force: true, maxRetries: 3 });

@@ -45,7 +45,7 @@ import {
 import type { AgentArtifact } from './construction/types.js';
 import { createWorkflowWorktree, removeWorkflowWorktree } from './tools/worktree.js';
 import { TOOL_OUTPUT_DIR_ENV } from './tools/truncate.js';
-import { deriveCodingMemoryIdentityFromRoot } from './memory-runtime.js';
+import { deriveCodingMemoryIdentityFromRoot } from './memory/note-identity.js';
 import { hasGenerationWorktree } from './worktree-generation.js';
 import { createExtensionRuntime } from './extensions/runtime.js';
 import type { ExtensionRuntimeContract } from './extensions/runtime-contract.js';

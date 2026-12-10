@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { setKodaXDiagnosticSink, type KodaXDiagnostic } from '@kodax-ai/agent';
 import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders,
   type KodaXMessage, type KodaXStreamResult } from '@kodax-ai/llm';
-import { awaitLatestCodingMemoryReviewDrain, type KodaXPromptSpec } from '@kodax-ai/coding';
+import { awaitNoteWork, type KodaXPromptSpec } from '@kodax-ai/coding';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
 import { connectTestHost } from '../tests/repl-v2-host.js';
 import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
@@ -21,7 +21,7 @@ const spec: KodaXPromptSpec = { kodaxGuidance: 'omit', context: [
 ] };
 
 afterEach(async () => {
-  await awaitLatestCodingMemoryReviewDrain(5_000);
+  await awaitNoteWork(5_000);
   clearRuntimeModelProviders(); vi.unstubAllEnvs();
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })));
 });

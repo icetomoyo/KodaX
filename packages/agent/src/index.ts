@@ -63,11 +63,6 @@ export type {
   KodaXGoalEventType,
   KodaXGoalState,
   KodaXGoalStatus,
-  KodaXMemoryIntent,
-  KodaXMemoryOutcomeDigest,
-  KodaXHandledMemoryOperation,
-  KodaXMemoryOutcomeEvidence,
-  KodaXMemoryInfluenceRef,
   KodaXSessionArchiveMarkerEntry,
   KodaXSessionBranchSummaryEntry,
   KodaXSessionClientNoticeEntry,
@@ -645,46 +640,17 @@ export type {
   CreateLlmJudgedStopHookOptions,
 } from './runtime-middleware/index.js';
 
-// FEATURE_124 (v0.7.43) — Memory System Alignment substrate.
-// Per-project memory directory + frontmatter taxonomy + claudecode-shape
-// truncation. Consumed by `@kodax-ai/coding` SP builder (Phase B/C) and
-// `@kodax-ai/repl` `/memory` slash + transcript badge (Phase D).
-export * from './memory/index.js';
-
-// FEATURE_228 (v0.7.62) - Unified memory control plane + governance.
-// Iterates on FEATURE_224 by projecting memory handoffs from the existing
-// learning proposal store into typed refs, guarded approvals, and memory packs.
-export * from './memory-control/index.js';
-
-// FEATURE_308 - New file-per-note memory store, index, `memory` tool logic and
-// legacy converter. Coexists with the control plane above until it is removed.
+export { hashCwd, isAutoManagedMemoryFile, parseMemoryTypeFromFilename, resolveMemoryRoot,
+  resolveScopedMemoryRoot, type DurableMemoryScope, sanitizeProjectKey, tryGitRemote } from './memory/paths.js';
+export type { MemoryContextIdentity } from './memory/identity.js';
 export * from './memory-store/index.js';
-
-// The legacy Memory proposal store, and the one-time import of approved learned
-// Skills into user Skills (FEATURE_309 removed automatic Skill learning).
-export type {
-  LearningProposalReviewStatus,
-  LearningProposalStoreReadResult,
-  MemoryLearningHandoff,
-  ReasoningLearningHandoff,
-  ReviewableLearningProposal,
-  StoredLearningProposal,
-} from './learning/index.js';
+export { importApprovedLearnedSkills } from './learning/learned-skill-driver.js';
 export {
-  readLearningProposalStore,
-  resolveLearningProposalStore,
-  updateLearningProposalStatus,
-  upsertLearningProposal,
-} from './learning/index.js';
-export {
-  importApprovedLearnedSkills,
-} from './learning/index.js';
-export {
-  acquireLearningFileLock as acquireKodaXFileLock,
+  acquireKodaXFileLock,
   KodaXFileLockTimeoutError,
-  reclaimStaleLearningFileLock as reclaimStaleKodaXFileLock,
-  withLearningFileLock as withKodaXFileLock,
-} from './learning/store-lock.js';
+  reclaimStaleKodaXFileLock,
+  withKodaXFileLock,
+} from './runtime/file-lock.js';
 
 // ============== FEATURE_194 v0.7.43 — MCP capability (inlined from @kodax-ai/mcp) ==============
 // Originally a standalone package, inlined per ADR-036 to consolidate single-consumer

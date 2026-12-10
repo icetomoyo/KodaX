@@ -93,11 +93,6 @@ export {
   type KodaXOutputSegmentStarted,
 } from './output-segments.js';
 
-export {
-  awaitLatestCodingMemoryReviewDrain,
-  deriveCodingMemoryReviewIdentities,
-  drainCodingMemoryReviewInbox,
-} from './memory-runtime.js';
 export { awaitNoteWork } from './memory/note-work-queue.js';
 export { canonicalMemoryProjectId, deriveCodingMemoryIdentity, deriveCodingMemoryIdentityFromRoot } from './memory/note-identity.js';
 export {
@@ -105,16 +100,6 @@ export {
   resolveNotePlace,
   type NotePlace,
 } from './memory/note-memory.js';
-export {
-  createProductionLearningReviewer,
-  installProductionLearningReviewer,
-  LEARNING_REVIEW_SYSTEM_PROMPT,
-  LEARNING_REVIEW_TOOL,
-  LEARNING_REVIEW_PROMPT_SHA256,
-  LEARNING_REVIEW_SCHEMA_SHA256,
-  type CreateProductionLearningReviewerOptions,
-} from './learning-reviewer.js';
-
 // ============== Core Types ==============
 
 export type {
@@ -938,17 +923,6 @@ export {
   resolveWireEffort,
 } from '@kodax-ai/llm';
 export type { ResolveWireEffortInput, ResolvedWireEffort } from '@kodax-ai/llm';
-
-// FEATURE_275 (v0.7.77): host-opt-in selector for sparse governed
-// memory interventions. The normal coding runtime remains provider-neutral.
-export {
-  createCodingMemoryInterventionRunner,
-  MEMORY_INTERVENTION_SELECTOR_SHA256,
-  MEMORY_INTERVENTION_SELECTOR_PROMPT,
-} from './memory/intervention-selector.js';
-export type {
-  CodingMemoryInterventionRunnerOptions,
-} from './memory/intervention-selector.js';
 
 export {
   KODAX_REASONING_MODE_SEQUENCE,

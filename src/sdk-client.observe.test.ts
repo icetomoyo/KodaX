@@ -293,7 +293,6 @@ it('keeps earlier output and retry history when replacing exactly one failed out
     events!.onCompactStats?.({ tokensBefore: 12000, tokensAfter: 3000 });
     events!.onCompact?.(3000);
     events!.onCompactEnd?.();
-    events!.onMemoryNotice?.({ episodeId: 'memory-1', summaries: ['Saved the requested preference'], proposalIds: ['proposal-1'] });
     // All changes fit between two deliveries: the durable display facts must survive coalescing.
     finish!({ success: false, lastText: '', messages: [], sessionId: session.id });
     await run.result;
@@ -301,7 +300,7 @@ it('keeps earlier output and retry history when replacing exactly one failed out
       'Earlier complete output.', 'Connection reset · retry 1/2', 'Replacement partial output.',
       'Complete reasoning.', '42 tests passed.', 'Worker needs attention.',
       '[Overloaded] (mock-provider) — retrying in 2s [retry-after-seconds] (1/3)',
-      'Context auto-compacted (was ~12k tokens, now ~3k)', '[memory] Saved the requested preference',
+      'Context auto-compacted (was ~12k tokens, now ~3k)',
     ]);
     const shown = views.at(-1)!.items;
     expect(views.at(-1)!.activity?.compacting).toBe(false);

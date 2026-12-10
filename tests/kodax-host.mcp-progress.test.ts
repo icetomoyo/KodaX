@@ -4,7 +4,7 @@ import path from 'node:path';
 import { text } from 'node:stream/consumers';
 
 import { afterEach, expect, it, vi } from 'vitest';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { KodaXBaseProvider, registerModelProvider, type KodaXStreamResult, type KodaXToolUseBlock } from '@kodax-ai/llm';
 
 import { createFetchHttpFixture } from './fetch-http-fixture.js';
@@ -87,16 +87,14 @@ it.each(['direct', 'default script'] as const)('streams MCP progress, reads a te
     readonly supportsThinking = false;
     protected readonly config = { apiKeyEnv: 'KODAX_MCP_PROGRESS_TEST_KEY', model: providerName, supportsThinking: false };
     async stream(...[, tools]: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-      const call = tools.some(tool => tool.name === 'commit_episode_learning_review')
-        ? { type: 'tool_use' as const, id: 'review', name: 'commit_episode_learning_review', input: { memoryPlan: { actions: [], warnings: [] } } }
-        : tools.length ? calls.shift() : undefined;
+      const call = tools.length && !tools.some(tool => tool.name === 'memory_reflect') ? calls.shift() : undefined;
       return call ? { textBlocks: [], thinkingBlocks: [], toolBlocks: [call], stopReason: 'tool_use' }
         : { textBlocks: [{ type: 'text', text: 'Finished.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
     }
   }
   vi.stubEnv('KODAX_MCP_PROGRESS_TEST_KEY', 'offline');
   const unregister = registerModelProvider(providerName, () => new Model());
-  cleanup.push(async () => { await awaitLatestCodingMemoryReviewDrain(5_000); unregister(); vi.unstubAllEnvs(); });
+  cleanup.push(async () => { await awaitNoteWork(5_000); unregister(); vi.unstubAllEnvs(); });
   const host = await createKodaXHost({ home: path.join(root, 'home'), defaultProvider: providerName });
   cleanup.push(() => host.close());
   const client = await host.connect({ client: { name: 'mcp-progress', version: '1.0' } });

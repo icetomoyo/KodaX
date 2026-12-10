@@ -28,12 +28,6 @@ export type { LineageCompactionDelegates } from './compaction.js';
 export { LineageCompaction } from './compaction.js';
 
 // ============== Session ID + title helpers (v0.7.35.1 FEATURE_142 Batch B) ==============
-export {
-  appendMemoryOutcomeDigest,
-  appendMemoryReviewReceipt,
-  appendMemoryClientNotice,
-  getActiveMemoryOutcomeReviewIds,
-} from './memory-outcomes.js';
 
 export {
   generateSessionId,

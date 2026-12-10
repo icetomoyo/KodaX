@@ -42,8 +42,8 @@ it('hands the finished AMA session to the note follow-up', async () => {
   expect(JSON.stringify(call.messages)).toContain('make check-fast');
 });
 
-it('only counts reads when the host supplied its own learning reviewer', async () => {
-  await runAma({}, { learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }) });
+it('only counts reads when the host disables built-in note reflection', async () => {
+  await runAma({}, { noteReflection: 'off' });
   expect((scheduled.mock.calls[0]![0] as { reflect: boolean }).reflect).toBe(false);
 });
 

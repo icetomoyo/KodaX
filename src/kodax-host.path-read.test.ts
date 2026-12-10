@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  awaitLatestCodingMemoryReviewDrain,
+  awaitNoteWork,
   PATH_READ_HOOK_TIMEOUT_MS,
   type ExtensionPathReadHookContext,
   type KodaXExtensionAPI,
@@ -71,18 +71,8 @@ class ScriptedToolProvider extends KodaXBaseProvider {
 
   async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
     const [messages, tools] = args;
-    if (tools.some((tool) => tool.name === 'commit_episode_learning_review')) {
-      return {
-        textBlocks: [],
-        thinkingBlocks: [],
-        stopReason: 'tool_use',
-        toolBlocks: [{
-          type: 'tool_use',
-          id: 'review',
-          name: 'commit_episode_learning_review',
-          input: { memoryPlan: { actions: [], warnings: [] } },
-        }],
-      };
+    if (tools.some((tool) => tool.name === 'memory_reflect')) {
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     }
 
     for (const [id, content] of extractToolResults(messages)) {
@@ -119,7 +109,7 @@ async function setupHostWorkspace(providerName: string, provider: ScriptedToolPr
   vi.stubEnv('KODAX_PATH_READ_HOST_TEST_KEY', 'offline-test');
   const unregister = registerModelProvider(providerName, () => provider);
   cleanup.push(async () => {
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     unregister();
     vi.unstubAllEnvs();
   });

@@ -34,7 +34,7 @@ it('observes a yielded Script cell, rereads its cursor and shares bounded data o
     readonly supportsThinking = false;
     protected readonly config = { apiKeyEnv: 'KODAX_SCRIPT_LIFECYCLE_KEY', model: 'fixture', supportsThinking: false };
     async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[]): Promise<KodaXStreamResult> {
-      if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
+      if (tools.some(tool => tool.name === 'memory_reflect')) {
         learningRequests += 1;
         return { textBlocks: [{ type: 'text', text: 'No learning candidates.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
       }

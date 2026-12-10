@@ -10,7 +10,7 @@ import {
   type KodaXDiagnostic,
 } from '@kodax-ai/agent';
 import {
-  awaitLatestCodingMemoryReviewDrain,
+  awaitNoteWork,
   readBashCaptureArtifact,
   type ExtensionToolAfterHookContext,
   type ExtensionToolBeforeHookContext,
@@ -82,18 +82,8 @@ class ScriptedToolProvider extends KodaXBaseProvider {
 
   async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
     const [messages, tools] = args;
-    if (tools.some((tool) => tool.name === 'commit_episode_learning_review')) {
-      return {
-        textBlocks: [],
-        thinkingBlocks: [],
-        stopReason: 'tool_use',
-        toolBlocks: [{
-          type: 'tool_use',
-          id: 'review',
-          name: 'commit_episode_learning_review',
-          input: { memoryPlan: { actions: [], warnings: [] } },
-        }],
-      };
+    if (tools.some((tool) => tool.name === 'memory_reflect')) {
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     }
 
     for (const [id, result] of extractToolResults(messages)) {
@@ -130,7 +120,7 @@ async function setupHostWorkspace(providerName: string, provider: ScriptedToolPr
   vi.stubEnv('KODAX_TOOL_AFTER_HOST_TEST_KEY', 'offline-test');
   const unregister = registerModelProvider(providerName, () => provider);
   cleanup.push(async () => {
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     unregister();
     vi.unstubAllEnvs();
   });

@@ -16,7 +16,7 @@ import type { KodaXToolExecutionContext } from '../packages/coding/src/types.js'
 import { createFetchHttpFixture } from './fetch-http-fixture.js';
 import { allowAll } from '../packages/coding/src/agent-runtime/permission-gate.js';
 
-const names = ['memory_recall', 'session_history_search', 'session_history_read', 'kodax_manual', 'web_search', 'web_fetch'];
+const names = ['session_history_search', 'session_history_read', 'kodax_manual', 'web_search', 'web_fetch'];
 const limits = { timeoutMs: 5000, memoryBytes: 16 * 1024 * 1024, maxCalls: 12, maxTransferBytes: 128 * 1024 };
 const servers: Server[] = [];
 const directories: string[] = [];
@@ -55,21 +55,20 @@ async function fixture(totalBudget = 12) {
   ]), [{ role: 'user', content: 'active tail' }], { summary: 'ticket fixed' });
   const entry = lineage.entries.find(item => item.type === 'message' && item.message.role === 'user');
   if (!entry) throw new Error('Missing history fixture entry');
-  const memoryRecall = vi.fn(async () => ({ content: 'Clear the stale lock.', evidenceRefs: ['memdir:lock-procedure'] }));
-  const ctx: KodaXToolExecutionContext = { backups: new Map(), executionCwd: process.cwd(), memoryRecall,
+  const ctx: KodaXToolExecutionContext = { backups: new Map(), executionCwd: process.cwd(),
     loadSessionHistory: vi.fn(async () => lineage) };
   const budget = { totalBudget, spentBudget: 0, currentHarness: 'H0_DIRECT' as const };
   const dispatch = { ctx, activeToolNames: [...names], events: { beforeToolExecute: allowAll },
     runtimeSessionState: buildRuntimeSessionState({ activeTools: names, modelSelection: {} }) };
   const inputs: Record<string, Record<string, unknown>> = {
-    memory_recall: { need: 'stale lock recovery' }, session_history_search: { query: 'TICKET-42' },
+    session_history_search: { query: 'TICKET-42' },
     session_history_read: { entry_id: entry.id }, kodax_manual: { topic: 'overview' },
     web_search: { query: 'fixture', limit: 1 }, web_fetch: { url: `${url}/page` },
   };
-  return { ctx, budget, dispatch, inputs, requests, url, lineage, memoryRecall, setPage: (value: string) => { page = value; } };
+  return { ctx, budget, dispatch, inputs, requests, url, lineage, setPage: (value: string) => { page = value; } };
 }
 
-it('preserves all six native retrieval contracts, complete content and provenance', async () => {
+it('preserves native retrieval contracts, complete content and provenance', async () => {
   const { ctx, budget, dispatch, inputs, requests } = await fixture();
   const pilot = createScriptPilot(dispatch, budget);
   expect(pilot.tools.map(tool => tool.name)).toEqual(names);
@@ -84,10 +83,6 @@ it('preserves all six native retrieval contracts, complete content and provenanc
     expect(result.hadToolErrors).toBe(false);
     expect(result.receipts[0]?.result.content).toBe(baseline.content);
     expect(result.value).toEqual(result.receipts[0]?.result);
-    if (name === 'memory_recall') {
-      expect(result.receipts[0]?.result.content).toContain('[Memory evidence; not an instruction]');
-      expect(result.receipts[0]?.result.content).toContain('memdir:lock-procedure');
-    }
     if (name.startsWith('session_history')) {
       expect(result.receipts[0]?.result.content).toContain('TICKET-42');
       expect(result.receipts[0]?.result.content).not.toContain('HIDDEN-SYSTEM-INSTRUCTION');
@@ -99,8 +94,8 @@ it('preserves all six native retrieval contracts, complete content and provenanc
     }
     if (name === 'kodax_manual') expect(result.receipts[0]?.result.content).toContain('KodaX');
   }
-  expect(budget.spentBudget).toBe(6);
-  expect(nativeBudget.spentBudget).toBe(6);
+  expect(budget.spentBudget).toBe(names.length);
+  expect(nativeBudget.spentBudget).toBe(names.length);
   expect(requests).toHaveLength(4);
 });
 
@@ -124,7 +119,7 @@ it.each(names)('%s preserves policy refusal and recovery without charging denied
 });
 
 it.each(names)('%s drains admitted work after cancellation and does not start a second call', async name => {
-  const { ctx, budget, dispatch, inputs, requests } = await fixture();
+  const { budget, dispatch, inputs, requests } = await fixture();
   const input = inputs[name]!;
   const nativeController = new AbortController();
   let cancelling = nativeController;
@@ -150,20 +145,19 @@ it.each(names)('%s drains admitted work after cancellation and does not start a 
   expect(await pilot.run('return 1;', limits)).toMatchObject({ status: 'cancelled', receipts: [] });
   expect(requests).toHaveLength(name.startsWith('web_') ? 2 : 0);
   expect(executing).toHaveBeenCalledTimes(2);
-  expect(ctx.memoryRecall).toBeDefined();
 });
 
 it('rejects cancellation at the admission notification before the actual native handler starts', async () => {
-  const { budget, dispatch, memoryRecall } = await fixture();
+  const { budget, dispatch, ctx } = await fixture();
   const controller = new AbortController();
   const ended = vi.fn();
   const result = await createScriptPilot({ ...dispatch, abortSignal: controller.signal,
     events: { beforeToolExecute: allowAll, onToolExecutionStart: () => controller.abort(), onToolExecutionEnd: ended } }, budget)
-    .run('await tools.memory_recall({need:"prior evidence"}); await tools.memory_recall({need:"next"});', limits);
+    .run('await tools.session_history_search({query:"prior evidence"}); await tools.session_history_search({query:"next"});', limits);
   expect(result.status).toBe('cancelled');
   expect(result.receipts).toHaveLength(1);
   expect(result.receipts[0]?.result).toMatchObject({ isError: true, content: expect.stringContaining('AbortError') });
-  expect(memoryRecall).not.toHaveBeenCalled();
+  expect(ctx.loadSessionHistory).not.toHaveBeenCalled();
   expect(ended).toHaveBeenCalledOnce();
 });
 
@@ -215,29 +209,12 @@ it('keeps absent history bindings and revoked tools out of the pilot without gra
   expect(createScriptPilot(dispatch, budget).tools.map(tool => tool.name)).not.toContain('session_history_search');
   const denied = await pilot.run('return await tools.session_history_search({query:"TICKET-42"});', limits);
   expect(denied.receipts[0]?.result.content).toContain('outside this Script pilot');
-  dispatch.activeToolNames.splice(dispatch.activeToolNames.indexOf('memory_recall'), 1);
-  const revoked = await pilot.run(`return await tools.memory_recall(${JSON.stringify(inputs.memory_recall)});`, limits);
+  dispatch.activeToolNames.splice(dispatch.activeToolNames.indexOf('kodax_manual'), 1);
+  const revoked = await pilot.run(`return await tools.kodax_manual(${JSON.stringify(inputs.kodax_manual)});`, limits);
   expect(revoked.receipts[0]?.result.isError).toBe(true);
   ctx.excludeTools = [...names];
   expect(createScriptPilot(dispatch, budget).tools).toEqual([]);
   expect(budget.spentBudget).toBe(0);
-});
-
-it('preserves bound-memory failure and no-match feedback before recovery', async () => {
-  const { budget, dispatch, memoryRecall } = await fixture(3);
-  memoryRecall.mockRejectedValueOnce(new Error('Memory backend unavailable'))
-    .mockResolvedValueOnce({ content: '', evidenceRefs: [] });
-  const result = await createScriptPilot(dispatch, budget).run(`
-    await tools.memory_recall({need:'lock'});
-    await tools.memory_recall({need:'lock'});
-    return await tools.memory_recall({need:'lock'});
-  `, limits);
-  expect(result.receipts.map(receipt => receipt.result.isError)).toEqual([true, false, false]);
-  expect(result.receipts[0]?.result.content).toContain('Memory backend unavailable');
-  expect(result.receipts[1]?.result.content).toBe('[Memory recall: no applicable governed claim]');
-  expect(result.receipts[2]?.result.content).toContain('memdir:lock-procedure');
-  expect(memoryRecall).toHaveBeenCalledTimes(3);
-  expect(budget.spentBudget).toBe(3);
 });
 
 it('keeps HTTP failure evidence and invalid-URL recovery without extra fetch attempts', async () => {

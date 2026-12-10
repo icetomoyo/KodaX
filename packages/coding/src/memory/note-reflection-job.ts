@@ -37,7 +37,7 @@ const REFLECTION_MAX_OUTPUT_TOKENS = 8192;
 export interface NoteRunFinish {
   readonly place: NotePlace;
   readonly ownWork?: KodaXEvents['runMemoryWork'];
-  /** False when the host supplied its own learning reviewer: it owns what is learned, so only reads are counted. */
+  /** False when the host disabled built-in reflection. Note reads are still counted. */
   readonly reflect: boolean;
   readonly sessionId: string;
   /** The session's messages as the run ended. */

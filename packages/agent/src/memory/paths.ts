@@ -28,11 +28,10 @@ import * as path from 'node:path';
 import { getAgentConfigPath } from '../runtime/agent-home.js';
 import {
   hashMemoryIdentityComponent,
-  matchesMemoryApplicability,
   type MemoryContextIdentity,
 } from './identity.js';
 
-export { hashMemoryIdentityComponent, matchesMemoryApplicability } from './identity.js';
+export { hashMemoryIdentityComponent } from './identity.js';
 
 /**
  * Sanitize a git remote URL to a filesystem-safe project key.
@@ -229,13 +228,6 @@ export function resolveMemoryRoot(cwd: string): string {
   const remote = tryGitRemote(cwd);
   const key = remote ? sanitizeProjectKey(remote) : `local-${hashCwd(cwd)}`;
   return getAgentConfigPath('projects', key, 'memory');
-}
-
-/**
- * Path of the MEMORY.md index file inside a resolved memory root.
- */
-export function resolveMemoryEntrypoint(cwd: string): string {
-  return path.join(resolveMemoryRoot(cwd), 'MEMORY.md');
 }
 
 export type DurableMemoryScope = 'project' | 'workspace' | 'agent' | 'user';

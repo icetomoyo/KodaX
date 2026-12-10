@@ -57,9 +57,7 @@ for (const kind of ['default', 'profile']) {
         const payload = JSON.parse(body);
         const names = payload.tools?.map(tool => tool.function.name) ?? [];
         let tool, input;
-        if (names.includes('commit_episode_learning_review')) {
-          tool = 'commit_episode_learning_review'; input = { memoryPlan: { actions: [], warnings: [] } };
-        } else if (names.includes('skill')) {
+        if (names.includes('skill')) {
           requests.push(payload);
           if (!loaded && JSON.stringify(payload.messages).includes('- audit-00:')) {
             loaded = true; tool = 'skill'; input = { skill: 'audit-00' };

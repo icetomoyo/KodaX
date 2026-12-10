@@ -28,9 +28,8 @@ it('delivers complete plan approval and preserves Host mode and effort across AC
     protected readonly config = { apiKeyEnv: 'KODAX_ACP_CONTRACT_KEY', model: 'fixture', supportsThinking: true };
     async stream(_messages: KodaXMessage[], _tools: KodaXToolDefinition[], _system: string,
       reasoning?: boolean | KodaXReasoningRequest): Promise<KodaXStreamResult> {
-      if (_tools.some(tool => tool.name === 'commit_episode_learning_review')) {
-        return { textBlocks: [], thinkingBlocks: [], toolBlocks: [{ type: 'tool_use', id: 'review',
-          name: 'commit_episode_learning_review', input: { memoryPlan: { actions: [], warnings: [] } } }], stopReason: 'tool_use' };
+      if (_tools.some(tool => tool.name === 'memory_reflect')) {
+        return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
       }
       reasoningRequests.push(reasoning);
       if (firstTurn) {

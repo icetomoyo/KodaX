@@ -12,7 +12,7 @@ import {
   setKodaXDiagnosticSink,
   withManagedChildProcessConfigHome,
 } from '@kodax-ai/agent';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { KodaXBaseProvider, registerModelProvider, type KodaXProviderConfig, type KodaXStreamResult } from '@kodax-ai/llm';
 
 import { createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
@@ -37,11 +37,8 @@ class AskingProvider extends KodaXBaseProvider {
   protected readonly config: KodaXProviderConfig = { apiKeyEnv: 'KODAX_IN_PROCESS_HOST_KEY', model: MODEL, supportsThinking: false };
   async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
     const [messages, tools] = args;
-    if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
-      return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
-        type: 'tool_use', id: 'review', name: 'commit_episode_learning_review',
-        input: { memoryPlan: { actions: [], warnings: [] } },
-      }] };
+    if (tools.some(tool => tool.name === 'memory_reflect')) {
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     }
     const last = messages.at(-1)?.content;
     if (!(Array.isArray(last) && last.some(block => block.type === 'tool_result'))) {
@@ -60,7 +57,7 @@ async function temporaryHome(): Promise<string> {
   vi.stubEnv('KODAX_IN_PROCESS_HOST_KEY', 'offline-test');
   const unregister = registerModelProvider(MODEL, () => new AskingProvider());
   cleanup.push(async () => {
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     unregister();
     vi.unstubAllEnvs();
   });

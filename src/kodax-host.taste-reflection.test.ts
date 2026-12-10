@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  awaitLatestCodingMemoryReviewDrain,
+  awaitNoteWork,
   type KodaXExtensionAPI,
   type StructuredToolResult,
 } from '@kodax-ai/coding';
@@ -29,7 +29,7 @@ import { createKodaXHost } from './kodax-host.js';
 const cleanup: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
-  await awaitLatestCodingMemoryReviewDrain(5_000);
+  await awaitNoteWork(5_000);
   clearRuntimeModelProviders();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -80,18 +80,8 @@ class ScriptedReflectionProvider extends KodaXBaseProvider {
     _reasoning?: Parameters<KodaXBaseProvider['stream']>[3],
     streamOptions?: KodaXProviderStreamOptions,
   ): Promise<KodaXStreamResult> {
-    if (tools.some((tool) => tool.name === 'commit_episode_learning_review')) {
-      return {
-        textBlocks: [],
-        thinkingBlocks: [],
-        stopReason: 'tool_use',
-        toolBlocks: [{
-          type: 'tool_use',
-          id: 'review',
-          name: 'commit_episode_learning_review',
-          input: { memoryPlan: { actions: [], warnings: [] } },
-        }],
-      };
+    if (tools.some((tool) => tool.name === 'memory_reflect')) {
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     }
 
     this.observed.push({
@@ -144,7 +134,7 @@ async function createHostFixture(input: {
   const provider = new ScriptedReflectionProvider(input.providerName, input.turns);
   const unregister = registerModelProvider(input.providerName, () => provider);
   cleanup.push(async () => {
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     unregister();
   });
 

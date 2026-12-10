@@ -21,7 +21,7 @@ import { BUILTIN_COMMANDS } from '../packages/repl/src/interactive/commands.js';
 import { createInteractiveContext } from '../packages/repl/src/interactive/context.js';
 import type { CommandCallbacks, CurrentConfig } from '../packages/repl/src/commands/types.js';
 import { ArgumentCompleter } from '../packages/repl/src/interactive/completers/argument-completer.js';
-import { awaitLatestCodingMemoryReviewDrain, LEARNING_REVIEW_TOOL } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import type { ClientSessionSettingsPatch } from '@kodax-ai/coding/client-contract';
 import { listCliResumeSessions } from '../packages/repl/src/cli-resume.js';
 import { resolveBareResume } from './kodax_resume.js';
@@ -427,8 +427,7 @@ it('uses saved log controls during the next actual stall sidecar execution witho
       const result = (name: string, input: Record<string, unknown>): KodaXStreamResult => ({
         textBlocks: [], thinkingBlocks: [], toolBlocks: [{ type: 'tool_use', id: randomUUID(), name, input }], stopReason: 'tool_use',
       });
-      if (tools.some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) return result(LEARNING_REVIEW_TOOL.name,
-        { memoryPlan: { actions: [], warnings: [] } });
+      if (tools.some(tool => tool.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
       if (tools.some(tool => tool.name === 'emit_sidecar_verdict')) {
         probes.verifier += 1; return result('emit_sidecar_verdict', { verdict: 'accept' });
       }
@@ -455,7 +454,7 @@ it('uses saved log controls during the next actual stall sidecar execution witho
       const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId: `logs-${enabled}`, text: 'Inspect the sample file repeatedly, then report.' });
       if (!accepted.runId) throw new Error('Expected immediate run');
       expect((await runtime.runs.await(accepted.runId)).phase).toBe('completed');
-      await awaitLatestCodingMemoryReviewDrain(5_000);
+      await awaitNoteWork(5_000);
       expect(probes.verifier).toBe(before.verifier);
       expect(probes.stall).toBeGreaterThan(before.stall);
       expect(seen.join('\n')).not.toContain('[Sidecar Verifier]');
@@ -534,7 +533,7 @@ it('changes the fallback used by real Workflow child execution', async () => {
     } });
     if (started.kind !== 'started') throw new Error(started.reason);
     const outcome = await runtime.runs.await(started.runId);
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     expect(requests.slice(before)).toContain('fallback-primary');
     expect(requests.slice(before).includes('fallback-secondary'), JSON.stringify({ enabled, status, requestsSlice: requests.slice(before), outcome })).toBe(enabled && status === 503);
     if (!enabled || status !== 503) {
@@ -556,8 +555,7 @@ it('uses the Host goal journal during an actual Run without a completion sidecar
         textBlocks: [], thinkingBlocks: [], toolBlocks: [{ type: 'tool_use', id: randomUUID(), name, input }], stopReason: 'tool_use', usage: { inputTokens: 200, outputTokens: 100, totalTokens: 300 },
       });
       requests.push(args[4]?.forcedToolName ?? 'ordinary');
-      if (args[1].some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) return result(LEARNING_REVIEW_TOOL.name,
-        { memoryPlan: { actions: [], warnings: [] } });
+      if (args[1].some(tool => tool.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
       if (++turn === 1) return result('create_goal', { objective: 'Inspect the requested result.' });
       if (turn === 2) return result('get_goal', {});
       if (turn === 3) return result('update_goal', { status: 'complete' });
@@ -583,8 +581,7 @@ it('keeps goal continuation out of user history while preserving the original in
     async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
       const tool = (name: string, input: Record<string, unknown>): KodaXStreamResult => ({ textBlocks: [], thinkingBlocks: [],
         toolBlocks: [{ type: 'tool_use', id: randomUUID(), name, input }], stopReason: 'tool_use' });
-      if (args[1].some(item => item.name === LEARNING_REVIEW_TOOL.name)) return tool(LEARNING_REVIEW_TOOL.name,
-        { memoryPlan: { actions: [], warnings: [] } });
+      if (args[1].some(item => item.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
       if (++turn === 1) return tool('create_goal', { objective: 'Finish the actual requested result.' });
       if (turn === 3) return tool('update_goal', { status: 'complete' });
       return { textBlocks: [{ type: 'text', text: turn === 2 ? 'Still checking the result.' : 'Checks finished.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };

@@ -64,7 +64,7 @@ it('self-heals after a real owner is killed and stays usable across another rest
     import fs from 'node:fs';
     import path from 'node:path';
     import { createKodaXHostRuntime as createKodaXRuntime } from ${JSON.stringify(pathToFileURL(path.resolve('src/sdk-runtime.ts')).href)};
-    import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+    import { awaitNoteWork } from '@kodax-ai/coding';
     const root = process.argv[1];
     const runtime = await createKodaXRuntime({ homeDir: root, sharedDaemonHost: true,
       defaultProvider: 'unconfigured-provider' });
@@ -74,7 +74,7 @@ it('self-heals after a real owner is killed and stays usable across another rest
     const run = await runtime.runs.start({ sessionId: session.id, prompt: 'read fixture',
       options: { lsp: false, toolInvocation: { name: 'read', input: { path: path.join(root, 'ready.txt') } } } });
     await run.result;
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     await runtime.sessions.load(session.id);
     const file = path.join(root, '.kodax/runtime/profiles/default/runs', run.runId, 'status.json');
     const state = JSON.parse(fs.readFileSync(file, 'utf8'));

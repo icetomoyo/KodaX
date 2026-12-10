@@ -457,11 +457,11 @@ jobs:
           KODAX_REAL_WINDOWS_SANDBOX_V2: '1'
         run: node node_modules/vitest/vitest.mjs run tests/feature-295-windows-v2-policy.test.ts
 
-      - name: Windows governed Memory OS boundary
+      - name: Windows note memory OS boundary
         env:
           KODAX_HOME: ${{ runner.temp }}\kodax-electron-smoke-home\.kodax
           KODAX_REAL_WINDOWS_MEMORY: '1'
-        run: node node_modules/vitest/vitest.mjs run tests/windows-governed-memory.test.ts
+        run: node node_modules/vitest/vitest.mjs run tests/windows-note-memory.test.ts
 
       - name: Packaged Electron daemon gate
         env:

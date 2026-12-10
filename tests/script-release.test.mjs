@@ -53,7 +53,7 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
       await symlink(join(root, 'node_modules', name), target, process.platform === 'win32' ? 'junction' : 'dir');
     }
     await writeFile(join(cwd, 'mode-probe.mjs'), `import assert from 'node:assert/strict';
-      import {allowAll,assertWorkModeAvailable,runManagedTask,awaitLatestCodingMemoryReviewDrain,KODAX_TOOLS,getToolDefinition} from './dist/sdk-coding.js';
+      import {allowAll,assertWorkModeAvailable,runManagedTask,awaitNoteWork,KODAX_TOOLS,getToolDefinition} from './dist/sdk-coding.js';
       import {KodaXBaseProvider,registerModelProvider} from './dist/sdk-llm.js';
       import {FileSessionStorage} from './dist/sdk-repl.js';
       import {writeFile} from 'node:fs/promises';
@@ -132,7 +132,7 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
       const result=await runManagedTask({provider:'packed-script',workMode:'coding',toolMode:'script',reasoningMode:'off',lsp:false,abortSignal:controller.signal,extensionRuntime,
         session:{storage},context:{executionCwd:process.cwd(),gitRoot:process.cwd(),repoIntelligenceMode:'off'},
         events:{beforeToolExecute:async name=>name==='read'||name==='packed.source'}},'Read input.txt and report.');
-      controller.abort(); await awaitLatestCodingMemoryReviewDrain(5000);
+      controller.abort(); await awaitNoteWork(5000);
       assert.equal(result.success,true); assert.equal(calls,2);
       const saved=await storage.load(result.sessionId);
       const receipts=saved.extensionRecords.filter(r=>r.type==='call.settled');
@@ -147,7 +147,7 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
         const nativeController=new AbortController();
         const nativeResult=await runManagedTask({provider:'packed-script',workMode,toolMode:'direct',reasoningMode:'off',lsp:false,
           abortSignal:nativeController.signal,context:{executionCwd:process.cwd(),gitRoot:process.cwd(),repoIntelligenceMode:'off'}},'Report the available mode.');
-        nativeController.abort(); await awaitLatestCodingMemoryReviewDrain(5000);
+        nativeController.abort(); await awaitNoteWork(5000);
         assert.equal(nativeResult.success,true);
       }
       assert.equal(nativeCalls,2);
@@ -187,7 +187,7 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
           const recovery=await runManagedTask({provider:'packed-todo',workMode:mode,toolMode:tm,reasoningMode:'off',lsp:false,
             abortSignal:recoveryController.signal,session:{storage},events:{beforeToolExecute:allowAll},context:{executionCwd:process.cwd(),gitRoot:process.cwd(),repoIntelligenceMode:'off'}},'Create a plan item and report its state.');
           assert.equal(recovery.success,true); assert.equal(todoCalls,3);
-        } finally { recoveryController.abort(); await awaitLatestCodingMemoryReviewDrain(5000); }
+        } finally { recoveryController.abort(); await awaitNoteWork(5000); }
       }
       process.stdout.write(JSON.stringify({ready:true,calls}));`);
     const mode = async () => {

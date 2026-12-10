@@ -480,7 +480,7 @@ describe('a v1 view in v2 terms', () => {
 
   it('names the kind of a Host notice, so a client picks its own icon', () => {
     const notices: ClientViewItem[] = [];
-    const events = createSessionNoticeEvents('session-1', notice => { notices.push({ id: `n${notices.length}`, ...notice }); });
+    const events = createSessionNoticeEvents(notice => { notices.push({ id: `n${notices.length}`, ...notice }); });
     events.onRetryAfter?.({ provider: 'anthropic', waitMs: 2000, attempt: 1, maxAttempts: 3, source: 'retry-after-seconds', reason: 'rate-limit' });
     events.onProviderRateLimit?.(2, 3, 4000);
     events.onProviderRecovery?.({ stage: 'mid_stream_text', errorClass: 'stream_idle_timeout', attempt: 1, maxAttempts: 3,
@@ -511,7 +511,7 @@ describe('a v1 view in v2 terms', () => {
 
   it('gives a compaction notice its token counts, also once it is saved', () => {
     const notices: ClientViewItem[] = [];
-    const events = createSessionNoticeEvents('session-1', notice => { notices.push({ id: `n${notices.length}`, ...notice }); });
+    const events = createSessionNoticeEvents(notice => { notices.push({ id: `n${notices.length}`, ...notice }); });
     events.onCompactStats?.({ tokensBefore: 90_000, tokensAfter: 40_000, contextKind: 'root' });
     events.onCompact?.(42_000);
     // A compaction that reported no stats first still says what is left.
@@ -528,7 +528,7 @@ describe('a v1 view in v2 terms', () => {
 
   it('populates ViewItem.notice.code for output_limit, rate_limit, network, provider_declined, and compaction', () => {
     const notices: ClientViewItem[] = [];
-    const events = createSessionNoticeEvents('session-1', notice => { notices.push({ id: `n${notices.length}`, ...notice }); });
+    const events = createSessionNoticeEvents(notice => { notices.push({ id: `n${notices.length}`, ...notice }); });
     events.onRetry?.('output token limit hit, continuing…', 1, 3);
     events.onRetry?.('max_tokens truncation limit reached (3/3)', 3, 3);
     events.onRetryAfter?.({ provider: 'anthropic', waitMs: 2000, attempt: 1, maxAttempts: 3, source: 'retry-after-seconds', reason: 'rate-limit' });

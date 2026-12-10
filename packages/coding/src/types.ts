@@ -21,7 +21,6 @@ import type {
   CompactionSkipReason,
   RuntimeCompactionSkippedEvent,
 } from './agent-runtime/middleware/compaction-pressure.js';
-import type { MemoryRecallRunner } from '@kodax-ai/agent/experimental-memory';
 import type { ManagedRunChildProcessReference, QueuedMessage } from '@kodax-ai/agent';
 
 import type {
@@ -34,7 +33,6 @@ import type {
   KodaXRedactedThinkingBlock,
   KodaXContentBlock,
   KodaXMessage,
-  KodaXMemoryOutcomeDigest,
   KodaXTaskResultMetadata,
   KodaXTaskResultSource,
   KodaXTokenUsage,
@@ -96,11 +94,7 @@ import type {
   KodaXSessionUiToolCallStatus,
   KodaXSessionUiToolGroupHistoryItem,
   KodaXSessionWorkspaceKind,
-  MemoryReviewPlan,
-  MemoryReviewRunner,
-  UnifiedLearningReviewRunner,
   MemoryContextIdentity,
-  MemoryPack,
   SessionErrorMetadata,
   WorkflowIsolation,
   WorkflowEvent,
@@ -881,25 +875,7 @@ export interface KodaXEvents {
    *     explicit error instead of a silent no-op.
    */
   exitPlanMode?: (plan: string) => Promise<boolean | 'not-in-plan-mode'>;
-  /** Semantic memory review plan produced from explicit user feedback. */
-  onMemoryReview?: (plan: MemoryReviewPlan) => void;
-  onMemoryNotice?: (notice: {
-    readonly sessionId?: string;
-    readonly episodeId: string;
-    readonly summaries: readonly string[];
-    readonly proposalIds: readonly string[];
-  }) => void;
-  onMemoryOutcomeDigest?: (
-    digest: KodaXMemoryOutcomeDigest,
-    metadata?: { readonly jobId?: string },
-  ) => void;
-  onMemoryReviewReceipt?: (receipt: {
-    readonly sessionId?: string;
-    readonly jobId?: string;
-    readonly reviewKey: string;
-    readonly proposalIds: readonly string[];
-    readonly completedAt: string;
-  }) => void;
+
 }
 
 // ============== Provider Recovery Event (Feature 045) ==============
@@ -960,8 +936,7 @@ export interface KodaXSessionOptions {
    * the host's richer incremental writes (which regressed `activeEntryId`
    * to the first round on resume). Context-silent protocol facts may use the
    * host's optional atomic `storage.mutateLineage`; this never writes a stale
-   * full session snapshot. A host using F263 durable Memory review facts must
-   * provide that capability; those writes fail closed when it is absent.
+   * full session snapshot.
    *
    * `storage` is still consulted for LOAD (resume / `resolveInitialMessages`
    * tier 2). When absent (print CLI, ACP, SDK headless), the runner remains
@@ -1881,7 +1856,7 @@ export interface KodaXContextOptions {
    * their generated briefing as a new user authorization.
    */
   permissionIntent?: import('@kodax-ai/agent').GuardrailPermissionIntent;
-  /** Runtime-owner config home used by Memory, review inbox, and Learned Area routing. */
+  /** Runtime-owner config home for note stores and project data. */
   configHome?: string;
   /** Runtime-internal shared work ledger inherited by every descendant Agent run. */
   managedWorkBudget?: KodaXManagedWorkBudget;
@@ -1898,13 +1873,11 @@ export interface KodaXContextOptions {
   /** FEATURE_260 runtime-owned identity used for scoped memory reads. */
   memoryIdentity?: MemoryContextIdentity;
   /**
-   * `'off'` runs without the Host owner's memory: no memory hints, recall,
-   * intent, learned-skill binding or learning review. The Runtime sets it for
+   * `'off'` runs without the Host owner’s note stores, memory tool,
+   * or note reflection. The Runtime sets it for
    * Runs driven by a remote principal (A2A), whose input is not the owner's.
    */
   hostMemory?: 'off';
-  /** Runtime-built F228 pack reused by prompt rendering and MemorySession. */
-  memoryPack?: MemoryPack;
   /** Runtime-minted collaboration principal for this actor execution. */
   actorControl?: AgentActorClient;
   /**
@@ -2318,11 +2291,8 @@ export interface KodaXOptions {
   session?: KodaXSessionOptions;
   context?: KodaXContextOptions;
   events?: KodaXEvents;
-  memoryReviewer?: MemoryReviewRunner;
-  /** One-call F263 reviewer. When present it replaces the memory-only reviewer for episode jobs. */
-  learningReviewer?: UnifiedLearningReviewRunner;
-  /** Optional host-owned semantic selector for sparse governed memory interventions. */
-  memoryRecallRunner?: MemoryRecallRunner;
+  /** A host that handles reflection itself can disable the built-in note job. */
+  noteReflection?: 'off';
   extensionRuntime?: ExtensionRuntimeContract;
   /** FEATURE_229: host-owned policy for workflow auto-start and ceilings. */
   workflowHostPolicy?: import('./workflows/invocation-policy.js').WorkflowHostPolicy;
@@ -2835,101 +2805,6 @@ export interface KodaXToolExecutionContext {
   actorHost?: KodaXActorHost;
   /** FEATURE_308: root-session note-store channel behind the `memory` tool; the host binds the current user message. */
   memoryNotes?: (input: import('@kodax-ai/agent').MemoryOpInput) => Promise<import('@kodax-ai/agent').MemoryOpResult>;
-  /** FEATURE_260: current exactly-scoped read-only MemorySession query binding. */
-  memoryRecall?: (need: string) => Promise<{
-    readonly content: string;
-    readonly evidenceRefs: readonly string[];
-  } | undefined>;
-  /**
-   * @deprecated Legacy end-of-episode explicit Memory-intent capture callback.
-   * Hosts may keep providing this callback; the conversation-first management
-   * tool never sends its broader operation protocol through this seam.
-   */
-  memoryIntent?: (input: {
-    readonly operation: 'remember' | 'correct';
-    readonly statement: string;
-    readonly userQuote: string;
-  }) => Promise<
-    | {
-        readonly status: 'captured';
-        readonly operation: 'remember' | 'correct';
-        readonly evidenceRef: string;
-      }
-    | {
-        readonly status: 'rejected';
-        readonly reason: string;
-      }
-  >;
-  /** Root-session-only conversation-first Memory management channel. */
-  memoryManagementIntent?: (input: {
-    readonly operation:
-      | 'list'
-      | 'remember'
-      | 'correct'
-      | 'forget'
-      | 'decisions'
-      | 'show'
-      | 'approve'
-      | 'reject';
-    readonly statement?: string;
-    readonly targetRefId?: string;
-    readonly claimKind?: 'fact' | 'policy' | 'preference' | 'procedure';
-    readonly claimKey?: string;
-    readonly userQuote?: string;
-    readonly reason?: string;
-  }) => Promise<
-    | {
-        readonly status: 'listed';
-        readonly operation: 'list';
-        readonly total: number;
-        readonly memories: readonly {
-          readonly refId: string;
-          readonly title: string;
-          readonly body: string;
-          readonly bodyFingerprint: string;
-        }[];
-      }
-    | {
-        readonly status: 'decisions';
-        readonly operation: 'decisions';
-        readonly total: number;
-        readonly decisions: readonly {
-          readonly refId: string;
-          readonly summary: string;
-          readonly rationale: string;
-          readonly risk: 'low' | 'medium' | 'high';
-          readonly proposedBody?: string;
-        }[];
-      }
-    | {
-        readonly status: 'shown';
-        readonly operation: 'show';
-        readonly decision: {
-          readonly refId: string;
-          readonly summary: string;
-          readonly rationale: string;
-          readonly risk: 'low' | 'medium' | 'high';
-          readonly proposedBody?: string;
-        };
-      }
-    | {
-        readonly status:
-          | 'remembered'
-          | 'updated'
-          | 'already_known'
-          | 'forgotten'
-          | 'approved'
-          | 'decision_rejected';
-        readonly operation: 'remember' | 'correct' | 'forget' | 'approve' | 'reject';
-        readonly changedRefIds: readonly string[];
-      }
-    | {
-        readonly status: 'needs_clarification' | 'needs_review' | 'rejected';
-        readonly operation: 'remember' | 'correct' | 'forget' | 'show' | 'approve' | 'reject';
-        readonly reason: string;
-        readonly decisionRefIds?: readonly string[];
-      }
-  >;
   /** Exact persisted history loader for the current root or isolated worker Session. */
   loadSessionHistory?: () => Promise<KodaXSessionLineage | null>;
   /** Git root directory - Git 鏍圭洰褰?*/

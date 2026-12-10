@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders, getRunScopedConfig,
   type KodaXStreamResult, type KodaXProviderConfig } from '@kodax-ai/llm';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
 import { isNoteReflectionRequest } from '../tests/note-reflection-request.js';
 import { KodaXExtensionRuntime } from '../packages/coding/src/extensions/runtime.js';
@@ -29,7 +29,7 @@ it('admits Partner identity with generic Agent tools without requiring a persona
   } finally { await runtime.close(); }
 });
 afterEach(async () => {
-  await awaitLatestCodingMemoryReviewDrain(5_000);
+  await awaitNoteWork(5_000);
   clearRuntimeModelProviders(); vi.unstubAllEnvs();
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })));
 });

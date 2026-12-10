@@ -7,7 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { Jimp } from 'jimp';
 import { createCustomProvider, registerModelProvider, type KodaXMessage, type KodaXToolDefinition, type KodaXStreamResult } from '@kodax-ai/llm';
 import { persistCompactedSessionHistory, evictOldIslandMessageContent } from '@kodax-ai/agent';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import { createKodaXRuntime } from './runtime-fixture.js';
 import { NATIVE_PROVIDER_CAPABILITY_PROFILE } from '../packages/llm/src/providers/capability-profile.js';
@@ -179,7 +179,7 @@ async function captureActivation(mode: WorkMode, entryScoped = false) {
       phase = next; step = 0;
       const started = Date.now();
       const handle = await runtime.runs.start({ sessionId, mode: 'managed_task', prompt, options: { agentMode: 'ama', reasoningMode: 'off', lsp: false,
-        learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }),
+        noteReflection: 'off',
         context: { repoIntelligenceMode: 'off', skillsPrompt: '' }, events: { onToolResult: result => {
           const content = typeof result.content === 'string' ? result.content : JSON.stringify(result.content);
           const sent = dispatched.find(item => item.action.id === result.id)?.action;
@@ -204,7 +204,7 @@ async function captureActivation(mode: WorkMode, entryScoped = false) {
     await run('visual', '请查看 sample.png，检查原图、测量四个像素，并核对本次接受的历史图像记录。');
     }
     if (!editVisualOnly) {
-    await runtime.close(); await awaitLatestCodingMemoryReviewDrain(5_000);
+    await runtime.close(); await awaitNoteWork(5_000);
     const storage = new FileSessionStorage({ sessionsDir: path.join(root, '.kodax', 'sessions'), configHome: path.join(root, '.kodax') });
     const before = await storage.load(sessionId);
     if (!before) throw new Error('Missing persisted Runtime history');
@@ -242,7 +242,7 @@ async function captureActivation(mode: WorkMode, entryScoped = false) {
     if (!captureCompleted) await fs.writeFile(path.join(artifactRoot, 'failed-capture.json'), JSON.stringify({ stage, mode, firstUseOnly,
       phase, step, sourceHashes: hashes, inputs, wires, receipts, dispatched,
       failure: failure instanceof Error ? { name: failure.name, message: failure.message, stack: failure.stack } : String(failure) }, null, 2), { flag: 'wx' });
-    await runtime.close(); await awaitLatestCodingMemoryReviewDrain(5_000); unregister(); vi.unstubAllEnvs(); vi.unstubAllGlobals();
+    await runtime.close(); await awaitNoteWork(5_000); unregister(); vi.unstubAllEnvs(); vi.unstubAllGlobals();
     if (path.dirname(root) !== path.resolve(os.tmpdir()) || !path.basename(root).startsWith('kodax-contract-activation-')) throw new Error('Unsafe Runtime fixture cleanup');
     await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
   }

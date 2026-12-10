@@ -8,7 +8,7 @@ import {
   type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
 import { parseMcpIntegrationDocument, writeIntegrationDocument } from '@kodax-ai/repl';
-import { awaitLatestCodingMemoryReviewDrain, getActiveExtensionRuntime } from '@kodax-ai/coding';
+import { awaitNoteWork, getActiveExtensionRuntime } from '@kodax-ai/coding';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { connectTestHost } from '../tests/repl-v2-host.js';
 import { createRequestId, type HostSessionView } from './host-protocol/host-client.js';
@@ -193,7 +193,7 @@ it.each(['checked-tool', 'sa-continuation'] as const)('retains the shared MCP Se
     }
   } finally {
     await runtime.close();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     clearRuntimeModelProviders();
     vi.unstubAllEnvs();
     await rm(homeDir, { recursive: true, force: true, maxRetries: 3 });

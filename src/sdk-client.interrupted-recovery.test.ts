@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { registerCustomProviders } from '@kodax-ai/llm';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 
@@ -69,7 +69,7 @@ it('uses saved output after a runtime restart without persisting recovery instru
     observation?.close();
     if (sessionId && activeRunId) await active.sessions.cancel({ sessionId, expectedRunId: activeRunId, requestId: 'cleanup' });
     await active.close();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     registerCustomProviders([]); vi.unstubAllEnvs();
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

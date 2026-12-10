@@ -6,31 +6,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { setKodaXDiagnosticSink, type KodaXDiagnostic } from '../diagnostics.js';
 import { importApprovedLearnedSkills } from './learned-skill-driver.js';
-import {
-  commitLearnedSkillRevision,
-  createLearnedCapabilityScope,
-  resolveProjectLearnedAreaRoot,
-  type DeclarativeSkillSpec,
-} from './learned-skill.js';
-import { LearnedAreaStore } from './learned-area-store.js';
+import { createHash } from 'node:crypto';
 
 const roots: string[] = [];
 
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
-
-function spec(step: string): DeclarativeSkillSpec {
-  return {
-    name: 'verify-release',
-    description: 'Use when validating this project before a release.',
-    purpose: 'Verify release state from reproducible evidence.',
-    triggers: ['A release candidate needs verification.'],
-    steps: [step],
-    verification: ['Require a passing check artifact.'],
-    pitfalls: ['Do not treat model self-report as verification.'],
-  };
-}
 
 async function configHomeFixture(): Promise<string> {
   const configHome = await mkdtemp(join(tmpdir(), 'kodax-learned-import-'));
@@ -44,26 +26,26 @@ async function projectRecord(
   step: string,
   approve: boolean,
 ) {
-  const projectRoot = resolveProjectLearnedAreaRoot(configHome, { tenantId: 'tenant-a', projectId });
-  const store = new LearnedAreaStore(projectRoot);
-  await store.initialize();
-  const created = await commitLearnedSkillRevision(store, {
-    scope: createLearnedCapabilityScope(configHome, { tenantId: 'tenant-a', projectId }),
-    spec: approve ? spec(step) : { ...spec(step), name: `draft-${projectId}` },
-    disposition: 'ready',
-    operation: 'create',
-    provenance: {
-      jobId: `job-${projectId}`,
-      inputHash: 'c'.repeat(64),
-      decisionId: `decision-${projectId}`,
-      actionId: `action-${projectId}`,
-    },
-  });
-  const record = approve
-    ? { ...created, lifecycle: 'active_learned' as const, revision: created.revision + 1 }
-    : created;
-  if (approve) await store.writeCapability(record);
-  return { projectRoot, store, record };
+  const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  const scope = { configHomeHash: hash(configHome), tenantHash: hash('tenant-a'), projectHash: hash(projectId) };
+  const projectRoot = join(configHome, 'learned', 'projects', scope.tenantHash, scope.projectHash);
+  const slug = approve ? 'verify-release' : 'draft-release';
+  const content = '# Verify release\n' + step;
+  const record = {
+    schemaVersion: 2, capabilityId: slug, displayName: slug, slug, carrier: 'skill',
+    lifecycle: approve ? 'active_learned' : 'ready', revision: 1, scope,
+    createdAt: '2026-11-01', updatedAt: '2026-11-01', source: { kind: 'skill_learning_loop' },
+    provenance: { jobId: 'job', inputHash: hash(step), decisionId: 'decision', actionId: 'action' },
+    canary: { maxInvocations: 3, invocationCount: 0, verifiedSuccesses: 0, credibleNegatives: 0, invocations: [] },
+    artifact: { kind: 'skill_markdown', relativePath: 'skills/' + slug + '/SKILL.md',
+      fingerprint: hash(content), contentRevision: 1 },
+  };
+  await mkdir(join(projectRoot, 'skills', slug), { recursive: true });
+  await writeFile(join(projectRoot, record.artifact.relativePath), content);
+  await mkdir(join(projectRoot, 'capabilities'));
+  const recordFile = join(projectRoot, 'capabilities', slug + '.json');
+  await writeFile(recordFile, JSON.stringify(record));
+  return { projectRoot, recordFile, record };
 }
 
 async function collectDiagnostics(run: () => Promise<void>): Promise<KodaXDiagnostic[]> {
@@ -91,7 +73,7 @@ describe('importApprovedLearnedSkills', () => {
     expect(copied.includes('Run the release test suite.') !== copied.includes('Run only the smoke tests.')).toBe(true);
     expect((await readdir(skillsRoot)).sort()).toEqual(['.learned-skills-imported.json', 'verify-release']);
     expect(diagnostics.filter((item) => item.level === 'warn')).toHaveLength(1);
-    expect(await first.store.readCapability(first.record.capabilityId)).toMatchObject({ lifecycle: 'active_learned' });
+    expect(JSON.parse(await readFile(first.recordFile, 'utf8'))).toEqual(first.record);
 
     await rm(join(skillsRoot, 'verify-release'), { recursive: true, force: true });
     await importApprovedLearnedSkills(configHome);

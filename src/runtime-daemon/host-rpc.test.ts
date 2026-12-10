@@ -12,7 +12,7 @@ import {
   createReferenceAgentExecutorFactory, setKodaXDiagnosticSink,
   type KodaXDiagnostic,
 } from '@kodax-ai/agent';
-import { awaitLatestCodingMemoryReviewDrain, getActiveExtensionRuntime, getTool, registerTool, type KodaXShellExecutionContract } from '@kodax-ai/coding';
+import { awaitNoteWork, getActiveExtensionRuntime, getTool, registerTool, type KodaXShellExecutionContract } from '@kodax-ai/coding';
 import {
   KodaXBaseProvider, KodaXProviderError, createCloudProviderConfig, createCustomProvider, createOAuthProviderConfig, isKnownProvider, openOAuthSession,
   registerModelProvider, runWithProviderCredential,
@@ -676,7 +676,7 @@ type ModelTurn = (messages: readonly KodaXMessage[]) => KodaXStreamResult | unde
 
 /** Whether a request belongs to a Run rather than to the background memory work of a finished Run. */
 function isRunRequest(request: { readonly tools: readonly string[] }): boolean {
-  return !request.tools.includes('commit_episode_learning_review') && !isNoteReflectionRequest(request.tools);
+  return !isNoteReflectionRequest(request.tools);
 }
 
 /** A Host whose model answers `done`, at once or, after `hold()`, only when released. */
@@ -721,7 +721,7 @@ async function makeModelHost(turn?: ModelTurn) {
   // Runs after the runtimes closed and before the home is removed.
   cleanup.splice(1, 0, async () => {
     release();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     unregister();
     vi.unstubAllEnvs();
   });

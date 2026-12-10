@@ -279,7 +279,7 @@ export class SessionViewOwner {
       upsert({ id: `${runId}:failure`, type: 'error', text, timestamp: Date.now() });
       this.checkpoint(sessionId);
     });
-    const notices = createSessionNoticeEvents(sessionId, (notice, meta) => {
+    const notices = createSessionNoticeEvents((notice, meta) => {
         if (!isPrimary(meta)) { childActivity('progress', notice.text, meta); return; }
         upsert({ ...notice, id: `${runId}:${notice.id ?? randomUUID()}`, timestamp: Date.now() });
         this.checkpoint(sessionId);

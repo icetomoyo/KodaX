@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { getProvider } from '../dist/sdk-llm.js';
 import { buildAssistantMessageFromLlmResult } from '../dist/sdk-agent.js';
 import { FileSessionStorage } from '../dist/sdk-repl.js';
-import { runKodaX, awaitLatestCodingMemoryReviewDrain } from '../dist/sdk-coding.js';
+import { runKodaX, awaitNoteWork } from '../dist/sdk-coding.js';
 
 test('published native Anthropic history survives SDK/Agent/file restore and a real coding continuation', { timeout: 45_000 }, async t => {
   const directory = await mkdtemp(path.join(await realpath(os.tmpdir()), 'kodax-native-history-e2e-'));
@@ -39,7 +39,7 @@ test('published native Anthropic history survives SDK/Agent/file restore and a r
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   let passed = false;
   t.after(async () => {
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     await new Promise(resolve => server.close(resolve));
     for (const [key, value] of previous) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     if (passed) {

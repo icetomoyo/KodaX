@@ -33,8 +33,8 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
     protected readonly config = { apiKeyEnv: 'KODAX_ACP_TEST_KEY', model: 'acp-local', supportsThinking: false };
     async stream(_messages: KodaXMessage[], _tools: KodaXToolDefinition[], _system: string,
       _reasoning?: boolean | KodaXReasoningRequest, options?: KodaXProviderStreamOptions): Promise<KodaXStreamResult> {
-      if (_tools.some(tool => tool.name === 'commit_episode_learning_review')) {
-        return { textBlocks: [], thinkingBlocks: [], toolBlocks: [{ type: 'tool_use', id: 'review', name: 'commit_episode_learning_review', input: { memoryPlan: { actions: [], warnings: [] } } }], stopReason: 'tool_use' };
+      if (_tools.some(tool => tool.name === 'memory_reflect')) {
+        return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
       }
       providerStarted = true;
       if (hold) { markHeldProviderEntered(); options?.onTextDelta?.('Waiting for Host interaction.'); }

@@ -7,7 +7,7 @@ import { KodaXBaseProvider, registerModelProvider, type KodaXMessage, type KodaX
 import { runManagedTask } from './task-engine.js';
 import { runTestLeaf as runLeafAgent } from './agent-runtime/test-leaf.js';
 import { combineExtensionRuntimes, createExtensionRuntime } from './extensions/runtime.js';
-import { awaitLatestCodingMemoryReviewDrain } from './memory-runtime.js';
+import { awaitNoteWork } from './memory/note-work-queue.js';
 import type { KodaXEvents } from './types.js';
 
 const POLICY_MESSAGE = 'Blocked by gate-coverage policy.';
@@ -68,7 +68,7 @@ it.for(['direct', 'ama'].flatMap(mode => ['plain', 'combined'].flatMap(runtimeKi
       extensionRuntime: runtimeKind === 'combined' ? combineExtensionRuntimes(sessionRuntime, globalRuntime) : sessionRuntime,
       context: { executionCwd: directory, gitRoot: directory, configHome: path.join(directory, '.kodax'), repoIntelligenceMode: 'off' },
       maxIter: 4 }, 'Run the probe.');
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
 
     expect(result.success).toBe(true);
     expect(issued).toBe(true);

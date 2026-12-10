@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createCustomProvider, registerModelProvider, clearRuntimeModelProviders } from '@kodax-ai/llm';
-import { runKodaX, runManagedTask, awaitLatestCodingMemoryReviewDrain, type KodaXOptions } from '@kodax-ai/coding';
+import { runKodaX, runManagedTask, awaitNoteWork, type KodaXOptions } from '@kodax-ai/coding';
 import { runClientPlaneRound, FileSessionStorage } from '@kodax-ai/repl';
 import { formatSkillsSystemPrompt, SkillRegistry } from '@kodax-ai/agent/capabilities/skills';
 import { setAgentConfigHome } from '../packages/agent/src/runtime/agent-home.js';
@@ -260,7 +260,7 @@ it('inventories first serialized requests for isolated content and real Runtime 
               expect(result.success).toBe(true);
             }
             captureController.abort();
-            await awaitLatestCodingMemoryReviewDrain(5_000);
+            await awaitNoteWork(5_000);
             expect(primaryRequests, `${cell}: exactly one root generation, excluding captured auxiliary requests`).toHaveLength(1);
             const raw = primaryRequests[0]!;
             const body = JSON.parse(raw) as Body;
@@ -319,7 +319,7 @@ it('inventories first serialized requests for isolated content and real Runtime 
             rows.push(row);
             await writeFile(path.join(root, 'inventory.json'), JSON.stringify({ source, sourceHashes, externalCalls: 0,
               usageIsSynthetic: true, rows }, null, 2));
-          } finally { captureController.abort(); await awaitLatestCodingMemoryReviewDrain(5_000); await extension.dispose(); clearRuntimeModelProviders(); }
+          } finally { captureController.abort(); await awaitNoteWork(5_000); await extension.dispose(); clearRuntimeModelProviders(); }
         }
       }
     }

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { setAgentConfigHome } from '@kodax-ai/agent';
 import {
   allowAll,
-  awaitLatestCodingMemoryReviewDrain,
+  awaitNoteWork,
   createDefaultCodingAgent,
   runManagedTask,
   toolBash,
@@ -156,7 +156,7 @@ describe('standalone REPL shell permission boundary', () => {
       expect(context.permissionIntent).toEqual({ rootUserIntent: prompt });
     } finally {
       // Managed runs finish their memory review in the background; drain it before deleting the workspace.
-      await awaitLatestCodingMemoryReviewDrain(5_000);
+      await awaitNoteWork(5_000);
       clearRuntimeModelProviders();
       setAgentConfigHome(undefined);
       vi.unstubAllEnvs();
@@ -248,7 +248,7 @@ describe('standalone REPL shell permission boundary', () => {
       }
     } finally {
       // Managed runs finish their memory review in the background; drain it before deleting the workspace.
-      await awaitLatestCodingMemoryReviewDrain(5_000);
+      await awaitNoteWork(5_000);
       clearRuntimeModelProviders();
       setAgentConfigHome(undefined);
       vi.unstubAllEnvs();

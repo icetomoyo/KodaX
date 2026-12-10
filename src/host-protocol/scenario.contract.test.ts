@@ -9,7 +9,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { KodaXBaseProvider, registerModelProvider, type KodaXProviderConfig, type KodaXStreamResult } from '@kodax-ai/llm';
 
 import { createKodaXRuntime } from '../../tests/runtime-fixture.js';
@@ -230,7 +230,7 @@ async function scenarioHost(transport: keyof typeof TRANSPORTS, mode: ModelMode)
   const unregister = registerModelProvider(MODEL, () => model.provider());
   cleanup.push(async () => {
     model.releaseAll();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     unregister();
     vi.unstubAllEnvs();
   });
@@ -274,11 +274,8 @@ function scriptedModel(mode: ModelMode) {
     async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
       const [messages, tools, , , , signal] = args;
       // The Host's own review after a Run is not the conversation under test.
-      if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
-        return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
-          type: 'tool_use', id: 'review', name: 'commit_episode_learning_review',
-          input: { memoryPlan: { actions: [], warnings: [] } },
-        }] };
+      if (tools.some(tool => tool.name === 'memory_reflect')) {
+        return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
       }
       calls += 1;
       if (mode === 'hold') {

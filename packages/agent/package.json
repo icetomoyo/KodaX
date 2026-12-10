@@ -47,21 +47,9 @@
       "types": "./dist/workflow/index.d.ts",
       "import": "./dist/workflow/index.js"
     },
-    "./learning": {
-      "types": "./dist/learning/index.d.ts",
-      "import": "./dist/learning/index.js"
-    },
     "./actors": {
       "types": "./dist/actors/index.d.ts",
       "import": "./dist/actors/index.js"
-    },
-    "./memory-control": {
-      "types": "./dist/memory-control/index.d.ts",
-      "import": "./dist/memory-control/index.js"
-    },
-    "./experimental-memory": {
-      "types": "./dist/experimental-memory/index.d.ts",
-      "import": "./dist/experimental-memory/index.js"
     },
     "./media": {
       "types": "./dist/media/index.d.ts",

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, expect, it, vi } from 'vitest';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import {
   KodaXBaseProvider,
   registerModelProvider,
@@ -44,9 +44,8 @@ class ToolSurfaceProvider extends KodaXBaseProvider {
   readonly supportsThinking = false;
   protected readonly config: KodaXProviderConfig = { apiKeyEnv: 'KODAX_TOOL_MODE_HOST_TEST_KEY', model: PROVIDER, supportsThinking: false };
   async stream(...[, tools]: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-    if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
-      return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{ type: 'tool_use', id: 'review',
-        name: 'commit_episode_learning_review', input: { memoryPlan: { actions: [], warnings: [] } } }] };
+    if (tools.some(tool => tool.name === 'memory_reflect')) {
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     }
     // Memory runs its own turns on its own surface; only the ones carrying the client's tools answer the Session.
     if (tools.some(tool => tool.name === 'open_ticket' || tool.name === 'script_exec')) turns.push(tools);
@@ -67,7 +66,7 @@ async function openHost() {
   cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   vi.stubEnv('KODAX_TOOL_MODE_HOST_TEST_KEY', 'offline-test');
   const unregister = registerModelProvider(PROVIDER, () => new ToolSurfaceProvider());
-  cleanup.push(async () => { await awaitLatestCodingMemoryReviewDrain(5_000); unregister(); vi.unstubAllEnvs(); });
+  cleanup.push(async () => { await awaitNoteWork(5_000); unregister(); vi.unstubAllEnvs(); });
   const workspace = path.join(root, 'workspace');
   const home = path.join(root, 'home');
   for (const dir of [workspace, home]) mkdirSync(dir, { recursive: true });
@@ -96,7 +95,7 @@ it('keeps the tool mode selectable after the work surface is locked, and never t
       text: 'Say done.', leases: { hostTools: leaseId } });
     const { run } = await client.call('run.wait', { runId: input.runId! });
     expect(run.outcome?.status, JSON.stringify(run.outcome)).toBe('completed');
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     return turns[turns.length - 1]!;
   };
 
@@ -138,7 +137,7 @@ it('builds no repository intelligence for an Agent Session, where a Coding one b
       text: 'Say done.', leases: { hostTools: leaseId } });
     const { run } = await client.call('run.wait', { runId: input.runId! });
     expect(run.outcome?.status, JSON.stringify(run.outcome)).toBe('completed');
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
   };
 
   repoIntelligenceCalls.length = 0;

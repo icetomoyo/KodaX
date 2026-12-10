@@ -3,3 +3,6 @@ Save, change or remove a durable memory note. operation write creates a note, ed
 
 <!-- @key tool.memory.note-type -->
 Optional, and it only decides where the note sits in the index. Use user for who the user is, feedback for how the user wants you to work, project for a fact about this codebase, reference for where to find something outside it, and procedure for steps that worked.
+
+<!-- @key tool.memory.classifier-exempt-reason -->
+The note store checks the user quote for explicit changes and holds inferred writes for confirmation.

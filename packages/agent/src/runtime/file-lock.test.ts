@@ -203,8 +203,8 @@ describe('learning file lock stale recovery', () => {
     await writeFile(path.join(queuePath, 'choosing-cccccccc-cccc-4ccc-8ccc-cccccccccccc.lock'), raw);
     const processTree = await import('../runtime/process-tree.js');
     const readIdentity = vi.spyOn(processTree, 'readProcessStartIdentity').mockReturnValue('current-process-start');
-    const { reclaimStaleLearningFileLock } = await import('./store-lock.js');
-    expect(await reclaimStaleLearningFileLock(lockPath, { requireKnownOwner: true })).toBe(true);
+    const { reclaimStaleKodaXFileLock } = await import('./file-lock.js');
+    expect(await reclaimStaleKodaXFileLock(lockPath, { requireKnownOwner: true })).toBe(true);
     await expect(readFile(lockPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readdir(queuePath)).toEqual([]);
     // One observation of the old PID, plus the existing cached identity for our own ticket.
@@ -220,8 +220,8 @@ describe('learning file lock stale recovery', () => {
     const processTree = await import('../runtime/process-tree.js');
     const readIdentity = vi.spyOn(processTree, 'readProcessStartIdentity')
       .mockReturnValue(state === 'unknown' ? undefined : 'original-process-start');
-    const { reclaimStaleLearningFileLock } = await import('./store-lock.js');
-    expect(await reclaimStaleLearningFileLock(lockPath, { requireKnownOwner: true })).toBe(false);
+    const { reclaimStaleKodaXFileLock } = await import('./file-lock.js');
+    expect(await reclaimStaleKodaXFileLock(lockPath, { requireKnownOwner: true })).toBe(false);
     expect(await readFile(lockPath, 'utf8')).toBe(raw);
     expect(readIdentity).toHaveBeenCalledTimes(state === 'legacy' || state === 'empty' ? 0 : 1);
   });
@@ -238,8 +238,8 @@ describe('learning file lock stale recovery', () => {
     await writeFile(lockPath, owner); await mkdir(queuePath); await writeFile(ticket, legacy);
     const processTree = await import('../runtime/process-tree.js');
     const readIdentity = vi.spyOn(processTree, 'readProcessStartIdentity').mockReturnValue('current-process-start');
-    const { reclaimStaleLearningFileLock } = await import('./store-lock.js');
-    expect(await reclaimStaleLearningFileLock(lockPath, { requireKnownOwner: true })).toBe(false);
+    const { reclaimStaleKodaXFileLock } = await import('./file-lock.js');
+    expect(await reclaimStaleKodaXFileLock(lockPath, { requireKnownOwner: true })).toBe(false);
     expect(await readFile(lockPath, 'utf8')).toBe(owner);
     expect(await readFile(ticket, 'utf8')).toBe(legacy);
     expect(readIdentity).toHaveBeenCalledTimes(2);
@@ -254,11 +254,11 @@ describe('learning file lock stale recovery', () => {
     await utimes(lockPath, old, old);
     const processTree = await import('../runtime/process-tree.js');
     const readIdentity = vi.spyOn(processTree, 'readProcessStartIdentity').mockReturnValue('current-process-start');
-    const { reclaimStaleLearningFileLock, withLearningFileLock } = await import('./store-lock.js');
-    expect(await reclaimStaleLearningFileLock(lockPath, { requireKnownOwner: true })).toBe(false);
+    const { reclaimStaleKodaXFileLock, withKodaXFileLock } = await import('./file-lock.js');
+    expect(await reclaimStaleKodaXFileLock(lockPath, { requireKnownOwner: true })).toBe(false);
     expect(await readFile(lockPath, 'utf8')).toBe(raw);
     expect(readIdentity).not.toHaveBeenCalled();
-    await expect(withLearningFileLock(lockPath, async () => 'recovered', 500)).resolves.toBe('recovered');
+    await expect(withKodaXFileLock(lockPath, async () => 'recovered', 500)).resolves.toBe('recovered');
     await expect(readFile(lockPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
@@ -270,8 +270,8 @@ describe('learning file lock stale recovery', () => {
     await writeFile(lockPath, raw);
     const processTree = await import('../runtime/process-tree.js');
     const readIdentity = vi.spyOn(processTree, 'readProcessStartIdentity').mockReturnValue('current-process-start');
-    const { acquireLearningFileLock } = await import('./store-lock.js');
-    await expect(acquireLearningFileLock(lockPath, 0)).rejects.toMatchObject({ code: 'kodax_file_lock_timeout' });
+    const { acquireKodaXFileLock } = await import('./file-lock.js');
+    await expect(acquireKodaXFileLock(lockPath, 0)).rejects.toMatchObject({ code: 'kodax_file_lock_timeout' });
     expect(await readFile(lockPath, 'utf8')).toBe(raw);
     // Only the original one-time self-identity capture for the writer's ticket.
     expect(readIdentity).toHaveBeenCalledTimes(1);
@@ -284,8 +284,8 @@ describe('learning file lock stale recovery', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(Date.now() + 60_000));
 
-    const { acquireLearningFileLock } = await import('./store-lock.js');
-    const release = await acquireLearningFileLock(lockPath, 500);
+    const { acquireKodaXFileLock } = await import('./file-lock.js');
+    const release = await acquireKodaXFileLock(lockPath, 500);
     await release();
   });
 
@@ -293,9 +293,9 @@ describe('learning file lock stale recovery', () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-store-lock-no-reclaim-'));
     tempDirs.push(root);
     const lockPath = path.join(root, 'owner.lock');
-    const { reclaimStaleLearningFileLock } = await import('./store-lock.js');
+    const { reclaimStaleKodaXFileLock } = await import('./file-lock.js');
 
-    await expect(reclaimStaleLearningFileLock(lockPath)).resolves.toBe(false);
+    await expect(reclaimStaleKodaXFileLock(lockPath)).resolves.toBe(false);
     await expect(readdir(`${lockPath}.queue`)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
@@ -308,13 +308,13 @@ describe('learning file lock stale recovery', () => {
     await utimes(lockPath, new Date(0), new Date(0));
     Object.assign(fsMockState, { mode: 'unknown-successor-after-observation', lockPath,
       successorOwner: unknown, replaced: false, removedSuccessor: false });
-    const { reclaimStaleLearningFileLock, acquireLearningFileLock } = await import('./store-lock.js');
+    const { reclaimStaleKodaXFileLock, acquireKodaXFileLock } = await import('./file-lock.js');
     try {
-      expect(await reclaimStaleLearningFileLock(lockPath, { requireKnownOwner: true })).toBe(false);
+      expect(await reclaimStaleKodaXFileLock(lockPath, { requireKnownOwner: true })).toBe(false);
       expect(fsMockState.replaced).toBe(true);
       expect(fsMockState.removedSuccessor).toBe(false);
       expect(await readFile(lockPath, 'utf8')).toBe(unknown);
-      const release = await acquireLearningFileLock(lockPath, 500);
+      const release = await acquireKodaXFileLock(lockPath, 500);
       await release();
       await expect(readFile(lockPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { fsMockState.mode = 'idle'; }
@@ -339,8 +339,8 @@ describe('learning file lock stale recovery', () => {
       lockReads: 0,
     });
 
-    const { reclaimStaleLearningFileLock } = await import('./store-lock.js');
-    await reclaimStaleLearningFileLock(lockPath);
+    const { reclaimStaleKodaXFileLock } = await import('./file-lock.js');
+    await reclaimStaleKodaXFileLock(lockPath);
 
     expect(fsMockState.removedSuccessor).toBe(false);
   });
@@ -363,8 +363,8 @@ describe('learning file lock stale recovery', () => {
       removedSuccessor: false,
     });
 
-    const { withLearningFileLock } = await import('./store-lock.js');
-    await withLearningFileLock(lockPath, async () => undefined);
+    const { withKodaXFileLock } = await import('./file-lock.js');
+    await withKodaXFileLock(lockPath, async () => undefined);
 
     expect(fsMockState.replaced).toBe(true);
     expect(fsMockState.removedSuccessor).toBe(false);
@@ -378,8 +378,8 @@ describe('learning file lock stale recovery', () => {
     const old = new Date(Date.now() - 60_000);
     await utimes(lockPath, old, old);
 
-    const { withLearningFileLock } = await import('./store-lock.js');
-    await expect(withLearningFileLock(lockPath, async () => 'recovered', 250))
+    const { withKodaXFileLock } = await import('./file-lock.js');
+    await expect(withKodaXFileLock(lockPath, async () => 'recovered', 250))
       .resolves.toBe('recovered');
   });
 
@@ -394,8 +394,8 @@ describe('learning file lock stale recovery', () => {
     const old = new Date(Date.now() - 60_000);
     await utimes(lockPath, old, old);
 
-    const { withLearningFileLock } = await import('./store-lock.js');
-    await expect(withLearningFileLock(lockPath, async () => 'recovered', 250))
+    const { withKodaXFileLock } = await import('./file-lock.js');
+    await expect(withKodaXFileLock(lockPath, async () => 'recovered', 250))
       .resolves.toBe('recovered');
   });
 
@@ -429,7 +429,7 @@ describe('learning file lock stale recovery', () => {
       operationStarted,
     });
 
-    const { withLearningFileLock } = await import('./store-lock.js');
+    const { withKodaXFileLock } = await import('./file-lock.js');
     let active = 0;
     let maxActive = 0;
     const operation = async (): Promise<void> => {
@@ -441,8 +441,8 @@ describe('learning file lock stale recovery', () => {
     };
 
     await Promise.all([
-      withLearningFileLock(lockPath, operation),
-      withLearningFileLock(lockPath, operation),
+      withKodaXFileLock(lockPath, operation),
+      withKodaXFileLock(lockPath, operation),
     ]);
 
     expect(maxActive).toBe(1);
@@ -472,8 +472,8 @@ describe('learning file lock stale recovery', () => {
       lockRemovals: 0,
     });
 
-    const { withLearningFileLock } = await import('./store-lock.js');
-    await expect(withLearningFileLock(lockPath, async () => 'acquired')).resolves.toBe('acquired');
+    const { withKodaXFileLock } = await import('./file-lock.js');
+    await expect(withKodaXFileLock(lockPath, async () => 'acquired')).resolves.toBe('acquired');
   });
 
   it('recovers a stale live-process ticket that no longer owns the coordinator lock', async () => {
@@ -491,8 +491,8 @@ describe('learning file lock stale recovery', () => {
     const old = new Date(Date.now() - 60_000);
     await utimes(ticketPath, old, old);
 
-    const { withLearningFileLock } = await import('./store-lock.js');
-    await expect(withLearningFileLock(lockPath, async () => 'recovered', 250))
+    const { withKodaXFileLock } = await import('./file-lock.js');
+    await expect(withKodaXFileLock(lockPath, async () => 'recovered', 250))
       .resolves.toBe('recovered');
   });
 
@@ -508,8 +508,8 @@ describe('learning file lock stale recovery', () => {
     const old = new Date(Date.now() - 60_000);
     await utimes(choosingPath, old, old);
 
-    const { withLearningFileLock } = await import('./store-lock.js');
-    await expect(withLearningFileLock(lockPath, async () => 'recovered', 250))
+    const { withKodaXFileLock } = await import('./file-lock.js');
+    await expect(withKodaXFileLock(lockPath, async () => 'recovered', 250))
       .resolves.toBe('recovered');
   });
 
@@ -533,8 +533,8 @@ describe('learning file lock stale recovery', () => {
       utimes(lockPath, old, old),
     ]);
 
-    const { withLearningFileLock } = await import('./store-lock.js');
-    await expect(withLearningFileLock(lockPath, async () => undefined, 100))
+    const { withKodaXFileLock } = await import('./file-lock.js');
+    await expect(withKodaXFileLock(lockPath, async () => undefined, 100))
       .rejects.toMatchObject({
         name: 'KodaXFileLockTimeoutError',
         code: 'kodax_file_lock_timeout',
@@ -549,13 +549,13 @@ describe('learning file lock stale recovery', () => {
     fsMockState.mode = 'remove-ticket-after-owner-create';
     fsMockState.lockPath = lockPath;
 
-    const { acquireLearningFileLock } = await import('./store-lock.js');
-    await expect(acquireLearningFileLock(lockPath, 500)).rejects.toThrow(
+    const { acquireKodaXFileLock } = await import('./file-lock.js');
+    await expect(acquireKodaXFileLock(lockPath, 500)).rejects.toThrow(
       /ticket lost/i,
     );
 
     fsMockState.mode = 'idle';
-    const release = await acquireLearningFileLock(lockPath, 500);
+    const release = await acquireKodaXFileLock(lockPath, 500);
     await release();
   });
 
@@ -572,8 +572,8 @@ describe('learning file lock stale recovery', () => {
     const old = new Date(Date.now() - 60_000);
     await utimes(lockPath, old, old);
 
-    const { withLearningFileLock } = await import('./store-lock.js');
-    await expect(withLearningFileLock(lockPath, async () => 'acquired', 250))
+    const { withKodaXFileLock } = await import('./file-lock.js');
+    await expect(withKodaXFileLock(lockPath, async () => 'acquired', 250))
       .resolves.toBe('acquired');
   });
 
@@ -596,8 +596,8 @@ describe('learning file lock stale recovery', () => {
       void rm(lockPath, { force: true });
     }, 50);
 
-    const { withLearningFileLock } = await import('./store-lock.js');
-    await expect(withLearningFileLock(lockPath, async () => 'acquired')).resolves.toBe('acquired');
+    const { withKodaXFileLock } = await import('./file-lock.js');
+    await expect(withKodaXFileLock(lockPath, async () => 'acquired')).resolves.toBe('acquired');
     expect(fsMockState.injectedOpenFailure).toBe(true);
   });
 
@@ -613,8 +613,8 @@ describe('learning file lock stale recovery', () => {
       injectedOpenFailure: false,
     });
 
-    const { withLearningFileLock } = await import('./store-lock.js');
-    await expect(withLearningFileLock(lockPath, async () => undefined))
+    const { withKodaXFileLock } = await import('./file-lock.js');
+    await expect(withKodaXFileLock(lockPath, async () => undefined))
       .rejects.toThrow('simulated Windows open failure');
   });
 
@@ -630,8 +630,8 @@ describe('learning file lock stale recovery', () => {
       injectedOpenFailure: false,
     });
 
-    const { withLearningFileLock } = await import('./store-lock.js');
-    await expect(withLearningFileLock(lockPath, async () => 'acquired'))
+    const { withKodaXFileLock } = await import('./file-lock.js');
+    await expect(withKodaXFileLock(lockPath, async () => 'acquired'))
       .resolves.toBe('acquired');
     expect(fsMockState.injectedOpenFailure).toBe(true);
   });
@@ -646,9 +646,9 @@ describe('learning file lock stale recovery', () => {
       rmFailureCounts: { choosing: 1, ticket: 1, owner: 1 },
     });
 
-    const { withLearningFileLock } = await import('./store-lock.js');
-    await expect(withLearningFileLock(lockPath, async () => 'first')).resolves.toBe('first');
-    await expect(withLearningFileLock(lockPath, async () => 'second')).resolves.toBe('second');
+    const { withKodaXFileLock } = await import('./file-lock.js');
+    await expect(withKodaXFileLock(lockPath, async () => 'first')).resolves.toBe('first');
+    await expect(withKodaXFileLock(lockPath, async () => 'second')).resolves.toBe('second');
     expect(fsMockState.rmFailureCounts).toEqual({ choosing: 0, ticket: 0, owner: 0 });
   });
 
@@ -665,8 +665,8 @@ describe('learning file lock stale recovery', () => {
       removedSuccessor: false,
     });
 
-    const { acquireLearningFileLock } = await import('./store-lock.js');
-    const release = await acquireLearningFileLock(lockPath);
+    const { acquireKodaXFileLock } = await import('./file-lock.js');
+    const release = await acquireKodaXFileLock(lockPath);
     await release();
 
     expect(await readFile(lockPath, 'utf8')).toBe(successorOwner);
@@ -684,8 +684,8 @@ describe('learning file lock stale recovery', () => {
       rmFailureCounts: { owner: 8 },
     });
 
-    const { acquireLearningFileLock } = await import('./store-lock.js');
-    const release = await acquireLearningFileLock(lockPath);
+    const { acquireKodaXFileLock } = await import('./file-lock.js');
+    const release = await acquireKodaXFileLock(lockPath);
     await expect(release()).rejects.toThrow('release marker and owner cleanup both failed');
 
     fsMockState.rmFailureCounts.owner = 0;
@@ -707,10 +707,10 @@ describe('learning file lock stale recovery', () => {
         rmFailureCounts: { [cleanupKind]: 8 },
       });
 
-      const { withLearningFileLock } = await import('./store-lock.js');
-      await expect(withLearningFileLock(lockPath, async () => 'first'))
+      const { withKodaXFileLock } = await import('./file-lock.js');
+      await expect(withKodaXFileLock(lockPath, async () => 'first'))
         .resolves.toBe('first');
-      await expect(withLearningFileLock(lockPath, async () => 'second'))
+      await expect(withKodaXFileLock(lockPath, async () => 'second'))
         .resolves.toBe('second');
       expect(fsMockState.rmFailureCounts[cleanupKind]).toBe(0);
     });

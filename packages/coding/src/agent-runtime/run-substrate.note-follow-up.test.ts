@@ -81,9 +81,16 @@ describe('runSubstrate note memory follow-up', { timeout: 30_000 }, () => {
     expect(JSON.stringify(call.messages)).toContain('make check-fast');
   });
 
-  it('only counts reads when the host supplied its own learning reviewer', async () => {
-    await run({}, { learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }) });
+  it('only counts reads when the host disables built-in note reflection', async () => {
+    await run({}, { noteReflection: 'off' });
     expect((scheduled.mock.calls[0]![0] as Call).reflect).toBe(false);
+  });
+
+  it.each(['memoryReviewer', 'learningReviewer'])('keeps reflection host-owned for JavaScript callers supplying %s', async key => {
+    const reviewer = vi.fn();
+    await run({}, { [key]: reviewer });
+    expect((scheduled.mock.calls[0]![0] as Call).reflect).toBe(false);
+    expect(reviewer).not.toHaveBeenCalled();
   });
 
   it('reflects notes even when the former rollback was requested', async () => {

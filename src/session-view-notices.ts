@@ -46,7 +46,6 @@ type AppendNotice = (notice: DisplayNotice, meta?: KodaXActivityEventMeta) => vo
 
 /** Retained display facts, including ones which begin and end between two view deliveries. */
 export function createSessionNoticeEvents(
-  sessionId: string,
   append: AppendNotice,
 ): KodaXEvents {
   return {
@@ -87,10 +86,6 @@ export function createSessionNoticeEvents(
         ...createRecoveryHistoryItem(event),
         ...(code !== undefined ? { noticeCode: code } : {}),
       }, meta);
-    },
-    onMemoryNotice: (notice) => {
-      if (notice.sessionId !== undefined && notice.sessionId !== sessionId) return;
-      append({ id: `memory:${notice.episodeId}`, type: 'info', text: `[memory] ${notice.summaries.slice(0, 3).join('; ')}` });
     },
   };
 }

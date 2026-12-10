@@ -72,11 +72,11 @@ describe('FEATURE_218 resolveKodaXManual', () => {
     expect(r.matchedTopic).toBe('sessions');
   });
 
-  it('routes memory capability questions to the governed memory topic', () => {
+  it('routes memory capability questions to the note memory topic', () => {
     const r = resolveKodaXManual({ query: '你好，你现在有记忆能力吗？' });
 
     expect(r.matchedTopic).toBe('memory');
-    expect(r.content).toContain('memory_recall');
+    expect(r.content).toContain('memory tool');
     expect(r.content).toContain('/memory');
   });
 

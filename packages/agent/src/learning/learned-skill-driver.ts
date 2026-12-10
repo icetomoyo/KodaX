@@ -4,10 +4,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 import { emitKodaXDiagnostic } from '../diagnostics.js';
 
-import type { LearnedCapabilityRecordV2 } from './center-types.js';
-import { LearningCapabilityError } from './center-types.js';
-import { LearnedAreaStore } from './learned-area-store.js';
-import { isLearnedCapabilityRecordV2 } from './learned-skill.js';
+import { readApprovedSkillRecords, type LegacySkillRecord } from './legacy-skill-records.js';
 
 /**
  * One-time copy of every approved (`active_learned`) learned Skill into
@@ -24,9 +21,7 @@ export async function importApprovedLearnedSkills(configHome: string): Promise<v
     emitKodaXDiagnostic({ source: 'agent:learning', level, message, detail });
   try {
     if (await pathExists(marker) || !await pathExists(learnedAreaRoot)) return;
-    const approved = (await new LearnedAreaStore(learnedAreaRoot).listCapabilities())
-      .filter(isLearnedCapabilityRecordV2)
-      .filter((record) => record.lifecycle === 'active_learned');
+    const approved = await readApprovedSkillRecords(learnedAreaRoot);
     const imported: string[] = [];
     const skipped: string[] = [];
     for (const record of approved) {
@@ -61,7 +56,7 @@ async function pathExists(path: string): Promise<boolean> {
 async function promoteExactArtifact(
   globalLearnedAreaRoot: string,
   userSkillsRoot: string,
-  current: LearnedCapabilityRecordV2,
+  current: LegacySkillRecord,
 ): Promise<void> {
   const learnedAreaRoot = join(
     resolve(globalLearnedAreaRoot),
@@ -81,10 +76,7 @@ async function promoteExactArtifact(
   );
   const content = await readFile(source, 'utf8');
   if (sha256(content) !== current.artifact.fingerprint) {
-    throw new LearningCapabilityError(
-      'store_integrity_error',
-      'learned Skill promotion source fingerprint changed',
-    );
+    throw new Error('learned Skill promotion source fingerprint changed');
   }
   const destination = await preparePromotionDestination(
     userSkillsRoot,
@@ -94,16 +86,10 @@ async function promoteExactArtifact(
   if (await publishFormalSkill(destination, content)) return;
   const destinationInfo = await lstat(destination);
   if (destinationInfo.isSymbolicLink() || !destinationInfo.isFile()) {
-    throw new LearningCapabilityError(
-      'store_integrity_error',
-      'formal user Skill target is not a regular file',
-    );
+    throw new Error('formal user Skill target is not a regular file');
   }
   if (await readFile(destination, 'utf8') !== content) {
-    throw new LearningCapabilityError(
-      'action_failed',
-      `formal user Skill already exists with different content: ${current.slug}`,
-    );
+    throw new Error(`formal user Skill already exists with different content: ${current.slug}`);
   }
 }
 
@@ -173,7 +159,7 @@ async function assertRegularFileChain(
     const info = await lstat(current);
     const final = index === parts.length - 1;
     if (info.isSymbolicLink() || (final ? !info.isFile() : !info.isDirectory())) {
-      throw new LearningCapabilityError('store_integrity_error', message);
+      throw new Error(message);
     }
   }
 }
@@ -181,7 +167,7 @@ async function assertRegularFileChain(
 async function assertRegularDirectory(path: string, message: string): Promise<void> {
   const info = await lstat(path);
   if (info.isSymbolicLink() || !info.isDirectory()) {
-    throw new LearningCapabilityError('store_integrity_error', message);
+    throw new Error(message);
   }
 }
 
@@ -190,10 +176,7 @@ function assertInside(target: string, rootDir: string): void {
   const candidate = comparable(target);
   if (candidate !== root
     && !candidate.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) {
-    throw new LearningCapabilityError(
-      'store_integrity_error',
-      'learned Skill path escaped its configured owner root',
-    );
+    throw new Error('learned Skill path escaped its configured owner root');
   }
 }
 

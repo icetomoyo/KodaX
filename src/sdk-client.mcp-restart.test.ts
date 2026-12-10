@@ -8,7 +8,7 @@ import {
   type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
 import { createMcpTestServerFixture } from '@kodax-ai/agent';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 
 class McpRestartProvider extends KodaXBaseProvider {
@@ -107,6 +107,6 @@ it('rebuilds per-Session MCP resources across a Host restart and drops removed s
 
   clearRuntimeModelProviders();
   vi.unstubAllEnvs();
-  await awaitLatestCodingMemoryReviewDrain(5_000);
+  await awaitNoteWork(5_000);
   await rm(homeDir, { recursive: true, force: true, maxRetries: 3 });
 }, 180_000);

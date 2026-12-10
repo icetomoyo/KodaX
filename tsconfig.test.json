@@ -37,9 +37,6 @@
       "@kodax-ai/agent/workflow": [
         "./packages/agent/src/workflow/index.ts"
       ],
-      "@kodax-ai/agent/experimental-memory": [
-        "./packages/agent/src/experimental-memory/index.ts"
-      ],
       "@kodax-ai/agent/session-lineage": [
         "./packages/agent/src/session-lineage/index.ts"
       ],

@@ -9,7 +9,7 @@ import {
   type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult, type KodaXToolDefinition,
   type KodaXProviderStreamOptions, type KodaXReasoningRequest,
 } from '@kodax-ai/llm';
-import { LEARNING_REVIEW_TOOL, awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime, RUNTIME_REDIRECT_STOP_REASON } from "../tests/runtime-fixture.js";
 import { connectHostRpc } from './host-protocol/client.js';
 import { createKodaXHostClient, createRequestId, type KodaXHostClient } from './host-protocol/host-client.js';
@@ -28,12 +28,7 @@ class SteerProvider extends KodaXBaseProvider {
   async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[], _system: string,
     _reasoning?: boolean | KodaXReasoningRequest, options?: KodaXProviderStreamOptions, signal?: AbortSignal): Promise<KodaXStreamResult> {
     // Episode reviews are real background requests, not redirected conversation turns.
-    if (tools.some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) return {
-      textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
-        type: 'tool_use', id: 'review', name: LEARNING_REVIEW_TOOL.name,
-        input: { memoryPlan: { actions: [], warnings: [] } },
-      }],
-    };
+    if (tools.some(tool => tool.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     await this.request(messages, options, signal);
     return {
       textBlocks: [{ type: 'text', text: 'Acknowledged.' }],
@@ -78,7 +73,7 @@ afterEach(async () => {
   await host?.close();
   host = undefined;
   await runtime.close();
-  await awaitLatestCodingMemoryReviewDrain(5_000);
+  await awaitNoteWork(5_000);
   clearRuntimeModelProviders();
   registerCustomProviders([]);
   vi.unstubAllEnvs();

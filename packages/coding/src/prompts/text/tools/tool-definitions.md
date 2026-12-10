@@ -13,12 +13,6 @@ Workflow-local limits can only narrow the shared session scheduler and work budg
 <!-- @key tool.read.description -->
 Read line-numbered bounded text (offset/limit; partial lines require exact line_offset cursor). kodax-transient://text/ is local run-scoped storage: read directly. PNG/JPG/JPEG/GIF/WEBP return inline vision (don't reject as binary or re-read already visible images).
 
-<!-- @key tool.memory_intent.classifier-exempt-reason -->
-Exact user quotes authorize prompt-safe Memory mutations; the host control plane rejects ambiguous, broad, or restricted requests.
-
-<!-- @key tool.memory_recall.description -->
-Read-only, current MemorySession-scoped prior experience for a concrete decision gap absent from current context; may return none. If prior experience is the known missing source, use before unrelated repo exploration. Current repo/environment facts require normal tools.
-
 <!-- @key tool.tool_search.description -->
 Full active-tool contracts, for when no listed tool fits the need or a listed description is too short to call correctly. Listed tools are called directly; call other discovered tools through tool_call. Exact select:NAME[,NAME...] or keyword search over names/descriptions/parameters (+required and loose ranked terms). Keep using returned schema even if later menus compact.
 

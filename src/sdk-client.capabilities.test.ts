@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { registerCustomProviders } from '@kodax-ai/llm';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
 import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
@@ -113,7 +113,7 @@ it('probes and forgets capabilities in the actual Host used by subsequent direct
           if (!runId) throw new Error('Expected an immediate Run.');
           expect((await runtime.runs.get(runId)).mode).toBe('managed_task');
           await runtime.runs.await(runId);
-          await awaitLatestCodingMemoryReviewDrain(5_000);
+          await awaitNoteWork(5_000);
           expect(requestedEfforts.length).toBeGreaterThan(0);
           expect(requestedEfforts).not.toContain('high');
         }
@@ -142,12 +142,12 @@ it('probes and forgets capabilities in the actual Host used by subsequent direct
         const accepted = await submit(restored.id, 'restored', 'Reply briefly.');
         if (!accepted.runId) throw new Error('Expected an immediate Run.');
         await runtime.runs.await(accepted.runId);
-        await awaitLatestCodingMemoryReviewDrain(5_000);
+        await awaitNoteWork(5_000);
         expect(requestedEfforts).toContain('high');
         // The Run inherits high; only an actual rejection may lower the wire effort.
         rejectActualEffort = 'high';
         const sentEffort = 'medium';
-        await awaitLatestCodingMemoryReviewDrain(5_000);
+        await awaitNoteWork(5_000);
         await catalog.forgetCapabilities(selection);
         const session = await createSession();
         await updateSettings(session.id, { ...selection, effort: 'high', permissionMode: 'full-access' });
@@ -189,7 +189,7 @@ it('probes and forgets capabilities in the actual Host used by subsequent direct
     } finally { await host.close(); }
   } finally {
     await runtime.close();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     registerCustomProviders([]);
     await new Promise<void>((resolve, reject) => providerServer.close((error) => error ? reject(error) : resolve()));
     vi.unstubAllEnvs();

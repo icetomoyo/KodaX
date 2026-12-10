@@ -12,8 +12,7 @@ import {
   type KodaXToolDefinition,
 } from '@kodax-ai/llm';
 import { runTestLeaf as runLeafAgent } from './agent-runtime/test-leaf.js';
-import { LEARNING_REVIEW_TOOL } from './learning-reviewer.js';
-import { awaitLatestCodingMemoryReviewDrain } from './memory-runtime.js';
+import { awaitNoteWork } from './memory/note-work-queue.js';
 
 const PROVIDER = 'queue-input-limit-test';
 const API_KEY_ENV = 'KODAX_QUEUE_INPUT_LIMIT_TEST_KEY';
@@ -27,7 +26,7 @@ describe('Direct-engine Host queue consumption at the iteration limit', () => {
   });
 
   afterEach(async () => {
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     clearRuntimeModelProviders();
     vi.unstubAllEnvs();
     await rm(cwd, { recursive: true, force: true });
@@ -50,11 +49,8 @@ describe('Direct-engine Host queue consumption at the iteration limit', () => {
       };
 
       async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[]): Promise<KodaXStreamResult> {
-        if (tools.some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) {
-          return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
-            type: 'tool_use', id: 'review', name: LEARNING_REVIEW_TOOL.name,
-            input: { memoryPlan: { actions: [], warnings: [] } },
-          }] };
+        if (tools.some(tool => tool.name === 'memory_reflect')) {
+          return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
         }
         requests.push(structuredClone(messages));
         const index = requests.length;

@@ -68,9 +68,13 @@ describe('low-level package independence and export boundary', () => {
       './session',
       './media',
       './a2a',
-      './experimental-memory',
     ]) {
       expect(manifest.exports[subpath], `exports["${subpath}"]`).toBeDefined();
+    }
+    expect(Object.keys(manifest.exports)).not.toContain('./experimental-memory');
+    const agent = JSON.parse(readFileSync(resolve('packages/agent/package.json'), 'utf8'));
+    for (const subpath of ['./experimental-memory', './memory-control', './learning']) {
+      expect(Object.keys(agent.exports)).not.toContain(subpath);
     }
     // The Worker-facade sidecar is retired (T27); the constructed-handler and
     // semantic workers stay.

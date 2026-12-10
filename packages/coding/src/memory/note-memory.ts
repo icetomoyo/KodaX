@@ -29,9 +29,12 @@ import { staticText } from '../prompts/static-text.js';
 import { toolResultText } from '../tools/tool-result-content.js';
 import type { KodaXOptions } from '../types.js';
 
-/** Hosts that provide their own reviewer own reflection; note usage is still recorded. */
+/** Hosts can own reflection while still recording note usage. */
 export function shouldReflectNotes(options: KodaXOptions): boolean {
-  return options.learningReviewer === undefined && options.memoryReviewer === undefined;
+  // Older JavaScript hosts signaled ownership by supplying a reviewer callback.
+  return options.noteReflection !== 'off'
+    && !('memoryReviewer' in options && options.memoryReviewer !== undefined)
+    && !('learningReviewer' in options && options.learningReviewer !== undefined);
 }
 
 /**

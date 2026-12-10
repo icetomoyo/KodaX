@@ -9,7 +9,6 @@ import { createScriptPilot } from '../agent-runtime/script/pilot.js';
 import { withScriptModelTool } from '../agent-runtime/script/model.js';
 import { buildRuntimeSessionState } from '../agent-runtime/runtime-session-state.js';
 import { filterModelToolAliases } from '../agent-runtime/tool-resolution.js';
-import { buildMemoryRulesSection, buildWorkerMemoryRules } from './memory-rules.js';
 import { SELF_KNOWLEDGE_ROUTING_RULE, buildWorkerSelfKnowledgeRoutingRule } from '../self-knowledge/routing-rule.js';
 import { workerStableCapabilityContent } from './capability-sections.js';
 import { createHash } from 'node:crypto';
@@ -67,7 +66,7 @@ function expectDirectWorktreeBridge(worker: Agent, actual: readonly KodaXToolDef
     '"discard_changes"?: boolean', 'true bypasses uncommitted/local-commit safety checks']) expect(description, clause).toContain(clause);
   for (const name of ['read', 'write', 'edit', 'bash', 'grep', 'glob', 'todo_create', 'todo_update', 'todo_list',
     'spawn_agent', 'wait_agent', 'send_message', 'followup_task', 'list_agents', 'agent_output', 'interrupt_agent',
-    'create_goal', 'get_goal', 'update_goal', 'memory_intent', 'memory_recall', 'kodax_manual']) {
+    'create_goal', 'get_goal', 'update_goal', 'memory', 'kodax_manual']) {
     const tool = actual.find(item => item.name === name);
     expect(tool, name).toBeDefined();
     expect(tool!.input_schema, name).toEqual(canonical.find(item => item.name === name)!.input_schema);
@@ -209,18 +208,12 @@ it('keeps the Worker when the root request discloses its tools through Script', 
   } finally { await controller.shutdown('Offline Script capture finished'); }
 });
 
-it('uses the dense Memory and manual rules only when their own operation contracts are callable', () => {
-  const memory = { id: 'memory-rules', content: buildMemoryRulesSection('.') };
+it('uses the dense manual rule when the manual is callable', () => {
   const manual = { id: 'self-knowledge-routing', content: SELF_KNOWLEDGE_ROUTING_RULE };
-  const all = ['memory_intent', 'memory_recall', 'kodax_manual'];
-  expect(workerStableCapabilityContent(memory, all)).toBe(buildWorkerMemoryRules());
-  expect(buildWorkerMemoryRules()).toContain('Only remembered/updated/already_known/forgotten receipts');
+  const all = ['kodax_manual'];
   expect(workerStableCapabilityContent(manual, all)).toBe(buildWorkerSelfKnowledgeRoutingRule());
   expect(buildWorkerSelfKnowledgeRoutingRule()).toContain('version-bound first source');
-  for (const names of [['memory_recall', 'kodax_manual'], ['memory_intent', 'kodax_manual']]) {
-    expect(workerStableCapabilityContent(memory, names)).toBe(memory.content);
-  }
-  expect(workerStableCapabilityContent(manual, ['memory_intent', 'memory_recall'])).toBe('');
+  expect(workerStableCapabilityContent(manual, [])).toBe('');
   // A white-labelled host keeps its product name in the dense rule.
   const branded = workerStableCapabilityContent(manual, all, 'Acme');
   expect(branded).toContain('Acme product questions');
@@ -229,14 +222,11 @@ it('uses the dense Memory and manual rules only when their own operation contrac
   expect(workerStableCapabilityContent({ id: 'project-agents', content: 'Host rule' }, all)).toBe('Host rule');
 });
 
-it('requires a fresh rule-retention audit when Memory or manual rules change', async () => {
-  // The snapshot files show what changed. The two digests stay because tests/restructured-contract.ts
+it('requires a fresh rule-retention audit when manual rules change', async () => {
+  // The snapshot files show what changed. The digest stays because tests/restructured-contract.ts
   // admits these exact blocks by the same digest; a change needs a re-audit there too.
-  await expect(buildMemoryRulesSection('.') + '\n').toMatchFileSnapshot('./expected/memory-rules.md');
   await expect(SELF_KNOWLEDGE_ROUTING_RULE + '\n').toMatchFileSnapshot('./expected/kodax-manual-routing.md');
-  await expect(buildWorkerMemoryRules() + '\n').toMatchFileSnapshot('./expected/memory-rules.worker.md');
   await expect(buildWorkerSelfKnowledgeRoutingRule() + '\n').toMatchFileSnapshot('./expected/kodax-manual-routing.worker.md');
-  expect(createHash('sha256').update(buildMemoryRulesSection('.')).digest('hex')).toMatchInlineSnapshot(`"01871d37b8549217ed5c952d4397955e6cbc9cdba220e0eef892e019fdacd695"`);
   expect(createHash('sha256').update(SELF_KNOWLEDGE_ROUTING_RULE).digest('hex')).toMatchInlineSnapshot(`"04524b9249e1671e767df654adf4aaa4c43afd569a1b8d3420866d0f817594c5"`);
 });
 

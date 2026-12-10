@@ -19,8 +19,8 @@ it('reads fresh history after cold topology recovery, observation and a second H
   await storage.save('cold-history', { title: 'Cold history', gitRoot: homeDir, messages });
   const lock = path.join(sessionsDir, '.location-topology.lock');
   const owner = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
-    'const { acquireLearningFileLock } = await import(process.argv[2]); await acquireLearningFileLock(process.argv[1]); process.exit(1);',
-    lock, pathToFileURL(path.resolve('packages/agent/src/learning/store-lock.ts')).href],
+    'const { acquireKodaXFileLock } = await import(process.argv[2]); await acquireKodaXFileLock(process.argv[1]); process.exit(1);',
+    lock, pathToFileURL(path.resolve('packages/agent/src/runtime/file-lock.ts')).href],
   { windowsHide: true });
   expect(owner.status).toBe(1);
   const connect = (name: string) => ensureKodaXHostClient({ client: { name, version: '1.0.0' }, homeDir });

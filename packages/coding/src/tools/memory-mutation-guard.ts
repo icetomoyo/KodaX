@@ -1,7 +1,7 @@
 import { getAgentConfigPath, isAutoManagedMemoryFile } from '@kodax-ai/agent';
 import { isGovernedMemoryMutationTarget } from '../permissions/agent-home-policy.js';
 
-const MEMORY_TOOL_HINT = 'use the memory tool you were given (memory, or memory_intent in the legacy memory), which checks the user\'s authorization and secrets.';
+const MEMORY_TOOL_HINT = 'use the memory tool, which checks the user\'s authorization and secrets.';
 export const MEMORY_FILE_DENIAL = `[Tool Error] Memory files cannot be changed with file tools; ${MEMORY_TOOL_HINT}`;
 export const MEMORY_SHELL_DENIAL = `[Tool Error] Shell mutation of memory files is denied; ${MEMORY_TOOL_HINT}`;
 

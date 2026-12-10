@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import {
   KodaXBaseProvider, registerModelProvider, type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
@@ -77,7 +77,7 @@ function registerScriptedModel() {
       const tools = args[1].map(tool => tool.name);
       requests.push({ tools, text: JSON.stringify([args[2], args[0]]) });
       // The memory review a finished Run starts is not part of the script.
-      const review = tools.includes('commit_episode_learning_review');
+      const review = tools.includes('memory_reflect');
       if (!review) entered();
       const signal = args[5];
       await new Promise<void>((resolve, reject) => {
@@ -98,14 +98,14 @@ function registerScriptedModel() {
   return {
     script: (next: ModelTurn) => { turn = next; },
     /** The last request of a Run, leaving out memory reviews. */
-    lastRunRequest: () => [...requests].reverse().find(request => !request.tools.includes('commit_episode_learning_review'))!,
+    lastRunRequest: () => [...requests].reverse().find(request => !request.tools.includes('memory_reflect'))!,
     hold(): { readonly called: Promise<void>; readonly release: () => void } {
       gate = new Promise<void>((resolve) => { release = resolve; });
       return { called: new Promise<void>((resolve) => { entered = resolve; }), release: () => release() };
     },
     dispose: async () => {
       release();
-      await awaitLatestCodingMemoryReviewDrain(5_000);
+      await awaitNoteWork(5_000);
       unregister();
     },
   };

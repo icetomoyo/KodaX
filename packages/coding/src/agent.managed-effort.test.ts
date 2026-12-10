@@ -9,7 +9,7 @@ import { runManagedTask } from './task-engine.js';
 import { runTestLeaf as runLeafAgent } from './agent-runtime/test-leaf.js';
 import { createSessionControl } from './running-session.js';
 import { createExtensionRuntime } from './extensions/runtime.js';
-import { awaitLatestCodingMemoryReviewDrain } from './memory-runtime.js';
+import { awaitNoteWork } from './memory/note-work-queue.js';
 
 it.for([
   ...['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto'].map(effort => ({ effort, mode: 'ama', kind: 'none' })),
@@ -118,7 +118,7 @@ it.for([
     if (onAbort) testContext.signal.removeEventListener('abort', onAbort);
     try { await running; }
     finally {
-      await awaitLatestCodingMemoryReviewDrain(5_000);
+      await awaitNoteWork(5_000);
       unregister(); unregisterNext(); vi.unstubAllEnvs();
       await runtime?.dispose();
       await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

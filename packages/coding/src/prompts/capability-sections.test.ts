@@ -523,7 +523,7 @@ describe('FEATURE_191 — specialist-agents section (A.3)', () => {
     expect(specialistIdx).toBeGreaterThan(-1);
     // mcp-capability-context only fires when an extensionRuntime is configured
     // (we don't pass one here) — verify specialist-agents lands BEFORE
-    // project-agents / memory-rules instead.
+    // project-agents instead.
     const projectAgentsIdx = sectionIds.indexOf('project-agents');
     if (projectAgentsIdx !== -1) {
       expect(specialistIdx).toBeLessThan(projectAgentsIdx);

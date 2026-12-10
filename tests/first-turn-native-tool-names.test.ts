@@ -44,7 +44,7 @@ it.each([false, true])('preserves original Host identity and permission through 
   vi.stubEnv('KODAX_HOME', root);
   const fakeFetch: typeof fetch = async (_url, init) => {
     const body = JSON.parse(String(init?.body)) as WireRequest;
-    if (body.tools?.some(tool => tool.name === 'commit_episode_learning_review')) {
+    if (body.tools?.some(tool => tool.name === 'memory_reflect')) {
       return Response.json({ content: [{ type: 'text', text: 'No learning candidates.' }], stop_reason: 'end_turn',
         usage: { input_tokens: 1, output_tokens: 1 } });
     }

@@ -237,7 +237,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
     sideEffect: 'mutates-state',
     planModeAllowed: false,
     classifierExemptReason:
-      staticText("tool.memory_intent.classifier-exempt-reason"),
+      staticText("tool.memory.classifier-exempt-reason"),
     toClassifierInput: () => '',
   },
   {

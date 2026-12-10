@@ -27,7 +27,6 @@ import type { RuntimeContextBudgetSnapshot } from './agent-runtime/context-budge
 import type { ProviderRequestObservation } from '@kodax-ai/llm';
 import type {
   ClientCompactSessionResult,
-  ClientMemoryService,
   ClientCommandService,
   ClientReviewService,
   ClientReviewInput,
@@ -185,7 +184,6 @@ export interface KodaXProductClient {
   readonly statistics: ClientStatisticsService;
   readonly commands: ClientCommandService;
   readonly review: ClientReviewService;
-  readonly memory: ClientMemoryService;
   readonly host: {
     /** Request an idle Host to shut down. Acceptance does not prove cleanup has completed. */
     shutdown(): Promise<{ readonly accepted: true }>;

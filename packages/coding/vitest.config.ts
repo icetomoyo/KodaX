@@ -14,7 +14,6 @@ export default defineConfig({
       '@kodax-ai/llm': path.resolve(__dirname, '..', 'llm', 'src', 'index.ts'),
       '@kodax-ai/agent/messaging/queue': path.resolve(__dirname, '..', 'agent', 'src', 'messaging', 'queue.ts'),
       '@kodax-ai/agent/workflow': path.resolve(__dirname, '..', 'agent', 'src', 'workflow', 'index.ts'),
-      '@kodax-ai/agent/experimental-memory': path.resolve(__dirname, '..', 'agent', 'src', 'experimental-memory', 'index.ts'),
       '@kodax-ai/agent': path.resolve(__dirname, '..', 'agent', 'src', 'index.ts'),
       '@kodax-ai/agent/capabilities/skills': path.resolve(__dirname, '..', 'agent', 'src', 'capabilities', 'skills', 'index.ts'),
     },

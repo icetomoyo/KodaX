@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { countTokens } from '@kodax-ai/agent';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import {
   clearRuntimeModelProviders,
   KodaXBaseProvider,
@@ -36,7 +36,7 @@ const L0_TASTE_SIGNALS = [
 const cleanup: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
-  await awaitLatestCodingMemoryReviewDrain(5_000);
+  await awaitNoteWork(5_000);
   clearRuntimeModelProviders();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -63,18 +63,8 @@ class ScriptedTasteCaptureProvider extends KodaXBaseProvider {
 
   async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
     const [, tools, system] = args;
-    if (tools.some((tool) => tool.name === 'commit_episode_learning_review')) {
-      return {
-        textBlocks: [],
-        thinkingBlocks: [],
-        stopReason: 'tool_use',
-        toolBlocks: [{
-          type: 'tool_use',
-          id: 'review',
-          name: 'commit_episode_learning_review',
-          input: { memoryPlan: { actions: [], warnings: [] } },
-        }],
-      };
+    if (tools.some((tool) => tool.name === 'memory_reflect')) {
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     }
 
     if (typeof system === 'string') {
@@ -101,7 +91,7 @@ async function createHostFixture(providerName: string): Promise<{
   const provider = new ScriptedTasteCaptureProvider(providerName);
   const unregister = registerModelProvider(providerName, () => provider);
   cleanup.push(async () => {
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     unregister();
   });
   const home = path.join(root, 'home');

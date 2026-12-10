@@ -738,11 +738,7 @@ async function verifyHostBinary(binaryPath) {
     console.log(`    ✓ standalone smoke: bundled YAML and fflate dependencies`);
     await verifyBundledProviderRuntime(smokeBinaryPath, smokeHome);
   } finally {
-    // The daemon's background memory-review queue releases its inbox lock
-    // directories when the orphaned daemon's exit grace expires, and Windows
-    // keeps the packaged binary locked until every probe process is gone;
-    // both outlast an immediate teardown on slow runners. Keep retrying
-    // within a deadline instead of failing an otherwise-green smoke.
+    // Windows can keep the packaged binary locked until the last probe exits.
     const teardownDeadline = Date.now() + 90_000;
     for (;;) {
       try {

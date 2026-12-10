@@ -47,12 +47,12 @@ export class KodaXFileLockTimeoutError extends Error {
   }
 }
 
-export async function withLearningFileLock<T>(
+export async function withKodaXFileLock<T>(
   lockPath: string,
   operation: () => Promise<T>,
   acquireTimeoutMs = LOCK_ACQUIRE_TIMEOUT_MS,
 ): Promise<T> {
-  const release = await acquireLearningFileLock(lockPath, acquireTimeoutMs);
+  const release = await acquireKodaXFileLock(lockPath, acquireTimeoutMs);
   try {
     return await operation();
   } finally {
@@ -60,7 +60,7 @@ export async function withLearningFileLock<T>(
   }
 }
 
-export async function acquireLearningFileLock(
+export async function acquireKodaXFileLock(
   lockPath: string,
   acquireTimeoutMs = LOCK_ACQUIRE_TIMEOUT_MS,
   options: { readonly requireKnownOwner?: boolean } = {},
@@ -90,7 +90,7 @@ export async function acquireLearningFileLock(
 }
 
 /** Reclaim an abandoned lock through the same ticket queue used by writers. */
-export async function reclaimStaleLearningFileLock(lockPath: string,
+export async function reclaimStaleKodaXFileLock(lockPath: string,
   options: { readonly requireKnownOwner?: boolean } = {}): Promise<boolean> {
   const observed = await observeStaleLock(lockPath, options.requireKnownOwner === true);
   if (observed === undefined || (options.requireKnownOwner && parseOwner(observed.raw) === undefined)) return false;
@@ -138,7 +138,7 @@ async function acquireLock(
           }
           throw cleanupErrors.length === 1
             ? error
-            : new AggregateError(cleanupErrors, 'learning lock ticket loss cleanup failed');
+            : new AggregateError(cleanupErrors, 'file lock ticket loss cleanup failed');
         }
         acquired = candidate;
         return acquired;
@@ -179,7 +179,7 @@ async function acquireLock(
       }
       throw cleanupErrors.length === 1
         ? cleanupError
-        : new AggregateError(cleanupErrors, 'learning lock acquisition cleanup failed');
+        : new AggregateError(cleanupErrors, 'file lock acquisition cleanup failed');
     }
   }
 }
@@ -196,7 +196,7 @@ async function createLockTicket(lockPath: string, abandonedOwner?: LockOwnerReco
     await assertQueueEntryOwned(choosingPath, raw, 'choosing entry');
     const tickets = await listQueueTickets(queuePath);
     const nextNumber = Math.max(0, ...tickets.map((ticket) => ticket.number)) + 1;
-    if (!Number.isSafeInteger(nextNumber)) throw new Error('learning lock ticket overflow');
+    if (!Number.isSafeInteger(nextNumber)) throw new Error('file lock ticket overflow');
     const name = `ticket-${String(nextNumber).padStart(TICKET_NUMBER_WIDTH, '0')}-${token}.lock`;
     const ticketPath = join(queuePath, name);
     await createOwnerFile(ticketPath, raw);
@@ -253,7 +253,7 @@ async function heartbeatLockTicket(ticket: LockTicket): Promise<void> {
     await utimes(ticket.path, now, now);
   } catch (error) {
     if (isFileError(error, 'ENOENT')) {
-      throw new Error(`learning store lock ticket lost: ${ticket.path}`);
+      throw new Error(`file lock ticket lost: ${ticket.path}`);
     }
     throw error;
   }
@@ -266,11 +266,11 @@ async function assertQueueEntryOwned(
 ): Promise<void> {
   try {
     if (await readFile(entryPath, 'utf8') !== raw) {
-      throw new Error(`learning store lock ${label} lost: ${entryPath}`);
+      throw new Error(`file lock ${label} lost: ${entryPath}`);
     }
   } catch (error) {
     if (isFileError(error, 'ENOENT')) {
-      throw new Error(`learning store lock ${label} lost: ${entryPath}`);
+      throw new Error(`file lock ${label} lost: ${entryPath}`);
     }
     throw error;
   }
@@ -450,7 +450,7 @@ async function releaseLock(lockPath: string, token: string): Promise<void> {
       } catch (markerError) {
         throw new AggregateError(
           [ownerCleanupError, markerError],
-          'learning lock release marker and owner cleanup both failed',
+          'file lock release marker and owner cleanup both failed',
         );
       }
     }
@@ -479,7 +479,7 @@ async function releaseQueueEntry(filePath: string, raw: string): Promise<void> {
   let markerError: unknown;
   try {
     const current = await readFile(filePath, 'utf8');
-    if (current !== raw) throw new Error(`learning store lock queue entry lost: ${filePath}`);
+    if (current !== raw) throw new Error(`file lock queue entry lost: ${filePath}`);
     await writeFile(filePath, `${raw.trimEnd()} released\n`, 'utf8');
   } catch (error) {
     if (isFileError(error, 'ENOENT')) return;
@@ -492,7 +492,7 @@ async function releaseQueueEntry(filePath: string, raw: string): Promise<void> {
     if (markerError === undefined) throw error;
     throw new AggregateError(
       [markerError, error],
-      'learning lock queue marker and cleanup both failed',
+      'file lock queue marker and cleanup both failed',
     );
   }
 }

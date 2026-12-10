@@ -6,7 +6,6 @@ import {
   KodaXBaseProvider, clearRuntimeModelProviders, registerModelProvider,
   KodaXProviderError, KodaXContextOverflowError, type KodaXProviderConfig,
 } from '@kodax-ai/llm';
-import { LEARNING_REVIEW_TOOL } from '@kodax-ai/coding';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 
 let homeDir: string;
@@ -48,11 +47,7 @@ beforeEach(async () => {
       apiKeyEnv: 'KODAX_WORKFLOW_POLICY_FIXTURE', model: 'fixture', supportsThinking: false,
     };
     async stream(...args: Parameters<KodaXBaseProvider['stream']>) {
-      if (args[1].some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) return {
-        textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use' as const,
-        toolBlocks: [{ type: 'tool_use' as const, id: 'memory-review', name: LEARNING_REVIEW_TOOL.name,
-          input: { memoryPlan: { actions: [], warnings: [] } } }],
-      };
+      if (args[1].some(tool => tool.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
       const probe = JSON.stringify(args[0]);
       const reversedIndex = [...args[0]].reverse().findIndex(message => message.role === 'user'
         && (typeof message.content === 'string' || !message.content.some(block => block.type === 'tool_result')));

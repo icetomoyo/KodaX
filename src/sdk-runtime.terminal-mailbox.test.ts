@@ -43,7 +43,7 @@ it('hands a restored child completion to the next input once, and never again af
     await runtime.sessions.load(session.id);
     const options = { provider: providerName, agentMode: 'ama' as const, reasoningMode: 'off' as const,
       maxIter: 4, lsp: false,
-      learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }),
+      noteReflection: 'off' as const,
     };
     const handle = await runtime.runs.start({ sessionId: session.id, mode: 'managed_task', prompt: 'Report the work and unfinished QA.', options });
     expect((await handle.result).phase).toBe('completed');

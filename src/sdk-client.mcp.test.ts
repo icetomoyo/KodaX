@@ -9,7 +9,7 @@ import {
 } from '@kodax-ai/llm';
 import { createMcpTestServerFixture } from '@kodax-ai/agent';
 import { parseMcpIntegrationDocument, writeIntegrationDocument } from '@kodax-ai/repl';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import type { ClientInteraction, ClientSessionView } from '@kodax-ai/coding/client-contract';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { connectTestHost } from '../tests/repl-v2-host.js';
@@ -86,7 +86,7 @@ afterEach(async () => {
       try {
         await runtime?.close();
       } finally {
-        await awaitLatestCodingMemoryReviewDrain(5_000);
+        await awaitNoteWork(5_000);
         unregisterProvider?.();
         vi.unstubAllEnvs();
         await rm(homeDir, { recursive: true, force: true, maxRetries: 3 });

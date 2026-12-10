@@ -304,7 +304,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(topic('permissions')).toContain('only deleting an important folder asks first');
     expect(topic('permissions')).not.toContain('no sandbox or approval prompt');
     expect(topic('config')).toContain('needs the user in Edits and Auto and is refused in Plan');
-    expect(topic('memory')).toContain('Text tools cannot write Memory files in any mode');
+    expect(topic('memory')).toContain('only through the memory tool');
     expect(topic('sdk')).toContain('with\nno hook set it blocks the call');
     expect(topic('a2a')).toContain('never decides whether the Host starts');
     expect(topic('a2a')).toContain("`code:\n`activation-failed`");
@@ -493,9 +493,8 @@ describe('FEATURE_218 manual registry', () => {
     expect(sandbox).toContain('No helper overlaps ordinary admission');
   });
 
-  it('documents the v0.7.77 adaptive AMA and governed memory intervention contracts', () => {
+  it('documents the adaptive AMA contracts', () => {
     const agents = resolveKodaXManual({ topic: 'agents' }).content;
-    const memory = resolveKodaXManual({ topic: 'memory' }).content;
     const sdk = resolveKodaXManual({ topic: 'sdk' }).content;
 
     expect(agents).toContain('parallel-first');
@@ -507,13 +506,6 @@ describe('FEATURE_218 manual registry', () => {
     expect(agents).toContain('500 tool-loop');
     expect(agents).toContain('RunnerIterationLimitError');
     expect(agents).toContain('readRunnerRecoveryTranscript');
-    expect(memory).toContain('MemorySession.intervene()');
-    expect(memory).toContain('tool_failure');
-    expect(memory).toContain('verification_failure');
-    expect(memory).toContain('context_compacted');
-    expect(memory).toContain('memoryRecallRunner');
-    expect(memory).toContain('fails silent');
-    expect(sdk).toContain('memoryRecallRunner');
     expect(sdk).toContain('iteration limit');
     expect(sdk).toMatch(/input\s+window/);
   });
@@ -559,9 +551,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(sdk).toContain('live in-process stream');
     expect(sdk).toContain('no durable journal, replay, or cursor epoch');
     expect(sdk).toContain('from its status record alone');
-    expect(memory).toContain('conversation-first');
-    expect(sdk).toContain('F289/F290');
-    expect(sdk).toContain('MemoryManagementAgent');
+    expect(memory).toContain('memory.list');
   });
 
   it('documents the v0.7.86 ownership and sandbox lifecycle boundaries', () => {
@@ -668,25 +658,13 @@ describe('FEATURE_218 manual registry', () => {
     expect(commands).toContain('New product tasks use AMA');
   });
 
-  it('documents the governed runtime and SDK memory surfaces', () => {
+  it('documents the note memory and Host SDK surfaces', () => {
     const content = resolveKodaXManual({ topic: 'memory' }).content;
 
     expect(content).toContain('Memory is on by default and kept as notes');
     expect(content).toContain('/memory candidates');
-    expect(content).toContain('KODAX_MEMORY_NOTES=0');
-    expect(content).toContain('/memory');
-    expect(content).toContain('memory_recall');
-    expect(content).toContain('memory_intent');
     expect(content).toContain('exact quote');
-    expect(content).toContain('apply immediately');
-    expect(content).toContain('do not create a duplicate episode review');
-    expect(content).toContain('conversation-first');
-    expect(content).toContain('exceptional inferred changes remain reviewable');
-    expect(content).toContain('MEMORY.md is a derived projection');
-    expect(content).toContain('external application');
-    expect(content).toContain('query()');
-    expect(content).toContain('low-authority');
-    expect(content).toContain('proposal/preview/fingerprint/apply');
+    expect(content).toContain('memory.approve');
   });
 
   it('documents the v0.7.74 always-on compaction contract', () => {
@@ -763,7 +741,7 @@ describe('FEATURE_218 manual registry', () => {
   it('keeps the SDK topic aligned with current published subpaths', () => {
     const content = resolveKodaXManual({ topic: 'sdk' }).content;
 
-    expect(content).toContain('18 SDK subpaths');
+    expect(content).toContain('17 SDK subpaths');
     expect(content).toContain('@kodax-ai/kodax/browser');
     expect(content).toContain('kodax/2');
     expect(content).toContain('revision 7');
@@ -772,7 +750,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(content).toContain('no separate @kodax-ai/artifacts npm publication exists.');
     expect(content).toContain('@kodax-ai/kodax/runtime');
     expect(content).toContain('@kodax-ai/kodax/sandbox');
-    expect(content).toContain('@kodax-ai/kodax/experimental-memory');
+    expect(content).toContain('memory.list');
     expect(content).toContain('@kodax-ai/kodax/a2a');
     expect(content).toContain('server.whenReady()');
     expect(content).toContain('sessions.observe()');

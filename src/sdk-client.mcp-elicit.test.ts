@@ -8,7 +8,7 @@ import {
   type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
 import { parseMcpIntegrationDocument, writeIntegrationDocument } from '@kodax-ai/repl';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { createRequestId, type HostSessionView } from './host-protocol/host-client.js';
 import { createKodaXHost } from './kodax-host.js';
@@ -171,7 +171,7 @@ it('attributes a shared MCP server elicitation to its executing Session', async 
     }
   } finally {
     await host.close();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     clearRuntimeModelProviders();
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
@@ -214,7 +214,7 @@ it.each(['confirm', 'url'] as const)('maps an initial UI failure through the rea
     expect(results).toHaveLength(2);
   } finally {
     await runtime.close();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     clearRuntimeModelProviders();
     vi.unstubAllEnvs();
     await rm(homeDir, { recursive: true, force: true, maxRetries: 3 });

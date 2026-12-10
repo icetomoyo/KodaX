@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +6,7 @@ import {
   KodaXBaseProvider, registerModelProvider,
   type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
-import { awaitLatestCodingMemoryReviewDrain, LEARNING_REVIEW_TOOL } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime } from "./runtime-fixture.js";
 
 /** Product admission belongs to the engine, so these tests drive it directly. */
@@ -30,12 +29,7 @@ async function startAdmissionHost(homeDir: string): Promise<AdmissionHost> {
       apiKeyEnv: 'KODAX_AMA_ADMISSION_TEST_KEY', model: 'fixture', supportsThinking: false,
     };
     async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-      if (args[1].some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) return {
-        textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
-          type: 'tool_use', id: randomUUID(), name: LEARNING_REVIEW_TOOL.name,
-          input: { memoryPlan: { actions: [], warnings: [] } },
-        }],
-      };
+      if (args[1].some(tool => tool.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
       mainRequests.push(args[2]);
       if (holdNext) {
         holdNext = false;
@@ -54,7 +48,7 @@ async function startAdmissionHost(homeDir: string): Promise<AdmissionHost> {
     close: async () => {
       release();
       await runtime.close();
-      await awaitLatestCodingMemoryReviewDrain(5_000);
+      await awaitNoteWork(5_000);
       unregister();
       vi.unstubAllEnvs();
       await rm(homeDir, { recursive: true, force: true, maxRetries: 3 });
@@ -88,7 +82,7 @@ it('defaults Product turns to AMA, ignores a retired sa setting and routes a dep
     expect(first.runId).toBeDefined();
     expect((await runtime.runs.get(first.runId!)).mode).toBe('managed_task');
     expect((await runtime.runs.await(first.runId!)).phase).toBe('completed');
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     expect(mainRequests).toHaveLength(1);
     expect(await runtime.sessions.getSettings(session.id)).not.toHaveProperty('agentMode');
     expect(await runtime.config.read()).not.toHaveProperty('agentMode');

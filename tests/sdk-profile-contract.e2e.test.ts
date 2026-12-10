@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { CODING_SUMMARY_PROMPT, CODING_UPDATE_SUMMARY_PROMPT, LEARNING_REVIEW_TOOL, getRegisteredToolDefinition } from '@kodax-ai/coding';
+import { CODING_SUMMARY_PROMPT, CODING_UPDATE_SUMMARY_PROMPT, getRegisteredToolDefinition } from '@kodax-ai/coding';
 import { createKodaXRuntime } from './runtime-fixture.js';
 import { connectHostRpc } from '../src/host-protocol/client.js';
 import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '../src/host-protocol/host-client.js';
@@ -127,7 +127,7 @@ it('enforces the Session tool ceiling on root, MCP alias and derived child calls
   const { server, url } = await createFetchHttpFixture(async (request, response) => {
     let body = ''; for await (const chunk of request) body += String(chunk);
     const wire = JSON.parse(body) as WireRequest;
-    if (wire.tools?.some(tool => tool.function.name === LEARNING_REVIEW_TOOL.name)) { finish(response, { content: '{}' }); return; }
+    if (wire.tools?.some(tool => tool.function.name === 'memory_reflect')) { finish(response, { content: '{}' }); return; }
     requests.push(wire);
     const hasResult = (id: string) => wire.messages.some(message => message.tool_call_id === id);
     let name: string | undefined; let id = ''; let args: Record<string, unknown> = {};
@@ -294,7 +294,7 @@ it.each(['tools', 'persona-only'] as const)('retains the original root %s ceilin
     let body = ''; for await (const chunk of request) body += String(chunk);
     const wire = JSON.parse(body) as WireRequest & { stream?: boolean };
     if (!recovered) { respondRootRecoveryFixture(wire, response); return; }
-    if (wire.tools?.some(tool => tool.function.name === LEARNING_REVIEW_TOOL.name)) { finish(response, { content: '{}' }); return; }
+    if (wire.tools?.some(tool => tool.function.name === 'memory_reflect')) { finish(response, { content: '{}' }); return; }
     requests.push(wire);
     const calls = [
       { id: 'widen-write', name: 'write', input: { path: join(homeDir, 'forbidden.txt'), content: 'DENIED' } },

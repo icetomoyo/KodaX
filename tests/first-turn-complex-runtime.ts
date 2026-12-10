@@ -75,7 +75,7 @@ export async function runComplexRuntime(route:Pick<EditRoute,'id'|'env'|'model'|
      events.push({kind:'provider-budget-rejected',contextKind:system.includes('focused sub-agent')?'child':'root',toolNames:tools.map(tool=>tool.name),lastMessage:messages.at(-1)});
      return stop('budget-censored: shared root/child response cap');
     }
-    if(tools.length===1&&tools[0]?.name==='commit_episode_learning_review')return stop('eval-invalid: background review reached task wrapper');
+    if(tools.length===1&&tools[0]?.name==='memory_reflect')return stop('eval-invalid: background review reached task wrapper');
     actual++;maxActual=Math.max(maxActual,actual);
     const signal2=signal?AbortSignal.any([signal,abort.signal]):abort.signal;
     let evidence:CallEvidence;

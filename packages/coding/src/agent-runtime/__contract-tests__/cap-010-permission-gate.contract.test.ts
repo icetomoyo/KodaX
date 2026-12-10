@@ -166,7 +166,7 @@ describe('CAP-010: tri-state permission gate contract', () => {
       },
     );
 
-    it.each(['write', 'bash', 'mcp_call', 'activate_tool', 'web_fetch', 'memory', 'memory_intent', 'exit_plan_mode',
+    it.each(['write', 'bash', 'mcp_call', 'activate_tool', 'web_fetch', 'memory', 'exit_plan_mode',
       'test_tool', 'a_tool_nobody_registered'])(
       'refuses %s, and says why and how to allow it',
       async (tool) => {

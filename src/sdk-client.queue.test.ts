@@ -8,7 +8,7 @@ import {
   type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { isNoteReflectionRequest } from '../tests/note-reflection-request.js';
 import { connectTestHost } from '../tests/repl-v2-host.js';
@@ -72,7 +72,7 @@ afterEach(async () => {
   await host?.close();
   host = undefined;
   await runtime.close();
-  await awaitLatestCodingMemoryReviewDrain(5_000);
+  await awaitNoteWork(5_000);
   clearRuntimeModelProviders();
   vi.unstubAllEnvs();
   await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import {
   isKnownProvider,
   KodaXBaseProvider,
@@ -97,7 +97,7 @@ async function createTempHost() {
   cleanup.push(async () => {
     client.close();
     await host.close();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     await rm(root, { recursive: true, force: true });
   });
   return { root, configHome, workspaceRoot, host, client };
@@ -238,18 +238,8 @@ describe('FEATURE_329 E4 — createKodaXHost + KodaXHostClient E2E', () => {
       }
       async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
         const [messages, tools] = args;
-        if (tools.some((tool) => tool.name === 'commit_episode_learning_review')) {
-          return {
-            textBlocks: [],
-            thinkingBlocks: [],
-            stopReason: 'tool_use',
-            toolBlocks: [{
-              type: 'tool_use',
-              id: 'review',
-              name: 'commit_episode_learning_review',
-              input: { memoryPlan: { actions: [], warnings: [] } },
-            }],
-          };
+        if (tools.some((tool) => tool.name === 'memory_reflect')) {
+          return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
         }
         const joined = JSON.stringify(messages);
         if (joined.includes('Trigger refusal')) {

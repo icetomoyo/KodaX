@@ -22638,36 +22638,6 @@ function wrapKodaXEvents(input: {
             }
           },
         }),
-    ...(original?.onMemoryReview === undefined
-      ? {}
-      : {
-          onMemoryReview: (...args: Parameters<NonNullable<KodaXEvents["onMemoryReview"]>>) => {
-            externalCallbacks()?.onMemoryReview?.(...args);
-          },
-        }),
-    onMemoryNotice(notice) {
-      if (actorDurabilityFenced()) return;
-      input.display.onMemoryNotice?.(notice);
-      externalCallbacks()?.onMemoryNotice?.(notice);
-    },
-    ...(original?.onMemoryOutcomeDigest === undefined
-      ? {}
-      : {
-          onMemoryOutcomeDigest: (
-            ...args: Parameters<NonNullable<KodaXEvents["onMemoryOutcomeDigest"]>>
-          ) => {
-            externalCallbacks()?.onMemoryOutcomeDigest?.(...args);
-          },
-        }),
-    ...(original?.onMemoryReviewReceipt === undefined
-      ? {}
-      : {
-          onMemoryReviewReceipt: (
-            ...args: Parameters<NonNullable<KodaXEvents["onMemoryReviewReceipt"]>>
-          ) => {
-            externalCallbacks()?.onMemoryReviewReceipt?.(...args);
-          },
-        }),
     onComplete(meta) {
       if (actorDurabilityFenced()) return;
       record.interruptInputOpen = false;

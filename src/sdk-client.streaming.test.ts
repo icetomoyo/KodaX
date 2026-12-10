@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { registerCustomProviders } from '@kodax-ai/llm';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { connectTestHost } from '../tests/repl-v2-host.js';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { createRequestId, type HostSessionView } from './host-protocol/host-client.js';
@@ -91,7 +91,7 @@ it('exposes bounded live thinking and tool input facts from the real Provider th
     releaseThinking(); releaseTool(); observation.close();
     if (runId && !completed) await client.call('run.stop', { requestId: createRequestId(), runId });
     await client.close(); await host.close(); await runtime.close();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     registerCustomProviders([]); vi.unstubAllEnvs();
     await new Promise<void>((resolve, reject) => providerServer.close(error => error ? reject(error) : resolve()));
     await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

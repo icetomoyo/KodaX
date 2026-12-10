@@ -6,7 +6,7 @@ import { KodaXBaseProvider, registerModelProvider, type KodaXMessage, type KodaX
   type KodaXStreamResult, type KodaXToolDefinition } from '@kodax-ai/llm';
 import { runTestLeaf as runLeafAgent } from './agent-runtime/test-leaf.js';
 import { createExtensionRuntime } from './extensions/runtime.js';
-import { awaitLatestCodingMemoryReviewDrain } from './memory-runtime.js';
+import { awaitNoteWork } from './memory/note-work-queue.js';
 
 describe('CAP-MANAGED-PROTO-002 public terminal results', () => {
   it.each(['completed', 'error', 'abort', 'limit'] as const)('retains merged compatibility payload on %s', async terminal => {
@@ -21,10 +21,7 @@ describe('CAP-MANAGED-PROTO-002 public terminal results', () => {
       readonly supportsThinking = false;
       protected readonly config: KodaXProviderConfig = { model: 'fixture', apiKeyEnv: 'KODAX_TERMINAL_FIXTURE_KEY', supportsThinking: false };
       async stream(_messages: KodaXMessage[], tools: KodaXToolDefinition[]): Promise<KodaXStreamResult> {
-        if (tools.some(tool => tool.name === 'commit_episode_learning_review')) return { textBlocks: [], thinkingBlocks: [],
-          toolBlocks: [{ type: 'tool_use', id: 'review', name: 'commit_episode_learning_review', input: {
-            memoryPlan: { actions: [], warnings: [] },
-          } }], stopReason: 'tool_use' };
+        if (tools.some(tool => tool.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
         if (++calls === 1) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [
           { type: 'tool_use', id: 'emit', name: 'fixture_emit', input: {} },
         ], stopReason: 'tool_use' };
@@ -51,7 +48,7 @@ describe('CAP-MANAGED-PROTO-002 public terminal results', () => {
       if (terminal === 'limit') expect(result.limitReached).toBe(true);
       expect(calls).toBe(terminal === 'limit' ? 1 : 2);
     } finally {
-      await awaitLatestCodingMemoryReviewDrain(5_000);
+      await awaitNoteWork(5_000);
       unregister(); await runtime.dispose(); vi.unstubAllEnvs();
       if (path.dirname(directory) !== path.resolve(os.tmpdir()) || !path.basename(directory).startsWith('kodax-protocol-terminal-')) {
         throw new Error('Unsafe terminal fixture cleanup');

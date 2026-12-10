@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import {
   KodaXBaseProvider, clearRuntimeModelProviders, registerModelProvider,
   type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult,
@@ -20,7 +20,7 @@ class RunsProvider extends KodaXBaseProvider {
   async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
     const [messages, tools] = args;
     // The memory review after a Run is not a request of the conversation.
-    if (!tools.some(tool => tool.name === 'commit_episode_learning_review')) await this.request(messages);
+    if (!tools.some(tool => tool.name === 'memory_reflect')) await this.request(messages);
     return {
       textBlocks: [{ type: 'text', text: 'Done.' }],
       thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn',
@@ -53,7 +53,7 @@ afterEach(async () => {
   release();
   // beforeEach may fail partway; teardown stays safe on partial state.
   await host?.close();
-  await awaitLatestCodingMemoryReviewDrain(5_000);
+  await awaitNoteWork(5_000);
   clearRuntimeModelProviders();
   vi.unstubAllEnvs();
   await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

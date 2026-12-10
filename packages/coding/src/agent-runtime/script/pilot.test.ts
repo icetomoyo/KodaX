@@ -49,7 +49,7 @@ const SCRIPT_CALLABLE_BUILTINS = ['read', 'grep', 'glob', 'edit', 'write', 'inse
   'repo_overview', 'semantic_lookup', 'cyclic_dependencies', 'relationship_scan', 'module_context',
   'symbol_context', 'process_context', 'impact_estimate',
   'lsp_definition', 'lsp_hover', 'lsp_references', 'lsp_document_symbols', 'lsp_workspace_symbols',
-  'lsp_implementation', 'lsp_incoming_calls', 'lsp_outgoing_calls', 'memory_recall',
+  'lsp_implementation', 'lsp_incoming_calls', 'lsp_outgoing_calls',
   'session_history_search', 'session_history_read', 'kodax_manual', 'web_search', 'web_fetch',
   'mcp_search', 'mcp_describe', 'mcp_call', 'mcp_read_resource', 'mcp_get_prompt'];
 
@@ -61,7 +61,6 @@ function pilotFor(activeToolNames: string[], ctx: KodaXToolExecutionContext = { 
 
 it('admits exactly the builtins that declare scriptCallable', () => {
   const builtins = listBuiltinToolDefinitions();
-  expect(SCRIPT_CALLABLE_BUILTINS).toHaveLength(36);
   expect(builtins.filter(tool => tool.scriptCallable === true).map(tool => tool.name).sort())
     .toEqual([...SCRIPT_CALLABLE_BUILTINS].sort());
   expect(builtins.filter(tool => tool.scriptCallable !== undefined && tool.scriptCallable !== true)).toEqual([]);

@@ -1,10 +1,5 @@
 /** Existing product domain operations. This module has no Host or UI dependencies. */
-import type {
-  CompactionReport, KodaXCompactMemorySeed, KodaXMessage, MemoryActionProposal, MemoryApplyResult,
-  MemoryBodySnapshot, MemoryItemRef, MemoryLifecycleOperationResult,
-  MemoryRefFilter, MemoryRejectResult, MemoryRememberInput, MemoryRememberResult,
-  PendingEpisodeReviewSummary,
-} from '@kodax-ai/agent';
+import type { CompactionReport, KodaXCompactMemorySeed, KodaXMessage } from '@kodax-ai/agent';
 
 export interface ClientCompactSessionResult {
   readonly compacted: boolean;
@@ -16,48 +11,6 @@ export interface ClientCompactSessionResult {
   readonly memorySeed?: KodaXCompactMemorySeed;
   /** A no-op or failure explanation; a lost reply never implies success. */
   readonly reason?: string;
-}
-
-/** Preview revision accompanies fingerprints so a second UI need not recreate it. */
-export interface ClientMemoryProposal extends MemoryActionProposal {
-  readonly revision: string;
-}
-
-export interface ClientMemoryController {
-  listInbox(): Promise<readonly ClientMemoryProposal[]>;
-  showProposal(id: string): Promise<ClientMemoryProposal | undefined>;
-  approveProposal(id: string, expectedFingerprints: Readonly<Record<string, string>>, expectedRevision?: string): Promise<MemoryApplyResult>;
-  rejectProposal(id: string, reason?: string, expectedRevision?: string): Promise<MemoryRejectResult>;
-  listRefs(filter?: MemoryRefFilter): Promise<readonly MemoryItemRef[]>;
-  /** Host resolves the exact ref ID; a supplied storage path is never write authority. */
-  readRef(ref: MemoryItemRef): Promise<MemoryBodySnapshot>;
-  remember(input: MemoryRememberInput): Promise<MemoryRememberResult>;
-  forgetRef(id: string, expectedBodyFingerprint?: string): Promise<MemoryLifecycleOperationResult>;
-}
-
-export interface ClientMemoryRebuildResult {
-  readonly status: 'missing-dir' | 'no-topics' | 'rebuilt';
-  readonly memoryRoot: string;
-  readonly entrypointPath: string;
-  readonly entryCount: number;
-  readonly malformedFiles: readonly string[];
-  readonly warnings: readonly string[];
-}
-
-export interface ClientMemoryPlane {
-  readonly controller: ClientMemoryController;
-  readonly memoryRoot: string;
-  readonly entrypointPath: string;
-  listReviews(): Promise<readonly PendingEpisodeReviewSummary[]>;
-  reviewerProviderConfigured(): boolean;
-  rebuild(): Promise<ClientMemoryRebuildResult>;
-  /** Validate containment and required directories; the UI launches its own editor. */
-  ensureOpenTarget(targetPath: string): Promise<string>;
-}
-
-export interface ClientMemoryService {
-  /** Host derives the project identity and rechecks authorization for each operation. */
-  forProject(projectRoot: string): Promise<ClientMemoryPlane>;
 }
 
 export interface ClientCommandInput {

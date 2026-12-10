@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import {
   KodaXBaseProvider, registerModelProvider, type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
@@ -45,7 +45,7 @@ async function home(held = false) {
   const unregister = registerModelProvider(PROVIDER, () => new CountingProvider());
   cleanups.push(async () => {
     release?.();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     unregister();
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   });

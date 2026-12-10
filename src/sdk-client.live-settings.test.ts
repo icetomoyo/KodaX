@@ -6,7 +6,7 @@ import {
   KodaXBaseProvider, clearRuntimeModelProviders, registerModelProvider,
   type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
-import { awaitLatestCodingMemoryReviewDrain, LEARNING_REVIEW_TOOL } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 
 function gate() {
@@ -35,12 +35,7 @@ it.each([
     };
     constructor(readonly name: string) { super(); }
     async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-      if (args[1].some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) return {
-        textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
-          type: 'tool_use', id: 'review', name: LEARNING_REVIEW_TOOL.name,
-          input: { memoryPlan: { actions: [], warnings: [] } },
-        }],
-      };
+      if (args[1].some(tool => tool.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
       if (seedingHistory) return {
         textBlocks: [{ type: 'text', text: 'Historical context from prior work. '.repeat(8_000) }],
         thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn',
@@ -78,7 +73,7 @@ it.each([
       const previous = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'history', text: 'Describe the prior work context.' });
       if (previous.runId === undefined) throw new Error('Expected a prior history Run.');
       await runtime.runs.await(previous.runId);
-      await awaitLatestCodingMemoryReviewDrain(5_000);
+      await awaitNoteWork(5_000);
       seedingHistory = false;
     }
     await runtime.sessions.updateSettings(session.id, {
@@ -139,7 +134,7 @@ it.each([
   } finally {
     release.forEach((item) => item.resolve());
     await runtime.close();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     clearRuntimeModelProviders();
     vi.unstubAllEnvs();
     await rm(homeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

@@ -6,7 +6,7 @@ import {
   KodaXBaseProvider, clearRuntimeModelProviders, registerModelProvider,
   type KodaXProviderConfig, type KodaXStreamResult,
 } from '@kodax-ai/llm';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { createRequestId, type HostCallParams, type KodaXHostClient } from './host-protocol/host-client.js';
 import { createKodaXHost } from './kodax-host.js';
 
@@ -32,7 +32,7 @@ async function modelsOfOneRun(client: KodaXHostClient<'local'>, sessionId: strin
   const { input } = await client.call('input.submit', { requestId: createRequestId(), sessionId, text: 'Reply briefly.' });
   if (!input.runId) throw new Error('Expected an immediate Run.');
   expect((await client.call('run.wait', { runId: input.runId })).run.outcome?.status).toBe('completed');
-  await awaitLatestCodingMemoryReviewDrain(5_000);
+  await awaitNoteWork(5_000);
   expect(requested.length).toBeGreaterThan(0);
   return new Set(requested);
 }
@@ -97,7 +97,7 @@ it('applies Session settings to the next actual request without changing another
     expect(await settingsOf(first.id)).toMatchObject({ model: 'next-model' });
   } finally {
     await host.close();
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     clearRuntimeModelProviders();
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

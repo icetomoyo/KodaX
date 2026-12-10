@@ -47,11 +47,9 @@ import {
   generateSessionId,
   getSessionLineagePath,
   getSessionMessagesFromLineage,
-  getActiveMemoryOutcomeReviewIds,
   rewindSessionLineage,
   reclaimStaleKodaXFileLock,
   setSessionLineageActiveEntry,
-  withPendingEpisodeReviewSessionFence,
   withKodaXFileLock,
 } from '@kodax-ai/agent';
 import type { SessionData, SessionErrorMetadata } from '../ui/utils/session-storage.js';
@@ -64,7 +62,7 @@ import type { SessionData, SessionErrorMetadata } from '../ui/utils/session-stor
 // BEFORE importing `@kodax-ai/repl`. SDK consumers that want a
 // per-instance override should pass `{ sessionsDir }` to
 // `createSessionManager()` instead.
-import { getGitRoot, KODAX_DIR, KODAX_SESSIONS_DIR } from '../common/utils.js';
+import { getGitRoot, KODAX_SESSIONS_DIR } from '../common/utils.js';
 import { inspectWorkspaceRuntime, isSameCanonicalRepo, resolveSessionRuntimeInfo } from './workspace-runtime.js';
 import {
   deriveProjectKeyFromData,
@@ -2717,7 +2715,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
   // to let SDK consumers point at an isolated sessions root without
   // mutating the agent-config-home singleton.
   private readonly sessionsDir: string;
-  private readonly configHome: string;
   private readonly sessionLocations: Map<string, SessionLocationState>;
   private readonly verifiedLocationMisses = new Map<string, SessionTopologyIdentity>();
   private readonly drafts = new Map<string, SessionData>();
@@ -2754,7 +2751,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
     emitMismatchWarnings?: boolean;
   }) {
     this.sessionsDir = path.resolve(opts?.sessionsDir ?? KODAX_SESSIONS_DIR);
-    this.configHome = path.resolve(opts?.configHome ?? KODAX_DIR);
     this.sessionLocations = processSessionLocationIndex(this.sessionsDir);
     this.hostCwd = opts?.cwd;
     this.emitMismatchWarnings = opts?.emitMismatchWarnings ?? false;
@@ -5763,43 +5759,39 @@ export class FileSessionStorage implements KodaXSessionStorage {
     options?: { summarizeCurrentBranch?: boolean },
   ): Promise<SessionData | null> {
     let result: SessionData | null = null;
-    await withPendingEpisodeReviewSessionFence(
-      { configHome: this.configHome, sessionId: id },
-      async (fence) => this.serializedWrite(id, async () => {
-        const resolved = await this.readSession(id);
-        if (!resolved?.data.lineage) return;
+    await this.serializedWrite(id, async () => {
+      const resolved = await this.readSession(id);
+      if (!resolved?.data.lineage) return;
 
-        const lineage = setSessionLineageActiveEntry(
-          resolved.data.lineage,
-          selector,
-          options,
-        );
-        if (!lineage) return;
-        await fence(getActiveMemoryOutcomeReviewIds(lineage));
+      const lineage = setSessionLineageActiveEntry(
+        resolved.data.lineage,
+        selector,
+        options,
+      );
+      if (!lineage) return;
 
-        const nextData: SessionData = {
-          ...resolved.data,
-          messages: getSessionMessagesFromLineage(lineage),
-          lineage,
-          uiHistory: [],
-        };
-        const completeLineage = await this.completeConversationLineage(
-          id,
-          resolved.filePath,
-          lineage,
-        );
-        const targetPath = await this.writeSessionInternal(
-          id,
-          nextData,
-          resolved.createdAt,
-          resolved.filePath,
-          undefined,
-          completeLineage,
-        );
-        await this.syncAppendStateFromFile(id, nextData, targetPath);
-        result = nextData;
-      }),
-    );
+      const nextData: SessionData = {
+        ...resolved.data,
+        messages: getSessionMessagesFromLineage(lineage),
+        lineage,
+        uiHistory: [],
+      };
+      const completeLineage = await this.completeConversationLineage(
+        id,
+        resolved.filePath,
+        lineage,
+      );
+      const targetPath = await this.writeSessionInternal(
+        id,
+        nextData,
+        resolved.createdAt,
+        resolved.filePath,
+        undefined,
+        completeLineage,
+      );
+      await this.syncAppendStateFromFile(id, nextData, targetPath);
+      result = nextData;
+    });
     return result;
   }
 
@@ -5809,105 +5801,101 @@ export class FileSessionStorage implements KodaXSessionStorage {
     options?: { historyBoundary?: SessionHistoryBoundary },
   ): Promise<SessionData | null> {
     let result: SessionData | null = null;
-    await withPendingEpisodeReviewSessionFence(
-      { configHome: this.configHome, sessionId: id },
-      async (fence) => this.serializedWrite(id, async () => {
-        const resolved = await this.readSession(id);
-        if (!resolved?.data.lineage) return;
-        const historyBoundary = options?.historyBoundary;
-        const captured = historyBoundary === undefined
-          ? undefined
-          : await this.readFullSnapshotAtPath(id, resolved.filePath, undefined, true);
-        if (
-          captured !== undefined
-          && captured?.sourceRevision !== historyBoundary?.sourceRevision
-        ) {
-          throw new SessionReadError(
-            'data_changed',
-            `Conversation history boundary is stale for ${id}`,
-          );
-        }
-        const sourceLineage = captured?.lineage ?? resolved.data.lineage;
-        if (sourceLineage === null) return;
-        const targetId = selector ?? findPreviousUserEntryId(sourceLineage);
-        if (!targetId) return;
-        const boundaryPath = captured === undefined
-          ? undefined
-          : completeLineageBoundaryPath(sourceLineage, targetId);
-        if (captured !== undefined && boundaryPath === undefined) return;
-        if (captured) assertConversationTurnBoundary(
-          buildSessionConversationHistory(sourceLineage, captured.sourceRevision), targetId,
-          { startEntryId: historyBoundary?.startEntryId, kind: historyBoundary?.kind },
+    await this.serializedWrite(id, async () => {
+      const resolved = await this.readSession(id);
+      if (!resolved?.data.lineage) return;
+      const historyBoundary = options?.historyBoundary;
+      const captured = historyBoundary === undefined
+        ? undefined
+        : await this.readFullSnapshotAtPath(id, resolved.filePath, undefined, true);
+      if (
+        captured !== undefined
+        && captured?.sourceRevision !== historyBoundary?.sourceRevision
+      ) {
+        throw new SessionReadError(
+          'data_changed',
+          `Conversation history boundary is stale for ${id}`,
         );
-        const rewindSource = boundaryPath === undefined
-          ? sourceLineage
-          : {
-              version: 2 as const,
-              activeEntryId: targetId,
-              entries: boundaryPath,
-            };
-        const rewound = rewindSessionLineage(rewindSource, targetId);
-        if (!rewound) return;
-        const rewindMarker = rewound.entries.at(-1);
-        if (rewindMarker?.type !== 'rewind_marker') return;
-        const sourceTargetIndex = sourceLineage.entries.findIndex(
-          (entry) => entry.id === targetId,
-        );
-        if (sourceTargetIndex < 0) return;
-        const { fromId: _syntheticFromId, ...rewindMarkerBase } = rewindMarker;
-        const correctedRewindMarker = {
-          ...rewindMarkerBase,
-          ...(sourceLineage.activeEntryId !== null
-            ? { fromId: sourceLineage.activeEntryId }
-            : {}),
-          truncatedCount: sourceLineage.entries.length - sourceTargetIndex - 1,
-        };
-        const lineage: KodaXSessionLineage = {
-          ...rewound,
-          entries: [...rewound.entries.slice(0, -1), correctedRewindMarker],
-        };
-        await fence(getActiveMemoryOutcomeReviewIds(lineage));
+      }
+      const sourceLineage = captured?.lineage ?? resolved.data.lineage;
+      if (sourceLineage === null) return;
+      const targetId = selector ?? findPreviousUserEntryId(sourceLineage);
+      if (!targetId) return;
+      const boundaryPath = captured === undefined
+        ? undefined
+        : completeLineageBoundaryPath(sourceLineage, targetId);
+      if (captured !== undefined && boundaryPath === undefined) return;
+      if (captured) assertConversationTurnBoundary(
+        buildSessionConversationHistory(sourceLineage, captured.sourceRevision), targetId,
+        { startEntryId: historyBoundary?.startEntryId, kind: historyBoundary?.kind },
+      );
+      const rewindSource = boundaryPath === undefined
+        ? sourceLineage
+        : {
+            version: 2 as const,
+            activeEntryId: targetId,
+            entries: boundaryPath,
+          };
+      const rewound = rewindSessionLineage(rewindSource, targetId);
+      if (!rewound) return;
+      const rewindMarker = rewound.entries.at(-1);
+      if (rewindMarker?.type !== 'rewind_marker') return;
+      const sourceTargetIndex = sourceLineage.entries.findIndex(
+        (entry) => entry.id === targetId,
+      );
+      if (sourceTargetIndex < 0) return;
+      const { fromId: _syntheticFromId, ...rewindMarkerBase } = rewindMarker;
+      const correctedRewindMarker = {
+        ...rewindMarkerBase,
+        ...(sourceLineage.activeEntryId !== null
+          ? { fromId: sourceLineage.activeEntryId }
+          : {}),
+        truncatedCount: sourceLineage.entries.length - sourceTargetIndex - 1,
+      };
+      const lineage: KodaXSessionLineage = {
+        ...rewound,
+        entries: [...rewound.entries.slice(0, -1), correctedRewindMarker],
+      };
 
-        const archivedEntries = await this.readArchivedEntries(id, resolved.filePath);
-        const fullEntriesBeforeRewind = captured?.lineage?.entries
-          ?? (archivedEntries.length === 0
-            ? resolved.data.lineage.entries
-            : mergeFullLineageEntries(archivedEntries, resolved.data.lineage.entries));
-        const retainedIds = new Set(lineage.entries.map((entry) => entry.id));
-        const removedEntries = resolved.data.lineage.entries.filter(
-          (entry) => !retainedIds.has(entry.id),
-        );
-        const nextData: SessionData = {
-          ...resolved.data,
-          messages: getSessionMessagesFromLineage(lineage),
-          lineage,
-          uiHistory: [],
-        };
-        await this.appendIslandArchive(
-          id,
-          nextData,
-          removedEntries,
-          correctedRewindMarker.id,
-          [...fullEntriesBeforeRewind, correctedRewindMarker],
-          resolved.filePath,
-        );
-        const completeLineage = await this.completeConversationLineage(
-          id,
-          resolved.filePath,
-          lineage,
-        );
-        const targetPath = await this.writeSessionInternal(
-          id,
-          nextData,
-          resolved.createdAt,
-          resolved.filePath,
-          undefined,
-          completeLineage,
-        );
-        await this.syncAppendStateFromFile(id, nextData, targetPath);
-        result = nextData;
-      }),
-    );
+      const archivedEntries = await this.readArchivedEntries(id, resolved.filePath);
+      const fullEntriesBeforeRewind = captured?.lineage?.entries
+        ?? (archivedEntries.length === 0
+          ? resolved.data.lineage.entries
+          : mergeFullLineageEntries(archivedEntries, resolved.data.lineage.entries));
+      const retainedIds = new Set(lineage.entries.map((entry) => entry.id));
+      const removedEntries = resolved.data.lineage.entries.filter(
+        (entry) => !retainedIds.has(entry.id),
+      );
+      const nextData: SessionData = {
+        ...resolved.data,
+        messages: getSessionMessagesFromLineage(lineage),
+        lineage,
+        uiHistory: [],
+      };
+      await this.appendIslandArchive(
+        id,
+        nextData,
+        removedEntries,
+        correctedRewindMarker.id,
+        [...fullEntriesBeforeRewind, correctedRewindMarker],
+        resolved.filePath,
+      );
+      const completeLineage = await this.completeConversationLineage(
+        id,
+        resolved.filePath,
+        lineage,
+      );
+      const targetPath = await this.writeSessionInternal(
+        id,
+        nextData,
+        resolved.createdAt,
+        resolved.filePath,
+        undefined,
+        completeLineage,
+      );
+      await this.syncAppendStateFromFile(id, nextData, targetPath);
+      result = nextData;
+    });
     return result;
   }
 

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { KodaXBaseProvider, registerModelProvider, type KodaXStreamResult } from '@kodax-ai/llm';
-import { LEARNING_REVIEW_TOOL, awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
 
 it('captures execution defaults per Run while a global patch waits for the next admission', async () => {
@@ -18,7 +18,7 @@ it('captures execution defaults per Run while a global patch waits for the next 
     readonly name = 'config-boundary'; readonly supportsThinking = false;
     protected readonly config = { apiKeyEnv: 'KODAX_CONFIG_BOUNDARY_KEY', model: 'fixture', supportsThinking: false };
     async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-      if (!args[1].some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) {
+      if (!args[1].some(tool => tool.name === 'memory_reflect')) {
         requests.push(this.getEffectiveMaxOutputTokens());
         if (requests.length === 1) {
           enter(); await held;
@@ -48,7 +48,7 @@ it('captures execution defaults per Run while a global patch waits for the next 
     expect((await runtime.runs.await(next.runId!)).phase).toBe('completed');
     expect(requests).toEqual([1234, 1234, 2345]);
   } finally {
-    release(); await runtime.close(); await awaitLatestCodingMemoryReviewDrain(5_000);
+    release(); await runtime.close(); await awaitNoteWork(5_000);
     unregister(); vi.unstubAllEnvs(); await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }, 30_000);

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { KodaXBaseProvider, registerModelProvider, type KodaXStreamResult } from '@kodax-ai/llm';
-import { LEARNING_REVIEW_TOOL, awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { createRequestId, type HostSessionView, type KodaXHostClient } from './host-protocol/host-client.js';
 import { createKodaXHost, type KodaXHost } from './kodax-host.js';
 
@@ -16,7 +16,7 @@ it('records a provider failure as a retained error item after its input, without
     readonly name = 'failure-view'; readonly supportsThinking = false;
     protected readonly config = { apiKeyEnv: 'KODAX_FAILURE_VIEW_KEY', model: 'fixture', supportsThinking: false };
     async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-      if (rejectKey && !args[1].some(tool => tool.name === LEARNING_REVIEW_TOOL.name)) {
+      if (rejectKey && !args[1].some(tool => tool.name === 'memory_reflect')) {
         // Through withRateLimit, as built-in HTTP providers do, so the SDK error gains its HTTP facts.
         return this.withRateLimit(async () => {
           throw Object.assign(new Error('401 invalid x-api-key sk-secret-value'), { status: 401 });
@@ -71,7 +71,7 @@ it('records a provider failure as a retained error item after its input, without
     expect(JSON.stringify(history.items)).not.toContain('sk-secret-value');
     observation.close();
   } finally {
-    await host.close(); await awaitLatestCodingMemoryReviewDrain(5_000);
+    await host.close(); await awaitNoteWork(5_000);
     unregister(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }, 30_000);

@@ -277,7 +277,7 @@ export async function runSession(directory: string, model: string, turns: readon
       if (turn.settings?.toolMode) await runtime.sessions.updateSettings(session.id, { toolMode: turn.settings.toolMode });
       const handle = await runtime.runs.start({ sessionId: session.id, mode: 'managed_task', prompt: turn.prompt, options: {
         provider: name, model, agentMode: 'ama', reasoningMode: 'off', lsp: false, maxIter: options.maxIter ?? 6, maxOutputTokens: options.maxOutputTokens ?? LIMITS.maxOutputTokensPerCall, abortSignal: abort,
-        learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }),
+        noteReflection: 'off',
         context: { executionCwd: workspace, gitRoot: workspace, skillsPrompt, skillRegistry,
           ...(options.excludeTools ? { excludeTools: [...options.excludeTools] } : {}),
           repoIntelligenceMode: 'auto', resolveShellPermissionMode: () => 'full-access' },

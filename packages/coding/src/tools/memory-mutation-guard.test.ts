@@ -18,10 +18,10 @@ describe('FEATURE_260 memory mutation guard', () => {
       'b'.repeat(64),
       'project_stack.md',
     );
-    expect(memoryMutationDenial(legacy)).toContain('memory tool you were given');
-    expect(memoryMutationDenial(scoped)).toContain('memory tool you were given');
+    expect(memoryMutationDenial(legacy)).toContain('use the memory tool');
+    expect(memoryMutationDenial(scoped)).toContain('use the memory tool');
     if (process.platform === 'win32') {
-      expect(memoryMutationDenial(scoped.toUpperCase())).toContain('memory tool you were given');
+      expect(memoryMutationDenial(scoped.toUpperCase())).toContain('use the memory tool');
     } else {
       expect(memoryMutationDenial(scoped.toUpperCase())).toBeUndefined();
     }

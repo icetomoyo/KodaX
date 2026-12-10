@@ -2537,8 +2537,6 @@ describe("createKodaXRuntime", () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
     const {
       createSessionLineage,
-      listPendingEpisodeReviews,
-      persistPendingEpisodeReview,
     } = await import("@kodax-ai/agent");
     const { createSessionManager } = await import("@kodax-ai/repl/headless");
     const sessionId = "runtime-history-session";
@@ -2565,31 +2563,6 @@ describe("createKodaXRuntime", () => {
       scope: "user",
     });
 
-    const configHome = path.join(tempRoot, ".kodax");
-    const reviewIdentity = {
-      configHome,
-      tenantId: "tenant-runtime-test",
-      workspaceId: tempRoot,
-      agentId: "kodax-coding",
-      projectId: "project-runtime-test",
-      sessionId,
-    };
-    const pendingDigest = {
-      id: "runtime-rewind-digest-1",
-      reviewKey: "runtime-rewind-review-1",
-      sessionId,
-      branchId: sessionId,
-      sequence: 2,
-      objective: "Verify Runtime rewind fencing",
-      approach: "Run a verified check",
-      outcome: "succeeded" as const,
-      summary: "Verification passed",
-      evidenceRefs: ["artifact:check-1"],
-      visibility: "prompt_safe" as const,
-      createdAt: "2026-07-27T00:00:00.000Z",
-    };
-    await persistPendingEpisodeReview(reviewIdentity, pendingDigest);
-
     const runtime = await createKodaXRuntime({
       homeDir: tempRoot,
       sessionsDir: tempRoot,
@@ -2610,20 +2583,6 @@ describe("createKodaXRuntime", () => {
       "first reply",
       "second",
     ]);
-    expect(
-      await listPendingEpisodeReviews({
-        configHome,
-        tenantId: reviewIdentity.tenantId,
-      }),
-    ).toEqual([]);
-
-    await persistPendingEpisodeReview(reviewIdentity, {
-      ...pendingDigest,
-      id: "runtime-rewind-digest-2",
-      reviewKey: "runtime-rewind-review-2",
-      createdAt: "2026-07-27T00:01:00.000Z",
-    });
-
     const active = await runtime.sessions.setActiveEntry({
       sessionId,
       entryId: firstUserEntry!.id,
@@ -2633,12 +2592,6 @@ describe("createKodaXRuntime", () => {
     expect(afterSetActive?.messages.map((message) => message.content)).toEqual([
       "first",
     ]);
-    expect(
-      await listPendingEpisodeReviews({
-        configHome,
-        tenantId: reviewIdentity.tenantId,
-      }),
-    ).toEqual([]);
     expect(seen).toEqual(["session.rewound", "session.active_entry.updated"]);
 
     await runtime.close();
@@ -9271,10 +9224,6 @@ describe("createKodaXRuntime", () => {
     const externalOnTextDelta = vi.fn();
     const externalOnTurnCompleted = vi.fn();
     const externalOnMidTurnUserMessages = vi.fn();
-    const externalOnMemoryReview = vi.fn();
-    const externalOnMemoryNotice = vi.fn();
-    const externalOnMemoryOutcomeDigest = vi.fn();
-    const externalOnMemoryReviewReceipt = vi.fn();
     const externalAskUser = vi.fn(async () => 'host answer');
     const externalExitPlanMode = vi.fn(async () => true);
     const save = vi.spyOn(
@@ -9370,23 +9319,6 @@ describe("createKodaXRuntime", () => {
             });
             lateExitPlanMode = options.events?.exitPlanMode?.('late plan');
             options.events?.onMidTurnUserMessages?.(['late input']);
-            options.events?.onMemoryReview?.({
-              trigger: 'episode_completed', createdAt: new Date(0).toISOString(),
-              sourceRefs: [], candidateRefs: [], actions: [], warnings: [],
-            });
-            options.events?.onMemoryNotice?.({
-              episodeId: 'late-episode',
-              summaries: [],
-              proposalIds: [],
-            });
-            options.events?.onMemoryOutcomeDigest?.({
-              id: 'late-outcome',
-            } as Parameters<NonNullable<KodaXEvents["onMemoryOutcomeDigest"]>>[0]);
-            options.events?.onMemoryReviewReceipt?.({
-              reviewKey: 'late-receipt',
-              proposalIds: [],
-              completedAt: new Date().toISOString(),
-            });
             options.events?.onError?.(error);
           };
           options.abortSignal?.addEventListener("abort", observeFence, { once: true });
@@ -9407,10 +9339,6 @@ describe("createKodaXRuntime", () => {
             onTextDelta: externalOnTextDelta,
             onTurnCompleted: externalOnTurnCompleted,
             onMidTurnUserMessages: externalOnMidTurnUserMessages,
-            onMemoryReview: externalOnMemoryReview,
-            onMemoryNotice: externalOnMemoryNotice,
-            onMemoryOutcomeDigest: externalOnMemoryOutcomeDigest,
-            onMemoryReviewReceipt: externalOnMemoryReviewReceipt,
             askUser: externalAskUser,
             exitPlanMode: externalExitPlanMode,
           },
@@ -9449,10 +9377,6 @@ describe("createKodaXRuntime", () => {
       expect(externalOnTextDelta).not.toHaveBeenCalled();
       expect(externalOnTurnCompleted).not.toHaveBeenCalled();
       expect(externalOnMidTurnUserMessages).not.toHaveBeenCalled();
-      expect(externalOnMemoryReview).not.toHaveBeenCalled();
-      expect(externalOnMemoryNotice).not.toHaveBeenCalled();
-      expect(externalOnMemoryOutcomeDigest).not.toHaveBeenCalled();
-      expect(externalOnMemoryReviewReceipt).not.toHaveBeenCalled();
       expect(externalAskUser).not.toHaveBeenCalled();
       expect(externalExitPlanMode).not.toHaveBeenCalled();
       await expect(lateAskUser).resolves.toBe("");

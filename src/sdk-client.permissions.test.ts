@@ -7,7 +7,7 @@ import {
   type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult, type KodaXToolUseBlock,
 } from '@kodax-ai/llm';
 import { createMcpTestServerFixture } from '@kodax-ai/agent';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { parseMcpIntegrationDocument, writeIntegrationDocument } from '@kodax-ai/repl';
 import { createRequestId, type HostSessionView, type KodaXHostClient } from './host-protocol/host-client.js';
 import { createKodaXHost, type KodaXHost } from './kodax-host.js';
@@ -23,10 +23,8 @@ class PermissionsProvider extends KodaXBaseProvider {
   async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
     const [messages, tools] = args;
     // The memory review after a Run is no turn of the conversation.
-    if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
-      return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{
-        type: 'tool_use', id: 'review', name: 'commit_episode_learning_review', input: { memoryPlan: { actions: [], warnings: [] } },
-      }] };
+    if (tools.some(tool => tool.name === 'memory_reflect')) {
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     }
     requests.push(structuredClone(messages));
     // One tool call per run: emit it until its own tool_result comes back.
@@ -73,7 +71,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await host?.close();
-  await awaitLatestCodingMemoryReviewDrain(5_000);
+  await awaitNoteWork(5_000);
   clearRuntimeModelProviders();
   vi.unstubAllEnvs();
   await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

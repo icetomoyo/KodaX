@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { afterEach, expect, it, vi } from 'vitest';
 import {
-  awaitLatestCodingMemoryReviewDrain,
+  awaitNoteWork,
   type KodaXExtensionAPI,
 } from '@kodax-ai/coding';
 import {
@@ -44,9 +44,8 @@ class NoModelProvider extends KodaXBaseProvider {
   readonly supportsThinking = false;
   protected readonly config: KodaXProviderConfig = { apiKeyEnv: 'KODAX_SCRIPT_EXEC_HOST_TEST_KEY', model: PROVIDER, supportsThinking: false };
   async stream(...[, tools]: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-    if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
-      return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{ type: 'tool_use', id: 'review',
-        name: 'commit_episode_learning_review', input: { memoryPlan: { actions: [], warnings: [] } } }] };
+    if (tools.some(tool => tool.name === 'memory_reflect')) {
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     }
     modelRequests++;
     return { textBlocks: [{ type: 'text', text: 'unexpected' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
@@ -59,7 +58,7 @@ async function openHost(extension?: (api: KodaXExtensionAPI) => void) {
   cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   vi.stubEnv('KODAX_SCRIPT_EXEC_HOST_TEST_KEY', 'offline-test');
   const unregister = registerModelProvider(PROVIDER, () => new NoModelProvider());
-  cleanup.push(async () => { await awaitLatestCodingMemoryReviewDrain(5_000); unregister(); vi.unstubAllEnvs(); });
+  cleanup.push(async () => { await awaitNoteWork(5_000); unregister(); vi.unstubAllEnvs(); });
   const workspace = path.join(root, 'workspace');
   mkdirSync(workspace, { recursive: true });
   writeFileSync(path.join(workspace, 'report.txt'), `weekly total=42 token=${SECRET}\n`, 'utf8');
@@ -188,9 +187,8 @@ it('records one completed execution fact per script_exec leaf in stats.tools and
       supportsThinking: false,
     };
     async stream(...[messages, tools]: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-      if (tools.some(tool => tool.name === 'commit_episode_learning_review')) {
-        return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{ type: 'tool_use', id: 'review',
-          name: 'commit_episode_learning_review', input: { memoryPlan: { actions: [], warnings: [] } } }] };
+      if (tools.some(tool => tool.name === 'memory_reflect')) {
+        return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
       }
       turns += 1;
       if (turns === 1) {

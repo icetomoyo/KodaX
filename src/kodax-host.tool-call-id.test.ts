@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  awaitLatestCodingMemoryReviewDrain,
+  awaitNoteWork,
   type ExtensionToolAfterHookContext,
   type ExtensionToolBeforeHookContext,
   type KodaXExtensionAPI,
@@ -80,18 +80,8 @@ class ScriptedCorrelationProvider extends KodaXBaseProvider {
 
   async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
     const [messages, tools] = args;
-    if (tools.some((tool) => tool.name === 'commit_episode_learning_review')) {
-      return {
-        textBlocks: [],
-        thinkingBlocks: [],
-        stopReason: 'tool_use',
-        toolBlocks: [{
-          type: 'tool_use',
-          id: 'review',
-          name: 'commit_episode_learning_review',
-          input: { memoryPlan: { actions: [], warnings: [] } },
-        }],
-      };
+    if (tools.some((tool) => tool.name === 'memory_reflect')) {
+      return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     }
     if (!tools.some((tool) => tool.name === 'read' || tool.name === 'script_exec')) {
       return {
@@ -135,7 +125,7 @@ async function setupHostWorkspace(providerName: string, provider: ScriptedCorrel
   vi.stubEnv('KODAX_TOOL_CALL_ID_HOST_TEST_KEY', 'offline-test');
   const unregister = registerModelProvider(providerName, () => provider);
   cleanup.push(async () => {
-    await awaitLatestCodingMemoryReviewDrain(5_000);
+    await awaitNoteWork(5_000);
     unregister();
   });
   const home = path.join(root, 'home');

@@ -624,7 +624,7 @@ describe('Windows trusted text transaction integration', () => {
     expect(() => assertTrustedTextMutationPolicy(path.join(agentHome, 'runtime', 'daemon.json')))
       .toThrow(/live KodaX Host state/);
     expect(() => assertTrustedTextMutationPolicy(path.join(agentHome, 'memory-scopes', 'user.md')))
-      .toThrow(/memory_intent/);
+      .toThrow(/memory tool/);
   });
 
   it('protects an explicitly trusted project Exec Policy until the user approves that path', () => {

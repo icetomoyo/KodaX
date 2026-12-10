@@ -1,9 +1,7 @@
 /**
  * FEATURE_308 — one-time converter from a legacy memdir into a new note store.
  *
- * The legacy directory is only READ, so the old system keeps working until it
- * is removed and the conversion can be re-run safely (existing ids are never
- * overwritten). Legacy facts this relies on: every `*.md` file on disk is a
+ * Conversion leaves the old directory and existing note IDs untouched. Legacy layout: every `*.md` file on disk is a
  * live memory; only `archived` / `forgotten` are tracked per file, in
  * `.governance/lifecycle.json` keyed by HMAC(tombstone.key, `memdir:<file>`).
  * Pending review proposals are not durable memory and are not converted.

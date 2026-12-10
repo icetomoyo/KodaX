@@ -5,7 +5,6 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { LEARNING_REVIEW_TOOL } from '@kodax-ai/coding';
 import { executeArtifactRequest } from '@kodax-ai/artifacts/runtime';
 import { connectHostRpc } from '../src/host-protocol/client.js';
 import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '../src/host-protocol/host-client.js';
@@ -114,7 +113,7 @@ it('preserves Partner ceilings and Coder work modes across an independent Host p
     }
     let body = ''; for await (const chunk of request) body += String(chunk);
     const parsed = JSON.parse(body) as WireRequest;
-    if (parsed.tools?.some(tool => tool.function.name === LEARNING_REVIEW_TOOL.name)) { finish(response, { content: '{}' }); return; }
+    if (parsed.tools?.some(tool => tool.function.name === 'memory_reflect')) { finish(response, { content: '{}' }); return; }
     requests.push(parsed);
     if (!partner && parsed.tools?.some(tool => tool.function.name === 'script_exec')
       && !parsed.messages.some(message => message.tool_call_id === 'coder-script-read')) {

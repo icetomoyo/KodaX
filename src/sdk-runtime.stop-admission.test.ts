@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { FileSessionStorage } from '@kodax-ai/repl';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { KodaXBaseProvider, registerModelProvider,
   type KodaXProviderConfig, type KodaXStreamResult } from '@kodax-ai/llm';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
@@ -65,7 +65,7 @@ async function fixture(sharedDaemonHost: boolean) {
       // Natural completion can leave the existing review drain reading workspace
       // metadata. Keep its provider/env alive during the bounded drain wait;
       // directory removal below still fails if resources remain locked.
-      await awaitLatestCodingMemoryReviewDrain(5_000);
+      await awaitNoteWork(5_000);
       unregister();
       vi.unstubAllEnvs();
       await rm(root, { recursive: true, force: true, maxRetries: 3 });

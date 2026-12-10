@@ -9,7 +9,7 @@ import { KodaXBaseProvider, registerModelProvider, runWithProviderRequestAttribu
 import { SkillRegistry, persistCompactedSessionHistory, evictOldIslandMessageContent, type ToolGuardrail } from '@kodax-ai/agent';
 import { FileSessionStorage } from '@kodax-ai/repl';
 import { createKodaXRuntime } from './runtime-fixture.js';
-import { awaitLatestCodingMemoryReviewDrain } from '@kodax-ai/coding';
+import { awaitNoteWork } from '@kodax-ai/coding';
 import { resolveToolBridgeTarget } from '../packages/coding/src/tools/tool-bridge.js';
 import { prepareNaturalExecutionEnvironment } from '../benchmark/harness/natural-execution-environment.js';
 import { checkNaturalTool, type NaturalInvoke } from './shared-contract-natural-runtime.js';
@@ -82,7 +82,7 @@ export async function runFinalHistoryRuntime(directory: string, invoke: NaturalI
         config.signal.throwIfAborted();
         if (counts.requests >= config.calls) throw new Error('History request cap');
         const attribution = currentProviderRequestAttribution();
-        const kind = tools.some(tool => tool.name === 'report_stall_judgment' || tool.name === 'commit_episode_learning_review') ? 'auxiliary'
+        const kind = tools.some(tool => tool.name === 'report_stall_judgment' || tool.name === 'memory_reflect') ? 'auxiliary'
           : attribution?.kind === 'actor_turn' && attribution.actorPath !== '/root' ? 'child' : 'root';
         const input = structuredClone({ system, messages, tools: tools.map(({ name, description, input_schema }) => ({ name, description, input_schema })) });
         if (phase === 'recover' && kind === 'root' && !inputs.some(row => row.phase === 'recover' && row.kind === 'root')
@@ -112,7 +112,7 @@ export async function runFinalHistoryRuntime(directory: string, invoke: NaturalI
         provider: providerName, model: config.model, agentMode: 'ama', workMode: 'coding', lsp: false,
         reasoningMode: config.reasoning === 'on' ? 'auto' : 'off', effort: config.reasoning === 'on' ? 'low' : 'none', maxIter: config.calls,
         maxOutputTokens: 8192, abortSignal: config.signal, disablePromptCache: true, guardrails: [boundary],
-        learningReviewer: async () => ({ memoryPlan: { actions: [], warnings: [] } }),
+        noteReflection: 'off',
         context: { executionCwd: workspace, gitRoot: workspace, shellExecution: execution.shellExecution,
           skillsPrompt: '', skillRegistry: new SkillRegistry(workspace), repoIntelligenceMode: 'off', resolveShellPermissionMode: () => 'full-access' },
         events: { onToolResult: (receipt, meta) => { events.push({ phase, kind: 'result', ...receipt, meta }); } },
@@ -122,7 +122,7 @@ export async function runFinalHistoryRuntime(directory: string, invoke: NaturalI
       if (settled.phase !== 'completed') throw new Error(settled.error?.message ?? `Run ${settled.phase}`);
     };
     await run(HISTORY_SEED_PROMPT);
-    await runtime.close(); await awaitLatestCodingMemoryReviewDrain(5000);
+    await runtime.close(); await awaitNoteWork(5000);
     const storage = new FileSessionStorage({ sessionsDir: path.join(homeDir, '.kodax/sessions'), configHome: path.join(homeDir, '.kodax') });
     const before = await storage.load(sessionId);
     if (!before) throw new Error('Missing accepted seed Session');
@@ -137,7 +137,7 @@ export async function runFinalHistoryRuntime(directory: string, invoke: NaturalI
     runtime = await open(); phase = 'recover';
     await run(HISTORY_RECOVERY_PROMPT);
   } catch (cause) { error = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause); }
-  finally { await runtime.close(); await awaitLatestCodingMemoryReviewDrain(5000); unregister(); }
+  finally { await runtime.close(); await awaitNoteWork(5000); unregister(); }
   const protectedUnchanged = (await Promise.all(Object.entries(HISTORY_FILES).map(async ([file, bytes]) => await fs.readFile(path.join(workspace, file), 'utf8') === bytes))).every(Boolean);
   const record = { caseId: 'history-child-recovery', counts, events, runs, inputs, faultEvents: fault.events, error, protectedUnchanged, wallMs: Date.now() - started };
   await fs.writeFile(path.join(directory, 'result.json'), JSON.stringify(record, null, 2), { flag: 'wx' });
