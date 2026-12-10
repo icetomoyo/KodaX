@@ -57,11 +57,15 @@ KodaX/
 │   ├── llm/                 # LLM abstraction (standalone)
 │   ├── agent/               # Agent framework + inline mcp/skills/session-lineage/tracing/workflow
 │   ├── coding/              # Coding tools + prompts + repo-intelligence protocol
-│   └── repl/                # Interactive terminal (Ink UI)
-├── src/                     # CLI entry point
+│   ├── host/                # Host engine, transports, config and session storage
+│   ├── repl/                # Interactive terminal (Ink UI)
+│   └── artifacts/           # Independent, optional Artifact SDK workspace
+├── src/                     # CLI, ACP and public SDK entry points
 ├── docs/                    # Documentation
 └── benchmark/               # Eval harness and datasets
 ```
+
+The five core workspaces are llm, agent, coding, host and repl. Host consumes coding, agent and llm. REPL uses Host headless services. The public npm tarball includes the optional Artifact SDK.
 
 Each workspace package must remain independently usable — never break layer independence. Inline subtrees such as MCP, skills, tracing, session lineage, and repo intelligence are no longer standalone workspace packages.
 

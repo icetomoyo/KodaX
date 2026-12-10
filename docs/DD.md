@@ -709,17 +709,17 @@ current ceiling.
 | Area | Current file(s) | Notes |
 |---|---|---|
 | CLI bootstrap | `src/kodax_bootstrap.ts`, `src/kodax_resume.ts`, `src/kodax_cli.ts` | The bootstrap handles bare `-r` with a lightweight picker, then loads the full CLI only after selection. |
-| Product SDK | `src/sdk-client.ts`, `src/client-runtime-adapter.ts` | Node connect/ensure return `KodaXProductClient`; adapter maps intent into the Host. |
+| Product SDK | `src/sdk-client.ts`, `packages/host/src/local-host-client.ts` | Node connect, ensure and spawn return a v2 `KodaXHostClient`. |
 | Product data contract | `packages/coding/src/client-contract.ts`, `client-domains.ts` | Data-only business methods and view/history/interaction types; no Host instances. |
-| Session display | `src/session-view.ts`, `src/client-history.ts` | Host-owned bounded views, complete canonical reads, identity and history projection. |
+| Session display | `packages/host/src/session-view.ts`, `packages/host/src/client-history.ts` | Host-owned bounded views, complete canonical reads, identity and history projection. |
 | Coding SDK | `packages/coding/src/agent.ts` | `runKodaX(options, prompt)` delegates through `Runner.run`. |
 | Coding preset | `packages/coding/src/coding-preset.ts` | Declares the default coding agent and substrate executor. |
 | Continuous SDK | `packages/coding/src/client.ts`, `running-session.ts` | `KodaXClient` and non-blocking session handle. |
-| Runtime SDK | `src/sdk-runtime.ts` | One service facade for inline and daemon ownership. Managed `onComplete` is not terminal authority. |
+| Runtime SDK | `src/sdk-runtime-public.ts`, `packages/host/src/runtime/assembly.ts` | The public facade exposes the embedded Host and owner helpers. Assembly wires the Session and Run services in the Host workspace. |
 | Durable state lock primitive | `packages/agent/src/learning/store-lock.ts` | Exact state-file ownership where a subsystem still needs it; not part of shell/write/worktree admission. |
 | File mutation ordering | `packages/coding/src/tools/_internal/file-mutation-queue.ts` | Same-path process-local ordering and inert compatibility lease exports; no cross-process command-lifetime fence. |
 | Managed terminal commit | `packages/coding/src/task-engine/runner-driven.ts` | Session snapshot before completion; repo/task projection is asynchronous. |
-| Runtime daemon | `src/runtime-daemon/` | Versioned protocol/schema, socket transport, owner state/lock, host, client, and process launcher. |
+| Runtime daemon | `packages/host/src/runtime-daemon/` | Versioned protocol/schema, socket transport, owner state/lock, host, client, and process launcher. |
 | Generic agent | `packages/agent/src/primitives/runner.ts`, `agent.ts` | Layer-A Runner and Agent primitives. |
 | REPL | `packages/repl/src/index.ts` | `runInkInteractiveMode`, classic mode, config/session exports. |
 | First-run setup | `packages/repl/src/common/provider-setup.ts`, `packages/repl/src/interactive/provider-setup.ts`, `src/provider-setup-cli.ts` | Catalog-backed readiness inspection + revision-checked non-secret persistence, standalone pre-Runtime terminal flow, and CLI eligibility gate. |
@@ -728,8 +728,8 @@ current ceiling.
 ### 3.1 Runtime Host Facade
 
 This is the Host runtime layer. Product and SDK callers use `src/sdk-client.ts`
-(`ensureKodaXHostClient`, `connectKodaXHost`, `spawnKodaXHostClient`,
-`createKodaXHost`) speaking Host protocol v2 (`kodax/2`). Host protocol v1
+(`ensureKodaXHostClient`, `connectKodaXHost`, `spawnKodaXHostClient`) and
+`src/sdk-runtime-public.ts` (`createKodaXHost`) speaking Host protocol v2 (`kodax/2`). Host protocol v1
 (`ensureKodaXClient`, `connectKodaXClient`, `createKodaXRuntime`,
 `ensureKodaXRuntime`, `connectKodaXRuntime`, and `toKodaXProductClient`) was
 removed in `v0.8.0-alpha.1` (FEATURE_314 T15). `SessionViewOwner` supplies
@@ -750,13 +750,13 @@ see the [Client contract](CLIENT_CONTRACT.md#连接启动与所有权).
 
 | Module | Role |
 |---|---|
-| `src/host-assembly.ts` `assembleHost` | Runtime (`createKodaXHostRuntime`), integrations, blob store and provider keys for one home; one `close()`. |
-| `src/runtime-daemon/host-core.ts` `createRuntimeHostCore` | Per-connection v2 peers, management, client lifecycle, the bounded close, daemon.log through a stacked diagnostic sink. Transports attach as `RuntimeHostListener`s. |
-| `src/runtime-daemon/host.ts` | The daemon shell for `kodax host serve`: endpoint, token, network listener, A2A, orphan/idle exit. |
-| `src/kodax-host.ts` `createKodaXHost` / `openKodaXHost` | The library Host: claims the home, assembles, starts the core, adds the memory transport (`host-memory.ts`). `openKodaXHost(options, { holder, serve })` is the internal form `--stdio` uses. |
-| `src/runtime-daemon/host-stdio.ts` | `attachHostStdio` (Host side) and `dialHostStdio` (client side): one frame per line, owner by `transportProvesOwner`, a malformed message → one failure with `id: null`, link stays; a line over the frame limit → one `limit_exceeded`/`invalid_frame` and end. |
+| `packages/host/src/host-assembly.ts` `assembleHost` | Runtime (`createKodaXHostRuntime`), integrations, blob store and provider keys for one home; one `close()`. |
+| `packages/host/src/runtime-daemon/host-core.ts` `createRuntimeHostCore` | Per-connection v2 peers, management, client lifecycle, the bounded close, daemon.log through a stacked diagnostic sink. Transports attach as `RuntimeHostListener`s. |
+| `packages/host/src/runtime-daemon/host.ts` | The daemon shell for `kodax host serve`: endpoint, token, network listener, A2A, orphan/idle exit. |
+| `packages/host/src/kodax-host.ts` `createKodaXHost` / `openKodaXHost` | The library Host: claims the home, assembles, starts the core, adds the memory transport (`host-memory.ts`). `openKodaXHost(options, { holder, serve })` is the internal form `--stdio` uses. |
+| `packages/host/src/runtime-daemon/host-stdio.ts` | `attachHostStdio` (Host side) and `dialHostStdio` (client side): one frame per line, owner by `transportProvesOwner`, a malformed message → one failure with `id: null`, link stays; a line over the frame limit → one `limit_exceeded`/`invalid_frame` and end. |
 | `src/cli/host-serve-stdio.ts` | `kodax host serve --stdio`: stdout carries only frames (other writes go to stderr), end of stdin closes the Host within the daemon close deadline, then exits. Refuses `--orphan-exit-ms` and `--sessions-dir`. |
-| `src/stdio-host-client.ts` `spawnKodaXHostClient` | Spawns `host serve --stdio --config-home <home> --held-for <client name>` with the loading Node and KodaX; 60 s first handshake; respawns on the same home only after a child once served; `detached` off on Windows so the child keeps the console. |
+| `packages/host/src/stdio-host-client.ts` `spawnKodaXHostClient` | Spawns `host serve --stdio --config-home <home> --held-for <client name>` with the loading Node and KodaX; 60 s first handshake; respawns on the same home only after a child once served; `detached` off on Windows so the child keeps the console. |
 
 Rules the library Host keeps:
 
@@ -772,14 +772,14 @@ Rules the library Host keeps:
   restore the data root, clear `runningHome`. A step that fails still lets the
   rest run and fails `closed`.
 - No `process.exit`, signal handler or stdout write in the library path.
-- Host code imports `@kodax-ai/repl/headless` (config, integrations, sessions,
-  permissions, commands, history projections), never the `@kodax-ai/repl`
-  root, which loads Ink/React. `tests/bundled-runtime-host.test.mjs` runs a Host
+- `packages/host/src/headless.ts` exposes shared config, integrations, Session
+  storage, permissions, commands and history projections to REPL.
+  `tests/bundled-runtime-host.test.mjs` runs a Host
   from `dist/sdk-runtime.js` with a resolve hook and fails on any UI import.
 
 **Host layout (ADR-075).** One Host serves each agent home (`homeDir` or
 `KODAX_HOME`). It always uses the slot `RUNTIME_HOST_SLOT = 'default'`
-(`src/runtime-daemon/state.ts`): `runtime/daemon/default/` holds the lock,
+(`packages/host/src/runtime-daemon/state.ts`): `runtime/daemon/default/` holds the lock,
 `daemon.json`, token, log, owner policy, exit receipts and shutdown outcomes;
 `runtime/profiles/default/` holds Runtime state (`runs/`, `session-settings/`,
 `session-orders/`, `pending-inputs/`, `session-stops/`, `session-mcp/`,
@@ -791,7 +791,7 @@ slot so passive connect and `kodax host stop|status|logs|restart` act on it,
 and `readKodaXClientExits` reads every slot listed by `listRuntimeDaemonSlots`.
 At startup the canonical Host merges each legacy `runtime/profiles/<p>/` into
 `default` once and renames it to `<p>.merged-<YYYYMMDD>`
-(`src/runtime-daemon/profile-state-merge.ts`, ADR-075).
+(`packages/host/src/runtime-daemon/profile-state-merge.ts`, ADR-075).
 
 When the host is packaged Electron, daemon auto-start launches through an
 internal Node bootstrap and scrubs `ELECTRON_RUN_AS_NODE` before loading the
@@ -875,8 +875,9 @@ effects. Writers use SHA-256 revisions, same-directory temporary files,
 restrictive modes, and atomic rename while preserving unrelated keys.
 
 The embedded and daemon-owner hosts reuse the same service implementation in
-`src/sdk-runtime.ts` behind `runtime-daemon/server.ts` and
-`runtime-daemon/client.ts`; there is no duplicate service implementation.
+`packages/host/src/runtime/`. Assembly supplies named dependencies to
+`session-service.ts` and `run-service.ts`. The daemon attaches the transport
+to that engine in `packages/host/src/runtime-daemon/host-core.ts`.
 Protocol methods are schema-validated, run results preserve serialized errors,
 and pending event notifications are bounded while a remote subscription id is
 being established. Non-terminal persisted runs become `interrupted` after an

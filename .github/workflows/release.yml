@@ -392,6 +392,9 @@ jobs:
           npm run build:bundle
           npm run build:dts
 
+      - name: Check public SDK export inventory
+        run: node --test scripts/sdk-entrypoints.test.mjs
+
       - name: Pack and audit universal npm package
         run: node scripts/release.mjs --skip-build --pack-only
 

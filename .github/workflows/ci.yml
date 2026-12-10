@@ -60,9 +60,11 @@ jobs:
           test "$(sysctl -n kernel.unprivileged_userns_clone)" = 1
           bwrap --ro-bind / / --unshare-net --unshare-pid --proc /proc true
 
-      - name: Check workspace dependency cycles
+      - name: Check Host isolation and workspace dependency cycles
         if: matrix.gates
-        run: npm run check:cycles
+        run: |
+          node --test tests/workspace-cycles.test.mjs
+          npm run check:cycles
 
       - name: Build packages
         run: npm run build:packages
@@ -97,7 +99,7 @@ jobs:
 
       - name: Trusted text host integration
         if: matrix.gates
-        run: node node_modules/vitest/vitest.mjs run src/windows-text-transaction.test.ts src/windows-native-artifacts.test.ts
+        run: node node_modules/vitest/vitest.mjs run packages/host/src/windows-text-transaction.test.ts packages/host/src/windows-native-artifacts.test.ts
 
       - name: Real POSIX per-command sandbox concurrency gate
         if: matrix.gates
@@ -115,7 +117,7 @@ jobs:
 
       - name: Shared Host ownership recovery regressions
         if: matrix.gates
-        run: node node_modules/vitest/vitest.mjs run src/runtime-daemon/lifecycle.process-identity.test.ts src/runtime-daemon/process.owner-exit.test.ts src/sdk-runtime-daemon-upgrade.test.ts
+        run: node node_modules/vitest/vitest.mjs run packages/host/src/runtime-daemon/lifecycle.process-identity.test.ts packages/host/src/runtime-daemon/process.owner-exit.test.ts src/sdk-runtime-daemon-upgrade.test.ts
 
       - name: Unit tests
         if: matrix.suite == 'unit'
@@ -436,19 +438,19 @@ jobs:
         run: >-
           node node_modules/vitest/vitest.mjs run
           packages/agent/src/runtime/process-tree.identity-batch.test.ts
-          src/runtime-daemon/process.test.ts src/runtime-daemon/lifecycle.test.ts
-          src/runtime-daemon/manager-containment.test.ts
-          src/runtime-daemon/windows-job-supervisor.test.ts
+          packages/host/src/runtime-daemon/process.test.ts packages/host/src/runtime-daemon/lifecycle.test.ts
+          packages/host/src/runtime-daemon/manager-containment.test.ts
+          packages/host/src/runtime-daemon/windows-job-supervisor.test.ts
           src/sdk-runtime-daemon-upgrade.test.ts
 
       - name: Windows native transaction and runner tests
         run: npm run test:native
 
       - name: Windows trusted text integration and dependency boundary
-        run: node node_modules/vitest/vitest.mjs run src/windows-text-transaction.test.ts tests/feature-295-text-tool-boundary.test.ts
+        run: node node_modules/vitest/vitest.mjs run packages/host/src/windows-text-transaction.test.ts tests/feature-295-text-tool-boundary.test.ts
 
       - name: Windows WFP probe allocation regression
-        run: node node_modules/vitest/vitest.mjs run src/sandbox-runtime.test.ts -t "Windows WFP probe allocation"
+        run: node node_modules/vitest/vitest.mjs run packages/host/src/sandbox-runtime.test.ts -t "Windows WFP probe allocation"
 
       - name: Activate Windows v2 sandbox for packaged Electron gate
         env:
@@ -537,7 +539,7 @@ jobs:
         run: |
           npm run build:native
           npm run test:native
-          node node_modules/vitest/vitest.mjs run src/windows-text-transaction.test.ts src/windows-native-artifacts.test.ts
+          node node_modules/vitest/vitest.mjs run packages/host/src/windows-text-transaction.test.ts packages/host/src/windows-native-artifacts.test.ts
 
       - name: Enforce Linux glibc 2.17 ABI
         if: runner.os == 'Linux'
@@ -587,7 +589,7 @@ jobs:
           packages/coding/src/agent-runtime/tool-execution-context.test.ts
           packages/coding/src/task-engine/deterministic-evaluator.test.ts
           packages/coding/src/tools/bash.test.ts
-          src/runtime-permission-scope.test.ts
+          packages/host/src/runtime-permission-scope.test.ts
           --no-file-parallelism
           --maxWorkers=1
           --reporter=dot

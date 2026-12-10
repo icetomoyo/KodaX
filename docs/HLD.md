@@ -85,7 +85,7 @@ not manufacture activity. New cursors carry a live ordering boundary;
 
 ## 1. System Overview
 
-KodaX is a TypeScript monorepo with four core workspace packages published as
+KodaX is a TypeScript monorepo with five core workspace packages published as
 one public npm package with multiple SDK subpaths. The optional Artifact API
 is implemented in a private `artifacts` workspace and delivered in that same
 `@kodax-ai/kodax` tarball:
@@ -95,9 +95,10 @@ packages/
   llm/      provider abstraction, streaming, capability metadata
   agent/    generic Agent/Runner, orchestration, skills, MCP, tracing, workflow
   coding/   coding-agent preset, tools, prompts, sessions, workflows
-  repl/     Ink terminal UI, config, commands, session management surface
+  host/     engine, Host protocol v2, transports, sandbox, config and Session storage
+  repl/     Ink terminal UI and interactive commands
   artifacts/ private file authoring/rendering and visual evidence source module
-src/        CLI entry point and binary-facing bootstrap
+src/        CLI, ACP, bootstrap and public SDK entry points
 benchmark/  eval harness, datasets, and prompt-change rules
 ```
 
@@ -444,8 +445,10 @@ session when lease cleanup fails.
 CLI / REPL / Space / IDE / SDK / binary
           |
           v
-src/sdk-client   - Product Client connection and common launcher
-src/sdk-runtime  - low-level Host facade (daemon only)
+src/sdk-client, src/sdk-runtime-public  - public SDK facades
+          |
+          v
+packages/host    - Host protocol, runtime services and ownership
           |
           v
 packages/coding  - KodaX coding preset and tool loop
@@ -462,9 +465,11 @@ Layer rules:
 - `llm` has no dependency on KodaX product logic.
 - `agent` can be used without `coding`.
 - `coding` builds the coding agent on top of `agent` and `llm`.
-- `repl` depends on `coding` for the product runtime and owns terminal UX.
-- `src/sdk-runtime.ts` composes public host services over `coding`; it is a root
-  package facade, not a fifth workspace package and not a second agent engine.
+- `host` composes runtime services over `coding`, `agent` and `llm`. Its
+  `host-protocol` and `host-client` entries supply the browser SDK.
+- `repl` owns terminal UX and consumes the Host's headless config, command,
+  permission and Session services. CI rejects Host dependencies on `repl`
+  and the root CLI/SDK, and load-time cycles between modules or workspaces.
 - Inline capabilities such as skills, MCP, tracing, session-lineage, memory,
   and workflow are subtrees, not separate workspace packages.
 
@@ -472,9 +477,9 @@ Layer rules:
 serves every transport:
 
 ```text
-packages/llm -> packages/agent -> packages/coding            (unchanged)
+llm -> agent -> coding -> host
                       |
-   src/host-assembly  - Runtime + integrations + blobs + keys for one home
+   packages/host/src/host-assembly  - Runtime + integrations + blobs + keys for one home
    runtime-daemon/host-core - v2 peers, management, close
                       |  one v2 contract, one KodaXHostClient
       +---------------+------------------+
@@ -489,7 +494,7 @@ packages/llm -> packages/agent -> packages/coding            (unchanged)
 - `kodax host serve` without `--stdio` is the shell: it adds the endpoint,
   token, network listener, A2A, orphan/idle exit and signal handling around
   the same core.
-- The local launcher (`src/host-launcher.ts`, used by `ensureKodaXHostClient`
+- The local launcher (`packages/host/src/host-launcher.ts`, used by `ensureKodaXHostClient`
   and `kodax host start`) probes, checks and stops the Host over v2. It
   decides by build identity: an idle older build of the same installation is
   replaced, a newer or busy Host is used, and another installation's Host is
@@ -500,9 +505,8 @@ packages/llm -> packages/agent -> packages/coding            (unchanged)
   without killing it.
 - FEATURE_314 completed in `v0.8.0-alpha.1`: v2 handlers call the engine
   directly and Host protocol v1 (including the v1 stop fallback) has been
-  removed. FEATURE_322 moves the engine and the Host into `packages/host` and
-  splits the engine file; until then the "not a fifth workspace package" rule
-  above holds.
+  removed. FEATURE_322 split the engine into domain services in
+  `packages/host/src/runtime/`. The root SDK facades preserve the public subpaths.
 
 Design blocks and tickets: [v0.8.0](features/v0.8.0.md).
 
@@ -517,7 +521,7 @@ TUI / desktop / IDE / automation product consumers
   -> coding -> agent -> llm
 ```
 
-`ensureKodaXHostClient` uses the common local v2 launcher (`src/host-launcher.ts`).
+`ensureKodaXHostClient` uses the common local v2 launcher (`packages/host/src/host-launcher.ts`).
 The Host owns Session storage,
 input admission, Run outcomes, interactions, config and integrations. Clients
 replace current views and explicitly page canonical history, rather than

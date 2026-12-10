@@ -6,7 +6,18 @@ import { sdkEntriesFromPackage } from './sdk-entrypoints.mjs';
 test('builds every published JS and type entry from the same manifest', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const entries = sdkEntriesFromPackage(pkg);
-  assert.equal(Object.keys(entries).length, 15);
+  const modules = ['agent', 'llm', 'coding', 'media', 'repl', 'skills', 'mcp', 'session', 'client', 'browser', 'runtime', 'sandbox', 'a2a'];
+  const artifacts = ['index', 'client', 'runtime', 'kodax'];
+  const expected = {
+    '.': 'index',
+    ...Object.fromEntries(modules.map(name => ['./' + name, 'sdk-' + name])),
+    ...Object.fromEntries(artifacts.map(name => [name === 'index' ? './artifacts' : './artifacts/' + name, 'artifacts/dist/' + name])),
+  };
+  assert.deepEqual(Object.keys(pkg.exports).sort(), [...Object.keys(expected), './package.json'].sort());
+  for (const [subpath, name] of Object.entries(expected)) {
+    assert.deepEqual(pkg.exports[subpath], { import: `./dist/${name}.js`, types: `./dist/${name}.d.ts` });
+  }
+  assert.deepEqual(Object.keys(entries).sort(), ['index', ...modules.map(name => 'sdk-' + name)].sort());
   assert.equal(entries['sdk-browser'], 'src/sdk-browser.ts');
   assert.equal(entries['sdk-runtime'], 'src/sdk-runtime-public.ts');
   for (const source of Object.values(entries)) assert.ok(readFileSync(new URL(`../${source}`, import.meta.url)).length > 0);

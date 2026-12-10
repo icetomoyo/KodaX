@@ -60,6 +60,7 @@ export const SYSTEM_TEST_FILES = [
   'src/kodax_cli.interactive-exit.test.ts',
   'src/sdk-runtime*.test.ts',
   'src/integration-*.test.ts',
+  'packages/host/src/integration-hot-reload.test.ts',
   'src/acp_server.test.ts',
   'packages/host/src/a2a/a2a.test.ts',
   'benchmark/harness/h2-boundary-runner.test.ts',

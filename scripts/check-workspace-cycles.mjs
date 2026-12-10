@@ -2,9 +2,14 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path/posix';
 import ts from 'typescript';
+import { sdkEntriesFromPackage } from './sdk-entrypoints.mjs';
 
 const sources = new Set();
 const entries = new Map();
+const workspaceNames = new Map([['@kodax-ai/kodax', '(root)']]);
+const declared = new Map();
+const layerEdges = new Map();
+const owner = file => file.startsWith('packages/') ? file.split('/')[1] : '(root)';
 const extensions = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
 function collect(dir) {
   for (const item of readdirSync(dir, { withFileTypes: true })) {
@@ -22,6 +27,10 @@ for (const workspace of readdirSync('packages')) {
   if (!existsSync(dir + '/src') || !existsSync(dir + '/package.json')) continue;
   collect(dir + '/src');
   const pkg = JSON.parse(readFileSync(dir + '/package.json', 'utf8'));
+  workspaceNames.set(pkg.name, workspace);
+  declared.set(dir + '/package.json', Object.keys({
+    ...pkg.dependencies, ...pkg.peerDependencies, ...pkg.optionalDependencies,
+  }));
   for (const [subpath, target] of Object.entries(pkg.exports ?? { '.': pkg.main })) {
     const entry = typeof target === 'string' ? target : target?.import ?? target?.default ?? target?.require;
     if (typeof entry === 'string') {
@@ -30,6 +39,18 @@ for (const workspace of readdirSync('packages')) {
   }
 }
 if (existsSync('src')) collect('src');
+if (existsSync('package.json')) {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  const bundled = sdkEntriesFromPackage(pkg);
+  for (const [subpath, target] of Object.entries(pkg.exports)) {
+    if (!target.import) continue;
+    const name = pkg.name + (subpath === '.' ? '' : subpath.slice(1));
+    const source = subpath.startsWith('./artifacts')
+      ? entries.get('@kodax-ai/' + subpath.slice(2))
+      : bundled[path.basename(target.import, '.js')];
+    if (source) entries.set(name, source);
+  }
+}
 
 const patterns = [...entries].filter(([key]) => key.includes('*'))
   .sort(([left], [right]) => right.indexOf('*') - left.indexOf('*'));
@@ -53,8 +74,28 @@ function resolveSource(file, specifier) {
     .find(candidate => sources.has(candidate));
 }
 
+// Layer ownership includes type-only and deferred imports, even when they cannot form a load-time cycle.
+function recordLayer(file, specifier) {
+  const from = owner(file);
+  const target = specifier.startsWith('.') ? path.join(path.dirname(file), specifier) : undefined;
+  const to = target
+    ? owner(target)
+    : workspaceNames.get(specifier.match(/^(?:@[^/]+\/)?[^/]+/)?.[0]);
+  if (!to || to === from) return;
+  if (!layerEdges.has(from)) layerEdges.set(from, new Map());
+  layerEdges.get(from).set(to, file);
+}
+
+for (const [file, specifiers] of declared) {
+  for (const name of specifiers) recordLayer(file, name);
+}
+
+// Declared package dependencies and eager source imports both constrain build order.
+const packages = new Map([...workspaceNames.values()].map(name => [name, new Set(layerEdges.get(name)?.keys())]));
+
 function dependencies(file) {
   const source = readFileSync(file, 'utf8');
+  for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles) recordLayer(file, fileName);
   const emitted = /\.[cm]?tsx?$/.test(file) ? ts.transpileModule(source, {
     fileName: file,
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
@@ -105,8 +146,6 @@ function findCycles(graph) {
 }
 
 const graph = new Map([...sources].map(file => [file, dependencies(file)]));
-const packages = new Map();
-const owner = file => file.startsWith('packages/') ? file.split('/')[1] : '(root)';
 for (const [file, edges] of graph) {
   const name = owner(file);
   if (!packages.has(name)) packages.set(name, new Set());
@@ -118,3 +157,20 @@ const cycles = [...findCycles(graph), ...findCycles(packages)];
 for (const cycle of cycles) process.stderr.write(cycle.join(' -> ') + '\n');
 process.stdout.write(cycles.length + ' cycles across ' + sources.size + ' production modules\n');
 if (cycles.length) process.exitCode = 1;
+
+// Follow workspace dependencies from Host so a lower package cannot reintroduce the UI.
+const visitedLayers = new Set();
+function checkHostLayer(name, trail) {
+  if (visitedLayers.has(name)) return;
+  visitedLayers.add(name);
+  for (const [next, file] of layerEdges.get(name) ?? []) {
+    const route = [...trail, next];
+    if (next === 'repl' || next === '(root)') {
+      process.stderr.write(`Forbidden Host dependency: ${route.join(' -> ')} via ${file}\n`);
+      process.exitCode = 1;
+    } else {
+      checkHostLayer(next, route);
+    }
+  }
+}
+checkHostLayer('host', ['host']);
