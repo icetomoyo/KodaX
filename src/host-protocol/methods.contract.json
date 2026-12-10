@@ -9290,6 +9290,13 @@
                           "progress": {
                             "type": "string"
                           },
+                          "progressValue": {
+                            "type": "number"
+                          },
+                          "progressTotal": {
+                            "type": "number",
+                            "exclusiveMinimum": 0
+                          },
                           "startedAt": {
                             "type": "integer",
                             "minimum": -9007199254740991,
@@ -11628,6 +11635,13 @@
                           "progress": {
                             "type": "string"
                           },
+                          "progressValue": {
+                            "type": "number"
+                          },
+                          "progressTotal": {
+                            "type": "number",
+                            "exclusiveMinimum": 0
+                          },
                           "startedAt": {
                             "type": "integer",
                             "minimum": -9007199254740991,
@@ -11951,6 +11965,13 @@
                           },
                           "progress": {
                             "type": "string"
+                          },
+                          "progressValue": {
+                            "type": "number"
+                          },
+                          "progressTotal": {
+                            "type": "number",
+                            "exclusiveMinimum": 0
                           },
                           "startedAt": {
                             "type": "integer",
@@ -14340,6 +14361,13 @@
                           "progress": {
                             "type": "string"
                           },
+                          "progressValue": {
+                            "type": "number"
+                          },
+                          "progressTotal": {
+                            "type": "number",
+                            "exclusiveMinimum": 0
+                          },
                           "startedAt": {
                             "type": "integer",
                             "minimum": -9007199254740991,
@@ -14801,6 +14829,13 @@
                   "progress": {
                     "type": "string"
                   },
+                  "progressValue": {
+                    "type": "number"
+                  },
+                  "progressTotal": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
                   "startedAt": {
                     "type": "integer",
                     "minimum": -9007199254740991,
@@ -15081,6 +15116,13 @@
                   },
                   "progress": {
                     "type": "string"
+                  },
+                  "progressValue": {
+                    "type": "number"
+                  },
+                  "progressTotal": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
                   },
                   "startedAt": {
                     "type": "integer",

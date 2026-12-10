@@ -1562,7 +1562,7 @@ Kind: query · Who: owner
 
 ### `view.subscribe`
 
-Starts a stream of patches to a view: a Session's, or the Host document with `target.kind: 'host'`. The answer is the view as it is now.
+Returns the current view and streams changes through `view.patch`. In a Session view, a running tool's `tool.progress` is its latest progress message. Optional `tool.progressValue` and `tool.progressTotal` give the reported amount and positive total in the same units. All three disappear when the tool settles.
 
 Kind: subscription · Who: owner, user, service
 

@@ -482,7 +482,8 @@ Interaction 的 kind 决定 options 和 response：单选问题、多问题、�
 | `tool.status` | running/success/error/cancelled/awaiting_approval | success 仅表示此工具结果，不代表 Run 成功。类型允许等待审批，不承诺每个路径逐一发出所有中间状态 |
 | `tool.inputText?`, `tool.totalInputLength?` | Host 序列化的工具参数文本及可选完整 UTF-16 长度 | 输入与输出分开；补读使用 part=input，不能把预览重解析后当作原始参数 |
 | `tool.outputPath?` | Host 保存的完整工具结果引用 | 具体工具项用 part=original 补读；客户端不直接打开路径，缺失原文不能以预览冒充 |
-| `tool.progress?` | 最近的工具进度消息 | 当前提示而非追加日志；完成时可被清除 |
+| `tool.progress?` | 运行中的工具最近一次进度文案 | 原位更新，工具结算时清除 |
+| `tool.progressValue?`, `tool.progressTotal?` | 服务端报告的有限进度值及可选的正总量，单位由服务端决定 | 两者齐备时可计算百分比，缺少总量时显示文案或当前值。结算时两个数值均清除 |
 | `tool.startedAt?`, `tool.endedAt?` | 工具开始/结束的 Unix 毫秒时间 | 两者具备时才可计算执行耗时；不存在 endedAt 不等于当前一定还运行 |
 
 工具项与模型发出的工具调用一一对应：`tool.callId` 是模型 tool_use 的 id，经 `tool_call`
@@ -490,6 +491,8 @@ Interaction 的 kind 决定 options 和 response：单选问题、多问题、�
 `executeProcess` 发起的内部调用不产生工具项，但仍经过同样的权限、沙箱与审批检查；
 这类审批交互的 `toolCallId` 不对应任何工具项，按工具名与输入呈现即可。处理器的
 `reportProgress` 与经 `tool_call` 运行的工具进度都更新模型发出的那次调用的项。
+
+MCP 服务端发出 `notifications/progress` 时，`view.subscribe` 的订阅者从 `view.patch` 收到该工具项的更新。直接调用和默认 `script_exec` 中的 MCP 调用均使用实际执行工具的项。文案优先取服务端的 `message`，缺省时为 `Progress {progress}/{total}` 或 `Progress {progress}`。进度只供实时展示，`history.read` 返回的历史项不含这三个字段。
 
 Run 进入终态后，它的工具项不再保持 running 或 awaiting_approval：尚无结果的项以
 cancelled 收尾并带 `endedAt`。恢复会话时，Host 丢弃旧版本保存的内部调用记录，

@@ -8765,7 +8765,8 @@ after that, and in how calls ran:
    carries a progress token, so server progress restarts the timeout. A stop
    sends `notifications/cancelled`.
 7. Discovery retries HTTP 408, 429 and 5xx twice, after 500 ms and 1500 ms.
-   `tools/call` never retries, because it may already have had side effects.
+   A transient failure during `tools/call` leaves its side effects unknown. The client
+   only retries a call after an explicit protocol rejection as described in ADR-110.
 8. The catalog cache stores a fingerprint of the server's command, args, cwd,
    url, env, headers and tool filters. A mismatch refetches. A cache without
    a fingerprint is still read.
@@ -8784,9 +8785,8 @@ after that, and in how calls ran:
   The user already trusts a configured server to run its own code.
 - Read-only annotations are server-declared. A server that mislabels a
   writing tool can run it without a prompt in Plan and Edits.
-- A slow tool now runs for up to five minutes before the model hears of it.
-  Server progress is not yet shown to the user. FEATURE_319 adds that on the
-  v2 protocol.
+- A slow tool may keep a call alive beyond the default five-minute idle timeout.
+  FEATURE_319 exposes server progress on the live Host v2 tool item (ADR-110).
 - Evals: `tests/mcp-progressive-disclosure.eval.ts` (direct correct calls
   6/6 versus 0/6) and `tests/mcp-server-purpose.eval.ts` (the right server
   searched 12/12 versus 0/12, no over-trigger). Both recommend shipping.
@@ -11322,3 +11322,17 @@ Constraints: zero coding-intelligence drift, zero Turn-1 prompt/schema inflation
   Adding prompt-like prose to `script_wait` violates ADR-033 and bloats tool results; keeping `tool.bash.input_schema` byte-identical preserves Turn-1 prompt-cache stability and zero intelligence drift.
 
 **Prompt-change discipline (ADR-033)**: `tool.bash.input_schema` is byte-identical, no new `script_wait` guidance fields were added, and the edits to `script_exec` / `script_wait` descriptions (`cell deadline` → `guest deadline (admitted host calls run under their own timeout)`) are minimal factual contract alignment with existing runtime behavior (~+4 tokens, zero behavioral rules or negative bans), so no paid LLM eval is required.
+
+## ADR-110: MCP progress belongs to the live tool item
+
+Accepted for the unreleased v0.8.0 on 2026-12-10 (FEATURE_319, Host v2 revision 7).
+
+Long MCP calls already renewed their idle timeout with a progress token. Callers also need to see which phase a tool has reached, and to stop a pending resource read from the same Run.
+
+- Route `notifications/progress` through the active capability call and the existing tool-progress callback. Both a direct call and a `script_exec` leaf have a live tool item. Store the latest message, amount and optional positive total on that item. Suppress duplicate and rapid same-phase updates after renewing the idle timeout. A new phase or completion bypasses the cadence limit. Clients may coalesce intermediate views.
+- Clear progress at settlement. Display checkpoints and conversation history carry the tool result. The optional numeric fields fit the unreleased revision 7 schema.
+- Use one cancel path for tools and resource reads. The Run's signal stays in local execution options. On abort, send `notifications/cancelled` for the pending request ID. A failed tool call can already have had side effects. A 5xx response or dropped connection ends the attempt. Only explicit protocol rejection permits another attempt after session renewal, authentication or URL elicitation.
+- Discover paginated URI templates through the resource catalog and budget defined in ADR-083. Search returns the template ID, describe gives the URI pattern, and read takes the encoded concrete URI. Static resources take precedence on an ID collision. A server can omit either list method.
+- Keep the source text and structured data available to Script cells even when the display result is truncated. When both renderings contain equivalent JSON, show one copy to the model. Preserve distinct summaries. Decode textual resource blobs as UTF-8 up to 1 MiB and use MIME type, byte count and URI to identify binary or oversized resources.
+
+A separate progress event log would replay stale UI state. A filesystem projection would add a platform-specific access path alongside the existing capability permissions and cancellation. Neither is needed for these operations. Client behavior and repeatable checks are in the [client contract](CLIENT_CONTRACT.md) and [release test guide](test-guides/v0.8.0_TEST_GUIDE.md#feature_319-mcp-progress-and-resource-reads).
