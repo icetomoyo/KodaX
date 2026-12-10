@@ -260,7 +260,6 @@ describe.each([
     const requests: PhysicalRequest[] = [];
     const snapshots: RuntimeContextBudgetSnapshot[] = [];
     const timeline: string[] = [];
-    vi.stubEnv('KODAX_MEMORY_NOTES', '1');
     registerScriptedProvider(native, requests, timeline);
     compactMock.mockImplementation(async (messages: KodaXMessage[]) => {
       timeline.push('compact');

@@ -5180,8 +5180,6 @@ describe('v2 Memory', () => {
   type NoteAnswer = { readonly note: Note };
 
   it('lets a person keep notes that the Runs in the project read, and answers each change sent again', async () => {
-    // The suite pins the legacy memory; the notes are the product default.
-    vi.stubEnv('KODAX_MEMORY_NOTES', '1');
     const host = await makeModelHost();
     const runtime = await host.start();
     const user = await connect('user', runtime, host.workspace);

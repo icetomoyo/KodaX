@@ -83,7 +83,7 @@ export const SYSTEM_TEST_FILES = [
   'packages/coding/src/tools/repo-intelligence-tools.test.ts',
   'packages/coding/src/tools/semantic-lookup.test.ts',
   'packages/repl/src/common/agent-mode-migration.test.ts',
-  'packages/repl/src/commands/memory-command.test.ts',
+  'packages/repl/src/commands/note-memory-command.test.ts',
   'packages/repl/src/**/*storage*.test.ts',
   'packages/repl/src/session/public-api.test.ts',
 ];

@@ -216,8 +216,6 @@ import {
 import { stripAnsi } from "./utils/strip-ansi.js";
 import { createConfirmationDialogQueue } from "./utils/confirmation-dialog-queue.js";
 import {
-} from "@kodax-ai/agent";
-import {
   buildSessionTree,
   createSessionLineage,
   extractArtifactLedger,
@@ -10762,7 +10760,6 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           // lineage the Host wrote instead of mutating it here.
           goal: options.goal,
           compactSession: options.compactSession,
-          // FEATURE_298 T36/T34 — the Host owns the Memory plane.
           refreshSessionLineage: options.sessionCommands?.read ? undefined : async () =>
             (await storage.getLineage?.(context.sessionId)) ?? undefined,
           exit: requestGracefulExit,

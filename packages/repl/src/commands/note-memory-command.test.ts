@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { addMemoryStats, setAgentConfigHome } from '@kodax-ai/agent';
 import { noteStoresFor, resolveNotePlace, type NotePlace } from '@kodax-ai/coding';
 
-import { memoryCommand } from './memory-command.js';
+import { memoryCommand } from './note-memory-command.js';
 
 let home: string;
 let cwd: string;

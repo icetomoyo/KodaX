@@ -73,8 +73,8 @@ import {
   readProviderFailure,
 } from '../execution-failure.js';
 import { MEMORY_TOOL_NAME } from '../tools/memory.js';
-import { createNoteMemoryBinding, shouldReflectNotes, noteMemoryAppliesTo, resolveNotePlace } from '../memory/note-memory.js';
-import { scheduleNoteRunFinish } from '../memory/note-reflection-job.js';
+import { createNoteMemoryBinding, noteMemoryAppliesTo, resolveNotePlace } from '../memory/note-memory.js';
+import { scheduleNoteFollowUp as scheduleNoteFollowUpRun } from '../memory/note-follow-up.js';
 import type {
   KodaXHarnessProfile,
   KodaXManagedTask,
@@ -680,23 +680,7 @@ function scheduleNoteFollowUp(options: KodaXOptions, run: {
   readonly model: string | undefined;
 }): void {
   if (!noteMemoryAppliesTo(options)) return;
-  let provider: KodaXBaseProvider;
-  try {
-    provider = resolveProvider(run.providerName);
-  } catch (error) {
-    emitResilienceDebug('[memory:note-follow-up:error]', { error: error instanceof Error ? error.message : String(error) });
-    return;
-  }
-  void scheduleNoteRunFinish({
-    place: resolveNotePlace(options),
-    reflect: shouldReflectNotes(options),
-    ownWork: options.events?.runMemoryWork,
-    sessionId: run.sessionId,
-    messages: run.messages,
-    earlierCalls: run.earlierCalls,
-    provider,
-    ...(run.model === undefined ? {} : { model: run.model }),
-  });
+  scheduleNoteFollowUpRun(options, run);
 }
 
 export async function runManagedTaskViaRunner(

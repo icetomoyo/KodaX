@@ -6,7 +6,7 @@ import type { KodaXMessage } from '@kodax-ai/llm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { CURSOR_FILE } from './reflection-cursor.js';
-import { drainPendingReflections, reflectSession, REFLECT_AGAIN_AFTER_TURNS, type ReflectionJudge } from './reflect-session.js';
+import { deferSessionReflection, drainPendingReflections, reflectSession, REFLECT_AGAIN_AFTER_TURNS, type ReflectionJudge } from './reflect-session.js';
 import { createNoteStore } from './store.js';
 
 const turns = (count: number): KodaXMessage[] =>
@@ -120,5 +120,14 @@ describe('reflectSession: evidence the cadence, compaction or an exit would lose
     await run(turns(2), { judge: async () => { throw new Error('provider down'); } }).catch(() => undefined);
     expect(await drain({ now: at(40), dailyCap: 1 })).toEqual([{ status: 'skipped', reason: 'daily-cap' }]);
     expect(await drain({ now: at(41), dailyCap: 2 })).toMatchObject([{ status: 'done' }]);
+  });
+
+  it('skips deferSessionReflection when the session is already reflected at the same turn count, and saves when new turns arrived', async () => {
+    await run(turns(2));
+    await deferSessionReflection({ cursorRoot: dir, sessionId: 's1', project: 'p', messages: turns(2) });
+    expect(await drain({ now: at(1) })).toEqual([]);
+    await deferSessionReflection({ cursorRoot: dir, sessionId: 's1', project: 'p', messages: turns(3) });
+    expect(await drain({ now: at(2) })).toMatchObject([{ status: 'done' }]);
+    expect(seen.at(-1)).toContain('request number 2');
   });
 });

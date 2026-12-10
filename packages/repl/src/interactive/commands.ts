@@ -103,7 +103,7 @@ import {
   hostExecutionConfigCommand,
   saveAndApplyHostSetting,
 } from '../commands/host-settings.js';
-import { memoryCommand } from '../commands/memory-command.js';
+import { memoryCommand } from '../commands/note-memory-command.js';
 import { goalCommand } from '../commands/goal-command.js';
 import { workflowCommand } from '../commands/workflow-command.js';
 import { currentMessageCount, moveToNewSession, newCommand } from '../commands/new-command.js';

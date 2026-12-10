@@ -4,7 +4,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 import { emitKodaXDiagnostic } from '../diagnostics.js';
 
-import { readApprovedSkillRecords, type LegacySkillRecord } from './legacy-skill-records.js';
+import { isFileError, isRecord, readApprovedSkillRecords, type LegacySkillRecord } from './legacy-skill-records.js';
 
 /**
  * One-time copy of every approved (`active_learned`) learned Skill into
@@ -187,12 +187,4 @@ function comparable(value: string): string {
 
 function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isFileError(error: unknown, code: string): boolean {
-  return isRecord(error) && error.code === code;
 }

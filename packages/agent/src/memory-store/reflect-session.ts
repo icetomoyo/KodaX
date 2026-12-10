@@ -83,9 +83,12 @@ export async function reflectSession(input: ReflectSessionInput): Promise<Reflec
 /** A closing Host cannot wait for a shared store. Append independently of its live cursor. */
 export async function deferSessionReflection(input: Pick<ReflectSessionInput, 'cursorRoot' | 'sessionId' | 'project' | 'messages'>): Promise<void> {
   if (!shouldReflect(input.messages)) return;
+  const userTurns = signalsOf(collectSegments(input.messages)).userTurns;
+  const before = await reflectedUserTurns(input.cursorRoot, input.sessionId);
+  if (before !== undefined && userTurns === before) return;
   await savePending(input.cursorRoot, {
     sessionId: input.sessionId, ...projectOf(input), at: Date.now(), frozen: true,
-    userTurns: signalsOf(collectSegments(input.messages)).userTurns, evidence: buildEvidence(input.messages),
+    userTurns, evidence: buildEvidence(input.messages),
   });
 }
 

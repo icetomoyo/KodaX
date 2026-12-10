@@ -1370,8 +1370,6 @@ Keyboard Shortcuts:
     // wrote (same session file) instead of mutating it here.
     goal: options.goal,
     compactSession: options.compactSession,
-    // FEATURE_298 T36/T34 — the Host owns the Memory plane; without this
-    // forward the product wiring is silently dropped and /memory breaks.
     refreshSessionLineage: options.sessionCommands?.read ? undefined : async () =>
       (await storage.getLineage?.(context.sessionId)) ?? undefined,
     exit: () => {

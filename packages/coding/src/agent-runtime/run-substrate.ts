@@ -183,8 +183,8 @@ import { actorQueueId } from './actor-queue.js';
 import { resolvePerTurnProvider } from './per-turn-provider-resolution.js';
 import { bindModelSkillSelection } from '../skill-invocation-policy.js';
 import { activateMemoryTool, MEMORY_TOOL_NAME } from '../tools/memory.js';
-import { createNoteMemoryBinding, shouldReflectNotes, noteFailureReminder, noteMemoryAppliesTo, resolveNotePlace, toolBatchFailed } from '../memory/note-memory.js';
-import { scheduleNoteRunFinish } from '../memory/note-reflection-job.js';
+import { createNoteMemoryBinding, noteFailureReminder, noteMemoryAppliesTo, resolveNotePlace, toolBatchFailed } from '../memory/note-memory.js';
+import { scheduleNoteFollowUp } from '../memory/note-follow-up.js';
 import {
   activateSessionHistoryTools,
   canActivateSessionHistoryTools,
@@ -993,23 +993,13 @@ async function runSubstrateInContext(
       ...(runtimeSessionSnapshot ? { runtimeSessionSnapshot } : {}),
     };
     if (noteEarlierCalls !== undefined) {
-      try {
-        // Not awaited: the run is over, and usage counting and reflection are background work.
-        void scheduleNoteRunFinish({
-          place: resolveNotePlace(options),
-          reflect: shouldReflectNotes(options),
-          ownWork: options.events?.runMemoryWork,
-          sessionId,
-          messages: finalized.messages,
-          earlierCalls: noteEarlierCalls,
-          provider: resolveProvider(turnState.currentProviderName),
-          ...(turnState.currentModelOverride === undefined ? {} : { model: turnState.currentModelOverride }),
-        });
-      } catch (error) {
-        emitResilienceDebug('[memory:note-follow-up:error]', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+      scheduleNoteFollowUp(options, {
+        sessionId,
+        messages: finalized.messages,
+        earlierCalls: noteEarlierCalls,
+        providerName: turnState.currentProviderName,
+        model: turnState.currentModelOverride,
+      });
     }
     return finalized;
   };

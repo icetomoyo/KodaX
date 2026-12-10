@@ -7,7 +7,8 @@
 import chalk from 'chalk';
 
 import { NOTE_SCOPES, readMemoryStats, type MemoryNote, type MemoryStatName, type NoteScope, type NoteStore } from '@kodax-ai/agent';
-import { noteStoresFor, type NotePlace } from '@kodax-ai/coding';
+import { noteStoresFor, resolveNotePlace, type NotePlace } from '@kodax-ai/coding';
+import type { Command } from './types.js';
 
 type Stores = Readonly<Record<NoteScope, NoteStore>>;
 
@@ -121,3 +122,18 @@ export async function runNoteMemoryCommand(place: NotePlace, args: readonly stri
   if (sub !== 'help' && sub !== '--help' && sub !== '-h') console.log(chalk.yellow(`\n[memory] unknown subcommand: ${sub}`));
   printNoteMemoryHelp();
 }
+
+export const memoryCommand: Command = {
+  name: 'memory',
+  category: 'Skills and Memory',
+  description: 'View or manage durable Memory',
+  usage: '/memory [list|candidates|show|approve|forget|help]',
+  argumentHint: 'list | candidates | show <id> | approve <id> | forget <id> | help',
+  handler: async (args, context, callbacks) => {
+    const options = callbacks.createKodaXOptions?.() ?? { provider: '' };
+    const cwd = options.context?.executionCwd ?? context.runtimeInfo?.executionCwd
+      ?? context.runtimeInfo?.workspaceRoot ?? process.cwd();
+    await runNoteMemoryCommand(resolveNotePlace(options, cwd), args);
+  },
+  detailedHelp: printNoteMemoryHelp,
+};
