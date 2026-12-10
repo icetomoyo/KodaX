@@ -1886,11 +1886,11 @@ describe('daemon CLI smoke', () => {
  */
 async function startLegacySlotHost(homeDir: string, slot: string): Promise<{ readonly runtimeId: string; close(): Promise<void> }> {
   const script = path.join(homeDir, 'legacy-slot-host.mjs');
-  const source = (file: string) => JSON.stringify(pathToFileURL(path.join(process.cwd(), 'src', file)).href);
+  const hostModule = (name: string) => JSON.stringify(import.meta.resolve('@kodax-ai/host/internal/' + name));
   fs.writeFileSync(script, [
-    `import { acquireRuntimeDaemonLease } from ${source('runtime-daemon/manager.ts')};`,
-    `import { createKodaXHostRuntime } from ${source('sdk-runtime.ts')};`,
-    `import { writeRuntimeDaemonShutdownOutcome } from ${source('runtime-daemon/state.ts')};`,
+    `import { acquireRuntimeDaemonLease } from ${hostModule('runtime-daemon/manager')};`,
+    `import { createKodaXHostRuntime } from ${hostModule('embedded-runtime')};`,
+    `import { writeRuntimeDaemonShutdownOutcome } from ${hostModule('runtime-daemon/state')};`,
     `const homeDir = ${JSON.stringify(homeDir)}; const profile = ${JSON.stringify(slot)};`,
     'let runtimeId;',
     'const lease = await acquireRuntimeDaemonLease({ homeDir, profile, createRuntime: async daemonHostRuntimeId => {',

@@ -360,7 +360,7 @@ describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
             type: 'tool_use',
             id: 'wait-1',
             name: 'wait_agent',
-            input: { actor_path: '/root/token_worker', timeout_ms: 5_000 },
+            input: { actor_path: '/root/token_worker', timeout_ms: 10_000 },
           } satisfies KodaXToolUseBlock],
           stopReason: 'tool_use',
           usage: usage(50, 50), // 100 more parent tokens (total parent-only = 300 < 900, but with child = 1100 >= 900!)
@@ -408,11 +408,14 @@ describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
     let parentTurns = 0;
     let childTurns = 0;
 
-    const provider = new ScriptedBudgetProvider(providerName, (_turn, recorded) => {
+    let enterFinalToolBatch!: () => void;
+    const finalToolBatch = new Promise<void>(resolve => { enterFinalToolBatch = resolve; });
+    const provider = new ScriptedBudgetProvider(providerName, async (_turn, recorded) => {
       const serialized = JSON.stringify(recorded.messages);
       const isChild = serialized.includes('FINAL_ITER_CHILD_PROBE')
         && !serialized.includes('Run child on final iter.');
       if (isChild) {
+        await finalToolBatch;
         childTurns += 1;
         return {
           textBlocks: [{ type: 'text', text: 'Child finished with heavy usage.' }],
@@ -451,14 +454,19 @@ describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
           type: 'tool_use',
           id: 'wait-final-1',
           name: 'wait_agent',
-          input: { actor_path: '/root/final_iter_worker', timeout_ms: 5_000 },
+          input: { actor_path: '/root/final_iter_worker', timeout_ms: 10_000 },
         } satisfies KodaXToolUseBlock],
         stopReason: 'tool_use',
         usage: usage(60, 40),
       };
     });
 
-    const { client, workspace } = await startBudgetHost({ providerName, provider });
+    const { client, workspace } = await startBudgetHost({ providerName, provider,
+      extensions: [api => api.hook('tool:before', call => {
+        if (call.name === 'wait_agent') enterFinalToolBatch();
+      })],
+    });
+    cleanup.push(enterFinalToolBatch);
     const { session } = await client.call('session.create', {
       requestId: createRequestId(),
       projectRoot: workspace,

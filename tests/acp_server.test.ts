@@ -20,7 +20,7 @@ import {
 } from '@kodax-ai/coding';
 import type { AcpLogLevel } from '../src/acp_logger.js';
 import type { AcpEventSink, AcpRuntimeEvent } from '../src/acp_events.js';
-import { FileSessionStorage } from '@kodax-ai/repl';
+import { FileSessionStorage } from '@kodax-ai/host/headless';
 
 const {
   runManagedTaskMock,
@@ -67,8 +67,8 @@ vi.mock('@kodax-ai/coding', async (importOriginal) => {
   };
 });
 
-vi.mock('@kodax-ai/repl', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@kodax-ai/repl')>();
+vi.mock('@kodax-ai/host/headless', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@kodax-ai/host/headless')>();
   return {
     ...actual,
     prepareRuntimeConfig: prepareRuntimeConfigMock,
