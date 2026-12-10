@@ -27,7 +27,7 @@ import crypto from 'crypto';
 
 import { Runner, emitKodaXDiagnostic } from '@kodax-ai/agent';
 import type { LocalToolDefinition } from '../tools/types.js';
-import { registerTool } from '../tools/registry.js';
+import { registerTool } from '../tools/registry-state.js';
 import { safeFallbackToClassifierInput } from '../tools/classifier-projection.js';
 import { withFileMutation } from '../tools/_internal/file-mutation-queue.js';
 import type { KodaXToolDefinition } from '@kodax-ai/llm';
@@ -37,7 +37,7 @@ import {
   _resetAgentResolverForTesting,
   listConstructedAgents,
   registerConstructedAgent,
-} from './agent-resolver.js';
+} from './agent-bindings.js';
 import type { Agent as CoreAgent } from '@kodax-ai/agent';
 import {
   runSandboxAgentTest,

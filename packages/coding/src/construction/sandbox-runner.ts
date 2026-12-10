@@ -31,7 +31,7 @@ import type {
   RunnerLlmReturn,
 } from '@kodax-ai/agent';
 
-import { resolveConstructedAgent } from './agent-resolver.js';
+import { resolveConstructedAgent } from './agent-bindings.js';
 import type { AgentArtifact, AgentTestCase } from './types.js';
 
 /**

@@ -26,8 +26,8 @@ import { staticText } from '../prompts/static-text.js';
 import { VISUAL_TOOL_NAMES } from '@kodax-ai/agent/media';
 import type { LocalToolDefinition, ToolHandlerSync } from './types.js';
 import type { KodaXToolExecutionContext } from '../types.js';
-import { getRegisteredToolDefinition, getToolDefinition, listToolDefinitions } from './index.js';
-import { isMcpToolName, isToolDeferredLoading, isToolInWorkMode } from './registry.js';
+import { getRegisteredToolDefinition, getToolDefinition, listToolDefinitions } from './registry-state.js';
+import { isMcpToolName, isToolDeferredLoading, isToolInWorkMode } from './registry-state.js';
 import { isSessionHistoryTool } from './session-history.js';
 import { listRunScopedTools, lookupRunScopedTool, toModelToolDefinition } from '../agent-runtime/run-scoped-tools.js';
 

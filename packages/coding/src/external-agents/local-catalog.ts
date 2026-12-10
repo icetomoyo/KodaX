@@ -11,7 +11,7 @@ import {
   listConstructedAgentsWithSource,
   type ConstructedAgentEntry,
   type KodaXAgentScope,
-} from '../construction/agent-resolver.js';
+} from '../construction/agent-bindings.js';
 
 const NATIVE_AGENT_ID = 'native:kodax-child';
 

@@ -53,7 +53,7 @@
  * No exception propagation per ADR-021 unified tool-result envelope.
  */
 
-import { runActiveExtensionHook, emitActiveExtensionEvent } from '../extensions/runtime.js';
+import { runActiveExtensionHook, emitActiveExtensionEvent } from '../extensions/active-hooks.js';
 import type {
   ExtensionTodoCreateSeed,
   KodaXTodoItem,

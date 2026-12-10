@@ -32,17 +32,8 @@ import type { KodaXToolExecutionContext } from '../types.js';
 import { Runner, listRegisteredInvariants } from '@kodax-ai/agent';
 import { SELF_MODIFY_TOOL_NAME } from './self-modify-tool.js';
 
-import {
-  type AgentArtifact,
-  type AgentContent,
-  type StagedHandle,
-  type TestResult,
-  stage as stageArtifact,
-  testArtifact,
-  activate as activateArtifact,
-  listArtifacts,
-  readArtifact,
-} from '../construction/index.js';
+import { type AgentArtifact, type AgentContent, type StagedHandle, type TestResult } from '../construction/types.js';
+import { stage as stageArtifact, test as testArtifact, activate as activateArtifact, list as listArtifacts, readArtifact } from '../construction/runtime.js';
 import { buildAdmissionManifest } from '../construction/admission-bridge.js';
 import { readOptionalString } from './internal.js';
 

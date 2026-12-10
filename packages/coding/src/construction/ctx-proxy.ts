@@ -44,7 +44,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { KodaXToolExecutionContext } from '../types.js';
-import { executeTool, getRegisteredToolDefinition } from '../tools/registry.js';
+import { executeTool, getRegisteredToolDefinition } from '../tools/registry-state.js';
 import type { Capabilities } from './types.js';
 import { CapabilityDeniedError } from './types.js';
 

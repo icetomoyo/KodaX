@@ -26,19 +26,10 @@
  */
 
 import type { KodaXToolExecutionContext } from '../types.js';
-import {
-  type ConstructionArtifact,
-  type SchemaProvider,
-  type StagedHandle,
-  type TestResult,
-  DEFAULT_HANDLER_TIMEOUT_MS,
-  runAstRules,
-  validateToolSchemaForProvider,
-  stage as stageArtifact,
-  testArtifact,
-  activate as activateArtifact,
-  readArtifact,
-} from '../construction/index.js';
+import { type ConstructionArtifact, type StagedHandle, type TestResult, DEFAULT_HANDLER_TIMEOUT_MS } from '../construction/types.js';
+import { type SchemaProvider, validateToolSchemaForProvider } from '../construction/provider-schema.js';
+import { runAstRules } from '../construction/ast-rules.js';
+import { stage as stageArtifact, test as testArtifact, activate as activateArtifact, readArtifact } from '../construction/runtime.js';
 import { readOptionalString } from './internal.js';
 
 /**

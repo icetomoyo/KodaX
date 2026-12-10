@@ -59,11 +59,4 @@ export function toKodaXInputArtifacts(
   });
 }
 
-// CAP-046 (`extractPromptComparableText`, `extractComparableUserMessageText`)
-// extracted to `agent-runtime/middleware/auto-resume.ts` in FEATURE_100 P2;
-// re-export below so external consumers (round-boundary.ts, index.ts barrel)
-// keep working unchanged.
-export {
-  extractPromptComparableText,
-  extractComparableUserMessageText,
-} from './agent-runtime/middleware/auto-resume.js';
+export { extractPromptComparableText, extractComparableUserMessageText } from './agent-runtime/prompt-content.js';

@@ -53,30 +53,9 @@ import type { KodaXMessage } from '@kodax-ai/llm';
 import type { KodaXInputArtifact } from '../../types.js';
 import { extractTitleFromMessages } from '../../session.js';
 import { normalizeLoadedSessionMessages } from '../../task-engine/_internal/round-boundary.js';
-import { buildPromptMessageContent } from '../prompt-content.js';
+import { buildPromptMessageContent, extractComparableUserMessageText } from '../prompt-content.js';
 
-export function extractPromptComparableText(
-  content: string | readonly KodaXContentBlock[],
-): string {
-  if (typeof content === 'string') {
-    return content;
-  }
-
-  return content
-    .filter((block): block is Extract<KodaXContentBlock, { type: 'text' }> => block.type === 'text')
-    .map((block) => block.text)
-    .join('\n');
-}
-
-export function extractComparableUserMessageText(
-  message: KodaXMessage | undefined,
-): string | undefined {
-  if (!message || message.role !== 'user') {
-    return undefined;
-  }
-
-  return extractPromptComparableText(message.content);
-}
+export { extractPromptComparableText, extractComparableUserMessageText } from '../prompt-content.js';
 
 export interface ResolvedInitialMessages {
   messages: KodaXMessage[];

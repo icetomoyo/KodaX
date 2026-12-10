@@ -82,7 +82,7 @@
  * (Hermetic test coverage: see todo-update.test.ts.)
  */
 
-import { emitActiveExtensionEvent, runActiveExtensionHook } from '../extensions/runtime.js';
+import { emitActiveExtensionEvent, runActiveExtensionHook } from '../extensions/active-hooks.js';
 import type { KodaXTodoItem } from '../extensions/types.js';
 import type {
   KodaXToolExecutionContext,

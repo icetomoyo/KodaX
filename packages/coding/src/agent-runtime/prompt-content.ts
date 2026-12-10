@@ -22,6 +22,7 @@
  * CAP-046 (duplicate-message detection) lands.
  */
 
+import type { KodaXMessage } from '@kodax-ai/llm';
 import type { KodaXContentBlock, KodaXInputArtifact } from '../types.js';
 import { KodaXMediaError } from '../media/errors.js';
 
@@ -58,4 +59,27 @@ export function buildPromptMessageContent(
     );
   }
   return blocks;
+}
+
+export function extractPromptComparableText(
+  content: string | readonly KodaXContentBlock[],
+): string {
+  if (typeof content === 'string') {
+    return content;
+  }
+
+  return content
+    .filter((block): block is Extract<KodaXContentBlock, { type: 'text' }> => block.type === 'text')
+    .map((block) => block.text)
+    .join('\n');
+}
+
+export function extractComparableUserMessageText(
+  message: KodaXMessage | undefined,
+): string | undefined {
+  if (!message || message.role !== 'user') {
+    return undefined;
+  }
+
+  return extractPromptComparableText(message.content);
 }

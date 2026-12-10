@@ -1,3 +1,5 @@
+import { bindActiveHookLookup } from './active-hooks.js';
+export { emitActiveExtensionEvent, runActiveExtensionHook } from './active-hooks.js';
 import path from 'path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { withToolRegistrySnapshot } from '../tools/registry.js';
@@ -2420,21 +2422,7 @@ export function bindActiveExtensionExecutionRuntime(runtime: unknown): () => voi
   };
 }
 
-export async function emitActiveExtensionEvent<TEvent extends keyof ExtensionEventMap>(
-  event: TEvent,
-  payload: ExtensionEventMap[TEvent],
-): Promise<void> {
-  const frame = executionFrames.getStore();
-  await (frame ? frame.activeExecutionRuntime ?? frame.activeRuntime : activeExtensionExecutionRuntime ?? activeExtensionRuntime)?.emit(event, payload);
-}
-
-export async function runActiveExtensionHook<THook extends keyof ExtensionHookMap>(
-  hook: THook,
-  payload: Parameters<ExtensionHookMap[THook]>[0],
-): Promise<Awaited<ReturnType<ExtensionHookMap[THook]>> | undefined> {
-  const frame = executionFrames.getStore();
-  return (frame ? frame.activeExecutionRuntime ?? frame.activeRuntime : activeExtensionExecutionRuntime ?? activeExtensionRuntime)?.runHook(hook, payload);
-}
+bindActiveHookLookup(getCurrentActiveHookRuntime);
 
 function getCurrentActiveHookRuntime(): ActiveExtensionExecutionRuntime | null {
   const frame = executionFrames.getStore();

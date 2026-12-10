@@ -60,6 +60,10 @@ jobs:
           test "$(sysctl -n kernel.unprivileged_userns_clone)" = 1
           bwrap --ro-bind / / --unshare-net --unshare-pid --proc /proc true
 
+      - name: Check workspace dependency cycles
+        if: matrix.gates
+        run: npm run check:cycles
+
       - name: Build packages
         run: npm run build:packages
 

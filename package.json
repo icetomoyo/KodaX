@@ -145,6 +145,7 @@
     "bench:conversation-page-cold-open": "tsx benchmark/perf/runtime-conversation-page-cold-open.bench.ts",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "clean:packages": "npm run clean --workspaces",
+    "check:cycles": "node scripts/check-workspace-cycles.mjs",
     "typecheck": "npm run typecheck:src && npm run typecheck:tests",
     "typecheck:src": "tsc -p tsconfig.check.json",
     "typecheck:tests": "tsc -p tsconfig.test.json && tsc -p packages/artifacts/tsconfig.test.json"

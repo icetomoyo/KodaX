@@ -7,7 +7,7 @@
  * decision — no Resolver class).
  */
 
-import { getToolRegistrations, listTools } from '../tools/registry.js';
+import { getToolRegistrations, listTools } from '../tools/registry-state.js';
 import type { RegisteredToolDefinition } from '../tools/types.js';
 
 /**

@@ -40,12 +40,8 @@
 
 import type { KodaXToolExecutionContext } from '../types.js';
 
-import {
-  type AgentArtifact,
-  getRuntimeCwd,
-  listArtifacts,
-  stage as stageArtifact,
-} from '../construction/index.js';
+import { type AgentArtifact } from '../construction/types.js';
+import { getRuntimeCwd, list as listArtifacts, stage as stageArtifact } from '../construction/runtime.js';
 import {
   appendAuditEntry,
   computeDiffHash,
