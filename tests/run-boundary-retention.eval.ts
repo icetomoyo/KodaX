@@ -13,6 +13,7 @@
  *   inside the fixture guard. Arms stay sealed until blind-review.json exists.
  *   r4 supersedes r3, whose pilot was invalid from a harness defect.
  */
+import { runtimeSourceFiles } from './runtime-source-files.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -360,7 +361,7 @@ const FROZEN_SOURCES = [
   'packages/coding/src/task-engine/_internal/managed-task/role-prompt.ts',
   'packages/coding/src/task-engine/_internal/managed-task/role-prompts.ts',
   'packages/coding/src/agents/worker-role-prompt.ts',
-  'src/sdk-runtime.ts',
+  ...runtimeSourceFiles(),
   'benchmark/datasets/product-multiturn/fixture.ts',
   'tests/shared-contract-natural-runtime.ts',
   'tests/restructured-worker-contract.ts',

@@ -110,7 +110,6 @@ export function classifyRuntimeRunFailure(error: unknown): {
 }
 
 export const RUNTIME_SAFE_FAILURE_MESSAGE_LIMIT = 1_024;
-
 export const RUNTIME_FAILURE_DETAIL_LIMIT = 1_024;
 
 const RUNTIME_MAX_RETRY_AFTER_MS = 86_400_000;

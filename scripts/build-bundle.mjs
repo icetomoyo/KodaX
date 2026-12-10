@@ -430,9 +430,9 @@ const cliResult = await build({
     name: 'lazy-cli-history-reader',
     setup(builder) {
       builder.onResolve({ filter: /^\.\/a2a\/server\.js$/ }, () => ({ path: './sdk-a2a.js', external: true }));
-      // client.ts is bundled into the root CLI, so its parent-relative import
-      // must target the same private sibling as the Host-side import.
-      builder.onResolve({ filter: /^\.\.\/client-history\.js$/ }, () => ({ path: './client-history.js', external: true }));
+      // History readers are bundled separately, so parent-relative imports
+      // must resolve to the private siblings of the bundled CLI.
+      builder.onResolve({ filter: /^\.\.\/(client-history|history-turn)\.js$/ }, ({ path: specifier }) => ({ path: specifier.slice(1), external: true }));
     },
   }],
   outfile: path.join(distDir, 'kodax_cli.js'),

@@ -587,7 +587,7 @@
       },
       {
         "label": "Runtime permission service",
-        "path": "src/sdk-runtime.ts"
+        "path": "src/runtime/permission-registry.ts"
       },
       {
         "label": "Runtime matcher",

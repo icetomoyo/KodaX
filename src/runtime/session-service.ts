@@ -180,38 +180,38 @@ import os from 'node:os';
 import path from 'node:path';
 
 interface RuntimeSessionServiceDeps {
-  identity: RuntimeIdentity;
-  configHome: string;
-  manager: SessionManager;
-  bus: RuntimeEventBus;
-  persistence: RuntimePersistence;
-  ensureOpen: () => void;
-  activeRunOwner: (
+  readonly identity: RuntimeIdentity;
+  readonly configHome: string;
+  readonly manager: SessionManager;
+  readonly bus: RuntimeEventBus;
+  readonly persistence: RuntimePersistence;
+  readonly ensureOpen: () => void;
+  readonly activeRunOwner: (
     sessionId: string,
   ) => "local" | "foreign" | undefined;
-  settingsOwner: RuntimeSessionSettingsOwner;
-  listRuns: (sessionId: string) => Promise<readonly RuntimeRunStatus[]>;
-  inspectRuns: (sessionId: string) => Promise<readonly RuntimeRunStatus[]>;
-  inspectRun: (runId: string) => Promise<RuntimeRunStatus | undefined>;
-  listPendingPermissions: (
+  readonly settingsOwner: RuntimeSessionSettingsOwner;
+  readonly listRuns: (sessionId: string) => Promise<readonly RuntimeRunStatus[]>;
+  readonly inspectRuns: (sessionId: string) => Promise<readonly RuntimeRunStatus[]>;
+  readonly inspectRun: (runId: string) => Promise<RuntimeRunStatus | undefined>;
+  readonly listPendingPermissions: (
     sessionId: string,
   ) => Promise<readonly RuntimePermissionRequest[]>;
-  readAutoModeStats: (sessionId: string) => AutoModeStats | undefined;
-  sessionOperations: RuntimeSessionOperationGate;
-  withActorSessionFileMutation: <T>(
+  readonly readAutoModeStats: (sessionId: string) => AutoModeStats | undefined;
+  readonly sessionOperations: RuntimeSessionOperationGate;
+  readonly withActorSessionFileMutation: <T>(
     sessionId: string,
     operation: "mutate" | "archive" | "unarchive" | "delete",
     mutation: (ownerId?: string) => Promise<T>,
   ) => Promise<T>;
-  onSessionDeleted: (sessionId: string) => void;
-  admission: RuntimeSessionAdmission;
-  registerTranscriptSnapshotCleanup: (
+  readonly onSessionDeleted: (sessionId: string) => void;
+  readonly admission: RuntimeSessionAdmission;
+  readonly registerTranscriptSnapshotCleanup: (
     beginClose: () => void,
     cleanup: () => Promise<void>,
   ) => void;
-  sessionViews: SessionViewOwner;
-  integrations: Awaited<ReturnType<typeof createHostIntegrations>>;
-  sessionMcpStore: {
+  readonly sessionViews: SessionViewOwner;
+  readonly integrations: Awaited<ReturnType<typeof createHostIntegrations>>;
+  readonly sessionMcpStore: {
     persist(
       sessionId: string,
       workspaceRoot: string,
@@ -221,20 +221,20 @@ interface RuntimeSessionServiceDeps {
     rebuild(sessionId: string): Promise<void>;
   };
   /** FEATURE_298 T31 — shared manual-compaction occupancy (see factory). */
-  activeCompactions: Set<string>;
-  cancel: RuntimeSessionService["cancel"];
-  stopBackground: RuntimeSessionService["stopBackground"];
-  chargeGoal: RuntimeSessionService["chargeGoal"];
-  schedules: RuntimeSessionSchedules;
-  executionFacts: ExecutionFactsStore;
-  compactionControls: Map<string, RuntimeCompactionControl>;
+  readonly activeCompactions: Set<string>;
+  readonly cancel: RuntimeSessionService["cancel"];
+  readonly stopBackground: RuntimeSessionService["stopBackground"];
+  readonly chargeGoal: RuntimeSessionService["chargeGoal"];
+  readonly schedules: RuntimeSessionSchedules;
+  readonly executionFacts: ExecutionFactsStore;
+  readonly compactionControls: Map<string, RuntimeCompactionControl>;
   /** What a Session that chose no provider runs on. */
-  hostDefault: { readonly provider?: string; readonly model?: string };
-  recoveries: SessionRecoveryTracker;
+  readonly hostDefault: { readonly provider?: string; readonly model?: string };
+  readonly recoveries: SessionRecoveryTracker;
   /** Tells those following the Session list that it may have changed. */
-  sessionListChanged: () => void;
+  readonly sessionListChanged: () => void;
   /** Adds how the Session's last Run ended. */
-  attachLastRun: <Session extends ClientSession>(session: Session) => Session;
+  readonly attachLastRun: <Session extends ClientSession>(session: Session) => Session;
 }
 
 export function createRuntimeSessionService(deps: RuntimeSessionServiceDeps): RuntimeSessionService & {

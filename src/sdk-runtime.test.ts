@@ -15822,8 +15822,8 @@ describe("createKodaXRuntime", () => {
   it("lets the shell sandbox write the Session's writable roots", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
     const projectRoot = path.join(tempRoot, "writable-roots-project");
-    // Outside system Temp, where the sandbox writes anyway.
-    const extra = await fs.mkdtemp(path.join(process.cwd(), ".writable-roots-test-"));
+    // Ordinary external roots must be outside both system Temp and protected agent checkouts.
+    const extra = await fs.mkdtemp(path.join(os.homedir(), ".writable-roots-test-"));
     await fs.mkdir(projectRoot, { recursive: true });
     const runtime = await createKodaXRuntime({
       homeDir: tempRoot, sessionsDir: path.join(tempRoot, "sessions"),
@@ -15844,7 +15844,7 @@ describe("createKodaXRuntime", () => {
       expect(selection?.additionalWorkspaceRoots?.()).toContain(extra);
       const writeExtra = { id: "bash_extra", name: "bash", input: { command: `echo x > "${path.join(extra, "out.txt")}"` } };
       await expect(selection?.shouldSandbox(writeExtra)).resolves.toBe(true);
-      const writeElsewhere = { id: "bash_elsewhere", name: "bash", input: { command: `echo x > "${path.join(process.cwd(), ".kodax-never-written", "out.txt")}"` } };
+      const writeElsewhere = { id: "bash_elsewhere", name: "bash", input: { command: `echo x > "${path.join(os.homedir(), ".kodax-never-written", "out.txt")}"` } };
       await expect(selection?.shouldSandbox(writeElsewhere)).resolves.toBe(false);
     } finally {
       factory.mockRestore();
@@ -15858,9 +15858,9 @@ describe("createKodaXRuntime", () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
     const projectRoot = path.join(tempRoot, "ro-roots-project");
     const workspaceWiki = path.join(projectRoot, ".agent", "wiki");
-    const externalWiki = await fs.mkdtemp(path.join(process.cwd(), ".ro-wiki-test-"));
+    const externalWiki = await fs.mkdtemp(path.join(os.homedir(), ".ro-wiki-test-"));
     const externalRaw = path.join(externalWiki, "raw");
-    const externalRef = await fs.mkdtemp(path.join(process.cwd(), ".ro-ref-test-"));
+    const externalRef = await fs.mkdtemp(path.join(os.homedir(), ".ro-ref-test-"));
     await fs.mkdir(workspaceWiki, { recursive: true });
     await fs.mkdir(externalRaw, { recursive: true });
     const runtime = await createKodaXRuntime({
@@ -15923,7 +15923,7 @@ describe("createKodaXRuntime", () => {
       await expect(selection?.shouldSandbox({
         id: "bash_unrelated_outside",
         name: "bash",
-        input: { command: `echo x > "${path.join(process.cwd(), ".kodax-never-written", "out.txt")}"` },
+        input: { command: `echo x > "${path.join(os.homedir(), ".kodax-never-written", "out.txt")}"` },
       })).resolves.toBe(false);
     } finally {
       factory.mockRestore();
@@ -15937,12 +15937,12 @@ describe("createKodaXRuntime", () => {
   it("keeps tilde-prefixed and symlinked readOnlyRoots targets inside the shell sandbox", async () => {
     const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
     const projectRoot = path.join(tempRoot, "ro-roots-alias-project");
-    const fakeHome = await fs.mkdtemp(path.join(process.cwd(), ".ro-fake-home-"));
+    const fakeHome = await fs.mkdtemp(path.join(os.homedir(), ".ro-fake-home-"));
     const kodaxHome = path.join(fakeHome, ".kodax");
     const wikiRoot = path.join(kodaxHome, "wikis", "demo");
     const wikiRaw = path.join(wikiRoot, "raw");
-    const externalRef = await fs.mkdtemp(path.join(process.cwd(), ".ro-ref-alias-"));
-    const externalLinkRoot = await fs.mkdtemp(path.join(process.cwd(), ".ro-ext-link-"));
+    const externalRef = await fs.mkdtemp(path.join(os.homedir(), ".ro-ref-alias-"));
+    const externalLinkRoot = await fs.mkdtemp(path.join(os.homedir(), ".ro-ext-link-"));
     await fs.mkdir(projectRoot, { recursive: true });
     await fs.mkdir(wikiRaw, { recursive: true });
     const symlinkType = process.platform === "win32" ? "junction" : "dir";

@@ -4,7 +4,6 @@ import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 import { type ProposedFileChange, proposeFileChange } from '@kodax-ai/coding';
 
 const PERMISSION_PREVIEW_MAX_LENGTH = 8_192;
-
 export const PERMISSION_PREVIEW_SCAN_MAX_LENGTH = 16_384;
 
 const PERMISSION_PREVIEW_ARRAY_MAX_ITEMS = 16;

@@ -1,3 +1,4 @@
+import { runtimeSourceFiles } from './runtime-source-files.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -140,7 +141,7 @@ it('inventories first serialized requests for isolated content and real Runtime 
     'packages/coding/src/work-mode.ts',
     'packages/coding/src/task-engine/_internal/managed-task/llm-adapter.ts',
     'packages/coding/src/agent-runtime/tool-exposure-planner.ts',
-    'src/sdk-runtime.ts',
+    ...runtimeSourceFiles(),
     ...(process.env.KODAX_COMPACT_CONTRACT_CAPTURE === 'candidate' ? [
       'tests/first-turn-compact-contract.ts', 'tests/first-turn-compact-contract-tools.ts',
       'tests/first-turn-compact-contract-baseline.ts',

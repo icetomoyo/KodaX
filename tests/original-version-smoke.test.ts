@@ -1,4 +1,5 @@
 /** Explicit manual L3.5 product-version observation; ordinary test runs never call a provider. */
+import { runtimeSourceFiles } from './runtime-source-files.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,7 +40,7 @@ it.skipIf(!process.env.KODAX_ORIGINAL_SMOKE_ARM)('records one bounded original/c
     for (const target of [directory, ...backups]) await fs.writeFile(path.join(target, name), text);
   };
   const hash = async (file: string) => createHash('sha256').update(await fs.readFile(file)).digest('hex');
-  const files = ['src/sdk-runtime.ts', 'packages/coding/src/task-engine/runner-driven.ts', 'packages/coding/src/agents/worker-role-prompt.ts',
+  const files = [...runtimeSourceFiles(), 'packages/coding/src/task-engine/runner-driven.ts', 'packages/coding/src/agents/worker-role-prompt.ts',
     'packages/coding/src/tools/tool-definitions.ts', 'packages/llm/src/provider-request-observation.ts',
     'tests/shared-contract-natural-runtime.ts', 'tests/first-turn-complex-guard.ts', 'tests/first-turn-complex-budget.ts',
     'benchmark/datasets/shared-contract-natural/cases.ts', 'benchmark/datasets/shared-contract-natural/fixture.ts', 'benchmark/datasets/shared-contract-natural/oracle.ts'];

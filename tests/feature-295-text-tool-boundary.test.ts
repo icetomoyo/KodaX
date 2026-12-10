@@ -1,3 +1,4 @@
+import { runtimeSourceFiles } from './runtime-source-files.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, extname, resolve } from 'node:path';
 
@@ -163,7 +164,7 @@ describe('FEATURE_295 trusted text-tool production boundary', () => {
       'packages/coding/src/index.ts',
       'packages/coding/src/agent-runtime/tool-execution-context.ts',
       'packages/coding/src/child-executor.ts',
-      'src/runtime/run-options.ts',
+      ...runtimeSourceFiles(),
     ].map(readSource).join('\n');
 
     expect(productionSources).not.toContain('KodaXTextFileMutationSandbox');

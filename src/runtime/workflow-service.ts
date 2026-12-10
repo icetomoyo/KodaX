@@ -1,8 +1,15 @@
 import { createRuntimeConflictError } from './errors.js';
-import type { RuntimeTrustedStartRunInput, WorkflowHostLimits } from './internal-types.js';
+import type {
+  RuntimeRunRecord,
+  RuntimeRunServiceInternal,
+  RuntimeTrustedStartRunInput,
+  RuntimeTrustedWorkflowStartInput,
+  WorkflowHostLimits,
+} from './internal-types.js';
 import type {
   RuntimeEventType,
   RuntimeRunHandle,
+  RuntimeSessionService,
   RuntimeWorkflowFilter,
   RuntimeWorkflowService,
   RuntimeWorkflowStartInput,
@@ -25,6 +32,58 @@ import { getRunScopedConfig, runWithScopedConfig } from '@kodax-ai/llm';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import path from 'node:path';
+
+export function createHostWorkflows(deps: {
+  readonly configHome: string;
+  readonly sessionService: RuntimeSessionService;
+  readonly runService: RuntimeRunServiceInternal;
+  readonly runs: Map<string, RuntimeRunRecord>;
+}): ReturnType<typeof createRuntimeWorkflowService> {
+  const { configHome, runs } = deps;
+  return createRuntimeWorkflowService({
+    configHome,
+    async startRun(input, workflow, admitted) {
+      const sessionId = input.sessionId ?? (await deps.sessionService.create({ projectPath: input.projectRoot, temporary: true })).id;
+      const { providerCredential, providerCredentialProvider, providerCredentialAccess, origin, trustedRunId } = input as RuntimeTrustedWorkflowStartInput;
+      const productInput = (input as RuntimeTrustedWorkflowStartInput).productInput
+        ?? (input.inputId === undefined ? undefined : { sessionId, inputId: input.inputId, text: workflowStartText(input.source) });
+      // An input the Session accepted before is answered with its Run, so this start began nothing.
+      const repeated = productInput !== undefined && await deps.runService.getInput(sessionId, productInput.inputId) !== null;
+      const trusted: RuntimeTrustedStartRunInput = {
+        ...(providerCredential !== undefined ? { providerCredential } : {}),
+        ...(providerCredentialProvider !== undefined ? { providerCredentialProvider } : {}),
+        ...(providerCredentialAccess !== undefined ? { providerCredentialAccess } : {}),
+        ...(origin !== undefined ? { origin } : {}),
+        ...(trustedRunId !== undefined ? { trustedRunId } : {}),
+        sessionId,
+        productSession: input.settingsDefaults === 'product',
+        input: { type: 'text', text: productInput?.text ?? workflowStartText(input.source) },
+        ...(productInput !== undefined ? { productInput } : {}),
+        mode: 'managed_task',
+        workflow,
+        options: {
+          ...(input.provider !== undefined ? { provider: input.provider } : {}),
+          ...(input.model !== undefined ? { model: input.model } : {}),
+          context: { gitRoot: input.projectRoot },
+        },
+      };
+      try {
+        const run = await (admitted ? deps.runService.startAdmitted(trusted) : deps.runService.start(trusted));
+        return repeated ? { ...run, repeated } : run;
+      } catch (error) {
+        if (input.sessionId === undefined) {
+          try { await deps.sessionService.delete(sessionId); }
+          catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Workflow startup and temporary Session cleanup failed.'); }
+        }
+        throw error;
+      }
+    },
+    async stopRun(runId) {
+      if (!runs.has(runId)) return false;
+      return (await deps.runService.abort(runId)).accepted;
+    },
+  });
+}
 
 /** The lower of each limit the Run brings and the Host config sets. A tokenBudget of 0 sets none. */
 export function withConfiguredWorkflowLimits(
@@ -185,7 +244,7 @@ export function createRuntimeWorkflowService(deps: {
 }
 
 /** What a workflow start says in its Session's conversation. */
-export function workflowStartText(source: RuntimeWorkflowStartSource): string {
+function workflowStartText(source: RuntimeWorkflowStartSource): string {
   return `Start workflow ${source.kind === 'name' ? source.name : 'from reviewed source'}.`;
 }
 

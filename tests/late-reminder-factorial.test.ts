@@ -1,4 +1,5 @@
 /** Explicit manual, owner-authorized full-task factorial. No provider env means no network. */
+import { runtimeSourceFiles } from './runtime-source-files.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -114,7 +115,7 @@ for (const definition of ordered.filter(arm => !finalSmoke || arm.id === 'new-ne
     for (const target of [directory, ...backups]) await fs.writeFile(path.join(target, name), text);
   };
   const hash = async (file: string) => createHash('sha256').update(await fs.readFile(file)).digest('hex');
-  const files = ['src/sdk-runtime.ts', 'packages/coding/src/task-engine/runner-driven.ts', 'packages/coding/src/agents/worker-role-prompt.ts',
+  const files = [...runtimeSourceFiles(), 'packages/coding/src/task-engine/runner-driven.ts', 'packages/coding/src/agents/worker-role-prompt.ts',
     'packages/coding/src/multi-instance/stall-detector.ts', 'packages/coding/src/agent-runtime/middleware/stall-sidecar/index.ts',
     'packages/coding/src/agent-runtime/middleware/stall-sidecar/orchestrator.ts',
     'packages/coding/src/tools/tool-definitions.ts', 'packages/llm/src/provider-request-observation.ts',

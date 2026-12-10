@@ -1,7 +1,125 @@
-import type { RuntimeEventBus, RuntimePersistence } from './internal-types.js';
-import { isManagedRunShellReference, saveRunStatusSafely } from './run-state.js';
+import { inspectRuntimeActorOwners } from '../runtime-actor-owner-liveness.js';
+import type { PersistedRuntimeRunStatus, RuntimeEventBus, RuntimePersistence, RuntimeRunRecord } from './internal-types.js';
+import {
+  compareRunStatusRecency,
+  hasPersistedBlockingShellCleanups,
+  isManagedRunShellReference,
+  isTerminalRunPhase,
+  recentRunStatuses,
+  reconcileIndependentActorRun,
+  recordFromPersistedStatus,
+  saveRunStatusSafely,
+} from './run-state.js';
 import type { RuntimeRunStatus, RuntimeTerminalCode } from './types.js';
 import { cleanupManagedRunChildProcess, emitKodaXDiagnostic, type ManagedRunChildProcessReference } from '@kodax-ai/agent';
+import type { SessionManager } from '@kodax-ai/host/headless';
+
+export async function recoverPersistedRuns({
+  persistence, runs, sessionManager, bus,
+}: {
+  readonly persistence: RuntimePersistence;
+  readonly runs: Map<string, RuntimeRunRecord>;
+  readonly sessionManager: SessionManager;
+  readonly bus: RuntimeEventBus;
+}): Promise<void> {
+  const recoveredSessionOrders = new Map<string, number>();
+  const persistedStatuses = [
+    ...recentRunStatuses(persistence.loadRunStatuses()),
+  ].sort((left, right) =>
+    compareRunStatusRecency(left.status, right.status)
+  );
+  const statusesToRecover: Array<{
+    readonly persisted: PersistedRuntimeRunStatus;
+    readonly normalizedStatus: RuntimeRunStatus;
+  }> = [];
+  for (const persisted of persistedStatuses) {
+    const status = persisted.status;
+    const sessionOrder =
+      status.sessionOrder ??
+      (recoveredSessionOrders.get(status.sessionId) ?? 0) + 1;
+    recoveredSessionOrders.set(
+      status.sessionId,
+      Math.max(recoveredSessionOrders.get(status.sessionId) ?? 0, sessionOrder),
+    );
+    const normalizedStatus: RuntimeRunStatus = {
+      ...status,
+      acceptedAt: status.acceptedAt ?? status.startedAt,
+      sessionOrder,
+    };
+    if (
+      isTerminalRunPhase(status.phase)
+      && !hasPersistedBlockingShellCleanups(persisted)
+      && !status.interruptInputs?.some((input) => input.state === "queued")
+    ) {
+      // Deferred child identities remain reclaimable across Host restarts;
+      // cleanup cannot revise an already authoritative terminal.
+      if (Array.isArray(persisted.shellCleanups) && persisted.shellCleanups.length > 0) {
+        try { await recoverPersistedShellCleanups(normalizedStatus, persistence); }
+        catch (error: unknown) {
+          emitKodaXDiagnostic({ source: "runtime.shell-cleanup", level: "warn",
+            message: `Deferred Shell cleanup remains unavailable for Run ${status.runId}.`, detail: error });
+        }
+      }
+      runs.set(
+        status.runId,
+        recordFromPersistedStatus(
+          normalizedStatus,
+          false,
+          persisted.owner,
+          persisted.actor,
+        ),
+      );
+      continue;
+    }
+    statusesToRecover.push({ persisted, normalizedStatus });
+  }
+  const ownersToInspect = statusesToRecover.flatMap(({ persisted }) => (
+    !isTerminalRunPhase(persisted.status.phase) && persisted.owner !== undefined
+      ? [persisted.owner]
+      : []
+  ));
+  const ownerStates = await inspectRuntimeActorOwners(ownersToInspect);
+  let ownerStateIndex = 0;
+  for (const { persisted, normalizedStatus } of statusesToRecover) {
+    const status = persisted.status;
+    const ownerState = isTerminalRunPhase(status.phase)
+      ? "dead"
+      : persisted.owner === undefined
+        ? "unknown"
+        : ownerStates[ownerStateIndex++] ?? "unknown";
+    if (!isTerminalRunPhase(status.phase) && ownerState === 'dead') {
+      const reconciled = await reconcileIndependentActorRun(persisted, sessionManager, persistence, bus);
+      if (reconciled) {
+        runs.set(status.runId, recordFromPersistedStatus(reconciled.status, false, reconciled.owner, reconciled.actor));
+        continue;
+      }
+    }
+    // A Run waits at its checkpoint for run.recover. An independent Actor's Run has nothing to resume it, so it ends here.
+    if (!isTerminalRunPhase(status.phase) && (ownerState !== "dead"
+      || (status.phase === 'recovering' && status.contextRecovery?.checkpoint !== undefined && status.stop === undefined
+        && persisted.actor === undefined))) {
+      runs.set(
+        status.runId,
+        recordFromPersistedStatus(
+          normalizedStatus,
+          false,
+          persisted.owner,
+          persisted.actor,
+        ),
+      );
+      continue;
+    }
+    const recovered = await interruptPersistedNonTerminalRun(
+      normalizedStatus,
+      bus,
+      persistence,
+    );
+    runs.set(
+      recovered.runId,
+      recordFromPersistedStatus(recovered, false, persisted.owner, persisted.actor),
+    );
+  }
+}
 
 export async function recoverPersistedShellCleanups(status: RuntimeRunStatus, persistence: RuntimePersistence): Promise<boolean> {
   const entry = persistence.loadRunStatus(status.runId);

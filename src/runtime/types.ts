@@ -1,4 +1,3 @@
-import type { KodaXMessage } from '@kodax-ai/coding';
 import type {
   RuntimeCredentialBinding,
   RuntimeCredentialService,
@@ -75,6 +74,7 @@ import type {
   KodaXInputArtifact,
   KodaXInputArtifactSource,
   KodaXLiveEventMeta,
+  KodaXMessage,
   KodaXManagedTaskStatusEvent,
   KodaXOptions,
   KodaXOutputSegmentProjection,

@@ -1,4 +1,5 @@
 // Zero-network capture; manual freeze: KODAX_EDIT_CAPTURE_STAGE=baseline|candidate.
+import { runtimeSourceFiles } from './runtime-source-files.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,7 +63,7 @@ export async function captureEditInputs(fixture: string, stage: 'baseline' | 'ca
       if (!captured) throw new Error('Adapter did not capture');
       cases.push({ ...testCase, input: captured, hash: inputHash(captured) });
     }
-    const stableFiles = ['packages/coding/src/agents/worker-role-prompt.ts', 'packages/coding/src/task-engine/_internal/managed-task/role-prompt.ts', 'packages/coding/src/task-engine/_internal/managed-task/agent-chain.ts', 'packages/coding/src/task-engine/_internal/managed-task/llm-adapter.ts', 'packages/coding/src/agent-runtime/tool-resolution.ts', 'packages/coding/src/tools/tool-definitions.ts', 'packages/coding/src/prompts/capability-sections.ts', 'packages/coding/src/tools/model-tool-definition.ts', 'packages/coding/src/tools/edit.ts', 'packages/coding/src/tools/multi-edit.ts', 'packages/coding/src/tools/changed-diff.ts', 'src/sdk-runtime.ts'];
+    const stableFiles = ['packages/coding/src/agents/worker-role-prompt.ts', 'packages/coding/src/task-engine/_internal/managed-task/role-prompt.ts', 'packages/coding/src/task-engine/_internal/managed-task/agent-chain.ts', 'packages/coding/src/task-engine/_internal/managed-task/llm-adapter.ts', 'packages/coding/src/agent-runtime/tool-resolution.ts', 'packages/coding/src/tools/tool-definitions.ts', 'packages/coding/src/prompts/capability-sections.ts', 'packages/coding/src/tools/model-tool-definition.ts', 'packages/coding/src/tools/edit.ts', 'packages/coding/src/tools/multi-edit.ts', 'packages/coding/src/tools/changed-diff.ts', ...runtimeSourceFiles()];
     const baselineSource = stage === 'candidate'
       ? (JSON.parse(await fs.readFile(path.join(editDumpRoot(), 'baseline-inputs.json'), 'utf8')) as FrozenCapture).source
       : execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();

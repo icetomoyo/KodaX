@@ -1,4 +1,5 @@
 /** Explicit final-version product acceptance. No historical or candidate re-generation. */
+import { runtimeSourceFiles } from './runtime-source-files.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -42,7 +43,7 @@ const critical = ['tests/final-contract-multiturn.eval.ts', 'tests/final-contrac
   'benchmark/harness/isolated-output-binding.mjs', 'packages/coding/src/child-executor.ts', 'packages/coding/src/agent-runtime/run-substrate.ts',
   'packages/coding/src/tools/session-history.ts', 'packages/coding/src/tools/tool-definitions.ts',
   'packages/coding/src/task-engine/_internal/managed-task/llm-adapter.ts', 'packages/agent/src/session-lineage/history-retrieval.ts',
-  'packages/llm/src/providers/anthropic.ts', 'packages/llm/src/providers/registry.ts', 'src/sdk-runtime.ts'];
+  'packages/llm/src/providers/anthropic.ts', 'packages/llm/src/providers/registry.ts', ...runtimeSourceFiles()];
 const fileHash = async (file: string) => createHash('sha256').update(await fs.readFile(file)).digest('hex');
 const hashes = async (files: readonly string[]) => {
   const result: Record<string, string> = {};
