@@ -131,7 +131,10 @@ describe('MCP retrieval tools', () => {
           protocolVersion: '2025-11-25', capabilities: { resources: {} }, serverInfo: { name: 'docs', version: '1' },
         };
         else if (method === 'resources/templates/list') response.result = {
-          resourceTemplates: [{ name: 'Encyclopedia', uriTemplate: 'docs://manual/{chapter}' }],
+          resourceTemplates: [
+            { name: 'Encyclopedia', uriTemplate: 'docs://manual/{chapter}' },
+            { name: 'Invoice', title: 'Billing records', tags: ['receivable'], uriTemplate: 'docs://r/{id}' },
+          ],
         };
         else if (method === 'resources/read') response.result = {
           contents: [{ uri: params.uri, text: 'Chapter from ' + params.uri }],
@@ -148,6 +151,15 @@ describe('MCP retrieval tools', () => {
       }, { cacheDir: dir });
       const id = 'mcp:docs:resource:docs%3A%2F%2Fmanual%2F%7Bchapter%7D';
       expect(await toolMcpSearch({ kind: 'resource', query: 'Encyclopedia' }, ctx)).toContain(id);
+      const invoice = 'mcp:docs:resource:docs%3A%2F%2Fr%2F%7Bid%7D';
+      for (const query of ['Invoice', 'Billing records', 'receivable']) {
+        const matches = await toolMcpSearch({ kind: 'resource', query }, ctx);
+        expect(matches).not.toContain('MCP_QUERY_NO_LEXICAL_MATCH');
+        expect(matches).toContain(invoice);
+      }
+      const invoiceDescription = await toolMcpDescribe({ id: invoice }, ctx);
+      expect(invoiceDescription).toContain('Name: docs://r/{id}');
+      expect(invoiceDescription).toContain('Title: Billing records');
       const description = await toolMcpDescribe({ id }, ctx);
       expect(description).toContain('URI Template: docs://manual/{chapter}');
       expect(description).toContain('mcp_read_resource');

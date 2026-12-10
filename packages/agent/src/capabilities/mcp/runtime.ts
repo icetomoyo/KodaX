@@ -396,14 +396,20 @@ function buildResourceDescriptor(
   }
   const annotations = asRecord(raw.annotations);
   const summary = summarizeMcpCatalogEntry(raw, `MCP resource ${uri}`);
+  const resourceName = readString(raw.name);
+  const title = readString(raw.title) ?? resourceName;
+  let tags = toStringArray(raw.tags);
+  if (uriField === 'uriTemplate' && resourceName && resourceName !== title && resourceName !== uri && !tags?.includes(resourceName)) {
+    tags = [...(tags ?? []), resourceName];
+  }
   return {
     id: createMcpCapabilityId(serverId, 'resource', uri),
     serverId,
     kind: 'resource',
     name: uri,
-    title: readString(raw.title) ?? readString(raw.name),
+    title,
     summary,
-    tags: toStringArray(raw.tags),
+    tags,
     risk: deriveMcpCapabilityRisk('resource', uri, annotations),
     annotations,
     icons: sanitizeMcpIcons(raw.icons),
