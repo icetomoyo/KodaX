@@ -46,7 +46,7 @@ export const CONTRACT_TEST_FILES = [
   'packages/coding/src/task-engine.test.ts',
   'packages/coding/src/task-engine/runner-driven.test.ts',
   'packages/coding/src/workflows/author-via-worker.test.ts',
-  // The same Host scenarios driven over v1 and over v2.
+  // Host protocol v2 scenario contracts across memory, stdio and IPC transports.
   'src/host-protocol/scenario.contract.test.ts',
 ];
 

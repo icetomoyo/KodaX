@@ -166,10 +166,9 @@ export type RuntimeDaemonHealth =
   | 'unhealthy'
   | 'mismatch';
 
-/** Who answered the authenticated probe, and in which protocol. */
+/** Who answered the authenticated v2 probe. */
 export interface RuntimeDaemonProbedHost {
-  /** `v1`: a Host from before the v2 protocol, which a v2 client can stop but not use. */
-  readonly protocol: 'v1' | 'v2';
+  readonly protocol: 'v2';
   /** The v2 revision the probe connection settled on. */
   readonly revision?: number;
   readonly id: string;
@@ -183,8 +182,6 @@ export interface RuntimeDaemonProbedHost {
 export interface RuntimeDaemonHealthObservation {
   readonly state?: RuntimeDaemonState;
   readonly host?: RuntimeDaemonProbedHost;
-  /** The v1 probe handshake, which the v1 launcher reads capabilities from. Removed with v1. */
-  readonly initialization?: unknown;
   readonly pidAlive: boolean;
   readonly endpointReachable: boolean;
   readonly identityMatches: boolean;

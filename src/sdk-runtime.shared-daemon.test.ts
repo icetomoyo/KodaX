@@ -10,7 +10,7 @@ import {
   createKodaXRuntime,
   getKodaXRuntimeOwnerState,
 } from "../tests/runtime-fixture.js";
-import { acquireRuntimeDaemonProcessLease } from './runtime-daemon/process.js';
+import { ensureRuntimeDaemonProcess } from './runtime-daemon/process.js';
 import {
   readRuntimeOwnerProcessStartIdentity,
   releaseRuntimeDaemonLock,
@@ -134,7 +134,7 @@ describe('F269 shared Runtime contracts', () => {
     if (!inline) throw new Error('Expected the inline owner lock.');
     try {
       const before = getKodaXRuntimeOwnerState({ homeDir });
-      await expect(acquireRuntimeDaemonProcessLease({ homeDir, profile: 'default' }))
+      await expect(ensureRuntimeDaemonProcess({ homeDir, profile: 'default' }))
         .rejects.toThrow(/Runtime owner is active or its liveness is unverified/i);
       expect(getKodaXRuntimeOwnerState({ homeDir })).toEqual(before);
     } finally {

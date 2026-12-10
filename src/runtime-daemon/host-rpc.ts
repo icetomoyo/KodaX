@@ -1,8 +1,5 @@
 /**
- * Serves the v2 protocol on the local IPC endpoint and on the network listener.
- * Each handler calls the Host's engine as its connection. The connection's
- * state still lives in the dispatcher a v1 connection uses, so both protocols
- * share one set of admission and lifecycle rules until v1 goes.
+ * Serves the v2 protocol on the local IPC endpoint, memory, stdio, and network listeners.
  */
 import { isDeepStrictEqual } from 'node:util';
 
@@ -49,17 +46,16 @@ import {
   createHostViewStreams, parseAttachmentBlobId, toInteraction, toRunWaiting, toSessionResource, toViewItem, toWorkflow, utcMilliseconds,
   type HostViewStreams, type ObserveView, type SessionWorkflowFeed,
 } from './host-view.js';
-import { isRuntimeDaemonDrainingSensitiveMethod, type RuntimeDaemonMethod } from './protocol.js';
 import type { RuntimeDaemonReverseBridge } from './reverse-bridge.js';
 import {
-  bindSessionLeases, compactSession, createRuntimeDaemonDispatcher, followupActor, probeReasoningEfforts, recoverRun, resumeRun, runProductExecution,
+  bindSessionLeases, compactSession, createHostConnection, followupActor, probeReasoningEfforts, recoverRun, resumeRun, runProductExecution,
   sameSecret, sessionAgentContext, spawnActor, startRun, startWorkflow, stopHost, verifyProvider,
-  type RuntimeDaemonConnectionState, type RuntimeDaemonDispatcherOptions, type RuntimeDaemonManagedLifecycle, type RuntimeDaemonRunResultStore,
-} from './server.js';
+  type RuntimeDaemonConnectionState, type RuntimeDaemonManagedLifecycle, type RuntimeDaemonRunResultStore, type RuntimeHostConnectionOptions,
+} from './host-operations.js';
 import { isSideId } from '../side-chat.js';
 import { runtimeConfigRevision } from '../runtime-config-revision.js';
 import { agentRegistrationAdmin } from './agent-registration-admin.js';
-import { raceCancellation, runHostCall } from './connection-steps.js';
+import { isDrainingSensitiveHostOperation, raceCancellation, runHostCall } from './connection-steps.js';
 import { hostErrorFromEngine } from './host-errors.js';
 import { reportHostSecurityEvent, type HostSecurityActor } from './security-log.js';
 import type { RuntimeDaemonLogEntry } from './state.js';
@@ -115,7 +111,7 @@ interface HostCaller {
    * effect also gets the connection's client, for the calls that act as it.
    */
   readonly engine: <T>(
-    method: RuntimeDaemonMethod,
+    method: string,
     effect: (host: HostEngine, connection: RuntimeDaemonConnectionState) => Promise<T> | T,
     sooner?: AbortSignal,
   ) => Promise<T>;
@@ -1317,7 +1313,7 @@ async function toCommandAnswer(engine: HostCaller['engine'], answer: ClientComma
  * names or its Session binds checked, and the effect run in that execution.
  */
 function productExecution<T>(
-  caller: HostCaller, method: RuntimeDaemonMethod, params: Readonly<Record<string, unknown>>,
+  caller: HostCaller, method: string, params: Readonly<Record<string, unknown>>,
   effect: (host: HostEngine, connection: RuntimeDaemonConnectionState) => Promise<T>,
 ): Promise<T> {
   return caller.engine(method, (host, connection) => runProductExecution(host, connection, method, params, () => effect(host, connection)));
@@ -1566,7 +1562,7 @@ function startActor(caller: HostCaller, spawn: Readonly<Record<string, unknown>>
 
 /** Asks the engine about a Session's Agents, refusing a side chat the caller did not open. */
 function sessionAgents<T>(
-  engine: HostCaller['engine'], method: RuntimeDaemonMethod, sessionId: string, ask: (agents: KodaXRuntime['agents']) => Promise<T>,
+  engine: HostCaller['engine'], method: string, sessionId: string, ask: (agents: KodaXRuntime['agents']) => Promise<T>,
 ): Promise<T> {
   return engine(method, async ({ runtime }) => {
     await admittedSide(runtime, sessionId);
@@ -1576,7 +1572,7 @@ function sessionAgents<T>(
 
 /** Asks the engine about a Session's workflows, refusing a side chat the caller did not open. */
 function sessionWorkflows<T>(
-  engine: HostCaller['engine'], method: RuntimeDaemonMethod, sessionId: string, ask: (workflows: KodaXRuntime['workflows']) => Promise<T>,
+  engine: HostCaller['engine'], method: string, sessionId: string, ask: (workflows: KodaXRuntime['workflows']) => Promise<T>,
 ): Promise<T> {
   return engine(method, async ({ runtime }) => {
     await admittedSide(runtime, sessionId);
@@ -2238,8 +2234,8 @@ export interface HostCredential {
 
 export interface RuntimeDaemonHostRpcPeerOptions {
   readonly protocol: HostRpcProtocol;
-  /** The options a v1 connection on the same endpoint gets, minus its per-connection sinks. */
-  readonly dispatcher: Omit<RuntimeDaemonDispatcherOptions, 'notify' | 'disconnect'>;
+  /** The Host connection options minus the per-connection disconnect callback. */
+  readonly dispatcher: Omit<RuntimeHostConnectionOptions, 'disconnect'>;
   /**
    * Checks the credential of a client that is not on the Host's machine. Throws
    * `HostProtocolError` to refuse. The credential then decides the role, not
@@ -2365,11 +2361,11 @@ export function createRuntimeDaemonHostRpcPeer(
         congested: options.congested,
         onInternalError,
       });
-      const dispatcher = createRuntimeDaemonDispatcher({
+      const dispatcher = createHostConnection({
         ...options.dispatcher,
         role,
         tokenSubject: access.tokenSubject,
-        // v1 hangs up on a connection when a newer one of the same client instance takes over.
+        // Hang up on a connection when a newer one of the same client instance takes over.
         disconnect: () => options.disconnect('replaced'),
         // The Host's calls to this client go out on this connection. A reconnect of the same instance takes its leases over.
         reverseCallSink: (call) => {
@@ -2381,8 +2377,6 @@ export function createRuntimeDaemonHostRpcPeer(
             cancelClientLeaseCall(call.params, options.send, options.protocol);
             return;
           }
-          // v2 has no execution bindings; a call this connection cannot carry fails at the Host.
-          throw new Error('A v2 connection holds no execution binding.');
         },
       });
       let managed: RuntimeDaemonManagedLifecycle;
@@ -2440,7 +2434,7 @@ export function createRuntimeDaemonHostRpcPeer(
             try {
               const connection = dispatcher.callContext();
               const call = runHostCall(connection, engineMethod, async () => effect(options.dispatcher, connection));
-              return await (isRuntimeDaemonDrainingSensitiveMethod(engineMethod) ? call : raceCancellation(call, sooner ?? signal));
+              return await (isDrainingSensitiveHostOperation(engineMethod) ? call : raceCancellation(call, sooner ?? signal));
             } catch (error: unknown) {
               // A cancelled read rejects with the connection's own reason.
               throw error instanceof HostProtocolError ? error : hostErrorFromEngine(error);

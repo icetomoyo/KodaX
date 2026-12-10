@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 /** Commands whose `serve` runs a Host in this process. */
-const HOST_SERVING_COMMANDS = new Set(['host', 'daemon', 'a2a']);
+const HOST_SERVING_COMMANDS = new Set(['host', 'a2a']);
 
 /**
  * The data root a Host-serving command names with `--config-home` or `--home`,

@@ -1,6 +1,3 @@
-export { KODAX_RUNTIME_SDK_CAPABILITIES, supportsRuntimeCapability, requireRuntimeCapability } from './runtime-capabilities.js';
-export type { RuntimeCapabilityRequirements, RuntimeCapabilityName, ClientCapabilityService } from './runtime-capabilities.js';
-import type { ClientCapabilityService } from './runtime-capabilities.js';
 /** Product data shared by SDK clients and UIs; independent of Host implementation. */
 import type {
   AgentDataClassification,
@@ -184,7 +181,6 @@ export interface ClientSessionPromotionResult {
 }
 
 export interface KodaXProductClient {
-  readonly capabilities: ClientCapabilityService;
   readonly lifecycle: ClientLifecycleService;
   readonly statistics: ClientStatisticsService;
   readonly commands: ClientCommandService;

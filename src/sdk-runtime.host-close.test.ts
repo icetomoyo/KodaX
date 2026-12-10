@@ -13,7 +13,9 @@ import { createKodaXRuntime, type RuntimeEvent } from '../tests/runtime-fixture.
 import { quiesceRuntimeForHostClose } from './runtime-host-close.js';
 import { startRuntimeDaemonHost } from './runtime-daemon/host.js';
 import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from './runtime-daemon/state.js';
-import { createRuntimeDaemonSocketClientTransport } from './runtime-daemon/transport.js';
+import { connectHostRpc } from './host-protocol/client.js';
+import { createRequestId } from './host-protocol/host-client.js';
+import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
 
 const codingMock = vi.hoisted(() => ({ runManagedTask: vi.fn() }));
 
@@ -122,27 +124,31 @@ it('tells a connected client how its Run ended, and refuses its late request, be
   const host = await startRuntimeDaemonHost({ runtime, paths, lock, runQuiesceMs: 1_500, endpoint: process.platform === 'win32'
     ? { kind: 'pipe', path: `\\\\.\\pipe\\kodax-host-close-${randomUUID()}` }
     : { kind: 'unix', path: join(homeDir, 'daemon.sock') } });
-  const client = await createRuntimeDaemonSocketClientTransport(host.endpoint);
+  const seen: string[] = [];
+  const client = await connectHostRpc(dialRuntimeDaemonHostRpc(host.endpoint), {
+    client: { name: 'host-close-test', version: '1.0.0', instanceId: `host-close-${randomUUID()}` },
+    auth: { scheme: 'ipc', token: readRuntimeDaemonToken(paths)! },
+  });
+  client.onNotification((method, params) => {
+    if (method === 'host.draining') seen.push('draining');
+    if (method === 'view.patch' || method === 'view.reset') {
+      const record = params as { readonly view?: { readonly run?: { readonly id?: string; readonly phase?: string } } };
+      if (record.view?.run?.id === runId && record.view.run.phase === 'interrupted') seen.push('run.interrupted');
+    }
+  });
+  void client.closed.then(() => { seen.push('disconnected'); });
   try {
-    await client.request('initialize', { profile: 'default', token: readRuntimeDaemonToken(paths) });
-    const seen: string[] = [];
-    client.subscribe(notification => {
-      const event = (notification.params as { readonly event?: RuntimeEvent } | undefined)?.event;
-      if (event?.runId === runId) seen.push(event.type);
-    });
-    client.subscribeLifecycle?.(state => { if (state.state === 'disconnected') seen.push('disconnected'); });
-    await client.request('session.observe', { sessionId });
+    await client.request('view.subscribe', { subscriptionId: 'sub-host-close', target: { kind: 'session', sessionId } });
 
     const closing = host.close();
-    await vi.waitFor(() => expect(seen).toContain('run.interrupted'));
-    expect(seen).not.toContain('disconnected');
-    await expect(client.request('run.start', { sessionId, prompt: 'Too late.' }))
-      .rejects.toMatchObject({ code: 'conflict', message: expect.stringMatching(/shutting down/i) });
+    await vi.waitFor(() => expect(seen).toContain('draining'));
+    await expect(client.request('input.submit', { requestId: createRequestId(), sessionId, text: 'Too late.' }))
+      .rejects.toMatchObject({ kodaxCode: 'conflict', message: expect.stringMatching(/draining|shutting down/i) });
     await closing;
 
     await vi.waitFor(() => expect(seen.at(-1)).toBe('disconnected'));
   } finally {
-    await client.close?.();
+    client.close();
   }
 }, 30_000);
 

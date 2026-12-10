@@ -30,6 +30,10 @@ import { dialRuntimeDaemonHostRpc, type RuntimeDaemonEndpoint } from './transpor
 const tempRoots: string[] = [];
 const cleanupTasks: Array<() => Promise<void>> = [];
 
+function shutdownLease(lease: RuntimeDaemonLease): Promise<void> {
+  return lease.ownsHost ? lease.shutdown() : lease.close();
+}
+
 afterEach(async () => {
   const tasks = cleanupTasks.splice(0);
   await Promise.allSettled(tasks.map((task) => task()));
@@ -49,10 +53,10 @@ describe('runtime daemon lease manager', () => {
     const lease = await acquireRuntimeDaemonLease({
       homeDir, endpoint: await makeTestEndpoint(), createRuntime: async runtimeId => makeRuntime(runtimeId),
     });
-    cleanupTasks.push(() => lease.shutdown());
+    cleanupTasks.push(() => shutdownLease(lease));
     expect(lease.ownsHost).toBe(true);
     expect(readRuntimeOwnerPolicy(paths)).toMatchObject({ mode: 'daemon', revision: 2, unified: true });
-    await lease.shutdown();
+    await shutdownLease(lease);
     expect(readRuntimeDaemonLockOwner(paths.lockFile)).toBeUndefined();
     expect(JSON.parse(fs.readFileSync(paths.ownerPolicyFile, 'utf8')).mode).toBe('host');
   });
@@ -77,61 +81,11 @@ describe('runtime daemon lease manager', () => {
     cleanupTasks.push(async () => {
       await secondLease.close();
       await firstLease.close();
-      await firstLease.shutdown();
+      await shutdownLease(firstLease);
     });
 
     expect(secondLease.ownsHost).toBe(false);
     expect(candidateCalls).toBe(0);
-  });
-
-  it('shares attached shutdown and keeps its transport open for retry', async () => {
-    const homeDir = tempHome();
-    const endpoint = await makeTestEndpoint();
-    const ownerLease = await acquireRuntimeDaemonLease({
-      homeDir,
-      endpoint,
-      createRuntime: async (runtimeId) => makeRuntime(runtimeId),
-    });
-    const attachedLease = await acquireRuntimeDaemonLease({
-      homeDir,
-      endpoint,
-      createRuntime: async (runtimeId) => makeRuntime(runtimeId),
-    });
-    cleanupTasks.push(async () => {
-      await attachedLease.close();
-      await ownerLease.close();
-      await ownerLease.shutdown();
-    });
-    const paths = resolveRuntimeDaemonPaths(homeDir, 'default');
-    await attachedLease.transport.request('initialize', {
-      profile: 'default',
-      token: readRuntimeDaemonToken(paths),
-    });
-    const originalRequest = attachedLease.transport.request.bind(attachedLease.transport);
-    let shutdownRequests = 0;
-    const request = vi.spyOn(attachedLease.transport, 'request').mockImplementation(
-      async (method, params) => {
-        if (method === 'runtime.shutdown') {
-          shutdownRequests += 1;
-          if (shutdownRequests === 1) {
-            throw new Error('transient attached shutdown failure');
-          }
-        }
-        return originalRequest(method, params);
-      },
-    );
-    try {
-      const first = attachedLease.shutdown();
-      const concurrent = attachedLease.shutdown();
-      await expect(first).rejects.toThrow('transient attached shutdown failure');
-      await expect(concurrent).rejects.toThrow('transient attached shutdown failure');
-      expect(shutdownRequests).toBe(1);
-
-      await expect(attachedLease.shutdown()).resolves.toBeUndefined();
-      expect(shutdownRequests).toBe(2);
-    } finally {
-      request.mockRestore();
-    }
   });
 
   it('lets concurrent starters converge on one daemon owner', async () => {
@@ -170,7 +124,7 @@ describe('runtime daemon lease manager', () => {
     cleanupTasks.push(async () => {
       await firstLease.close();
       await secondLease.close();
-      await ownerLease.shutdown();
+      await shutdownLease(ownerLease);
     });
 
     expect([firstLease.ownsHost, secondLease.ownsHost].filter(Boolean)).toHaveLength(1);
@@ -215,8 +169,8 @@ describe('runtime daemon lease manager', () => {
     cleanupTasks.push(async () => {
       await firstLease.close();
       await secondLease.close();
-      await firstLease.shutdown();
-      await secondLease.shutdown();
+      await shutdownLease(firstLease);
+      await shutdownLease(secondLease);
     });
 
     expect(firstLease.ownsHost).toBe(true);
@@ -264,7 +218,7 @@ describe('runtime daemon lease manager', () => {
     });
     cleanupTasks.push(async () => {
       await lease.close();
-      await lease.shutdown();
+      await shutdownLease(lease);
     });
 
     expect(lease.ownsHost).toBe(true);
@@ -296,7 +250,7 @@ describe('runtime daemon lease manager', () => {
     cleanupTasks.push(async () => {
       remaining.close();
       await secondLease.close();
-      await firstLease.shutdown();
+      await shutdownLease(firstLease);
     });
 
     original.close();
@@ -313,13 +267,13 @@ describe('runtime daemon lease manager', () => {
       endpoint: await makeTestEndpoint(),
       createRuntime: async (runtimeId) => makeRuntime(runtimeId),
     });
-    cleanupTasks.push(() => lease.shutdown());
+    cleanupTasks.push(() => shutdownLease(lease));
     (await connectLease(lease)).close();
 
     await lease.close();
     expect(readRuntimeDaemonState(lease.paths)).toMatchObject({ status: 'ready' });
 
-    await lease.shutdown();
+    await shutdownLease(lease);
     expect(readRuntimeDaemonState(lease.paths)).toBeUndefined();
     expect(readRuntimeDaemonLockOwner(lease.paths.lockFile)).toBeUndefined();
   });
@@ -338,9 +292,9 @@ describe('runtime daemon lease manager', () => {
         return makeRuntime(runtimeId);
       },
     });
-    cleanupTasks.push(() => lease.shutdown());
+    cleanupTasks.push(() => shutdownLease(lease));
     expect(ceiling?.()).toEqual(['read']);
-    await lease.shutdown();
+    await shutdownLease(lease);
 
     fs.writeFileSync(hostJson, JSON.stringify({ version: 1, server: { tools: [''] } }));
     const created = vi.fn();
@@ -372,7 +326,8 @@ describe('runtime daemon lease manager', () => {
         return runtime;
       },
     });
-    cleanupTasks.push(() => lease.shutdown());
+    cleanupTasks.push(() => shutdownLease(lease));
+    if (!lease.ownsHost) throw new Error('Expected owned lease');
 
     const first = lease.shutdown();
     const concurrent = lease.shutdown();
@@ -418,7 +373,7 @@ describe('runtime daemon lease manager', () => {
           return makeRuntime(runtimeId);
         },
       });
-      cleanupTasks.push(() => lease.shutdown());
+      cleanupTasks.push(() => shutdownLease(lease));
       expect(lease.ownsHost).toBe(true);
       const owner = readRuntimeDaemonLockOwner(paths.lockFile);
       expect(owner).toMatchObject({ pid: process.pid, kind: 'daemon', pidNamespace: 'pid:[4026532999]' });
@@ -433,7 +388,7 @@ describe('runtime daemon lease manager', () => {
       } finally {
         client.close();
       }
-      await lease.shutdown();
+      await shutdownLease(lease);
     } finally {
       Object.defineProperty(process, 'platform', platform);
       vi.restoreAllMocks();

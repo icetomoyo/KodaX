@@ -15,7 +15,7 @@ export const HELP_DAEMON_HOME = "Base directory whose .kodax holds the Host stat
 export const EFFORT_LEVELS = ['off', 'auto', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export const HELP_EFFORT = `Reasoning effort: ${EFFORT_LEVELS.join(', ')}, or model-supported value`;
 export const HELP_REPO_INTELLIGENCE = "Repo intelligence mode: auto, full, light, off";
-export const HELP_SESSION = "Use this session ID (resume = most recent); list, delete and the other operations moved to `kodax sessions`";
+export const HELP_SESSION = "Use this session ID (resume = most recent); use `kodax sessions` to list or delete sessions";
 export const HELP_THINKING = "Compatibility alias for --reasoning auto";
 
 /** The command `name` (or one of its aliases) names, if any. */
@@ -36,6 +36,7 @@ const REMOVED_ROOT_OPTIONS = [
   { flags: '-n, --new', pointer: 'a new session is already the default, so drop the flag' },
   { flags: '-y, --auto', pointer: 'set permissionMode in ~/.kodax/config.json, or use /mode in the REPL' },
   { flags: '--extension <path>', pointer: 'register the extension with `kodax extensions add <path>`' },
+  { flags: '--apply-session-cleanup', pointer: 'use `kodax sessions cleanup-acp --apply`' },
 ] as const;
 
 /** Commander's parse errors that mean "you typed it wrong" rather than "it ran and failed". */
@@ -106,8 +107,6 @@ export function configureKodaXRootCommand(program: Command): Command {
         '-s, --session <op>',
         HELP_SESSION,
       )
-      // Only the old `-s cleanup-acp` form reads it; `kodax sessions cleanup-acp --apply` replaces both.
-      .addOption(new Option('--apply-session-cleanup').hideHelp())
       .option('--no-session', 'Disable session persistence (print mode only)')
       .option(
         '--max-iter <n>',

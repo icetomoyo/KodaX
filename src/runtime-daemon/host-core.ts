@@ -15,8 +15,8 @@ import {
 import {
   createRuntimeDaemonRunResultStore,
   sessionWakeExecution,
-  type RuntimeDaemonDispatcherOptions,
-} from './server.js';
+  type RuntimeHostConnectionOptions,
+} from './host-operations.js';
 import { describeProxyEnvironmentGap } from '../proxy-environment.js';
 import {
   appendRuntimeDaemonLog,
@@ -101,7 +101,7 @@ export type RuntimeHostLink = Pick<RuntimeDaemonHostRpcPeerOptions,
     readonly dispatcher?: (options: RuntimeHostDispatcherOptions) => RuntimeHostDispatcherOptions;
   };
 
-export type RuntimeHostDispatcherOptions = Omit<RuntimeDaemonDispatcherOptions, 'notify' | 'disconnect'>;
+export type RuntimeHostDispatcherOptions = Omit<RuntimeHostConnectionOptions, 'disconnect'>;
 export type RuntimeHostPeer = ReturnType<typeof createRuntimeDaemonHostRpcPeer>;
 
 export interface RuntimeHostCore {

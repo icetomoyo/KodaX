@@ -65,7 +65,7 @@ function publishOwner(record = owner): void {
     pid: record.pid, startedAt: record.createdAt, endpoint: '/tmp/sdk-host.sock', version: 'test', status: 'ready' });
 }
 
-const unreachable = { createTransport: async () => { throw new Error('Endpoint unavailable'); } };
+const unreachable = { dial: () => async () => { throw new Error('Endpoint unavailable'); } };
 
 function publishSharedOwner(): { sessionsDir: string; ownerFile: string } {
   publishOwner();
@@ -156,10 +156,31 @@ it('preserves a pending client exit when owner liveness is unknown despite other
 
 it.each([true, false])('observes a live SDK Host without daemon serve argv (start identity=%s)', async identified => {
   publishOwner(identified ? owner : { ...owner, processStartIdentity: undefined });
-  const observation = await observeRuntimeDaemonHealth(paths, { createTransport: async () => ({
-    async request() { return { identity: { runtimeId: owner.runtimeId, profile: paths.profile } }; },
-    subscribe() { return { close() {} }; }, close() {},
-  }) });
+  const observation = await observeRuntimeDaemonHealth(paths, {
+    dial: () => async (events) => ({
+      send(frame) {
+        const message = JSON.parse(frame) as { id?: string; method?: string };
+        if (message.method === 'initialize') {
+          queueMicrotask(() => events.frame(JSON.stringify({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              protocol: 'kodax/2',
+              revision: 2,
+              role: 'owner',
+              subject: 'owner',
+              host: { id: owner.runtimeId, profile: paths.profile, version: 'test' },
+              methods: [],
+              features: [],
+              locks: [],
+              limits: { maxFrameBytes: 8_388_608, maxRequestBytes: 1_048_576, maxViewItems: 500, heartbeatSeconds: 30, resumeWindowSeconds: 60 },
+            },
+          })));
+        }
+      },
+      close() { events.end(); },
+    }),
+  });
   expect(observation).toMatchObject({ pidAlive: true, endpointReachable: true, identityMatches: true });
   expect(readRuntimeDaemonLockOwner(paths.lockFile)?.runtimeId).toBe(owner.runtimeId);
 });

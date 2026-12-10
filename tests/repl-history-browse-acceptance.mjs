@@ -7,7 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { connectKodaXClient } from '../dist/sdk-client.js';
+import { randomUUID } from 'node:crypto';
+import { ensureKodaXHostClient } from '../dist/sdk-client.js';
 // Keep native terminal drivers outside the product dependency graph.
 const toolRequire = createRequire(path.join(process.env.KODAX_ACCEPTANCE_TOOLS ?? path.join(os.tmpdir(), 'kodax-acceptance-tools'), 'package.json'));
 const pty = toolRequire('node-pty');
@@ -130,10 +131,10 @@ try {
     await term.resize(220, 58);
     await waitFor('prompt ready', () => { if (term.exited)
         throw new Error(term.screen()); return term.screen().includes('Type a message'); }, 40000);
-    client = await connectKodaXClient({ homeDir });
-    const session = (await client.sessions.list())[0];
+    client = await ensureKodaXHostClient({ homeDir, client: { name: 'repl-history-browse', version: '1.0.0' } });
+    const session = (await client.call('session.list', {})).items[0];
     assert.ok(session, 'CLI must create its Session before accepting input');
-    observation = await client.sessions.observe(session.id, view => { latestView = view; });
+    observation = await client.observeSession(session.id, { onView: view => { latestView = view; } });
     await delay(2000);
     await term.submit('SCROLL_ORIGINAL_QUERY_RETAIN_ME');
     await delay(400);
@@ -156,15 +157,15 @@ try {
     for (const response of pendingResponses)
         finishResponse(response);
     pendingResponses.clear();
-    const runId = latestView.runs.at(-1)?.runId;
+    const runId = latestView.run?.id;
     assert.ok(runId, 'streamed output must belong to a Host Run');
     await waitFor('actual Run completion', async () => {
-        const run = await client.runs.read(runId);
-        if (['failed', 'interrupted', 'unknown'].includes(run.phase))
+        const { run } = await client.call('run.get', { runId });
+        if (['failed', 'interrupted', 'unknown'].includes(run.outcome?.status))
             throw new Error(`Unexpected terminal: ${JSON.stringify(run)}`);
-        return run.phase === 'completed';
+        return run.outcome?.status === 'completed';
     }, 60000);
-    assert.equal((await client.runs.await(runId)).phase, 'completed');
+    assert.equal((await client.call('run.wait', { runId, timeoutMs: 30_000 })).run.outcome?.status, 'completed');
     await waitFor('completion updates controls without leaving history', () =>
         term.screen().includes('Back to live: Ctrl+End')
         && term.screen().includes('Type a message')
@@ -232,22 +233,19 @@ finally {
     await term.exit;
     try {
         if (client) {
-            for (const session of await client.sessions.list()) {
-                let view;
-                const observation = await client.sessions.observe(session.id, next => { view = next; });
-                observation.close();
-                for (const run of view.runs) {
-                    if (!['completed', 'failed', 'interrupted', 'unknown'].includes(run.phase)) {
-                        await client.runs.stop(run.runId);
-                        await client.runs.await(run.runId);
+            for (const session of (await client.call('session.list', {})).items) {
+                for (const run of (await client.call('run.list', { sessionId: session.id })).items) {
+                    if (!run.outcome) {
+                        await client.call('run.stop', { requestId: randomUUID(), runId: run.id });
+                        await client.call('run.wait', { runId: run.id, timeoutMs: 10_000 });
                     }
                 }
             }
-            await client.host.shutdown();
+            await client.call('host.stop', { requestId: randomUUID() });
         }
     }
     finally {
-        await client?.disconnect();
+        client?.close();
         server.closeAllConnections();
         await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }

@@ -2,15 +2,10 @@ import type {
   KodaXRuntime,
   RuntimeIntegrationDomainStatus,
 } from '../sdk-runtime.js';
-import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 import type { HostHealth } from '../host-server/listener.js';
 import type { HostA2AMount, HostNetworkServer } from '../host-server/serve.js';
 import type { HostProviderKeys } from './host-provider-keys.js';
 import { createRuntimeHostCore, normalizeHostError, type RuntimeHostCore } from './host-core.js';
-import {
-  createRuntimeDaemonDispatcher,
-  type RuntimeLegacyClient,
-} from './server.js';
 import {
   appendRuntimeDaemonLog,
   createRuntimeDaemonToken,
@@ -86,6 +81,7 @@ export async function startRuntimeDaemonHost(
 
   let server: RuntimeDaemonSocketServer | undefined;
   let network: HostNetworkServer | undefined;
+  const ipcPeers = new Set<ReturnType<RuntimeHostCore['attach']>>();
   let hostState: HostHealth['state'] = 'starting';
   const core = createRuntimeHostCore({
     runtime: options.runtime,
@@ -102,8 +98,7 @@ export async function startRuntimeDaemonHost(
     ...(options.sessionsDir !== undefined ? { sessionsDir: options.sessionsDir } : {}),
     ...(options.runQuiesceMs !== undefined ? { runQuiesceMs: options.runQuiesceMs } : {}),
   });
-  const noticeLegacyClient = createLegacyClientNotice();
-  // Whoever reaches the local endpoint is the owner, in either protocol; the token proves it.
+  // Whoever reaches the local endpoint is the owner; the token proves it.
   const ipcDispatcher = { ...core.dispatcher, authToken: token };
   let ready: RuntimeDaemonState;
   try {
@@ -111,15 +106,24 @@ export async function startRuntimeDaemonHost(
     const protocol = await core.start();
     server = await createRuntimeDaemonSocketServer({
       endpoint: options.endpoint,
-      createDispatcher: (notify, disconnect) => createRuntimeDaemonDispatcher({ ...ipcDispatcher, notify, disconnect,
-        onLegacyProductUse: noticeLegacyClient }),
-      createHostRpcPeer: (send, disconnect, congested) => core.attach({
-        dispatcher: () => ipcDispatcher,
-        devices: () => network?.devices,
-        send,
-        disconnect,
-        congested,
-      }),
+      createHostRpcPeer: (send, disconnect, congested) => {
+        const peer = core.attach({
+          dispatcher: () => ipcDispatcher,
+          devices: () => network?.devices,
+          send,
+          disconnect,
+          congested,
+        });
+        ipcPeers.add(peer);
+        return {
+          receive: peer.receive,
+          ...(peer.drained ? { drained: peer.drained } : {}),
+          close() {
+            ipcPeers.delete(peer);
+            peer.close();
+          },
+        };
+      },
     });
     if (options.networkConfigHome !== undefined) {
       network = await protocol.startHostNetworkServer({
@@ -184,6 +188,7 @@ export async function startRuntimeDaemonHost(
   core.addListener({
     drain() {
       hostState = 'draining';
+      for (const peer of ipcPeers) peer.draining();
       network?.drain();
     },
     stopping() {
@@ -232,22 +237,6 @@ function createHostHealth(
     }
     if (blockers.length > 0) lastActivityAt = Date.now();
     return { state: state(), canStop: blockers.length === 0, blockers, lastActivityAt };
-  };
-}
-
-/** Warns once per v1 client instance, so a client that reconnects does not repeat it. */
-function createLegacyClientNotice(): (client: RuntimeLegacyClient) => void {
-  const noticed = new Set<string>();
-  return client => {
-    if (noticed.has(client.id)) return;
-    // Clients without an instance id get a fresh id per connection; bound what a long-lived Host keeps.
-    if (noticed.size >= 1_000) noticed.clear();
-    noticed.add(client.id);
-    emitKodaXDiagnostic({
-      source: 'runtime.daemon.protocol-v1', level: 'warn',
-      message: 'A client uses Host protocol v1, which is removed in KodaX 0.7.100. Move it to the v2 client (ensureKodaXHostClient from @kodax-ai/kodax/client).',
-      detail: { client: client.name ?? 'unnamed', ...(client.version !== undefined ? { version: client.version } : {}) },
-    });
   };
 }
 

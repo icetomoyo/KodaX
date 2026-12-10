@@ -68,9 +68,8 @@ Electron 可执行文件。
 
 `/artifacts/client` 从客户端驱动这些工具。`createKodaXArtifactHostPort(client, sessionId)`
 接受一个 `KodaXHostClient`（协议 v2），每个操作启动一次工具 Run，再按工具条目
-指明的 blob 读回 PNG，并用工具报告的哈希校验。v1 端口 `createKodaXArtifactPort`
-接受 `KodaXProductClient`，在 v0.7.100 随 v1 客户端一起移除。两个端口都从不在
-本地运行任何东西，也从不重放结果未知的操作。
+指明的 blob 读回 PNG，并用工具报告的哈希校验。（旧 v1 端口 `createKodaXArtifactPort`
+已随 v1 客户端在 `v0.8.0-alpha.1` 移除。）该端口从不在本地运行任何东西，也从不重放结果未知的操作。
 
 - `ready` 表示像素已经存在。它从不表示看起来没问题；Agent 或人仍要检查。
 - 传入 `AbortSignal` 可以停止操作。停止不会撤销它已经创建的文件。

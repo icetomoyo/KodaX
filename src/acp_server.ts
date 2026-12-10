@@ -83,7 +83,6 @@ import {
   type RuntimeRunHandle,
 } from './sdk-runtime.js';
 import { mapLegacyReasoningModeToEffortIntent } from '@kodax-ai/llm';
-import { toKodaXProductClient } from './client-runtime-adapter.js';
 import { observeAcpClientPrompt } from './acp-client-view.js';
 import { toolResultFileChange } from './client-canonical-tools.js';
 import { createRequestId, type HostCallParams, type KodaXHostClient } from './host-protocol/host-client.js';
@@ -94,7 +93,6 @@ import type { InkClientPlane } from '@kodax-ai/repl';
 import type {
   ClientPermissionDecision,
   ClientSessionSettings,
-  KodaXProductClient,
 } from '@kodax-ai/coding/client-contract';
 
 type HostSettingsPatch = HostCallParams<'session.settings.update'>['patch'];
@@ -593,8 +591,6 @@ export class KodaXAcpServer implements Agent {
   private readonly agentVersion: string;
   private readonly storage?: FileSessionStorage;
   private readonly runtimeReady?: Promise<KodaXRuntime>;
-  /** Explicit Runtime injection: the same Runtime through the product client face. */
-  private readonly clientReady?: Promise<KodaXProductClient>;
   /** The default: the shared Host over the v2 protocol. */
   private readonly hostReady?: Promise<AcpHost>;
   private readonly initialHostSettings: HostSettingsPatch;
@@ -674,7 +670,6 @@ export class KodaXAcpServer implements Agent {
     this.storage = options.runtime ? options.storage ?? new FileSessionStorage() : undefined;
     this.logger = logger;
     this.runtimeReady = options.runtime ? Promise.resolve(options.runtime) : undefined;
-    this.clientReady = this.runtimeReady?.then((runtime) => toKodaXProductClient(runtime));
     this.hostReady = this.runtimeReady ? undefined
       : ensureKodaXHostClient({ homeDir: options.homeDir, client: { name: this.agentName, version: this.agentVersion } })
         // ACP carries no provider keys of its own; the Host's settings decide.
@@ -1097,10 +1092,10 @@ export class KodaXAcpServer implements Agent {
   }
 
   private async createHostSession(session: KodaXAcpSessionState, title: string): Promise<string> {
-    if (this.clientReady) {
-      const client = await this.clientReady;
-      await client.sessions.create({ sessionId: session.sessionId, title, projectPath: session.cwd, gitRoot: session.cwd, surface: 'acp' });
-      await client.sessions.updateSettings(session.sessionId, { permissionMode: session.permissionMode });
+    if (this.runtimeReady) {
+      const runtime = await this.runtimeReady;
+      await runtime.sessions.create({ sessionId: session.sessionId, title, projectPath: session.cwd, gitRoot: session.cwd, surface: 'acp' });
+      await runtime.sessions.updateSettings(session.sessionId, { permissionMode: session.permissionMode });
       return session.sessionId;
     }
     const { client } = await this.hostReady!;
@@ -1115,9 +1110,9 @@ export class KodaXAcpServer implements Agent {
 
   /** `id` is the Host's id for the session; an embedded Runtime takes only the mode. */
   private async updateSessionSettings(id: string, patch: HostSettingsPatch): Promise<void> {
-    if (this.clientReady) {
+    if (this.runtimeReady) {
       const permissionMode = patch.permissionMode;
-      if (permissionMode) await (await this.clientReady).sessions.updateSettings(id, { permissionMode });
+      if (permissionMode) await (await this.runtimeReady).sessions.updateSettings(id, { permissionMode });
       return;
     }
     await (await this.hostReady!).client.call('session.settings.update', { requestId: createRequestId(), sessionId: id, patch });
@@ -1144,8 +1139,8 @@ export class KodaXAcpServer implements Agent {
     if (session.stopRequest?.expectedRunId !== expectedRunId) {
       session.stopRequest = { expectedRunId, requestId: randomUUID() };
     }
-    if (this.clientReady) {
-      await (await this.clientReady).sessions.cancel({ sessionId: session.sessionId, ...session.stopRequest });
+    if (this.runtimeReady) {
+      await (await this.runtimeReady).sessions.cancel({ sessionId: session.sessionId, ...session.stopRequest });
       return;
     }
     // A Run is active only once the Host session exists.
@@ -1377,8 +1372,7 @@ export class KodaXAcpServer implements Agent {
     } finally {
       settlement.close();
     }
-    const client = await this.clientReady!;
-    const result = await client.interactions.respond(request.id, {
+    const result = await runtime.interactions.respond(request.id, {
       kind: 'permission',
       decision: toClientPermissionDecision(dialogDecision, request),
     });

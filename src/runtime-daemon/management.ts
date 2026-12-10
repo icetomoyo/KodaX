@@ -6,7 +6,6 @@ import type {
   RuntimeIntegrationDomainStatus,
   RuntimeIntegrationHealth,
 } from '../sdk-runtime.js';
-import type { RuntimeDaemonMethod } from './protocol.js';
 import {
   appendRuntimeDaemonLog,
   readRuntimeDaemonLockOwner,
@@ -20,7 +19,7 @@ export interface RuntimeDaemonManagementController {
   armOrphanExitAfterReady(): void;
   attachClient(client: RuntimeDaemonClientSnapshot, options?: { readonly persistent: boolean; readonly startup?: boolean }): void;
   detachClient(connectionId: string): void;
-  runMutation<T>(method: RuntimeDaemonMethod, effect: () => Promise<T>): Promise<T>;
+  runMutation<T>(method: string, effect: () => Promise<T>): Promise<T>;
   preflight(signal?: AbortSignal): Promise<RuntimeDaemonPreflight>;
   inspect(): Promise<RuntimeDaemonManagementState>;
   /** Optional integration health only, without the daemon preflight. */
@@ -52,7 +51,7 @@ class DaemonManagementController implements RuntimeDaemonManagementController {
   private observedLogicalClient = false;
   private revision = 0;
   private activeMutations = 0;
-  private readonly activeMutationMethods = new Map<RuntimeDaemonMethod, number>();
+  private readonly activeMutationMethods = new Map<string, number>();
   private draining = false;
   private closed = false;
   private preflightFingerprint: string | undefined;
@@ -124,7 +123,7 @@ class DaemonManagementController implements RuntimeDaemonManagementController {
     }
   }
 
-  async runMutation<T>(method: RuntimeDaemonMethod, effect: () => Promise<T>): Promise<T> {
+  async runMutation<T>(method: string, effect: () => Promise<T>): Promise<T> {
     if (this.draining || this.closed) {
       throw managementError('conflict', 'Runtime daemon is draining and rejects new mutations.');
     }

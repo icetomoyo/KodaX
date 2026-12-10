@@ -76,10 +76,10 @@ a real Node.js, not your Electron executable.
 `/artifacts/client` drives those tools from a client.
 `createKodaXArtifactHostPort(client, sessionId)` takes a `KodaXHostClient`
 (protocol v2), starts one tool Run per operation and reads the PNG by the blob
-its tool item names, checked against the hash the tool reported. The v1 port
-`createKodaXArtifactPort` takes a `KodaXProductClient` and goes away with the
-v1 client in v0.7.100. Neither port runs anything
-locally and never replays an operation whose outcome is unknown.
+its tool item names, checked against the hash the tool reported. (The legacy v1
+`createKodaXArtifactPort` wrapper was removed with the v1 client in
+`v0.8.0-alpha.1`.) The port runs nothing locally and never replays an operation
+whose outcome is unknown.
 
 - `ready` means the pixels exist. It never means they look right; the agent or
   a person still reviews them.

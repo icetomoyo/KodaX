@@ -47,7 +47,6 @@ describe('runtime daemon lifecycle health checks', () => {
       host: { protocol: 'v2', revision: 2, id: current.runtimeId, profile: 'default', version: '9.9.9',
         build: { origin: '/kodax', fingerprint: 'f' }, retention: 'explicit' },
     });
-    expect(observation.initialization).toBeUndefined();
     expect(calls).toEqual(['initialize probe token-v2', 'host.get', 'check:identity', 'close']);
   });
 
@@ -68,18 +67,15 @@ describe('runtime daemon lifecycle health checks', () => {
     expect(calls).toEqual(['initialize probe -', 'check:identity', 'close']);
   });
 
-  it('never takes a v2 Host that is slow to describe itself for a Host from before v2', async () => {
+  it('reports a v2 Host that is slow to describe itself as unverified', async () => {
     const paths = resolveRuntimeDaemonPaths(tempHome(), 'default');
     const current = state();
     writeRuntimeDaemonState(paths, current);
-    const asked: string[] = [];
     const observation = await observeRuntimeDaemonHealth(paths, {
       handshakeTimeoutMs: 20,
       isPidAlive: () => true,
       dial: () => fakeHost({ id: current.runtimeId, profile: current.profile }, { silentHostGet: true }),
-      createTransport: async () => { asked.push('v1'); throw new Error('v1 must not be asked'); },
     });
-    expect(asked).toEqual([]);
     expect(observation.host).toBeUndefined();
     expect(observation.identityMatches).toBe(false);
   });

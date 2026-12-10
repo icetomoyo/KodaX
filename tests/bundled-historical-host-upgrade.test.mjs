@@ -18,13 +18,10 @@ const integrity = 'tTh8RA9sAhD8klAczOOmu0mwB9iDUVOu9lawn4H3QzALEJCRpV1s/I0WYyrDa
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const execute = promisify(execFile);
 
-// Both launchers meet a Host from before v2 until Space leaves v1. The v1 launcher
-// (V1_WIRE: deleted with v1 at T15, FEATURE_314) attaches to the busy Host; the v2
-// launcher cannot speak to it, so it refuses while it is busy and replaces it once idle.
-// Cleanup stays on v1 for both: only v1 reaches the rc.10 Host if the upgrade never ran.
-for (const launcher of ['v1', 'v2']) test(launcher === 'v1'
-  ? 'real rc.10 Host keeps busy work and upgrades in place without losing its Session'
-  : 'real rc.10 Host refuses a busy v2 launcher and is replaced by it without losing its Session', {
+// A v2 launcher cannot speak to a Host from before v2 (rc.10), so it refuses
+// while that Host is running and never kills it silently.
+// Cleanup stays on the historical rc.10 SDK because only v1 reaches the rc.10 Host.
+test('real rc.10 Host is refused as incompatible by the v2 launcher without losing its Session', {
   timeout: 180_000,
 }, async t => {
   assert.ok(archive, 'Provide the integrity-pinned rc.10 npm tarball through KODAX_RC10_TARBALL');
@@ -82,10 +79,11 @@ for (const launcher of ['v1', 'v2']) test(launcher === 'v1'
   let oldOwner;
   let failure;
   let currentFilesInstalled = false;
+  let upgradedHost = false;
   let passed = false;
   const driver = path.join(root, 'driver.mjs');
   const runDriver = async action => {
-    const result = await execute(process.execPath, [driver, action, installation, homeDir, launcher], {
+    const result = await execute(process.execPath, [driver, action, installation, homeDir], {
       env, windowsHide: true, timeout: 80_000, maxBuffer: 1024 * 1024,
       signal: action === 'cleanup' ? undefined : t.signal,
     });
@@ -99,7 +97,7 @@ for (const launcher of ['v1', 'v2']) test(launcher === 'v1'
     finish();
     try {
       await runtime?.close(); runtime = undefined;
-      if (currentFilesInstalled) evidence.cleanup = await runDriver('cleanup');
+      if (currentFilesInstalled && upgradedHost) evidence.cleanup = await runDriver('cleanup');
       else if (historical && oldOwner) {
         runtime = await historical.connectKodaXRuntime({ homeDir });
         for (const run of await runtime.runs.list({})) {
@@ -177,18 +175,10 @@ for (const launcher of ['v1', 'v2']) test(launcher === 'v1'
     await cp(path.join(repository, 'package.json'), path.join(installation, 'package.json'));
     currentFilesInstalled = true;
     const busy = await runDriver('busy');
-    if (launcher === 'v1') {
-      // A busy older Host stays usable: the updated installation attaches without replacing it (Issue 405).
-      assert.equal(busy.accepted, true, JSON.stringify(busy));
-      assert.equal(busy.identity.runtimeId, oldIdentity.runtimeId);
-      assert.equal(busy.compatibleHost?.reason, 'runtimeVersion', JSON.stringify(busy));
-      assert.ok(busy.compatibleHost.blockers.includes('active_runs') || busy.compatibleHost.blockers.includes('active_agent_turns'), JSON.stringify(busy));
-    } else {
-      // A v2 client cannot use a Host from before v2, and stopping it would lose its Run.
-      assert.equal(busy.accepted, false, JSON.stringify(busy));
-      assert.deepEqual({ kodaxCode: busy.kodaxCode, reason: busy.reason, retryable: busy.retryable },
-        { kodaxCode: 'unavailable', reason: 'host_busy', retryable: true }, JSON.stringify(busy));
-    }
+    // A v2 client cannot use a Host from before v2, and refuses with host_too_old without killing it.
+    assert.equal(busy.accepted, false, JSON.stringify(busy));
+    assert.deepEqual({ kodaxCode: busy.kodaxCode, reason: busy.reason, retryable: busy.retryable },
+      { kodaxCode: 'unavailable', reason: 'host_too_old', retryable: false }, JSON.stringify(busy));
     const descriptorPath = path.join(configHome, 'runtime/daemon/default/daemon.json');
     assert.equal(JSON.parse(await readFile(descriptorPath, 'utf8')).runtimeId, oldIdentity.runtimeId);
     assert.doesNotThrow(() => process.kill(oldOwner.pid, 0));
@@ -200,25 +190,24 @@ for (const launcher of ['v1', 'v2']) test(launcher === 'v1'
     const sessionBefore = await runtime.sessions.load(session.id);
     assert.match(JSON.stringify(before), /H05_RETAINED_ANSWER/);
     assert.match(JSON.stringify(before), /h05-write-once/);
+    // Stop the historical v1 Host explicitly before starting the v2 Host.
+    await runtime.daemon.shutdown();
     await runtime.close(); runtime = undefined;
+    const oldStopped = await historical.waitForRuntimeDaemonShutdown({ configHome, owner: oldOwner });
+    assert.equal(oldStopped.status, 'succeeded', JSON.stringify(oldStopped));
     const requestsBeforeUpgrade = requestCount;
     assert.equal(requestsBeforeUpgrade, 2, 'The historical Run makes one tool request and one answer request.');
     const upgraded = await runDriver('upgrade');
+    upgradedHost = true;
     assert.notEqual(upgraded.identity.runtimeId, oldIdentity.runtimeId);
     assert.equal(upgraded.identity.build.origin, oldIdentity.build.origin);
     assert.notEqual(upgraded.identity.build.fingerprint, oldIdentity.build.fingerprint);
     assert.equal(upgraded.session.title, sessionBefore.title);
     assert.equal(upgraded.settings.workMode, 'agent');
-    if (launcher === 'v1') {
-      assert.deepEqual(upgraded.transcript.activeMessages, before.activeMessages);
-      assert.equal(upgraded.run.phase, 'completed');
-    } else {
-      // v2 reads the same conversation as history items, under ids of its own.
-      assert.match(JSON.stringify(upgraded.history), /H05_RETAINED_INPUT[\s\S]*H05_TOOL_RECEIPT[\s\S]*H05_RETAINED_ANSWER/);
-      assert.equal(upgraded.run.outcome?.status, 'completed', JSON.stringify(upgraded.run));
-    }
+    // v2 reads the same conversation as history items, under ids of its own.
+    assert.match(JSON.stringify(upgraded.history), /H05_RETAINED_INPUT[\s\S]*H05_TOOL_RECEIPT[\s\S]*H05_RETAINED_ANSWER/);
+    assert.equal(upgraded.run.outcome?.status, 'completed', JSON.stringify(upgraded.run));
     assert.equal(upgraded.peerRuntimeId, upgraded.identity.runtimeId);
-    assert.ok(upgraded.progress.includes('upgrading'));
     assert.throws(() => process.kill(oldOwner.pid, 0), { code: 'ESRCH' });
     assert.equal(requestCount, requestsBeforeUpgrade, 'Upgrade must not resubmit the completed historical Run.');
     assert.equal((await readFile(path.join(homeDir, 'h05-tool-marker.txt'), 'utf8')).trim(), 'H05_TOOL_RECEIPT');
@@ -253,25 +242,25 @@ async function waitForFixtureRequest(requestReceived, runResult, signal) {
   }
 }
 
-const DRIVER = `import { pathToFileURL } from 'node:url';
+const DRIVER = `import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-const [action, installation, homeDir, launcher] = process.argv.slice(2);
+const [action, installation, homeDir] = process.argv.slice(2);
 const sdk = await import(pathToFileURL(path.join(installation, 'dist/sdk-runtime.js')).href);
 const hostSdk = await import(pathToFileURL(path.join(installation, 'dist/sdk-client.js')).href);
 const ids = JSON.parse(await readFile(path.join(path.dirname(installation), 'ids.json'), 'utf8'));
-let runtime;
 let client;
 const progress = [];
 let result;
 try {
-  if (action === 'busy' && launcher === 'v2') {
+  if (action === 'busy') {
     try {
       client = await hostSdk.ensureKodaXHostClient({ client: { name: 'h05-busy', version: '1.0.0' }, homeDir, daemonStartupTimeoutMs: 10000 });
       result = { accepted: true, hostId: client.handshake.host.id };
     }
     catch (error) { result = { accepted: false, kodaxCode: error.kodaxCode, reason: error.reason, retryable: error.retryable, message: error.message }; }
-  } else if (action === 'upgrade' && launcher === 'v2') {
+  } else if (action === 'upgrade') {
     client = await hostSdk.ensureKodaXHostClient({ client: { name: 'h05-upgrade', version: '1.0.0' }, homeDir,
       daemonStartupTimeoutMs: 60000, onStartupProgress: event => progress.push(event.stage) });
     const peer = await hostSdk.ensureKodaXHostClient({ client: { name: 'h05-peer', version: '1.0.0' }, homeDir, daemonStartupTimeoutMs: 10000 });
@@ -283,34 +272,15 @@ try {
         settings: (await client.call('session.settings.get', { sessionId })).settings,
         history: await client.call('history.read', { sessionId }),
         run: (await client.call('run.get', { runId: ids.runId })).run, peerRuntimeId: peer.handshake.host.id, progress };
-    } finally { await peer.close(); }
-  } else if (action === 'busy') {
-    const diagnostics = [];
-    const agent = await import(pathToFileURL(path.join(installation, 'dist/sdk-agent.js')).href);
-    agent.setKodaXDiagnosticSink(diagnostic => diagnostics.push(diagnostic));
-    try {
-      runtime = await sdk.ensureKodaXRuntime({ homeDir, daemonStartupTimeoutMs: 10000 });
-      const compatibleHost = diagnostics.find(item => item.source === 'runtime.daemon.compatible-host')?.detail;
-      result = { accepted: true, identity: runtime.identity, compatibleHost };
-    }
-    catch (error) { result = { accepted: false, code: error.code, blockers: error.preflight?.blockers ?? [], message: error.message }; }
+    } finally { peer.close(); }
   } else if (action === 'cleanup') {
-    runtime = await sdk.connectKodaXRuntime({ homeDir });
-    const owner = (await runtime.daemon.inspect()).owner;
-    for (const run of await runtime.runs.list({})) if (!['completed','failed','cancelled','interrupted'].includes(run.phase)) {
-      await runtime.runs.abort(run.runId); await runtime.runs.await(run.runId);
-    }
-    await runtime.daemon.shutdown(); await runtime.close(); runtime = undefined;
-    result = await sdk.waitForRuntimeDaemonShutdown({ configHome: path.join(homeDir, '.kodax'), owner });
+    const owner = sdk.getKodaXRuntimeOwnerState({ homeDir }).owner;
+    client = await hostSdk.ensureKodaXHostClient({ client: { name: 'h05-cleanup', version: '1.0.0' }, homeDir, daemonStartupTimeoutMs: 10000 });
+    await client.call('host.stop', { requestId: randomUUID() });
+    client.close(); client = undefined;
+    result = owner ? await sdk.waitForRuntimeDaemonShutdown({ configHome: path.join(homeDir, '.kodax'), owner }) : { status: 'succeeded' };
     if (result.status !== 'succeeded') throw new Error(JSON.stringify(result));
-  } else {
-    runtime = await sdk.ensureKodaXRuntime({ homeDir, daemonStartupTimeoutMs: 60000, onStartupProgress: event => progress.push(event.stage) });
-    const peer = await sdk.connectKodaXRuntime({ homeDir });
-    try { result = { identity: runtime.identity, session: await runtime.sessions.load(ids.sessionId),
-      settings: await runtime.sessions.getSettings(ids.sessionId), transcript: await runtime.sessions.transcript(ids.sessionId),
-      run: await runtime.runs.get(ids.runId), peerRuntimeId: peer.identity.runtimeId, progress }; }
-    finally { await peer.close(); }
   }
-} finally { await runtime?.close(); await client?.close(); }
+} finally { client?.close(); }
 process.stdout.write('H05_RESULT ' + JSON.stringify(result) + '\\n');
 `;

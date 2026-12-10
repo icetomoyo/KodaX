@@ -20,13 +20,13 @@
 | Current Artifact SDK additions | Unified visual evidence SDK and format backends released in `v0.7.97-alpha.5`: nine public operations, PDF/image/SVG/DOCX evidence, local HTML/SMIL capture and same-Host PNG reads; [support and limits](ARTIFACT_SDK.md) |
 | Current development | `v0.7.97` stable — the v0.7.97 line finalized through rc.11 plus three groups of fixes backported from `KodaX-next-dev`: hardened Windows shell execution, a deterministic loop circuit breaker with `beforeTool -> endRun` termination, a bounded compaction tail, the `context.allowBackgroundShell` host option, the runaway-stream guard, the CRLF edit fix (Issue 444), the unset-reasoning fix (Issue 445), Skill symlink rejection, the ADR-091 state-directory amendments and `kodax execpolicy check --permission-mode`, the prompt-cache stabilization (a Session's tool list stays unchanged and compaction reuses the cached prefix; `cacheAffinityKey` and `baseProvider`), Session-view notice order, extension loading after daemon ownership and the parallel per-Session MCP rebuild; a tripped breaker reports its reason only in the Runner result (Issue 480, open), a tool outside the built-in list never resets it (Issue 481, open), and automatic compaction sends its summary instruction only through the ephemeral suffix (Issue 482, open) |
 | Visual harness implementation | P3/P4/P5/P6 implemented within declared scope and released in `v0.7.97-beta.5` through the next-dev integration; [final ID/receipt contract delivery](designs/visual-harness-id-contract-delivery-2026-10-30.md). P7 task-value evaluation concluded **mixed; net task-quality/token value unproven**, against optimized pre-visual 1826cc22; [final review and limits](designs/visual-harness-current-version-closure-2026-10-30.md). The 2026-10-29 plan's "not executed" state and old r3 single-response results are historical, not the current outcome. Historical default suite 18,094 passed / 0 failed; earlier failures and unlocated causes remain recorded; [mainline integration acceptance](designs/next-dev-integration-execution-2026-11-09.md). No new feature ID/version assigned |
-| Roadmap updated | `2026-12-09` — `origin/KodaX` `v0.7.97` stable (including rc.10–rc.11, Session-view notice ordering, Host startup repairs, and v0.7.97 release docs) merged into `KodaX-next-dev`; `2026-12-01`–`2026-12-09` `KodaX-next-dev` carries the unreleased SDK v2 (`v0.8.0`) work (FEATURE_307–308, 312–316, 318–319, 321–339): ADR-094 Host library, FEATURE_323 Session wake (absorbs 279), FEATURE_324/333 TUI v2 & REPL unification, FEATURE_325/326 rolling images & pause/handoff (ADR-098), FEATURE_327 read-only roots (ADR-099), FEATURE_328/329 tool hardening & `provider.verify` (ADR-100), FEATURE_330 orthogonal `toolMode` `direct\|script` (ADR-101), FEATURE_331 `endRun` (ADR-102), FEATURE_332 Auto reviewer review facts + Issues 473–475 (ADR-103), FEATURE_334 deferred tool loading & `toolCallId` correlation (ADR-105, renumbered from ADR-104 to preserve published rc.11 ADR-104), FEATURE_335 Cross-Scene Taste Elevation (ADR-106, renumbered from ADR-105), FEATURE_336 Rewind with Workspace File Checkpoints and Safe Rollback (Planned, protocol v2 revision 7), FEATURE_337 Host v2 Subagent Identity, Long-Running Host Tool Cancellation, Run Budgets, and Web Fetch Policy Hardening (Completed on `KodaX-next-dev`, ADR-107, protocol v2 revision 7), FEATURE_338 Native Video Input for Multimodal Providers (Completed on `KodaX-next-dev`, ADR-108, zero protocol revision bump, MV01–MV05), and FEATURE_339 Script Cell Guest-Only Deadline and Session-Scoped Foreground Bash Timeout Ceiling (Completed on `KodaX-next-dev`, ADR-109, rides protocol v2 revision 7, S01–S03). On 2026-12-10 FEATURE_319 added live MCP progress and cancellable resource reads on Host v2 revision 7. FEATURE_300 remains Planned |
+| Roadmap updated | `2026-12-10` — Post-T15 (`0.8.0-alpha.1`) full 4-bucket roadmap review completed (owner decisions 2026-12-10): closed `298` and promoted implemented `KodaX-next-dev` features (`312, 313, 316, 321, 323, 324`) to `Completed` (alongside `314` T01–T15 and `319` ADR-110 live MCP progress + resource reads, both completed 2026-12-10); narrowed `v0.8.0` remaining queue to `309` (delete legacy memory plane, pulled forward), `322` (Host package + `sdk-runtime.ts` split, absorbing `093` and SDK public export surface cleanup), `262` (npm 12 install security + automatic GitHub OIDC npm publish after Release), and `333` (REPL interaction & visual unification); moved `336` to `v0.8.1`, `278/282/285` to `v0.8.2`, `300` to `v0.8.5`, lightweight `280` to `v0.8.6`, `283` to `v0.8.7`, merged `287 + 105` (Virtual Provider Composition: Advisor & MoA) to `v0.8.8`, and `315` to `v0.8.25`; reviewed out / absorbed 9 obsolete items (`225` → `333+322`, `093` → `322`, `105` → `287`, and cancelled `288, 265, 030, 007, 113, 139`). |
 | Artifact SDK | `2026-10-15` — complete preparation/evidence-read SDK and existing Host bridge shipped in `v0.7.97-alpha.5`; PDF/image/SVG, candidate DOCX, local HTML/SMIL backends; bundle acceptance requires prepared Chromium; [actual contract/support](ARTIFACT_SDK.md), [design](features/v0.7.97.md#feature_301-managed-artifact-sdk-and-ppt-review-loop) |
 | Total tracked features | `123` |
-| InProgress | `2` |
-| Planned | `28` |
-| Completed | `86` |
-| Reviewed out of active roadmap | `7` (`108, 231, 232, 235, 238, 244`; `279` absorbed into `323`) |
+| InProgress | `0` |
+| Planned | `13` |
+| Completed | `94` |
+| Reviewed out of active roadmap | `16` (`108, 231, 232, 235, 238, 244`; `279` absorbed into `323`; `225` absorbed into `333+322`; `093` absorbed into `322`; `105` absorbed into `287`; `288, 265, 030, 007, 113, 139` cancelled) |
 | Tracked feature IDs | `007, 030, 093, 105, 108, 113, 139, 174, 211, 221, 224, 225, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339` |
 | Archive cutoff | Shipped / canceled / absorbed / shelved items through `v0.7.49` are archived. |
 
@@ -34,16 +34,14 @@
 
 | Status | Count | Feature IDs | Next checkpoint |
 |---|---:|---|---|
-| Completed | 86 | `319, 339, 338, 337, 335, 334, 332, 330, 331, 329, 328, 327, 326, 325, 320, 318, 307, 317, 311, 310, 308, 306, 305, 304, 303, 302, 301, 299, 297, 295, 296, 294, 293, 292, 291, 290, 289, 286, 284, 281, 277, 276, 263, 275, 274, 273, 272, 271, 270, 266, 269, 268, 267, 260, 261, 259, 258, 253, 254, 255, 256, 257, 228, 251, 252, 250, 248, 249, 247, 246, 245, 243, 242, 241, 233, 240, 239, 224, 221, 174, 211, 237, 229, 230, 234, 236` | `319` completed for v0.8.0 (2026-12-10, ADR-110). `339` completed on `KodaX-next-dev` (2026-12-09, ADR-109, rides protocol v2 revision 7, S01–S03 + dual-axis code-review fixes), unreleased; `338` completed on `KodaX-next-dev` (2026-12-09, ADR-108, zero protocol revision bump, MV01–MV05 + dual-axis code-review fixes), unreleased; `337` completed on `KodaX-next-dev` (2026-12-08, ADR-107, protocol v2 revision 7, K01–K06 + dual-axis code-review fixes), unreleased; `335` completed on `KodaX-next-dev` (2026-12-07, ADR-106, T01–T08 + code-review fixes, 24-cell 3-family pilot blinded eval `recommend-ship` 18/24 wins / 12:2 material), unreleased; `334` completed on `KodaX-next-dev` (2026-12-06, ADR-105, rides protocol v2 revision 6, D01–D07 with `r4` 540-cell cross-model eval), unreleased; `332` completed on `KodaX-next-dev` (2026-12-06, ADR-103, protocol v2 revision 6, with Issues 473–475 and a paid cross-model eval), unreleased; `330` completed on `KodaX-next-dev` (2026-12-06, ADR-101, protocol v2 revision 5, C1–C6 with a blinded cross-model eval), unreleased; `331` completed on `KodaX-next-dev` (2026-12-05, ADR-102, rides protocol v2 revision 5), unreleased; `328` and `329` completed on `KodaX-next-dev` (2026-12-05, ADR-100, protocol v2 revision 4, S1–S4 & E1–E5), unreleased; `327` completed on `KodaX-next-dev` (2026-12-05, ADR-099 / ADR-091 amendment, R1–R5), unreleased; `325` and `326` completed on `KodaX-next-dev` (2026-12-04, ADR-098, protocol v2 revision 3), unreleased; `299` shipped in beta.9 and is extended by the rc.1 trusted-text authority unification; `297` is implemented and Issue 326 is stabilized through v0.7.96; `295` and `296` shipped in alpha.1. npm publication remains manual. |
-| InProgress | 2 | `298, 225` | `298`: cross-platform/manual release verification pending. `225` remains the bounded cleanup. |
-| Planned, SDK v2 | 5 | `312, 313, 316, 321, 323` | `312`, `313`, `316`, `321` and `323` are implemented on `KodaX-next-dev`, unreleased; they ship with the SDK v2 (`v0.8.0`) work. `321` (Host library with memory and stdio transports, ADR-094) ships in the release that ships protocol v2, by owner decision 2026-12-01, so that release waits for it; design in [v0.8.0](features/v0.8.0.md). `313`, including its stall limit, is built wholly on `KodaX-next-dev`; mainline adds nothing. `323` (Session wake: one Host wake entry for background shells, child Agents, Monitor, schedules and cross-Session messages; absorbs `279`) ships in the same release by owner decision 2026-12-02; spec and tickets in [v0.8.0](features/v0.8.0.md#feature_323-session-wake-background-notifications-monitor-schedules-and-cross-session-messages). |
-| Planned, 0.7.99 | 1 | `300` | Consolidate ordinary Git execution in coding; preserve specialized executors and share only the macOS platform check across layers. |
-| Planned, 0.8.0 | 4 | `314, 324, 333, 336` | Active `KodaX-next-dev` release track (promoted from `v0.7.100` on 2026-12-05). `314`: remove Host protocol v1 as a layer; v2 handlers move onto the engine domain by domain and the launcher moves to v2 first (`src/host-protocol-v1-removal.test.ts` gates the removal). `324`: TUI v2 interface; U01–U19 implemented on `KodaX-next-dev` 2026-12-05, unreleased, manual checklist pending. `333`: REPL interaction and visual unification on top of `324` (tickets V01–V20). `336`: Rewind with workspace file checkpoints and safe rollback (protocol v2 revision 7; tool-level file backup engine behind `WorkspaceCheckpointBackend`, `both`/`conversation`/`workspace` scopes, preview, conflict guard, journal compensation, and `pre-rewind` undo; tickets R01–R06). |
-| Planned, after v1 removal | 1 | `322` | Host package and engine file split; starts when v1 is deleted and `KodaX-next-dev` has merged into mainline. |
-| Planned, on demand | 1 | `315` | AG-UI adapter in front of the v2 Host; starts when a real AG-UI client needs it. |
-| Planned, 0.8.x | 10 | `278, 282, 283, 285, 280, 309, 287, 288, 265, 105` | `v0.8.10` -> `v0.8.11` -> `v0.8.13` -> `v0.8.14` -> `v0.8.15` -> `v0.8.20` -> `v0.8.25` |
-| Planned, 0.9.x | 6 | `007, 030, 093, 113, 139, 262` | `v0.9.0` -> `v0.9.5` -> `v0.9.7` -> `v0.9.25` |
-| Reviewed out, 2026-07-12 | 6 | `244, 231, 235, 238, 232, 108` | Shelved, deferred, absorbed, or cancelled after the post-v0.7.70 roadmap review; F105 was restored by the 2026-07-29 MoA redesign. |
+| Completed | 94 | `324, 323, 321, 319, 316, 314, 313, 312, 298, 339, 338, 337, 335, 334, 332, 330, 331, 329, 328, 327, 326, 325, 320, 318, 307, 317, 311, 310, 308, 306, 305, 304, 303, 302, 301, 299, 297, 295, 296, 294, 293, 292, 291, 290, 289, 286, 284, 281, 277, 276, 263, 275, 274, 273, 272, 271, 270, 266, 269, 268, 267, 260, 261, 259, 258, 253, 254, 255, 256, 257, 228, 251, 252, 250, 248, 249, 247, 246, 245, 243, 242, 241, 233, 240, 239, 224, 221, 174, 211, 237, 229, 230, 234, 236` | `298` closed (shipped in `v0.7.97`); `312, 313, 316, 321, 323, 324` promoted to `Completed` (2026-12-10, unreleased on `KodaX-next-dev` for `v0.8.0`; `323` manual checklist enters `v0.8.0` verification and `324` polish transfers to `333`); `314` (`0.8.0-alpha.1`, T01–T15 done) and `319` (ADR-110, rev 7) completed 2026-12-10; `325–332, 334–335, 337–339` completed on `KodaX-next-dev`, unreleased. |
+| InProgress | 0 | — | All prior InProgress items resolved (`298` closed; `225` absorbed into `333` + `322`). |
+| Planned, `v0.8.0` | 4 | `309, 322, 262, 333` | Active `KodaX-next-dev` release track, ordered: `309` (delete ~17.6k lines of legacy memory plane & `/experimental-memory`), `322` (Host package `packages/host` + `sdk-runtime.ts` split + `093` last cycle + SDK public export surface cleanup), `262` (npm 12 install-time security + automatic GitHub Actions OIDC npm publish after Release), `333` (REPL interaction & visual unification, V01–V20). |
+| Planned, `v0.8.1` | 1 | `336` | `336`: Rewind with workspace file checkpoints and safe rollback (R01–R06). |
+| Planned, `v0.8.2` | 3 | `278, 282, 285` | Re-baselined on v2 Host & current architecture: `278` (AskUser history projection over v2 `SessionView` + TUI v2), `282` (bounded active user-query ledger + emergency physical-capacity compaction), `285` (capability-aware same-provider Auto classifier model selection + `autoMode.classifierModel` v2 forwarding). |
+| Planned, `v0.8.5`–`v0.8.8` | 4 | `300, 280, 283, 287` | `v0.8.5`: `300` (Git consolidation + macOS preflight & home-dir TCC popup audit). `v0.8.6`: `280` (lightweight: remaining large built-in tool schema compression + LSP 9→3 consolidation). `v0.8.7`: `283` (local hybrid session history retrieval + adaptive LLM rerank). `v0.8.8`: `287` (Virtual Provider Composition: Advisor & MoA, absorbing `105`, updated for Host v2 + credential leases). |
+| Planned, `v0.8.25` | 1 | `315` | `315`: AG-UI 1.0 adapter in front of the v2 Host (scheduled after `v0.8.20`). |
+| Reviewed out (2026-07-12 & 2026-12-10) | 16 | `244, 231, 235, 238, 232, 108, 279, 225, 093, 105, 288, 265, 030, 007, 113, 139` | Historical 2026-07-12 review (6) + `279` (absorbed into `323`) + 2026-12-10 post-T15 roadmap review (9: `225` → `333+322`, `093` → `322`, `105` → `287`, and cancelled `288, 265, 030, 007, 113, 139`). |
 
 > v0.7.49 / v0.7.50 workflow split：`FEATURE_217` remains the human-facing workflow mode. Manual testing reopened required UI/UX and reliability deltas inside [v0.7.49](features/v0.7.49.md#13-v0749-completion-delta): bounded live progress with phase index / running 智能体 wording / preserved progress row / elapsed time / completed-child token usage, localized assistant-style launch notes, result-bearing child-agent digests or folded long-report notices, non-`info` agentic transcript, clear separation between `finished/spawned` progress and lifetime `maxAgents` cap, final synthesis, generated final-result contract lint, implicit `tokenBudget` stripping, generated task-command crash hardening, tighter AMAW invocation policy, wait timeout propagation, no default total workflow wall-clock timeout, terminal cleanup for un-awaited children, accurate template read/write metadata, capsule min-version preflight, manual run cleanup controls, and the closed minimal saved-workflow named reuse delta (`/workflow <savedName>` plus `/workflow rerun <runId|savedName>` with help/completion). `FEATURE_229` in v0.7.50 is the platform layer: it standardizes the same process as agent-layer snapshot/events, SDK subscription/polling, Space-style host policy and lifecycle controls, terminal-state helpers, workflow identity/lifecycle controls beyond named reuse (`display name | revise | rename | revision provenance`), REPL-as-consumer rendering, conservative retention, and durable source/provenance/resultSummary persistence; it is not the first implementation of the user-visible UX.
 
@@ -92,22 +90,21 @@
 | `v0.7.94` | `0` |
 | `v0.7.95` | `0` |
 | `v0.7.96` | `0` |
-| `v0.7.97` | `1` |
+| `v0.7.97` | `0` |
 | `v0.7.98` | `0` |
-| `v0.7.99` | `1` |
-| `v0.8.0` | `6` |
-| `v0.7.105` | `0` |
-| `v0.8.10` | `4` |
-| `v0.8.11` | `2` |
-| `v0.8.13` | `1` |
-| `v0.8.14` | `1` |
-| `v0.8.15` | `1` |
-| `v0.8.20` | `1` |
+| `v0.7.99` | `0` |
+| `v0.8.0` | `4` |
+| `v0.8.1` | `1` |
+| `v0.8.2` | `3` |
+| `v0.8.5` | `1` |
+| `v0.8.6` | `1` |
+| `v0.8.7` | `1` |
+| `v0.8.8` | `1` |
 | `v0.8.25` | `1` |
-| `v0.9.0` | `1` |
-| `v0.9.5` | `3` |
-| `v0.9.7` | `1` |
-| `v0.9.25` | `1` |
+| `v0.9.0` | `0` |
+| `v0.9.5` | `0` |
+| `v0.9.7` | `0` |
+| `v0.9.25` | `0` |
 
 > Release cadence rule: every `v0.7.x` feature-bearing release normally leaves
 > the next two patch versions for debug/patch releases. `v0.7.55` is intentionally
@@ -526,8 +523,6 @@
 
 | ID | Title | Category | Priority | Planned | Design |
 |---|---|---|---|---|---|
-| `298` | Product Host and Client Contract Simplification | Core / Runtime + UI SDK + Execution | Critical | `v0.7.97` | [v0.7.97](features/v0.7.97.md#feature-298) — core, [consumer completion T38–T42](features/v0.7.97.md#consumer-completion-tickets) and parity follow-ups T43–T56 implemented; cross-platform/manual release verification pending |
-| `225` | REPL Dead / Legacy Code Cleanup | Internal / Refactor + Tech Debt | Medium | `v0.7.105` | [v0.8.25](features/v0.8.25.md) |
 
 ---
 
@@ -2820,35 +2815,29 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 | ID | Title | Category | Priority | Planned | Design |
 |---|---|---|---|---|---|
-| `312` | Stable Product History Identity | SDK / Session History | High | SDK v2 | [Addition](#2026-11-21-feature_312-addition) — Implemented on `KodaX-next-dev` 2026-11-21, unreleased |
-| `313` | Queryable Session Recovery State | SDK / Runtime Recovery | High | SDK v2 | [Addition](#2026-11-21-feature_313-addition) — Implemented on `KodaX-next-dev` 2026-11-21, unreleased; built wholly there |
-| `314` | Host Protocol v1 Removal | SDK / Host Protocol | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_314-host-protocol-v1-removal) and [Addition](#2026-11-22-feature_314-addition) — Migration T01–T14 implemented on `KodaX-next-dev` 2026-12-02, unreleased; T15 (delete v1) in `v0.8.0` (promoted from `v0.7.100` 2026-12-05); scope extended 2026-12-01 to the v1 layer (ADR-094); `src/host-protocol-v1-removal.test.ts` fails from the first `0.7.100`/`0.8.0` build |
-| `321` | Host Library with Memory and Stdio Transports | SDK / Host | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_321-host-library-with-memory-and-stdio-transports) — Implemented on `KodaX-next-dev` 2026-12-02, unreleased; ships in the release that ships protocol v2 (owner decision 2026-12-01, ADR-094) |
-| `322` | Host Package and Engine File Split | Internal / Refactor | Medium | After v1 removal | [Addition](#2026-12-01-feature_322-addition) — Planned; waits for the v1 deletion and the merge of `KodaX-next-dev` into mainline (ADR-094) |
-| `315` | AG-UI Adapter for the v2 Host | SDK / Host Protocol | Medium | On demand | [Addition](#2026-11-23-feature_315-addition) — Planned; waits for a real AG-UI client |
-| `316` | Prompt Cache Warming | LLM Cost / Runtime | High | SDK v2 | [Addition](#2026-11-23-feature_316-addition) — Implemented on `KodaX-next-dev` 2026-11-23, unreleased |
-| `323` | Session Wake, Background Notifications, Monitor, Schedules and Cross-Session Messages | SDK / Host + Agent Collaboration | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_323-session-wake-background-notifications-monitor-schedules-and-cross-session-messages) and [Addition](#2026-12-02-feature_323-addition) — Implemented on `KodaX-next-dev` 2026-12-03, unreleased, manual checklist pending; ships with protocol v2 (owner decision 2026-12-02); absorbs FEATURE_279 |
-| `324` | TUI v2 Interface | REPL / TUI + SDK / Host Protocol | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_324-tui-v2-interface) and [Addition](#2026-12-03-feature_324-addition) — Implemented on `KodaX-next-dev` 2026-12-05 (U01–U19), unreleased, manual checklist pending (SSH real-terminal pass, by-hand checks, bundle re-measure) |
-| `333` | REPL Interaction and Visual Unification | REPL / TUI | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_333-repl-interaction-and-visual-unification) and [Addition](#2026-12-06-feature_333-addition) — Planned; follows `324`: measured defects first, then one keyboard and mouse grammar, one visual grammar, motion (V01–V20) |
-| `336` | Rewind with Workspace File Checkpoints and Safe Rollback | Enhancement / Session + Host Protocol + REPL | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_336-rewind-with-workspace-file-checkpoints-and-safe-rollback) and [Addition](#2026-12-07-feature_336-addition) — Planned; protocol v2 revision 7, tool-level file checkpointing behind `WorkspaceCheckpointBackend`, preview, conflict guard, transactional compensation, and `pre-rewind` undo (R01–R06) |
-| `300` | Git Execution Consolidation with Shared macOS Preflight | Refactor | Medium | `v0.7.99` | [v0.7.99](features/v0.7.99.md#feature_300-git-execution-consolidation-with-shared-macos-preflight) — Planned; design only |
-| `287` | Advisor Mode Virtual Provider | Enhancement / LLM Provider + Session Quality | High | `v0.8.13` | [v0.8.13](features/v0.8.13.md#feature_287-advisor-mode-virtual-provider) |
-| `288` | CLI-Space Daemon Profile Alignment | Enhancement / Runtime + Multi-Client UX | High | `v0.8.14` | [v0.8.14](features/v0.8.14.md#feature_288-cli-space-daemon-profile-alignment) |
-| `278` | Durable AskUser History Projection + Compact SDK/REPL Visualization | Enhancement / SDK + Session UX | High | `v0.8.10` | [v0.8.10](features/v0.8.10.md#feature_278-durable-askuser-history-projection--compact-sdkrepl-visualization) |
+| `309` | Legacy Memory Code Deletion | Internal / Memory + Tech Debt | High | `v0.8.0` | [v0.8.11](features/v0.8.11.md#feature_309-legacy-memory-code-deletion) — pulled forward to `v0.8.0` (2026-12-10); part 1 (automatic Skill learning) done 2026-11-27 (ADR-085); part 2 deletes ~17.6k lines of legacy memory plane & `/experimental-memory` matched to post-T15 v2 architecture |
+| `322` | Host Package, Engine File Split, Last Cycle Removal & SDK Surface Cleanup | Internal / Refactor + SDK | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_322-host-package-engine-file-split-and-sdk-surface-cleanup) and [Addition](#2026-12-01-feature_322-addition) — pulled into `v0.8.0` (2026-12-10, ADR-094); splits `packages/host` & `sdk-runtime.ts`, absorbs `FEATURE_093` (last REPL command cycle + circular-dep CI check), and cleans legacy v1 types/helpers from `@kodax-ai/kodax/client` & `/runtime` |
+| `262` | npm 12 Install-Time Security + Automatic GitHub OIDC Trusted Publishing | Internal / Supply Chain Security | High | `v0.8.0` | [v0.9.0](features/v0.9.0.md#feature_262-npm-12-install-time-security--trusted-publishing-migration) — pulled forward to `v0.8.0` (2026-12-10); `npm ci --ignore-scripts`, `allowScripts` deny policy, npm 12 gate on `Node >= 22.4`, and automatic `publish-npm` OIDC job right after GitHub Release |
+| `333` | REPL Interaction and Visual Unification | REPL / TUI | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_333-repl-interaction-and-visual-unification) and [Addition](#2026-12-06-feature_333-addition) — Planned; follows `324`: measured P0 defects first, then one keyboard/mouse/visual grammar & motion (V01–V20); absorbs remaining dead UI deletion from `225` |
+| `336` | Rewind with Workspace File Checkpoints and Safe Rollback | Enhancement / Session + Host Protocol + REPL | High | `v0.8.1` | [v0.8.0](features/v0.8.0.md#feature_336-rewind-with-workspace-file-checkpoints-and-safe-rollback) and [Addition](#2026-12-07-feature_336-addition) — rescheduled to `v0.8.1` (2026-12-10); tool-level file checkpointing behind `WorkspaceCheckpointBackend`, preview, conflict guard, transactional compensation, and `pre-rewind` undo (R01–R06) |
+| `278` | Durable AskUser History Projection + Compact SDK/REPL Visualization (v2) | Enhancement / SDK + Session UX | High | `v0.8.2` | [v0.8.10](features/v0.8.10.md#feature_278-durable-askuser-history-projection--compact-sdkrepl-visualization) — rescheduled to `v0.8.2` (2026-12-10); rewritten on Host protocol v2 `SessionView` + TUI v2 (`324`/`333`) |
+| `282` | Bounded Active Query Recovery + Durable Physical-Capacity Emergency Compaction | Core / Context Management + Reliability | Critical | `v0.8.2` | [v0.8.10](features/v0.8.10.md#feature_282-bounded-active-query-recovery--durable-physical-capacity-emergency-compaction) — moved to `v0.8.2` (2026-12-10); re-baselined on `v0.7.97` bounded compaction tail, prompt-cache prefix preservation, and v2 Host notices |
+| `285` | Capability-Aware Auto Classifier Model Selection | Enhancement / LLM Provider + Auto Permission Reliability | High | `v0.8.2` | [v0.8.10](features/v0.8.10.md#feature_285-capability-aware-auto-classifier-model-selection) — moved to `v0.8.2` (2026-12-10); re-baselined on `provider-capabilities.json`, `332` review facts, and forwarding `autoMode.classifierModel` into v2 Session defaults |
+| `300` | Git Execution Consolidation with Shared macOS Preflight & TCC Popup Audit | Refactor | Medium | `v0.8.5` | [v0.7.99](features/v0.7.99.md#feature_300-git-execution-consolidation-with-shared-macos-preflight) — moved to `v0.8.5` (2026-12-10); includes investigating macOS user-home subdirectory TCC permission popups |
+| `280` | Lightweight Built-In Tool Schema Compression & LSP Consolidation | Internal / LLM Cost + Tool Reliability | Medium | `v0.8.6` | [v0.8.11](features/v0.8.11.md#feature_280-cache-stable-prompt-and-tool-surface-optimization) — rescoped & moved to `v0.8.6` (2026-12-10); drops superseded prompt/cache/deferral work (done in `v0.7.97`, `311`, `316`, `330`, `334`), keeping compacting remaining large built-in schemas + LSP 9→3 consolidation |
+| `283` | Local Hybrid Session History Retrieval + Builtin Adaptive LLM Rerank | Enhancement / Session Retrieval + LLM | Medium | `v0.8.7` | [v0.8.10](features/v0.8.10.md#feature_283-local-hybrid-session-history-retrieval--builtin-adaptive-llm-rerank) — moved to `v0.8.7` (2026-12-10); re-baselined on `312` stable history IDs and current `toolMode: 'script'` / `direct` dispatch |
+| `287` | Virtual Provider Composition (Advisor & MoA Modes, absorbs `105`) | Enhancement / LLM Provider + Test-Time Scaling | High | `v0.8.8` | [v0.8.13](features/v0.8.13.md#feature_287-advisor-mode-virtual-provider) — merged with `FEATURE_105` and moved to `v0.8.8` (2026-12-10); re-baselined for Host v2 `credential` leases, `provider.list`/`provider.verify` expansion, and distinct from `335` L2 `spawn_agent(model_hint: "deep")` |
+| `315` | AG-UI Adapter for the v2 Host | SDK / Host Protocol | Medium | `v0.8.25` | [Addition](#2026-11-23-feature_315-addition) — scheduled for `v0.8.25` (after `v0.8.20`, 2026-12-10) |
 | `279` | ~~Same-Runtime Root Task Messaging + Durable Safe-Boundary Inbox~~ | Enhancement / Runtime + Agent Collaboration | High | Absorbed | [v0.8.10](features/v0.8.10.md#feature_279-same-runtime-root-task-messaging--durable-safe-boundary-inbox) — absorbed into FEATURE_323 as its cross-Session phase (2026-12-02) |
-| `282` | Bounded Active Query Recovery + Durable Physical-Capacity Emergency Compaction | Core / Context Management + Reliability | Critical | `v0.8.10` | [v0.8.10](features/v0.8.10.md#feature_282-bounded-active-query-recovery--durable-physical-capacity-emergency-compaction) |
-| `283` | Local Hybrid Session History Retrieval + Builtin Adaptive LLM Rerank | Enhancement / Session Retrieval + LLM | High | `v0.8.10` | [v0.8.10](features/v0.8.10.md#feature_283-local-hybrid-session-history-retrieval--builtin-adaptive-llm-rerank) |
-| `285` | Capability-Aware Auto Classifier Model Selection | Enhancement / LLM Provider + Auto Permission Reliability | High | `v0.8.10` | [v0.8.10](features/v0.8.10.md#feature_285-capability-aware-auto-classifier-model-selection) |
-| `280` | Cache-Stable Prompt and Tool Surface Optimization | Internal / LLM Cost + Tool Reliability | High | `v0.8.11` | [v0.8.11](features/v0.8.11.md#feature_280-cache-stable-prompt-and-tool-surface-optimization) |
-| `309` | Legacy Memory Code Deletion | Internal / Memory + Tech Debt | Medium | `v0.8.11` | [v0.8.11](features/v0.8.11.md#feature_309-legacy-memory-code-deletion) — automatic Skill learning removed on `KodaX-next-dev` 2026-11-27 (ADR-085); the legacy memory plane is still blocked by Issue 411 and one release on the note-memory default |
-| `265` | Work Fast Path + Coding Assurance Budget | Core / Performance + Agent Quality | High | `v0.8.15` | [v0.8.15](features/v0.8.15.md#feature_265-work-fast-path--coding-assurance-budget) |
-| `105` | Mixture-of-Agents Virtual Provider (MoA mode, reuses F287 skeleton) | Core / LLM Provider + Test-Time Scaling | High | `v0.8.20` | [v0.8.20](features/v0.8.20.md#feature_105-mixture-of-agents-virtual-provider) |
-| `007` | Theme System Consolidation | Enhancement | Medium | `v0.9.5` | [v0.9.5](features/v0.9.5.md#feature_007-theme-system-consolidation) |
-| `030` | Multi-Surface Delivery | Enhancement | High | `v0.9.5` | [v0.9.5](features/v0.9.5.md#feature_030-multi-surface-delivery) |
-| `093` | Coding and REPL Internal Circular Dependency Decoupling | Internal | Medium | `v0.9.5` | [v0.9.5](features/v0.9.5.md#feature_093-coding-and-repl-internal-circular-dependency-decoupling) |
-| `113` | TodoList JSON / CLI Surface | Enhancement | Medium | `v0.9.7` | [v0.9.7](features/v0.9.7.md#feature_113-todolist-json--cli-surface) |
-| `139` | NotebookEdit Tool | Enhancement / Tool | Low | `v0.9.25` | [v0.9.25](features/v0.9.25.md#feature_139-notebookedit-tool--jupyter-cell-level-crud) |
-| `262` | npm 12 Install-Time Security + Trusted Publishing Migration | Internal / Supply Chain Security | High | `v0.9.0` | [v0.9.0](features/v0.9.0.md#feature_262-npm-12-install-time-security--trusted-publishing-migration) |
+| `225` | ~~REPL Dead / Legacy Code Cleanup~~ | Internal / Refactor + Tech Debt | Medium | Absorbed | [v0.8.25](features/v0.8.25.md) — absorbed into `333` (dead TUI components) and `322` (REPL/Host package split) (2026-12-10) |
+| `093` | ~~Coding and REPL Internal Circular Dependency Decoupling~~ | Internal | Medium | Absorbed | [v0.9.5](features/v0.9.5.md#feature_093-coding-and-repl-internal-circular-dependency-decoupling) — remaining 1 REPL command cycle absorbed into `FEATURE_322` (`v0.8.0`, 2026-12-10) |
+| `105` | ~~Mixture-of-Agents Virtual Provider (MoA mode)~~ | Core / LLM Provider + Test-Time Scaling | High | Absorbed | [v0.8.20](features/v0.8.20.md#feature_105-mixture-of-agents-virtual-provider) — merged into `FEATURE_287` (`v0.8.8`, 2026-12-10) |
+| `288` | ~~CLI-Space Daemon Profile Alignment~~ | Enhancement / Runtime + Multi-Client UX | High | Cancelled | [v0.8.14](features/v0.8.14.md#feature_288-cli-space-daemon-profile-alignment) — superseded by `v0.7.97-beta.6` one-Host-per-`KODAX_HOME` (`profile` removed) (2026-12-10) |
+| `265` | ~~Work Fast Path + Coding Assurance Budget~~ | Core / Performance + Agent Quality | High | Cancelled | [v0.8.15](features/v0.8.15.md#feature_265-work-fast-path--coding-assurance-budget) — superseded by `330`/`334`/`335`, Verifier retirement, and Learning Center deletion (2026-12-10) |
+| `030` | ~~Multi-Surface Delivery~~ | Enhancement | High | Cancelled | [v0.9.5](features/v0.9.5.md#feature_030-multi-surface-delivery) — superseded by Host protocol v2, Browser SDK, stdio Host (`321`), ACP, and A2A (2026-12-10) |
+| `007` | ~~Theme System Consolidation~~ | Enhancement | Medium | Cancelled | [v0.9.5](features/v0.9.5.md#feature_007-theme-system-consolidation) — cancelled in 2026-12-10 roadmap review (`333` owns TUI v2 semantic colour roles) |
+| `113` | ~~TodoList JSON / CLI Surface~~ | Enhancement | Medium | Cancelled | [v0.9.7](features/v0.9.7.md#feature_113-todolist-json--cli-surface) — cancelled in 2026-12-10 roadmap review (v2 Host `SessionView` already streams todos) |
+| `139` | ~~NotebookEdit Tool~~ | Enhancement / Tool | Low | Cancelled | [v0.9.25](features/v0.9.25.md#feature_139-notebookedit-tool--jupyter-cell-level-crud) — cancelled in 2026-12-10 roadmap review (defer to extension if demanded) |
 
 ---
 
@@ -2896,7 +2885,7 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 ## 2026-12-07 FEATURE_336 Addition
 
-- Status: Planned for `v0.8.0` on `KodaX-next-dev` (2026-12-07, Host protocol v2 revision 7). Spec:
+- Status: **Rescheduled to `v0.8.1`** (owner decision 2026-12-10; originally Planned for `v0.8.0`). Spec:
   [v0.8.0](features/v0.8.0.md#feature_336-rewind-with-workspace-file-checkpoints-and-safe-rollback).
 - Goal: extend session rewind from conversation-only rollback to safe workspace code restoration (`both` | `conversation` | `workspace`) with preview, external-edit conflict detection, multi-file transactional compensation, `pre-rewind` undo, and honest reporting of untracked shell/external side effects.
 - Architecture:
@@ -3051,7 +3040,7 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 ## 2026-12-02 FEATURE_323 Addition
 
-- Status: Planned. Owner decision (2026-12-02, revised the same day): it
+- Status: **Completed on `KodaX-next-dev`** (W1–W7 implemented 2026-12-03, promoted to Completed 2026-12-10, unreleased for `v0.8.0`; manual checklist enters `v0.8.0` verification). Owner decision (2026-12-02, revised the same day): it
   ships in the release that ships protocol v2, so that release waits for
   it. Its Host methods and events are additive to the v2 contract. Spec,
   the owner's decisions (Stop keeps background work and holds its wakes
@@ -3059,9 +3048,7 @@ fixed GitHub binary archive sidecar omission before tagging.
   automatic wakes capped at 20; wakes needing a client lease wait for that
   client) and tickets W1–W7:
   [v0.8.0](features/v0.8.0.md#feature_323-session-wake-background-notifications-monitor-schedules-and-cross-session-messages).
-  Place in the next-dev plan: M5 of
-  [the SDK v2 plan](designs/sdk-v2-remote-runtime-plan.md#m5-会话唤醒2026-12-02feature_323已实现),
-  which also lists the constraints it puts on M4 now.
+  Place in the next-dev plan: M5 of the retired SDK v2 plan (`sdk-v2-remote-runtime-plan.md`, closed in `v0.8.0-alpha.1`; see Git history).
 - Absorbs FEATURE_279 as its cross-Session phase. F279's design in
   [v0.8.10](features/v0.8.10.md#feature_279-same-runtime-root-task-messaging--durable-safe-boundary-inbox)
   stays the reference for identity, provenance and acknowledgement; its
@@ -3153,7 +3140,7 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 ## 2026-12-03 FEATURE_324 Addition
 
-- Status: Planned for `v0.8.0` (owner decision 2026-12-03, promoted from `v0.7.100` 2026-12-05). P1–P4 of the
+- Status: **Completed on `KodaX-next-dev`** (U01–U19 implemented 2026-12-05, promoted to Completed 2026-12-10, unreleased for `v0.8.0`; remaining interaction/visual polish transfers to `FEATURE_333`). P1–P4 of the
   plan are ticket groups of this one feature; no switch between the old and
   the new interface. Spec, the owner's decisions and tickets:
   [v0.8.0](features/v0.8.0.md#feature_324-tui-v2-interface).
@@ -3183,9 +3170,8 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 ## 2026-12-01 FEATURE_322 Addition
 
-- Status: Planned, no version. It starts when both hold: FEATURE_314 has
-  deleted v1, and `KodaX-next-dev` has merged into mainline. Decision:
-  ADR-094 item 10.
+- Status: **Planned for `v0.8.0`** (owner decision 2026-12-10: v1 is deleted in T15 and mainline is frozen, so start directly in `v0.8.0` right after `FEATURE_309`; absorbs `FEATURE_093` last REPL command cycle + circular-dep CI check, and includes `@kodax-ai/kodax/client` & `/runtime` SDK public export surface cleanup). Decision:
+  ADR-094 item 10. Updated baseline in [v0.8.0](features/v0.8.0.md#feature_322-host-package-engine-file-split-and-sdk-surface-cleanup).
 - Why it waits: mainline changed `src/sdk-runtime.ts` 60 times in the last
   30 days (measured 2026-12-01) and `KodaX-next-dev` merges mainline
   regularly. Moved or split files would conflict on every merge. After the
@@ -3226,7 +3212,7 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 ## 2026-12-01 FEATURE_321 Addition
 
-- Status: Planned. It ships in the release that ships protocol v2 (owner
+- Status: **Completed on `KodaX-next-dev`** (implemented 2026-12-02, promoted to Completed 2026-12-10, unreleased for `v0.8.0`). It ships in the release that ships protocol v2 (owner
   decision 2026-12-01), so that release waits for its acceptance list.
   Decision: ADR-094 items 1–7. Design block, spec and tickets:
   [v0.8.0](features/v0.8.0.md#feature_321-host-library-with-memory-and-stdio-transports).
@@ -3358,7 +3344,7 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 ## 2026-11-23 FEATURE_315 Addition
 
-- Status: Planned, no version. Owner decision (2026-11-23): AG-UI support is a
+- Status: **Planned for `v0.8.25`** (scheduled after `v0.8.20` by owner decision 2026-12-10). Owner decision (2026-11-23): AG-UI support is a
   future feature; the v2 protocol stays as it is. Start when a real client
   wants to drive KodaX from an AG-UI frontend (CopilotKit, Microsoft Agent
   Framework clients, Vercel Chat SDK and the like).
@@ -3676,8 +3662,7 @@ fixed GitHub binary archive sidecar omission before tagging.
 - Status: Completed 2026-11-11 and shipped in `v0.7.97-beta.6`; first planned under the
   `v0.7.98` planning identifier.
 - Source: Issues 405–407 from the KodaX Space 0.1.47-alpha.5 + CLI 0.7.97-beta.4 report.
-  Decision record: ADR-075 (Accepted). Design:
-  [one-host-per-kodax-home-2026-11-10.md](designs/one-host-per-kodax-home-2026-11-10.md).
+  Decision record: ADR-075 (Accepted). Design record retired in `v0.8.0-alpha.1` (see Git history).
 - Review decisions: keep the `default` slot name; import only Session-scoped permission
   grants; remove the Host-location `profile` SDK option and `daemon --profile` now, with
   explicit errors and migration docs that ship in the npm package; keep the
@@ -3704,7 +3689,7 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 ## 2026-09-23 FEATURE_300 Addition
 
-- Status: Planned; target `v0.7.99`; implementation has not started.
+- Status: **Planned for `v0.8.5`** (moved from `v0.7.99` on 2026-12-10; includes auditing macOS home-directory TCC permission popups); implementation has not started.
 - Category / Priority: Refactor / Medium.
 - Design: [Git Execution Consolidation with Shared macOS Preflight](features/v0.7.99.md#feature_300-git-execution-consolidation-with-shared-macos-preflight).
 - Scope: coding owns ordinary `runGit` / `runGitSync`; agent shares only the
@@ -3745,7 +3730,15 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 | ID | Title | Version | Design | Notes |
 |---|---|---|---|---|
+| `324` | TUI v2 Interface | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_324-tui-v2-interface) and [Addition](#2026-12-03-feature_324-addition) | Completed on `KodaX-next-dev` (2026-12-05, U01–U19); promoted to Completed 2026-12-10; remaining interaction/visual defects tracked in `FEATURE_333` |
+| `323` | Session Wake, Background Notifications, Monitor, Schedules and Cross-Session Messages | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_323-session-wake-background-notifications-monitor-schedules-and-cross-session-messages) and [Addition](#2026-12-02-feature_323-addition) | Completed on `KodaX-next-dev` (2026-12-03, W1–W7, ADR-096); absorbs `FEATURE_279`; manual release checklist enters `v0.8.0` verification |
+| `321` | Host Library with Memory and Stdio Transports | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_321-host-library-with-memory-and-stdio-transports) and [Addition](#2026-12-01-feature_321-addition) | Completed on `KodaX-next-dev` (2026-12-02, ADR-094): `createKodaXHost`, `spawnKodaXHostClient`, `kodax host serve --stdio` |
 | `319` | MCP Tool Call Progress and Protocol Hardening | `v0.8.0` (unreleased) | [Design](features/v0.8.0.md#feature_319-mcp-tool-call-progress-and-protocol-hardening) | Completed 2026-12-10, ADR-110, revision 7. [Test guide](test-guides/v0.8.0_TEST_GUIDE.md#feature_319-mcp-progress-and-resource-reads) |
+| `316` | Prompt Cache Warming | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_312-313-316-sdk-v2-foundations-completed) and [Addition](#2026-11-23-feature_316-addition) | Completed on `KodaX-next-dev` (2026-11-23): `cacheWarming: off\|run\|idle` during long waits |
+| `314` | Host Protocol v1 Removal | `v0.8.0-alpha.1` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_314-host-protocol-v1-removal) and [Addition](#2026-11-22-feature_314-addition) | Completed (2026-12-10, ADR-094, T01–T15 done): v2 handlers call the engine directly; v1 protocol, dispatcher, client, capability keys, `runtime-daemon-schema.json`, v1 SDK entries, `createKodaXArtifactPort`, pre-v2 fallback, hidden `kodax daemon` alias, and legacy `kodax -s` management forms removed; v2 design records closed |
+| `313` | Queryable Session Recovery State | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_312-313-316-sdk-v2-foundations-completed) and [Addition](#2026-11-21-feature_313-addition) | Completed on `KodaX-next-dev` (2026-11-21): quarantined Session recovery state, 10-minute `recovery_stalled` limit, view push |
+| `312` | Stable Product History Identity | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_312-313-316-sdk-v2-foundations-completed) and [Addition](#2026-11-21-feature_312-addition) | Completed on `KodaX-next-dev` (2026-11-21): v2 `history.read` returns session-view stable IDs with conversation-bound cursors |
+| `298` | Product Host and Client Contract Simplification | `v0.7.97` | [v0.7.97](features/v0.7.97.md#feature-298) | Closed (2026-12-10): T01–T56 shipped across `v0.7.97-alpha.3`–`v0.7.97`; v1 wire surface subsequently retired in `FEATURE_314` (`0.8.0-alpha.1`) |
 | `339` | Script Cell Guest-Only Deadline and Session-Scoped Foreground Bash Timeout Ceiling | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_339-script-cell-guest-only-deadline-and-session-scoped-foreground-bash-timeout-ceiling) and [Addition](#2026-12-09-feature_339-addition) | Completed (2026-12-09, ADR-109, rides protocol v2 revision 7, S01–S03 + dual-axis code-review fixes); [test guide](test-guides/v0.8.0_TEST_GUIDE.md#feature_339-v080-test-guide--script-cell-guest-only-deadline-and-session-scoped-foreground-bash-timeout-ceiling) |
 | `338` | Native Video Input for Multimodal Providers | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_338-native-video-input-for-multimodal-providers) and [Addition](#2026-12-09-feature_338-addition) | Completed (2026-12-09, ADR-108, zero protocol revision bump, MV01–MV05 + dual-axis code-review fixes); [test guide](test-guides/v0.8.0_TEST_GUIDE.md#feature_338-v080-test-guide--native-video-input-for-multimodal-providers) |
 | `337` | Host v2 Subagent Identity, Long-Running Host Tool Cancellation, Run Budgets, and Web Fetch Policy Hardening | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_337-host-v2-subagent-identity-long-running-host-tool-cancellation-run-budgets-and-web-fetch-policy-hardening) and [Addition](#2026-12-08-feature_337-addition) | Completed (2026-12-08, ADR-107, protocol v2 revision 7, K01–K06 + dual-axis code-review fixes); [test guide](test-guides/v0.8.0_TEST_GUIDE.md#feature_337-v080-test-guide--host-v2-subagent-identity-long-running-host-tool-cancellation-run-budgets-and-web-fetch-policy-hardening) |
@@ -3760,7 +3753,7 @@ fixed GitHub binary archive sidecar omission before tagging.
 | `326` | Run-Level Pause/Resume and Handoff Interaction | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_326-run-level-pauseresume-and-handoff-interaction) and [Addition](#2026-12-04-feature_326-addition) | Completed (2026-12-04, ADR-098, protocol rev 3, H1–H6); [test guide](test-guides/v0.8.0_TEST_GUIDE.md#feature_326-v080-test-guide--run-level-pauseresume-and-handoff-interaction) |
 | `325` | Rolling Image Retention | `v0.8.0` (on `KodaX-next-dev`, unreleased) | [v0.8.0](features/v0.8.0.md#feature_325-rolling-image-retention) and [Addition](#2026-12-04-feature_325-addition) | Completed (2026-12-04, ADR-098, R1–R3); [test guide](test-guides/v0.8.0_TEST_GUIDE.md#feature_325-v080-test-guide--rolling-image-retention) |
 | `320` | Temporal Artifact Evidence for GIF, Animated WebP and Video | `v0.7.97-rc.3` | [v0.7.97](features/v0.7.97.md#feature_320-temporal-artifact-evidence-for-gif-animated-webp-and-video) | `artifact_open` reports GIF, animated WebP and MP4/MOV/WebM timelines; temporal `artifact_capture` returns PNG samples at actual seconds. GIF and WebP decode in the prepared Chromium (`ImageDecoder`); video uses the host's absolute `ffmpegExecutable` and stays unverified without it. Coverage is always `sampled`; render and static capture return `temporal-capture-required`; video may be up to 1 GiB, hashed by streaming. Prompt eval (66 calls, blind-reviewed) recommended ship after the first skill wording was rejected. |
-| `318` | CLI, REPL Command, Help and Health Redesign | `v0.7.97` (on `KodaX-next-dev`, unreleased) | [v0.7.97](features/v0.7.97.md#feature_318-cli-repl-command-help-and-health-redesign) | `kodax daemon` becomes `kodax host` (hidden alias until 0.7.100); the Commander tree is the one command table for help, completion and docs; CLI, REPL `/status` and `kodax doctor` share one health model; result commands print text and take `--json`; usage errors exit 2. Manual eval recommended ship (ADR-082). [Test guide](test-guides/FEATURE_318_v0.7.97_TEST_GUIDE.md). |
+| `318` | CLI, REPL Command, Help and Health Redesign | `v0.7.97` (on `KodaX-next-dev`, unreleased) | [v0.7.97](features/v0.7.97.md#feature_318-cli-repl-command-help-and-health-redesign) | `kodax daemon` becomes `kodax host` (hidden alias removed in `v0.8.0-alpha.1` with FEATURE_314 T15); the Commander tree is the one command table for help, completion and docs; CLI, REPL `/status` and `kodax doctor` share one health model; result commands print text and take `--json`; usage errors exit 2. Manual eval recommended ship (ADR-082). [Test guide](test-guides/FEATURE_318_v0.7.97_TEST_GUIDE.md). |
 | `307` | Private Side Chat with Selective Delivery to the Parent Session | `v0.7.97` (on `KodaX-next-dev`, unreleased) | [v0.7.97](features/v0.7.97.md#feature_307-private-side-chat-with-selective-delivery-to-the-parent-session) | `/side` (`/btw`) opens a separate side Session from a snapshot of the parent's committed history; it can read and send letters to the parent with `send_to_parent`, optionally waking an idle parent; `/side end` deletes it (ADR-081). Gaps in Issue 455. [Test guide](test-guides/FEATURE_307_v0.7.97_TEST_GUIDE.md). |
 | `317` | RepoIntel Phase 0 — Honest Default Surface | `v0.7.97-rc.2` | [v0.7.97](features/v0.7.97.md#feature_317-repointel-phase-0--honest-default-surface) | Default `auto` offers `repo_overview`, `changed_scope` and `changed_diff`; the semantic tools, module/impact injection and the background index build need explicit `full` or `light`, and routing signals come from git changes. Output reports omitted items, not-found names and warming/unavailable indexes instead of placeholders. Storage moves to `<config home>/repo-intelligence`; `target_path` must stay in the workspace. Prompt eval (82 calls, blind-reviewed) recommended ship; `npm run bench:repo-intel-truth` holds the old-engine baseline. KNOWN_ISSUES #133 closed. |
 | `311` | Unified Prompt Chain | `v0.7.97` (shipped in `v0.7.97-beta.12`) | [v0.7.97](features/v0.7.97.md#feature_311-unified-prompt-chain) | Every root Run uses the managed Worker and every entry sends one tool text: the request-time projection, the canonical Worker and tool texts, the direct root engine and `system.md` are deleted. `runs.start({ mode: 'coding' })` is ignored with a warning; the leaf executor stays internal for child Agents. `tests/f311-entry-matrix.test.ts` pins every entry; ADR "Every root Run uses one Worker and one tool text" records it. |

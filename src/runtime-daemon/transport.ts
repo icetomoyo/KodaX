@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as net from 'node:net';
 import os from 'node:os';
@@ -7,27 +7,8 @@ import { StringDecoder } from 'node:string_decoder';
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 
 import type { HostRpcDial } from '../host-protocol/client.js';
-import { HostProtocolError, hostRpcFailure, isHostRpcFrame } from '../host-protocol/codec.js';
-import type { RuntimeSubscription } from '../sdk-runtime.js';
-import type {
-  RuntimeDaemonClientTransport,
-  RuntimeDaemonDisconnectCode,
-  RuntimeDaemonTransportLifecycleState,
-} from './client.js';
-import {
-  createRuntimeDaemonErrorResponse,
-  createRuntimeDaemonRequest,
-  isRuntimeDaemonErrorResponse,
-  isRuntimeDaemonRequest,
-  isRuntimeDaemonNotification,
-  isRuntimeDaemonSuccessResponse,
-  parseRuntimeDaemonFrame,
-  type RuntimeDaemonFrame,
-  type RuntimeDaemonNotification,
-  type RuntimeDaemonErrorCode,
-} from './protocol.js';
-import { replaceOversizedFrame } from './oversize-frame.js';
-import type { RuntimeDaemonDispatcher } from './server.js';
+import { HostProtocolError, hostRpcFailure } from '../host-protocol/codec.js';
+import type { RuntimeDaemonErrorCode } from './host-errors.js';
 import { normalizeRuntimeDaemonProfile } from './state.js';
 
 export interface RuntimeDaemonEndpoint {
@@ -49,15 +30,8 @@ export interface RuntimeDaemonSocketServerOptions {
   readonly maxFrameBytes?: number;
   /** Bytes one connection may have queued for a client that is not reading. */
   readonly maxOutboundBytes?: number;
-  readonly createDispatcher: (
-    notify: (notification: RuntimeDaemonNotification) => void,
-    disconnect: () => void,
-  ) => RuntimeDaemonDispatcher;
-  /**
-   * Serves connections that speak the v2 Host protocol. The endpoint tells the
-   * two protocols apart by a connection's first frame; without this it serves v1 only.
-   */
-  readonly createHostRpcPeer?: (
+  /** Serves connections that speak the v2 Host protocol. */
+  readonly createHostRpcPeer: (
     send: (frame: string) => void,
     disconnect: () => void,
     /** Whether the client is behind on reading what was already sent. */
@@ -78,12 +52,6 @@ export interface RuntimeDaemonSocketServer {
   connectionCount(): number;
   unref(): void;
   close(): Promise<void>;
-}
-
-export interface RuntimeDaemonSocketClientTransportOptions {
-  readonly connectTimeoutMs?: number;
-  readonly signal?: AbortSignal;
-  readonly maxFrameBytes?: number;
 }
 
 export const RUNTIME_DAEMON_MAX_FRAME_BYTES = 8 * 1024 * 1024;
@@ -110,26 +78,6 @@ export function isRuntimeDaemonTransportError(
   error: unknown,
 ): error is RuntimeDaemonTransportError {
   return error instanceof RuntimeDaemonTransportError;
-}
-
-/** Pending RPC failure enriched with the same facts published by the lifecycle stream. */
-export class RuntimeDaemonDisconnectError extends Error {
-  constructor(
-    message: string,
-    readonly code: RuntimeDaemonDisconnectCode,
-    readonly connectionId: string,
-    readonly reconnectable: boolean,
-    options?: ErrorOptions,
-  ) {
-    super(message, options);
-    this.name = 'RuntimeDaemonDisconnectError';
-  }
-}
-
-export function isRuntimeDaemonDisconnectError(
-  error: unknown,
-): error is RuntimeDaemonDisconnectError {
-  return error instanceof RuntimeDaemonDisconnectError;
 }
 
 export function defaultRuntimeDaemonEndpoint(
@@ -159,14 +107,7 @@ function shortPathHash(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 12);
 }
 
-export function createRuntimeDaemonFrameParser(
-  onFrame: (frame: RuntimeDaemonFrame) => void,
-  options: RuntimeDaemonFrameParserOptions = {},
-): RuntimeDaemonFrameParser {
-  return createRuntimeDaemonLineParser((line) => onFrame(parseRuntimeDaemonFrame(line)), options);
-}
-
-/** Splits a byte stream into newline-delimited frames, whatever protocol the frames speak. */
+/** Splits a byte stream into newline-delimited frames. */
 export function createRuntimeDaemonLineParser(
   onLine: (line: string) => void,
   options: RuntimeDaemonFrameParserOptions = {},
@@ -218,275 +159,14 @@ export function createRuntimeDaemonLineParser(
   };
 }
 
-export async function createRuntimeDaemonSocketClientTransport(
-  endpoint: RuntimeDaemonEndpoint,
-  options: RuntimeDaemonSocketClientTransportOptions = {},
-): Promise<RuntimeDaemonClientTransport> {
-  options.signal?.throwIfAborted();
-  const socket = net.createConnection(endpoint.path);
-  socket.setEncoding('utf8');
-  const socketClosed = new Promise<void>((resolve) => {
-    socket.once('close', () => resolve());
-  });
-
-  await waitForConnect(socket, options.connectTimeoutMs, options.signal);
-
-  const maxFrameBytes = options.maxFrameBytes ?? RUNTIME_DAEMON_MAX_FRAME_BYTES;
-  let closed = false;
-  const clientInstanceId = `transport_${randomUUID().replace(/-/g, '')}`;
-  const clientInstanceSecret = randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '');
-  const connectionId = `connection_${randomUUID().replace(/-/g, '')}`;
-  const listeners = new Set<(notification: RuntimeDaemonNotification) => void>();
-  const lifecycleListeners = new Set<Parameters<NonNullable<
-    RuntimeDaemonClientTransport['subscribeLifecycle']
-  >>[0]>();
-  let lifecycleState: RuntimeDaemonTransportLifecycleState = {
-    state: 'connected' as const,
-    connectionId,
-    reconnectable: false,
-  };
-  let disconnectError: RuntimeDaemonDisconnectError | undefined;
-  const disconnect = (
-    code: RuntimeDaemonDisconnectCode,
-    reason: string,
-    reconnectable: boolean,
-    cause?: Error,
-  ): RuntimeDaemonDisconnectError => {
-    if (disconnectError !== undefined) return disconnectError;
-    disconnectError = new RuntimeDaemonDisconnectError(
-      reason,
-      code,
-      connectionId,
-      reconnectable,
-      cause === undefined ? undefined : { cause },
-    );
-    lifecycleState = {
-      state: 'disconnected',
-      connectionId,
-      code,
-      reason,
-      reconnectable,
-    };
-    for (const listener of lifecycleListeners) {
-      try {
-        listener(lifecycleState);
-      } catch {
-        emitKodaXDiagnostic({
-          source: 'runtime.daemon.transport',
-          level: 'warn',
-          message: 'Runtime transport lifecycle listener failed.',
-        });
-      }
-    }
-    return disconnectError;
-  };
-  const pending = new Map<string, {
-    readonly resolve: (value: unknown) => void;
-    readonly reject: (error: Error) => void;
-    readonly cleanup: () => void;
-  }>();
-  let supportsRequestLifecycle = false;
-  const sendRequestLifecycleFrame = (
-    method: 'request.cancel' | 'request.ack',
-    requestId: string,
-  ): void => {
-    if (!supportsRequestLifecycle || closed || socket.destroyed) return;
-    const prefix = method === 'request.ack' ? 'ack' : 'cancel';
-    const controlFrame = createRuntimeDaemonRequest(
-      `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
-      method,
-      { requestId },
-    );
-    socket.write(`${JSON.stringify(controlFrame)}\n`);
-  };
-  const parser = createRuntimeDaemonFrameParser((frame) => {
-    if (isRuntimeDaemonSuccessResponse(frame)) {
-      const item = pending.get(frame.id);
-      if (item) {
-        pending.delete(frame.id);
-        item.cleanup();
-        if (runtimeDaemonSupportsRequestLifecycle(frame.result)) {
-          supportsRequestLifecycle = true;
-        }
-        sendRequestLifecycleFrame('request.ack', frame.id);
-        item.resolve(frame.result);
-        return;
-      }
-      // A result for a request this side no longer tracks means its reader
-      // already abandoned it; the hygiene cancel lets the server free the
-      // in-flight record and any subscriptions it created. The result itself
-      // is dropped — request lifecycle frames are transport control only.
-      if (frame.id.startsWith('req_')) {
-        sendRequestLifecycleFrame('request.cancel', frame.id);
-      }
-      return;
-    }
-    if (isRuntimeDaemonErrorResponse(frame)) {
-      if (!frame.id) return;
-      const item = pending.get(frame.id);
-      if (item) {
-        pending.delete(frame.id);
-        item.cleanup();
-        item.reject(new RuntimeDaemonTransportError(
-          frame.error.message,
-          frame.error.code,
-          frame.error.data,
-        ));
-      }
-      return;
-    }
-    if (isRuntimeDaemonNotification(frame)) {
-      for (const listener of listeners) {
-        try {
-          listener(frame);
-        } catch {
-          emitKodaXDiagnostic({
-            source: 'runtime.daemon.transport',
-            level: 'warn',
-            message: 'Runtime transport notification listener failed.',
-          });
-        }
-      }
-    }
-  }, { maxFrameBytes: options.maxFrameBytes });
-
-  socket.on('data', (chunk) => {
-    try {
-      parser.push(chunk);
-    } catch (error: unknown) {
-      closed = true;
-      const normalized = normalizeTransportError(error);
-      const disconnected = disconnect(
-        'invalid_frame',
-        normalized.message,
-        true,
-        normalized,
-      );
-      rejectPending(pending, disconnected);
-      socket.destroy(normalized);
-    }
-  });
-  socket.on('close', () => {
-    closed = true;
-    const error = disconnect(
-      'protocol_closed',
-      'Runtime daemon transport closed.',
-      true,
-    );
-    rejectPending(pending, error);
-  });
-  socket.on('error', (error) => {
-    closed = true;
-    const disconnected = disconnect('transport_error', error.message, true, error);
-    rejectPending(pending, disconnected);
-  });
-
-  return {
-    request(method, params, control) {
-      if (closed) {
-        return Promise.reject(disconnectError ?? new RuntimeDaemonDisconnectError(
-          'Runtime daemon transport is closed.',
-          'protocol_closed',
-          connectionId,
-          true,
-        ));
-      }
-      const id = `req_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-      const requestParams = method === 'initialize' || method === 'runtime.initialize'
-        ? withClientInstanceIdentity(params, clientInstanceId, clientInstanceSecret)
-        : params;
-      const frame = createRuntimeDaemonRequest(id, method, requestParams);
-      let encoded: string;
-      try {
-        encoded = JSON.stringify(frame);
-        assertFrameSize(encoded, maxFrameBytes);
-      } catch (error: unknown) {
-        if (isRuntimeDaemonTransportError(error)) return Promise.reject(error);
-        return Promise.reject(new RuntimeDaemonTransportError(
-          `Runtime daemon request params are not JSON-serializable: ${normalizeTransportError(error).message}`,
-          'invalid_params',
-        ));
-      }
-      let abort: (() => void) | undefined;
-      let sent = false;
-      const cleanup = (): void => {
-        if (abort !== undefined) {
-          control?.signal?.removeEventListener('abort', abort);
-        }
-      };
-      const result = new Promise<unknown>((resolve, reject) => {
-        const item = { resolve, reject, cleanup };
-        pending.set(id, item);
-        if (control?.signal !== undefined) {
-          abort = () => {
-            if (pending.get(id) !== item) return;
-            pending.delete(id);
-            cleanup();
-            if (sent && !socket.destroyed) {
-              sendRequestLifecycleFrame('request.cancel', id);
-            }
-            reject(normalizeTransportAbortReason(control.signal?.reason));
-          };
-          control.signal.addEventListener('abort', abort, { once: true });
-          if (control.signal.aborted) abort();
-        }
-      });
-      if (control?.signal?.aborted) return result;
-      socket.write(`${encoded}\n`);
-      sent = true;
-      return result;
-    },
-    subscribe(listener) {
-      listeners.add(listener);
-      const subscription: RuntimeSubscription = {
-        close() {
-          listeners.delete(listener);
-        },
-      };
-      return subscription;
-    },
-    subscribeLifecycle(listener) {
-      lifecycleListeners.add(listener);
-      listener(lifecycleState);
-      return {
-        close() {
-          lifecycleListeners.delete(listener);
-        },
-      };
-    },
-    async close() {
-      let flushError: Error | undefined;
-      if (!closed) {
-        closed = true;
-        const error = disconnect(
-          'client_closed',
-          'Runtime daemon transport closed by client.',
-          false,
-        );
-        try {
-          parser.flush();
-        } catch (error: unknown) {
-          flushError = normalizeTransportError(error);
-        }
-        socket.end();
-        socket.destroy();
-        rejectPending(pending, error);
-      }
-      await socketClosed;
-      lifecycleListeners.clear();
-      if (flushError !== undefined) throw flushError;
-    },
-  };
-}
-
 /** Opens the link a v2 client speaks over the local endpoint. */
 export function dialRuntimeDaemonHostRpc(
   endpoint: RuntimeDaemonEndpoint,
-  options: { readonly connectTimeoutMs?: number } = {},
+  options: { readonly connectTimeoutMs?: number; readonly signal?: AbortSignal } = {},
 ): HostRpcDial {
   return async (events) => {
     const socket = net.createConnection(endpoint.path);
-    await waitForConnect(socket, options.connectTimeoutMs);
+    await waitForConnect(socket, options.connectTimeoutMs, options.signal);
     const parser = createRuntimeDaemonLineParser(events.frame);
     const drop = (message: string, error: Error): void => {
       emitKodaXDiagnostic({
@@ -515,44 +195,6 @@ export function dialRuntimeDaemonHostRpc(
   };
 }
 
-function withClientInstanceIdentity(
-  value: unknown,
-  instanceId: string,
-  instanceSecret: string,
-): Record<string, unknown> {
-  const params = asRecord(value) ?? {};
-  const clientInfo = asRecord(params.clientInfo) ?? { name: 'kodax-transport' };
-  return {
-    ...params,
-    clientInfo: {
-      ...clientInfo,
-      instanceId: typeof clientInfo.instanceId === 'string'
-        ? clientInfo.instanceId
-        : instanceId,
-      instanceSecret: typeof clientInfo.instanceSecret === 'string'
-        ? clientInfo.instanceSecret
-        : instanceSecret,
-    },
-  };
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
-}
-
-function runtimeDaemonSupportsRequestLifecycle(value: unknown): boolean {
-  const initialized = asRecord(value);
-  const capabilities = asRecord(initialized?.capabilities);
-  const lifecycle = asRecord(capabilities?.runLifecycleControl);
-  return lifecycle !== undefined && Number.isSafeInteger(lifecycle.version)
-    && Number(lifecycle?.version) >= 1
-    && lifecycle.structuredStopReceipt === true
-    && lifecycle.protocolCancellation === true
-    && lifecycle.responseAcknowledgement === true;
-}
-
 export async function createRuntimeDaemonSocketServer(
   options: RuntimeDaemonSocketServerOptions,
 ): Promise<RuntimeDaemonSocketServer> {
@@ -566,7 +208,6 @@ export async function createRuntimeDaemonSocketServer(
   const server = net.createServer();
   const sockets = new Set<net.Socket>();
   const peers = new Set<RuntimeDaemonFramePeer>();
-  const maxFrameBytes = options.maxFrameBytes ?? RUNTIME_DAEMON_MAX_FRAME_BYTES;
   let closed = false;
 
   server.on('connection', (socket) => {
@@ -577,43 +218,7 @@ export async function createRuntimeDaemonSocketServer(
     sockets.add(socket);
     let rejectedFrame = false;
     let backpressured = false;
-    const pendingViews = new Map<string, RuntimeDaemonFrame>();
 
-    const send = (frame: RuntimeDaemonFrame, requestMethod?: string): void => {
-      if (socket.destroyed) return;
-      // Under backpressure only session.view notifications coalesce (each view is a
-      // full replacement); RPC responses and other notifications are never dropped.
-      if (backpressured && frame.kind === 'notification' && frame.method === 'session.view') {
-        const params = frame.params as { subscriptionId: string };
-        pendingViews.set(params.subscriptionId, frame);
-        return;
-      }
-      let encoded: string;
-      try {
-        encoded = JSON.stringify(frame);
-      } catch (error: unknown) {
-        const fallback = createRuntimeDaemonErrorResponse({
-          code: 'internal_error',
-          message: `Runtime daemon response is not JSON-serializable: ${normalizeTransportError(error).message}`,
-        }, frame.kind === 'response' || frame.kind === 'error' ? frame.id : undefined);
-        encoded = JSON.stringify(fallback);
-      }
-      const bytes = Buffer.byteLength(encoded, 'utf8');
-      // Transport errors such as invalid_frame answer no request and stay as they are.
-      if (bytes > maxFrameBytes && (frame.kind === 'notification' || requestMethod !== undefined)) {
-        // The client drops its whole connection on an oversized frame, failing every
-        // request on it; fail only this frame instead.
-        const replacement = replaceOversizedFrame(frame, requestMethod, bytes, maxFrameBytes);
-        if (!replacement) return;
-        encoded = JSON.stringify(replacement);
-      }
-      writeFrame(encoded);
-    };
-    const writeFrame = (encoded: string): void => {
-      if (socket.destroyed) return;
-      if (!socket.write(`${encoded}\n`)) backpressured = true;
-      if (socket.writableLength > maxOutboundBytes) disconnectSlowClient();
-    };
     const disconnectSlowClient = (): void => {
       const detail = { code: 'overloaded', queuedBytes: socket.writableLength, maxOutboundBytes };
       emitKodaXDiagnostic({
@@ -628,57 +233,25 @@ export async function createRuntimeDaemonSocketServer(
         detail,
       ));
     };
+    const writeFrame = (encoded: string): void => {
+      if (socket.destroyed) return;
+      if (!socket.write(`${encoded}\n`)) backpressured = true;
+      if (socket.writableLength > maxOutboundBytes) disconnectSlowClient();
+    };
     socket.on('drain', () => {
       backpressured = false;
-      for (const [id, view] of pendingViews) {
-        pendingViews.delete(id);
-        send(view);
-        if (backpressured) break;
-      }
-      peer?.drained?.();
+      peer.drained?.();
     });
-    const v1Peer = (): RuntimeDaemonFramePeer => {
-      const dispatcher = options.createDispatcher(
-        (notification) => send(notification),
-        () => socket.destroy(),
-      );
-      return {
-        receive(line) {
-          const frame = parseRuntimeDaemonFrame(line);
-          if (isRuntimeDaemonRequest(frame)) {
-            void dispatcher.handle(frame).then((response) => send(response, frame.method), (error: unknown) => {
-              send(createRuntimeDaemonErrorResponse({
-                code: 'internal_error',
-                message: normalizeTransportError(error).message,
-              }));
-            });
-            return;
-          }
-          if (isRuntimeDaemonErrorResponse(frame)) {
-            send(frame);
-            return;
-          }
-          send(createRuntimeDaemonErrorResponse({
-            code: 'invalid_request',
-            message: 'Runtime daemon server expects request frames from clients.',
-          }));
-        },
-        close: () => dispatcher.close(),
-      };
-    };
-    // The first frame decides the protocol for the life of the connection, so
-    // a connection that has not spoken owns no dispatcher yet.
-    let peer: RuntimeDaemonFramePeer | undefined;
-    let speaksHostRpc = false;
+
+    // A v2 peer hangs up right after its last answer, so that answer is flushed first.
+    const peer = options.createHostRpcPeer(
+      writeFrame,
+      () => { void endSocketAfterFlush(socket); },
+      () => backpressured,
+    );
+    peers.add(peer);
+
     const parser = createRuntimeDaemonLineParser((line) => {
-      if (peer === undefined) {
-        speaksHostRpc = options.createHostRpcPeer !== undefined && isHostRpcLine(line);
-        peer = speaksHostRpc
-          // A v2 peer hangs up right after its last answer, so that answer is flushed first.
-          ? options.createHostRpcPeer!(writeFrame, () => { void endSocketAfterFlush(socket); }, () => backpressured)
-          : v1Peer();
-        peers.add(peer);
-      }
       peer.receive(line);
     }, { maxFrameBytes: options.maxFrameBytes });
 
@@ -686,20 +259,10 @@ export async function createRuntimeDaemonSocketServer(
       if (rejectedFrame) return;
       rejectedFrame = true;
       const normalized = normalizeTransportError(error);
-      if (speaksHostRpc) {
-        writeFrame(JSON.stringify(hostRpcFailure(
-          null,
-          new HostProtocolError('limit_exceeded', normalized.message, { reason: 'invalid_frame' }),
-        )));
-      } else {
-        send(createRuntimeDaemonErrorResponse({
-          code: 'invalid_frame',
-          message: normalized.message,
-          ...(isRuntimeDaemonTransportError(normalized) && normalized.data !== undefined
-            ? { data: normalized.data }
-            : {}),
-        }));
-      }
+      writeFrame(JSON.stringify(hostRpcFailure(
+        null,
+        new HostProtocolError('limit_exceeded', normalized.message, { reason: 'invalid_frame' }),
+      )));
       socket.end();
     };
     socket.on('data', (chunk) => {
@@ -718,12 +281,9 @@ export async function createRuntimeDaemonSocketServer(
       }
     });
     socket.on('close', () => {
-      pendingViews.clear();
       sockets.delete(socket);
-      if (peer !== undefined) {
-        peers.delete(peer);
-        peer.close();
-      }
+      peers.delete(peer);
+      peer.close();
     });
     socket.on('error', () => {
       socket.destroy();
@@ -909,15 +469,6 @@ function endSocketAfterFlush(socket: net.Socket): Promise<void> {
   });
 }
 
-function isHostRpcLine(line: string): boolean {
-  try {
-    return isHostRpcFrame(JSON.parse(line));
-  } catch {
-    // Not JSON: the v1 path answers it with its invalid_frame error, as before.
-    return false;
-  }
-}
-
 function closeNetServer(server: net.Server): Promise<void> {
   return new Promise((resolve, reject) => {
     server.close((error) => {
@@ -925,26 +476,6 @@ function closeNetServer(server: net.Server): Promise<void> {
       else resolve();
     });
   });
-}
-
-function rejectPending(
-  pending: Map<string, {
-    readonly reject: (error: Error) => void;
-    readonly cleanup: () => void;
-  }>,
-  error: Error,
-): void {
-  for (const item of pending.values()) {
-    item.cleanup();
-    item.reject(error);
-  }
-  pending.clear();
-}
-
-function normalizeTransportAbortReason(reason: unknown): Error {
-  return reason instanceof Error
-    ? reason
-    : new Error('Runtime daemon request cancelled.');
 }
 
 function normalizeTransportError(error: unknown): Error {

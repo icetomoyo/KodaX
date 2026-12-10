@@ -47,7 +47,7 @@ import type { RuntimeDaemonManagementController } from './management.js';
 import { createHostBlobStore } from './host-blobs.js';
 import { createHostProviderKeys } from './host-provider-keys.js';
 import { createRuntimeDaemonReverseBridgeHub } from './reverse-bridge.js';
-import { sessionWakeExecution } from './server.js';
+import { sessionWakeExecution } from './host-operations.js';
 import { createHostWorkspace, type HostWorkspace } from './workspace.js';
 import { isNoteReflectionRequest } from '../../tests/note-reflection-request.js';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
@@ -176,7 +176,7 @@ function recordingResends(client: HostRpcClient, sender: string): HostRpcClient 
   return Object.assign(Object.create(client) as HostRpcClient, { request });
 }
 
-describe('v2 catalogs served by the v1 implementation', () => {
+describe('v2 catalogs served by the Host', () => {
   it('lists providers with local connection metadata for owner only', async () => {
     const owner = await connect('owner');
     expect(await owner.request('provider.list')).toEqual({
@@ -301,7 +301,7 @@ type SessionFacts = { readonly id: string; readonly [field: string]: unknown };
 type SessionAnswer = { readonly session: SessionFacts };
 type SessionPage = { readonly items: readonly SessionFacts[]; readonly nextCursor?: string };
 
-describe('v2 Sessions served by the v1 implementation', () => {
+describe('v2 Sessions served by the Host', () => {
   it('lets the owner create a Session at a Host path and read it back', async () => {
     const host = await makeHost();
     const owner = await connect('owner', await host.start(), host.workspace);
@@ -526,7 +526,7 @@ function notifications(client: HostRpcClient): Array<{ readonly method: string; 
   return received;
 }
 
-describe('v2 view subscriptions served by the v1 implementation', () => {
+describe('v2 view subscriptions served by the Host', () => {
   it('answers with the view, sends what changes, and stops when unsubscribed', async () => {
     const host = await makeHost();
     const runtime = await host.start();
@@ -743,7 +743,7 @@ async function makeModelHost(turn?: ModelTurn) {
   };
 }
 
-describe('v2 inputs and Runs served by the v1 implementation', () => {
+describe('v2 inputs and Runs served by the Host', () => {
   it('starts one Run for an input and reports how it ended', async () => {
     const host = await makeModelHost();
     const user = await connect('user', await host.start(), host.workspace);
@@ -1358,7 +1358,7 @@ function shown(sent: ReturnType<typeof notifications>, key: string): unknown {
   return sets.at(-1)?.value;
 }
 
-describe('v2 interactions served by the v1 implementation', () => {
+describe('v2 interactions served by the Host', () => {
   const QUESTION = {
     question: 'Which colour?',
     options: [{ label: 'Red', value: 'red' }, { label: 'Blue', value: 'blue' }],
@@ -1602,7 +1602,7 @@ interface SettingsAnswer {
   readonly workModeLocked: boolean;
 }
 
-describe('v2 Session settings served by the v1 implementation', () => {
+describe('v2 Session settings served by the Host', () => {
   async function sessionWithSettings(role: RuntimeConnectionRole = 'user') {
     const host = await makeHost();
     const runtime = await host.start();
@@ -1787,7 +1787,7 @@ interface SearchAnswer {
   readonly items: readonly { readonly itemId: string; readonly role: string; readonly at?: number; readonly snippet: string }[];
 }
 
-describe('v2 history served by the v1 implementation', () => {
+describe('v2 history served by the Host', () => {
   const LONG = `start ${'0123456789'.repeat(2000)} end`;
 
   /** A Session that was asked each of `questions` in turn. The model answers `re: ` and the question, or `LONG` when asked for it. */
@@ -2019,7 +2019,7 @@ interface CompactAnswer {
   readonly tokensAfter: number;
 }
 
-describe('v2 compaction served by the v1 implementation', () => {
+describe('v2 compaction served by the Host', () => {
   /** A Session with enough said in it that compacting it summarises something. `fail()` makes the model refuse until `recover()`. */
   async function sessionWorthCompacting() {
     let failing = false;
@@ -2169,7 +2169,7 @@ describe('v2 compaction served by the v1 implementation', () => {
   }, 60_000);
 });
 
-describe('v2 named tools and Run recovery served by the v1 implementation', () => {
+describe('v2 named tools and Run recovery served by the Host', () => {
   it('runs a tool a person named once per request, without the model', async () => {
     const host = await makeModelHost();
     const first = await host.start();
@@ -2360,7 +2360,7 @@ describe('v2 named tools and Run recovery served by the v1 implementation', () =
 
 type PolicyAnswer = { readonly policy: Record<string, unknown> };
 
-describe('v2 Session policy served by the v1 implementation', () => {
+describe('v2 Session policy served by the Host', () => {
   const POLICY = {
     tools: ['read'],
     budget: { maxIter: 2 },
@@ -2561,7 +2561,7 @@ describe('v2 Session policy served by the v1 implementation', () => {
   }, 60_000);
 });
 
-describe('the tool limit of the Host, served by the v1 implementation', () => {
+describe('the tool limit of the Host, served by the Host', () => {
   it('holds every Run and every named tool to the tools the Host allows, and follows a change for the next Run', async () => {
     let ceiling: readonly string[] | undefined = ['read', 'grep'];
     const host = await makeModelHost();
@@ -2593,7 +2593,7 @@ describe('the tool limit of the Host, served by the v1 implementation', () => {
   }, 60_000);
 });
 
-describe('v2 limits and options of one Run served by the v1 implementation', () => {
+describe('v2 limits and options of one Run served by the Host', () => {
   const TIME_LIMIT = { status: 'interrupted', effects: 'unknown', code: 'time_limit', message: 'The Run reached its time limit.' };
 
   /** Waits for a queued input to be given its Run. */
@@ -2738,7 +2738,7 @@ describe('v2 limits and options of one Run served by the v1 implementation', () 
   }, 60_000);
 });
 
-describe('v2 Sessions that do not wait for a person, served by the v1 implementation', () => {
+describe('v2 Sessions that do not wait for a person, served by the Host', () => {
   const QUESTION = {
     question: 'Which colour?',
     options: [{ label: 'Red', value: 'red' }, { label: 'Blue', value: 'blue' }],
@@ -2815,7 +2815,7 @@ describe('v2 Sessions that do not wait for a person, served by the v1 implementa
   }, 60_000);
 });
 
-describe('v2 Sessions created as an installed Agent, served by the v1 implementation', () => {
+describe('v2 Sessions created as an installed Agent, served by the Host', () => {
   const CLERK = { name: 'clerk', instructions: 'You are the release clerk.' };
 
   async function installAgent(host: TestHost, name: string, frontmatter: readonly string[], instructions: string): Promise<void> {
@@ -2908,7 +2908,7 @@ describe('v2 Sessions created as an installed Agent, served by the v1 implementa
   });
 });
 
-describe('v2 commands a person runs by name, served by the v1 implementation', () => {
+describe('v2 commands a person runs by name, served by the Host', () => {
   type CommandAnswer = { readonly run?: RunFacts; readonly success?: boolean; readonly message?: string };
 
   it('starts one Run for a command, however often it is sent', async () => {
@@ -2996,7 +2996,7 @@ describe('v2 commands a person runs by name, served by the v1 implementation', (
   });
 });
 
-describe('v2 Session goals served by the v1 implementation', () => {
+describe('v2 Session goals served by the Host', () => {
   type GoalAnswer = { readonly goal?: { readonly id: string; readonly status: string; readonly [field: string]: unknown } };
 
   it('sets, pauses, resumes and clears the goal of a Session, each safe to repeat', async () => {
@@ -3068,7 +3068,7 @@ describe('v2 Session goals served by the v1 implementation', () => {
   }, 60_000);
 });
 
-describe('v2 conversation tree served by the v1 implementation', () => {
+describe('v2 conversation tree served by the Host', () => {
   type TreeEntry = {
     readonly id: string; readonly type: string; readonly parentId?: string; readonly role?: string;
     readonly preview?: string; readonly targetId?: string; readonly label?: string; readonly createdAt?: number;
@@ -3199,7 +3199,7 @@ describe('v2 conversation tree served by the v1 implementation', () => {
   }, 60_000);
 });
 
-describe('v2 turns, forks and rewinds served by the v1 implementation', () => {
+describe('v2 turns, forks and rewinds served by the Host', () => {
   type Turn = { readonly ref: string; readonly index: number; readonly excerpt: string; readonly hasLaterTurn: boolean };
   type TurnAnswer = { readonly turn?: Turn; readonly unavailable?: string };
   type Tree = {
@@ -3428,7 +3428,7 @@ describe('v2 turns, forks and rewinds served by the v1 implementation', () => {
   }, 60_000);
 });
 
-describe('v2 read-only catalogs and statistics served by the v1 implementation', () => {
+describe('v2 read-only catalogs and statistics served by the Host', () => {
   type Named = { readonly items: readonly { readonly name: string; readonly [field: string]: unknown }[] };
   type FactPage = { readonly items: readonly Readonly<Record<string, unknown>>[]; readonly nextCursor?: string; readonly revision: number };
 
@@ -3575,7 +3575,7 @@ describe('v2 read-only catalogs and statistics served by the v1 implementation',
   }, 90_000);
 });
 
-describe('v2 child Agents served by the v1 implementation', () => {
+describe('v2 child Agents served by the Host', () => {
   interface ActorFacts {
     readonly path: string;
     readonly state: string;
@@ -3943,7 +3943,7 @@ describe('v2 child Agents served by the v1 implementation', () => {
   });
 });
 
-describe('v2 workflows served by the v1 implementation', () => {
+describe('v2 workflows served by the Host', () => {
   type WorkflowFacts = { readonly id: string; readonly status: string; readonly [field: string]: unknown };
   type WorkflowAnswer = { readonly workflow: WorkflowFacts };
   type WorkflowPage = { readonly items: readonly WorkflowFacts[]; readonly nextCursor?: string };
@@ -4195,7 +4195,7 @@ describe('v2 paired devices, served by the peer itself', () => {
   });
 });
 
-describe('v2 local management served by the v1 implementation', () => {
+describe('v2 local management served by the Host', () => {
   it('tells the owner what the Host is running and how its integrations are', async () => {
     const host = await makeModelHost();
     const runtime = await host.start();
@@ -4476,7 +4476,7 @@ describe('v2 local management served by the v1 implementation', () => {
   });
 });
 
-describe('v2 reviews served by the v1 implementation', () => {
+describe('v2 reviews served by the Host', () => {
   type CommandAnswer = { readonly run?: RunFacts; readonly success?: boolean; readonly message?: string };
 
   /** A project under git with one commit, where `price.ts` has a change not yet committed. */
@@ -4552,7 +4552,7 @@ describe('v2 reviews served by the v1 implementation', () => {
   }, 60_000);
 });
 
-describe('v2 user settings served by the v1 implementation', () => {
+describe('v2 user settings served by the Host', () => {
   type SavedConfig = { readonly config: Record<string, unknown>; readonly revision: string };
 
   it('reads and changes the saved configuration, and refuses a change made on a stale read', async () => {
@@ -4871,7 +4871,7 @@ describe('v2 user settings served by the v1 implementation', () => {
   });
 });
 
-describe('v2 MCP servers served by the v1 implementation', () => {
+describe('v2 MCP servers served by the Host', () => {
   type Server = { readonly name: string; readonly status: string; readonly stale: boolean; readonly config: Record<string, unknown> };
 
   it('shows a network person the names of a server\'s env and headers, never their values', async () => {
@@ -4940,7 +4940,7 @@ describe('v2 MCP servers served by the v1 implementation', () => {
   });
 });
 
-describe('v2 extensions and external Agents served by the v1 implementation', () => {
+describe('v2 extensions and external Agents served by the Host', () => {
   it('lists the extensions the Host loaded and the ones that failed, again after a reload', async () => {
     const host = await makeHost();
     const good = path.join(host.homeDir, 'good.mjs');
@@ -5241,7 +5241,7 @@ describe('v2 Memory', () => {
   });
 });
 
-describe('v2 credential leases served by the v1 reverse bridge', () => {
+describe('v2 credential leases served by the reverse bridge', () => {
   type LeaseRequest = { readonly callId: string; readonly [field: string]: unknown };
 
   /** Answers every `lease.request` with `answer`, and keeps what the Host asked. */
@@ -5394,7 +5394,7 @@ describe('v2 credential leases served by the v1 reverse bridge', () => {
   });
 });
 
-describe('v2 Host Tool leases served by the v1 reverse bridge', () => {
+describe('v2 Host Tool leases served by the reverse bridge', () => {
   type ToolCall = { readonly callId: string; readonly kind: string; readonly input: Record<string, unknown>; readonly [field: string]: unknown };
   const LOOKUP = {
     name: 'lookup_order', description: 'Finds an order by its id.', sideEffect: 'none',

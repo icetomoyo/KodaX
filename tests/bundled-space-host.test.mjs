@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ensureKodaXClient } from '../dist/sdk-client.js';
+import { ensureKodaXHostClient } from '../dist/sdk-client.js';
 import { createProviderCredentialManager, getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
 
 const replUrl = new URL('../dist/sdk-repl.js', import.meta.url).href;
@@ -135,8 +136,7 @@ test('independent rename and setting writers preserve credentials and unrelated 
 });
 
 function historyFacts(page) {
-  const { revision: _revision, sourceRevision: _source, items, ...facts } = page;
-  return { ...facts, items: items.map(({ id: _id, historyBoundary, ...item }) => ({ ...item, historyEntryId: historyBoundary?.entryId })) };
+  return page.items.map(({ id: _id, ...item }) => item);
 }
 
 async function waitFor(condition, label) {
@@ -147,7 +147,7 @@ async function waitFor(condition, label) {
   }
 }
 
-test('published-layout Host preserves binding controls, explicit methods and promotion after cold restart', { timeout: 60_000 }, async () => {
+test('published-layout Host preserves policy controls, explicit methods and promotion after cold restart', { timeout: 60_000 }, async () => {
   const homeDir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'kodax-bundle-space-'));
   const configHome = path.join(homeDir, '.kodax');
   const requests = [];
@@ -176,86 +176,137 @@ test('published-layout Host preserves binding controls, explicit methods and pro
   await writeFile(path.join(explicitDir, 'SKILL.md'), '---\nname: explicit-method\ndescription: Explicit fixture.\n---\nBUNDLED-EXPLICIT-METHOD $ARGUMENTS');
   await writeFile(path.join(configHome, 'config.json'), JSON.stringify({ customProviders: [{ name: 'bundle-space', protocol: 'openai',
     model: 'fixture', apiKeyEnv: 'UNUSED_BUNDLED_SPACE_KEY', baseUrl: `http://127.0.0.1:${address.port}/v1` }] }));
-  const connect = () => {
-    let bindingId, credentialId;
-    return ensureKodaXClient({ homeDir, async authorizeExecution(_request, services) {
-      bindingId ??= (await services.executionBindings.register(async (input, scoped) => {
-        if (input.input?.inputId === 'blocker') throw new Error('Fixture blocks queue consumption.');
-        credentialId ??= (await scoped.credentials.registerScoped({ providers: ['bundle-space'] }, async () => 'bundle-fixture-key')).id;
-        return { businessBinding: { id: 'expert', revision: 'r1' }, credential: { mode: 'scoped', leaseId: credentialId, providers: ['bundle-space'] },
-          profile: await scoped.createExecutionProfile({ defaultSkill: { name: 'bundled-method' }, agentProfile: { instructions: 'BUNDLED-PERSONA' } }) };
-      })).id;
-      return { binding: { leaseId: bindingId } };
-    } });
+  const clientIdentity = {
+    name: 'bundled-space-host',
+    version: '1.0.0',
+    instanceId: 'bundled-space-host',
+    instanceSecret: randomUUID(),
   };
-  let client = await connect();
+  const connect = async () => {
+    const connected = await ensureKodaXHostClient({ homeDir, daemonStartupTimeoutMs: 30_000, client: clientIdentity });
+    connected.answerLeaseRequests(async () => 'bundle-fixture-key');
+    const { lease } = await connected.call('lease.register', {
+      requestId: 'bundle-space-key',
+      kind: 'credential',
+      providers: ['bundle-space'],
+    });
+    return { client: connected, leaseId: lease.id };
+  };
+  let { client, leaseId } = await connect();
   const shutdown = async () => {
+    if (!client) return;
     const owner = getKodaXRuntimeOwnerState({ homeDir }).owner;
-    await client.host.shutdown(); await client.disconnect();
+    try {
+      const preflight = await client.call('host.preflight');
+      for (const runId of [...preflight.queuedRunIds, ...preflight.activeRunIds]) {
+        await client.call('run.stop', { requestId: randomUUID(), runId });
+      }
+      await client.call('host.stop', { requestId: randomUUID() });
+    } finally { client.close(); client = undefined; }
     if (owner) assert.equal((await waitForRuntimeDaemonShutdown({ configHome, owner })).status, 'succeeded');
   };
   try {
-    const session = await client.sessions.create({ projectPath: homeDir, surface: 'partner', tag: 'quick-ask' });
-    await client.sessions.updateSettings(session.id, { provider: 'bundle-space', model: 'fixture', agentMode: 'ama', permissionMode: 'full-access', workMode: 'agent' });
-    const input = await client.inputs.submit({ sessionId: session.id, inputId: 'original', text: 'Original bundled question' });
+    const { session } = await client.call('session.create', {
+      requestId: randomUUID(),
+      projectRoot: homeDir,
+      surface: 'partner',
+      tag: 'quick-ask',
+      policy: {
+        defaultSkill: { name: 'bundled-method' },
+        agentProfile: { id: 'expert', name: 'Expert', version: '1', surface: 'partner', instructions: 'BUNDLED-PERSONA' },
+        leases: { credential: leaseId },
+      },
+    });
+    await client.call('session.settings.update', {
+      requestId: randomUUID(),
+      sessionId: session.id,
+      patch: { provider: 'bundle-space', model: 'fixture', permissionMode: 'full-access' },
+    });
+    const { input } = await client.call('input.submit', { requestId: 'original', sessionId: session.id, text: 'Original bundled question' });
     await waitFor(() => requests.length === 1, 'initial provider request');
-    assert.equal((await client.inputs.submit({ sessionId: session.id, inputId: 'steer', text: 'BUNDLED-STEER-CONSTRAINT',
-      delivery: 'steer', targetRunId: input.runId })).runId, input.runId);
+    const steered = await client.call('input.submit', {
+      requestId: 'steer',
+      sessionId: session.id,
+      text: 'BUNDLED-STEER-CONSTRAINT',
+      delivery: 'steer',
+      targetRunId: input.runId,
+    });
+    assert.equal(steered.input.runId, input.runId);
     gates[0].release();
-    assert.equal((await client.runs.await(input.runId)).phase, 'completed');
+    assert.equal((await client.call('run.wait', { runId: input.runId, timeoutMs: 30_000 })).run.outcome?.status, 'completed');
     assert.equal(requests.length, 2);
     assert.ok(requests[1].includes('BUNDLED-STEER-CONSTRAINT'));
     assert.ok(requests[0].includes('BUNDLED-EXPERT-METHOD'));
     assert.ok(requests[0].includes('BUNDLED-PERSONA'));
-    const redirectSource = await client.inputs.submit({ sessionId: session.id, inputId: 'redirect-source', text: 'Wait for a redirect' });
+
+    const { input: redirectSource } = await client.call('input.submit', {
+      requestId: 'redirect-source',
+      sessionId: session.id,
+      text: 'Wait for a redirect',
+    });
     await waitFor(() => requests.length === 3, 'redirect source request');
-    await client.inputs.submit({ sessionId: session.id, inputId: 'blocker', text: 'Hold the queue', delivery: 'after_turn' });
-    const redirect = { sessionId: session.id, inputId: 'redirect', text: '/explicit-method Preserve the selected method',
-      delivery: 'redirect', targetRunId: redirectSource.runId };
-    await client.inputs.submit(redirect);
-    gates[1].release();
-    assert.equal((await client.runs.await(redirectSource.runId)).phase, 'interrupted');
-    await waitFor(async () => (await client.inputs.read(session.id, 'blocker'))?.admissionError?.code === 'execution_binding_rejected', 'blocked queue');
+    await client.call('input.submit', {
+      requestId: 'redirect',
+      sessionId: session.id,
+      text: '/explicit-method Preserve the selected method',
+      delivery: 'redirect',
+      targetRunId: redirectSource.runId,
+    });
     await rm(explicitDir, { recursive: true });
-    await client.inputs.withdraw(session.id, 'blocker');
-    await client.inputs.submit(redirect);
-    await waitFor(async () => (await client.inputs.read(session.id, 'redirect'))?.admissionError?.code === 'default_skill_unavailable', 'missing explicit method rejection');
+    gates[1].release();
+    assert.equal((await client.call('run.wait', { runId: redirectSource.runId, timeoutMs: 30_000 })).run.outcome?.status, 'interrupted');
+    await waitFor(async () => (await client.call('input.get', { sessionId: session.id, inputId: 'redirect' })).input.admissionError?.code === 'default_skill_unavailable', 'missing explicit method rejection');
     assert.equal(requests.length, 3);
-    assert.equal((await client.inputs.withdraw(session.id, 'redirect')).text, redirect.text);
-    const plainSource = await client.inputs.submit({ sessionId: session.id, inputId: 'plain-source', text: 'Start the ordinary redirect source' });
+    assert.equal((await client.call('input.withdraw', { requestId: randomUUID(), sessionId: session.id, inputId: 'redirect' })).input.text, '/explicit-method Preserve the selected method');
+
+    const { input: plainSource } = await client.call('input.submit', {
+      requestId: 'plain-source',
+      sessionId: session.id,
+      text: 'Start the ordinary redirect source',
+    });
     await waitFor(() => requests.length === 4, 'ordinary redirect source request');
-    await client.inputs.submit({ sessionId: session.id, inputId: 'plain-before', text: 'Earlier ordinary input', delivery: 'after_turn' });
-    const plainRedirect = { sessionId: session.id, inputId: 'plain-redirect', text: '/not-installed Preserve this raw question',
-      delivery: 'redirect', targetRunId: plainSource.runId };
-    await client.inputs.submit(plainRedirect);
+    await client.call('input.submit', {
+      requestId: 'plain-before',
+      sessionId: session.id,
+      text: 'Earlier ordinary input',
+      delivery: 'after_turn',
+    });
+    await client.call('input.submit', {
+      requestId: 'plain-redirect',
+      sessionId: session.id,
+      text: '/not-installed Preserve this raw question',
+      delivery: 'redirect',
+      targetRunId: plainSource.runId,
+    });
     gates[2].release();
-    assert.equal((await client.runs.await(plainSource.runId)).phase, 'interrupted');
+    assert.equal((await client.call('run.wait', { runId: plainSource.runId, timeoutMs: 30_000 })).run.outcome?.status, 'interrupted');
     await waitFor(() => requests.length === 5, 'earlier ordinary input request');
     gates[3].release();
     await waitFor(async () => {
-      const input = await client.inputs.read(session.id, plainRedirect.inputId);
-      return input?.state === 'submitted' || input?.admissionError !== undefined;
+      const { input: current } = await client.call('input.get', { sessionId: session.id, inputId: 'plain-redirect' });
+      return current.state === 'submitted' || current.admissionError !== undefined;
     }, 'ordinary redirect consumption');
-    const plain = await client.inputs.read(session.id, plainRedirect.inputId);
+    const { input: plain } = await client.call('input.get', { sessionId: session.id, inputId: 'plain-redirect' });
     assert.equal(plain.state, 'submitted');
     assert.equal(plain.admissionError, undefined);
-    assert.notEqual(plain.runId, (await client.inputs.read(session.id, 'plain-before')).runId);
-    assert.equal((await client.runs.await(plain.runId)).phase, 'completed');
+    assert.notEqual(plain.runId, (await client.call('input.get', { sessionId: session.id, inputId: 'plain-before' })).input.runId);
+    assert.equal((await client.call('run.wait', { runId: plain.runId, timeoutMs: 30_000 })).run.outcome?.status, 'completed');
     assert.equal(requests.length, 6);
     assert.ok(requests[5].includes('BUNDLED-EXPERT-METHOD'));
-    assert.ok(requests[5].includes(plainRedirect.text));
-    const before = await client.sessions.read(session.id);
-    const history = await client.sessions.readHistory(session.id);
-    const promotion = { sessionId: session.id, requestId: 'bundle-promotion', expectedRevision: before.metadataRevision, tag: 'partner' };
-    const result = await client.sessions.promote(promotion);
+    assert.ok(requests[5].includes('/not-installed Preserve this raw question'));
+
+    const { session: before } = await client.call('session.get', { sessionId: session.id });
+    const history = await client.call('history.read', { sessionId: session.id, limit: 200 });
+    const promotion = { sessionId: session.id, requestId: 'bundle-promotion', ifRevision: before.revision, tag: 'partner' };
+    const result = await client.call('session.promote', promotion);
     assert.equal(result.session.id, session.id);
     assert.equal(result.session.tag, 'partner');
-    assert.deepEqual(historyFacts(await client.sessions.readHistory(session.id)), historyFacts(history));
+    assert.deepEqual(historyFacts(await client.call('history.read', { sessionId: session.id, limit: 200 })), historyFacts(history));
     await shutdown();
-    client = await connect();
-    assert.equal((await client.sessions.readPromotion(session.id, promotion.requestId)).session.metadataRevision, result.session.metadataRevision);
-    assert.deepEqual(await client.sessions.promote(promotion), result);
-    assert.deepEqual(historyFacts(await client.sessions.readHistory(session.id)), historyFacts(history));
+    ({ client, leaseId } = await connect());
+    assert.equal((await client.call('session.promotion.get', { sessionId: session.id, promotionId: promotion.requestId })).session.revision, result.session.revision);
+    assert.deepEqual(await client.call('session.promote', promotion), result);
+    assert.deepEqual(historyFacts(await client.call('history.read', { sessionId: session.id, limit: 200 })), historyFacts(history));
   } finally {
     for (const gate of gates) gate.release();
     await shutdown();

@@ -525,15 +525,15 @@ function startElectron(executable, files) {
 }
 
 async function importInstalledRuntimeSdk() {
-  const entry = path.join(appDir, 'node_modules', '@kodax-ai', 'kodax', 'dist', 'sdk-runtime.js');
-  return import(pathToFileURL(entry).href);
+  const runtimeEntry = path.join(appDir, 'node_modules', '@kodax-ai', 'kodax', 'dist', 'sdk-runtime.js');
+  const clientEntry = path.join(appDir, 'node_modules', '@kodax-ai', 'kodax', 'dist', 'sdk-client.js');
+  const [runtime, client] = await Promise.all([
+    import(pathToFileURL(runtimeEntry).href),
+    import(pathToFileURL(clientEntry).href),
+  ]);
+  return { ...runtime, ...client };
 }
 
-// V1_WIRE: deleted with v1 at T15 (FEATURE_314). The packaged app
-// (tests/fixtures/electron-daemon-smoke/main.cjs) embeds KodaX the way Space does
-// today, through the v1 ensureKodaXRuntime; these attach, client-count and
-// shutdown checks speak to its Host the same way. At T15 both move to the v2
-// client: host.preflight `clients` for the count, host.stop for the shutdown.
 async function verifyAttachDetachAndOwnerFence(
   sdk,
   executable,
@@ -542,26 +542,27 @@ async function verifyAttachDetachAndOwnerFence(
   guiCountFile,
   consoleProbe,
 ) {
-  const attached = await sdk.connectKodaXRuntime({
+  const attached = await sdk.ensureKodaXHostClient({
     homeDir,
-    autoStart: false,
-    clientInfo: { name: 'node-smoke', instanceId: 'node-smoke' },
-    requirements: { daemonManagement: 1 },
+    client: { name: 'node-smoke', version: '1.0.0', instanceId: 'node-smoke' },
   });
-  assert.equal(attached.identity.runtimeId, runtimeId);
+  assert.equal(attached.handshake.host.id, runtimeId);
   await waitForClientCount(attached, 2);
-  await attached.close();
+  attached.close();
   await writeFile(detachFile, 'detach', 'utf8');
   await waitForExit(electronProcess, 15_000);
   assert.equal((await readFile(guiCountFile, 'utf8')).trim().split(/\r?\n/).length, 1);
 
-  const management = await sdk.connectKodaXRuntime({ homeDir, autoStart: false, requirements: { daemonManagement: 1 } });
-  assert.equal(management.identity.runtimeId, runtimeId, 'Electron close must detach without stopping the daemon.');
+  const management = await sdk.ensureKodaXHostClient({
+    homeDir,
+    client: { name: 'node-smoke-mgmt', version: '1.0.0', instanceId: 'node-smoke-mgmt' },
+  });
+  assert.equal(management.handshake.host.id, runtimeId, 'Electron close must detach without stopping the daemon.');
   await waitForClientCount(management, 1);
   const owner = sdk.getKodaXRuntimeOwnerState({ homeDir }).owner;
   assert.equal(owner?.runtimeId, runtimeId);
-  await management.daemon.shutdown();
-  await management.close();
+  await management.call('host.stop', { requestId: sdk.createRequestId() });
+  management.close();
   await verifyDaemonOwnerReleased(sdk, owner);
   await assertNoAclPoisonMarkers('A clean packaged-daemon stop must remove every ACL owner marker.');
 
@@ -591,20 +592,26 @@ async function verifyAttachDetachAndOwnerFence(
   assert.equal(restartResult.environmentProof?.shellProbeExitCode, 0);
   assert.equal(restartResult.environmentProof?.shellProbe, 'shell-probe-ok');
 
-  const restarted = await sdk.connectKodaXRuntime({ homeDir, autoStart: false, requirements: { daemonManagement: 1 } });
-  assert.equal(restarted.identity.runtimeId, restartResult.runtimeId);
+  const restarted = await sdk.ensureKodaXHostClient({
+    homeDir,
+    client: { name: 'node-smoke-restart', version: '1.0.0', instanceId: 'node-smoke-restart' },
+  });
+  assert.equal(restarted.handshake.host.id, restartResult.runtimeId);
   await waitForClientCount(restarted, 2);
-  await restarted.close();
+  restarted.close();
   await writeFile(restartDetachFile, 'detach', 'utf8');
   await waitForExit(electronProcess, 15_000);
   assert.equal((await readFile(guiCountFile, 'utf8')).trim().split(/\r?\n/).length, 2);
 
-  const restartManagement = await sdk.connectKodaXRuntime({ homeDir, autoStart: false, requirements: { daemonManagement: 1 } });
+  const restartManagement = await sdk.ensureKodaXHostClient({
+    homeDir,
+    client: { name: 'node-smoke-restart-mgmt', version: '1.0.0', instanceId: 'node-smoke-restart-mgmt' },
+  });
   await waitForClientCount(restartManagement, 1);
   const restartedOwner = sdk.getKodaXRuntimeOwnerState({ homeDir }).owner;
   assert.equal(restartedOwner?.runtimeId, restartResult.runtimeId);
-  await restartManagement.daemon.shutdown();
-  await restartManagement.close();
+  await restartManagement.call('host.stop', { requestId: sdk.createRequestId() });
+  restartManagement.close();
   await verifyDaemonOwnerReleased(sdk, restartedOwner);
   await assertNoAclPoisonMarkers('The restarted daemon must also confirm clean ACL teardown.');
 }
@@ -620,8 +627,8 @@ async function assertNoAclPoisonMarkers(message, legacyHomeDir = homeDir) {
   }
 }
 
-async function waitForClientCount(runtime, expected) {
-  await waitUntil(async () => (await runtime.status.preflight()).clientCount === expected, 30_000, `clientCount=${expected}`);
+async function waitForClientCount(client, expected) {
+  await waitUntil(async () => (await client.call('host.preflight')).clients === expected, 30_000, `clientCount=${expected}`);
 }
 
 async function verifyDaemonOwnerReleased(sdk, owner) {

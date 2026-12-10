@@ -1,5 +1,7 @@
 # Space 的 Product Client / Host 接缝
 
+> **v0.8.0-alpha.1 更新（FEATURE_314 T15）**：本文下方各节记录了 `v0.7.97-beta.*` 期间 Space 通过 v1 Product Client（`ensureKodaXClient` / `connectKodaXClient`）接入的历史基线。Host protocol v1、v1 Product Client 以及 v1 `createKodaXArtifactPort` 均已在 `v0.8.0-alpha.1` 移除；当前所有客户端均使用协议 v2（`ensureKodaXHostClient` / `connectKodaXHost` / `spawnKodaXHostClient` 与 `createKodaXArtifactHostPort`）。详见 [SDK 迁移说明](SDK_MIGRATION.md) 与 [Host 客户端指南](../public_docs/sdk/host-client.zh-CN.md)。
+
 ## beta.7 的 SDK 接入修正
 
 `v0.7.97-beta.7` 标签发布以下 Space 可见变化（Issue 408，npm 发布为手动步骤）。
@@ -447,7 +449,7 @@ Main 在已有 Client/Session 上绑定 SDK，Renderer 经现有 IPC 消费结�
 import { createArtifactSdk } from '@kodax-ai/kodax/artifacts';
 import { createKodaXArtifactHostPort } from '@kodax-ai/kodax/artifacts/client';
 
-// host 是 connectKodaXHost 得到的 v2 客户端；v1 的 createKodaXArtifactPort 在 v0.7.100 移除。
+// host 是 connectKodaXHost 得到的 v2 客户端；v1 的 createKodaXArtifactPort 已在 v0.8.0-alpha.1 移除。
 const sdk = createArtifactSdk(createKodaXArtifactHostPort(host, sessionId));
 const capabilities = await sdk.capabilities();
 // 浏览器后端缺运行时，则在正常授权下显式 await sdk.prepare()。

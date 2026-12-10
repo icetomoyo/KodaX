@@ -1,5 +1,52 @@
 import { HostProtocolError, type HostErrorCode } from '../host-protocol/codec.js';
-import type { RuntimeDaemonErrorCode } from './protocol.js';
+
+/** Internal error codes thrown by the Host engine and daemon services before mapping to v2 wire codes. */
+export type RuntimeDaemonErrorCode =
+  | 'invalid_frame'
+  | 'invalid_request'
+  | 'invalid_params'
+  | 'not_initialized'
+  | 'method_not_found'
+  | 'client_upgrade_required'
+  | 'unauthorized'
+  | 'permission_denied'
+  | 'execution_binding_rejected'
+  | 'not_found'
+  | 'host_tool_unknown'
+  | 'default_skill_unavailable'
+  | 'conflict'
+  | 'execution_binding_changed'
+  | 'execution_mode_mismatch'
+  | 'session_not_admitted'
+  | 'resync_required'
+  | 'data_changed'
+  | 'observation_invalidated'
+  | 'runtime_changed'
+  | 'overloaded'
+  | 'credential_unavailable'
+  | 'host_tool_unavailable'
+  | 'execution_binding_unavailable'
+  | 'read_timeout'
+  | 'cancelled'
+  | 'read_cancelled'
+  | 'data_corrupt'
+  | 'version_incompatible'
+  | 'internal_error'
+  | 'response_too_large';
+
+export function daemonError(
+  code: RuntimeDaemonErrorCode,
+  message: string,
+  data?: unknown,
+): Error & { readonly code: RuntimeDaemonErrorCode; readonly data?: unknown } {
+  const error = new Error(message) as Error & {
+    code: RuntimeDaemonErrorCode;
+    data?: unknown;
+  };
+  error.code = code;
+  if (data !== undefined) error.data = data;
+  return error;
+}
 
 /** What a v2 client should do about each daemon failure. The daemon code travels on as the `reason`. */
 export const DAEMON_ERROR_CODES: Readonly<Record<RuntimeDaemonErrorCode, HostErrorCode>> = {

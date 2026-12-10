@@ -30,7 +30,9 @@ Shell 清理重试耗尽时保留 deferred 进程身份，允许后续对话和 
 
 2026-10-22 的检查点恢复接入 CLI（print、Ink、classic）与 `ensureKodaXClient`：启动器在本进程存活期间保留已认证身份，Host 连接丢失后自动重连并重新交付完整 Session 视图；正在观察或等待的原 Run 若有有效生成检查点，则经同一个 `runs.recover({sessionId, runId})` 接续。受信任 Main 的 `authorizeExecution` 在新 Host 上重新获取所需凭据/工具租约。Host 仍独占历史、Run 所有权、授权和副作用判定；客户端不重交输入、不重放工具、不拼接旧视图。Stop、显式退出/关闭、授权失败、历史变化和效果不明均不能绕过。底层 `ensureKodaXRuntime` 仍是单次连接启动器，`connectKodaXClient` 仍是被动连接；客户端自身也重启时需要调用方保存的原身份，不能借 Host 重启推导该授权。
 
-从旧 `KodaXClient`、Runtime 或文件 API 接入迁移，先读 [SDK 迁移指南](SDK_MIGRATION.md)；v1 客户端的入口和移除时间见[英文概览：The v1 client](../public_docs/sdk/overview.md#the-v1-client)，v2 客户端见 [Host client 指南](../public_docs/sdk/host-client.md)。本文描述当前开发树，不表示 npm 已发布，也不宣告所有底层库入口已删除。
+> **Protocol v1 已移除（`v0.8.0-alpha.1`, FEATURE_314 T15）**：`ensureKodaXClient`、`connectKodaXClient`、`toKodaXProductClient`、`createKodaXRuntime`、`ensureKodaXRuntime`、`connectKodaXRuntime` 以及 v1 线路/能力键均已移除。请统一使用 Host 协议 v2 客户端（`@kodax-ai/kodax/client` 的 `ensureKodaXHostClient` / `connectKodaXHost` / `spawnKodaXHostClient`，或 `@kodax-ai/kodax/runtime` 的 `createKodaXHost`），详见 [Host client 指南](../public_docs/sdk/host-client.md) 与 [SDK 迁移指南](SDK_MIGRATION.md)。离线退出查询 `readKodaXClientExits` 仍在 `@kodax-ai/kodax/client` 导出。
+
+从旧 `KodaXClient`、Runtime 或文件 API 接入迁移，先读 [SDK 迁移指南](SDK_MIGRATION.md)；v2 客户端见 [Host client 指南](../public_docs/sdk/host-client.md)。本文保留产品语义约束，历史上基于 v1 适配器的调用示例请按 [SDK 迁移指南](SDK_MIGRATION.md) 映射到 v2。
 
 类型与行为以 [client-contract.ts](../packages/coding/src/client-contract.ts)、[SDK 入口](../src/sdk-client.ts)、[运行时适配器](../src/client-runtime-adapter.ts) 为准；产品决策见 [FEATURE_298 D01/T02](features/v0.7.97.md)。本文覆盖公开产品接口，不把 `/runtime` 的全部底层管理、执行和诊断 API 提升为产品承诺。
 
@@ -754,17 +756,16 @@ export async function watchSession(
 
 | 导出入口 | 可导入内容 |
 | --- | --- |
-| `@kodax-ai/kodax/client` 值 | `connectKodaXClient`、`ensureKodaXClient`、离线退出恢复查询 `readKodaXClientExits` |
-| `/client` 类型 | `ConnectKodaXClientOptions`、`EnsureKodaXClientOptions`、`RuntimeClientInfo`、`KodaXClientHostAuthorization`、`KodaXClientExecutionRequest`、`RuntimeExecutionAuthorization`、`KodaXClientWorkflowHostPolicy`，以及 `export type *` 转出的所有纯契约声明，包括 ClientStartupProgress、ClientHostStartupPhase、ClientExitRecovery、ClientSessionView、ClientViewItem、ClientRunOutcome、ClientObservation |
-| `@kodax-ai/coding/client-contract` 类型 | `KodaXProductClient` 及纯产品数据契约；不包含 Node 连接器、启动器或诊断错误类 |
-| `@kodax-ai/kodax/runtime` 类型 | 底层 `RuntimeIdentity`、`RuntimeBuildIdentity`，以及同一 `ClientStartupProgress`；RuntimeIdentity.build 可选，RuntimeBuildIdentity 明确声明 origin/fingerprint，不将它加入业务 view |
-| `/runtime` Node 诊断值 | 既有 `RuntimeDaemonCapabilityUpgradeError`；仅底层 Node 宿主按需导入 |
+| `@kodax-ai/kodax/client` 值 | `ensureKodaXHostClient`、`connectKodaXHost`、`spawnKodaXHostClient`、`createRequestId`、`HostProtocolError`、离线退出恢复查询 `readKodaXClientExits`（v1 `connectKodaXClient`、`ensureKodaXClient`、`toKodaXProductClient` 已于 `v0.8.0-alpha.1` 移除） |
+| `/client` 类型 | `KodaXHostClient`、`EnsureKodaXHostClientOptions`、`ConnectKodaXHostOptions`、`SpawnKodaXHostClientOptions`、`RuntimeClientInfo`，以及 `export type *` 转出的纯契约声明，包括 `ClientStartupProgress`、`ClientHostStartupPhase`、`ClientExitRecovery`、`ClientSessionView`、`ClientViewItem`、`ClientRunOutcome`、`ClientObservation` |
+| `@kodax-ai/coding/client-contract` 类型 | 纯产品数据契约；不包含 Node 连接器、启动器或诊断错误类 |
+| `@kodax-ai/kodax/runtime` 值与类型 | `createKodaXHost`、`copyKodaXDataRoot`、提供商凭据辅助、`getKodaXRuntimeOwnerState`、`waitForRuntimeDaemonShutdown`、`RuntimeIdentity`、`RuntimeBuildIdentity`、`ClientStartupProgress`（v1 `createKodaXRuntime`、`ensureKodaXRuntime`、`connectKodaXRuntime` 与 `RuntimeDaemonCapabilityUpgradeError` 已于 `v0.8.0-alpha.1` 移除） |
 
 `RuntimeClientInfo` 来自共享纯数据声明，并由 `/client` 与 `/runtime` 保留类型导出；它不把底层 Runtime 的 Node 类型依赖带入产品声明。未声明导出的依赖类型应从其所属包显式导入。消费者类型验证通过真实 `/client` 包入口覆盖 options 和核心 view/outcome/observation 类型，保持 `types: []` 的无 Node 类型环境；Node 诊断类另从 `/runtime` 消费，不用源码直导替代包导出验证。
 
 ## 产品入口与实际限制
 
-CLI 的 Ink、classic、单次输入使用 Host Client 投影；SDK `/client` 是同一产品面。A2A 服务由 Host 启动并注入 Runtime，在协议边界映射任务/流式通知；A2A 的 taskId 与 Session/Run ID 不能混用。ACP 默认入口使用 `ensureKodaXClient`，通过 inputs/observe/interactions 转换协议请求；显式 Runtime 注入保留为 embedder 接缝。ACP 需要将协议 append 通知与共享当前态转换，ACP 本身不能表达任意输出替换，也没有完整 form/url 反向交互能力；不能承诺重连可以重造全部瞬态事件。
+CLI 的 Ink、classic、单次输入使用 Host v2 Client（`ensureKodaXHostClient`）；SDK `/client` 是同一产品面。A2A 服务由 Host 启动并注入 Runtime，在协议边界映射任务/流式通知；A2A 的 taskId 与 Session/Run ID 不能混用。ACP 默认入口使用 `ensureKodaXHostClient`，通过 v2 `input.submit`/`observeSession`/`interaction.respond` 转换协议请求；显式 Runtime 注入保留为 embedder 接缝。ACP 需要将协议 append 通知与共享当前态转换，ACP 本身不能表达任意输出替换，也没有完整 form/url 反向交互能力；不能承诺重连可以重造全部瞬态事件。
 
 入口实现应使用同一启动/连接身份规则。底层显式嵌入、Host 内执行适配和产品入口必须分清；不能因为 storage、extension 或回调不可序列化，就在产品 Client 内另建私有执行 owner。入口的当前迁移状态以源码和 FEATURE_298 的验收记录为准，未迁移接缝不构成新的稳定产品能力。
 

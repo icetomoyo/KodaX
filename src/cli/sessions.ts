@@ -1,6 +1,5 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { type CliOptions, validateCliModeSelection } from '../cli_option_helpers.js';
 import {
   archiveAcpPollutionCandidates,
   findAcpPollutionCandidates,
@@ -165,35 +164,13 @@ function legacyOperation(session: string | undefined): 'list' | 'delete' | 'dele
   return session === 'list' || session === 'delete-all' || session === 'cleanup-acp' ? session : undefined;
 }
 
-/** The legacy `-s list|delete <id>|delete-all|cleanup-acp` operations; `true` when one ran. */
-export async function runLegacySessionOperation(
-  options: CliOptions,
-  opts: { readonly resume?: unknown; readonly applySessionCleanup?: unknown },
-  getCliHost: () => Promise<SessionHost>,
-): Promise<boolean> {
-  const operation = legacyOperation(options.session);
+/** Rejects the retired `-s list|delete <id>|delete-all|cleanup-acp` management forms with exit code 2. */
+export function rejectRemovedSessionOperation(session: string | undefined): boolean {
+  const operation = legacyOperation(session);
   if (operation === undefined) return false;
-  if (options.outputMode === 'json') {
-    validateCliModeSelection(options, { resumeWithoutId: opts.resume === true });
-  }
   const replacement = `kodax sessions ${operation}${operation === 'delete' ? ' <id>' : ''}`;
-  process.stderr.write(`\`kodax -s ${operation}\` is now \`${replacement}\`; the -s form is removed in 0.7.100.\n`);
-
-  if (operation === 'list') {
-    console.log(renderSessionList(await loadResumableSessions(await getCliHost())));
-  } else if (operation === 'cleanup-acp') {
-    await cleanupAcpSessions(opts.applySessionCleanup === true, '--apply-session-cleanup');
-  } else if (operation === 'delete-all') {
-    await deleteAllSessions();
-  } else {
-    const quotedId = options.session?.startsWith('delete ') ? options.session.slice('delete '.length).trim() : undefined;
-    const sessionId = quotedId || (options.session === 'delete' ? options.prompt[0]?.trim() : undefined);
-    if (!sessionId) throw new Error('`-s delete` requires a session id. Usage: kodax sessions delete <id>');
-    if (options.session === 'delete' && options.prompt.length > 1) {
-      throw new Error('`-s delete` accepts exactly one session id.');
-    }
-    await deleteSession(sessionId);
-  }
+  process.stderr.write(`error: \`kodax -s ${operation}\` was removed in 0.8.0; use \`${replacement}\`.\n`);
+  process.exitCode = 2;
   return true;
 }
 

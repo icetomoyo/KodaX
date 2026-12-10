@@ -28,14 +28,9 @@ export {
   type AcpRuntimeEvent,
 } from './acp_events.js';
 export {
-  createKodaXRuntime,
-  connectKodaXRuntime,
   getKodaXRuntimeOwnerState,
   handleRuntimePermissionRequest,
-  KODAX_RUNTIME_SDK_CAPABILITIES,
   parseRuntimeEvent,
-  RuntimePermissionScopeUpgradeRequiredError,
-  RuntimeTransportBoundaryError,
   waitForRuntimeDaemonShutdown,
 } from './sdk-runtime-public.js';
 export type {
@@ -46,8 +41,6 @@ export type {
   RuntimePermissionMatcher,
 } from './runtime-permission-scope.js';
 export type {
-  CreateKodaXRuntimeOptions,
-  KodaXDaemonRuntime,
   KodaXRuntime,
   KodaXRuntimeMode,
   RuntimeOwnerPolicyState,
@@ -80,9 +73,6 @@ export type {
   RuntimeIdentity,
   RuntimeConnectionService,
   RuntimeConnectionState,
-  RuntimeCapabilityRequirements,
-  RuntimeAutoReviewOptions,
-  RuntimeExecPolicyOptions,
   RuntimeDaemonPreflight,
   RuntimeDaemonManagementService,
   RuntimeDaemonManagementState,

@@ -139,26 +139,12 @@ describe('KodaX root/subcommand option ownership', () => {
     expect(output).not.toContain('Usage:');
   });
 
-  it('keeps `kodax daemon` as a hidden alias that names the new command', async () => {
-    let output = '';
-    const program = configureKodaXRootCommand(new Command().name('kodax').exitOverride()
-      .configureOutput({ writeOut: text => { output += text; }, writeErr: text => { output += text; } }));
+  it('no longer registers the retired `kodax daemon` alias', () => {
+    const program = configureKodaXRootCommand(new Command().name('kodax').exitOverride());
     configureKodaXHostCommand(program);
-    const daemon = program.commands.find(command => command.name() === 'daemon')!;
-    const action = vi.fn();
-    for (const command of daemon.commands) command.action(action);
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-    try {
-      await program.parseAsync(['node', 'kodax', 'daemon', 'status', '--home=/alias']);
-      expect(action).toHaveBeenCalledTimes(1);
-      expect(action.mock.calls[0]![0]).toMatchObject({ home: '/alias' });
-      expect(stderr.mock.calls.map(call => String(call[0])).join('')).toContain('`kodax daemon` is now `kodax host`');
-    } finally {
-      stderr.mockRestore();
-    }
+    expect(program.commands.find(command => command.name() === 'daemon')).toBeUndefined();
+    expect(program.commands.find(command => command.name() === 'host')).toBeDefined();
     expect(program.helpInformation()).not.toContain('daemon');
-    expect(daemon.commands.map(command => command.name()))
-      .toEqual(program.commands.find(command => command.name() === 'host')!.commands.map(command => command.name()));
   });
 
   it('gives `kodax setup --help` the shared guide and custom-provider option', () => {

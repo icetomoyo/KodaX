@@ -7,7 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { connectKodaXClient } from '../dist/sdk-client.js';
+import { randomUUID } from 'node:crypto';
+import { ensureKodaXHostClient } from '../dist/sdk-client.js';
 
 const requireTools = createRequire(path.join(process.env.KODAX_ACCEPTANCE_TOOLS
   ?? path.join(os.tmpdir(), 'kodax-acceptance-tools'), 'package.json'));
@@ -82,7 +83,7 @@ try {
   child.onData(data => { raw += data; terminal.write(data); });
   terminal.onData(data => child.write(data));
   await waitFor('legacy CLI prompt', () => screen().includes('Type a message'), 50_000);
-  client = await connectKodaXClient({ homeDir });
+  client = await ensureKodaXHostClient({ homeDir, client: { name: 'repl-legacy-search', version: '1.0.0' } });
   await submit('LEGACY_EARLY_QUERY');
   await waitFor('early response', () => screen().includes('UNIQUE_LEGACY_EARLY_RESPONSE'));
   await waitFor('first prompt ready', () => /^>.*Type a message/m.test(screen()));
@@ -123,7 +124,7 @@ try {
 } finally {
   if (child) { if (!exited) child.kill(); await exit; }
   terminal.dispose();
-  if (client) { try { await client.host.shutdown(); } finally { await client.disconnect(); } }
+  if (client) { try { await client.call('host.stop', { requestId: randomUUID() }); } finally { client.close(); } }
   server.closeAllConnections();
   if (server.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 }

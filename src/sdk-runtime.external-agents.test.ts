@@ -198,7 +198,6 @@ describe('FEATURE_258 Host core and connected agent services', () => {
     homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-runtime-agents-'));
     const runtime = await createKodaXRuntime({
       homeDir,
-      requirements: { externalAgents: true },
       externalAgents: externalAgentOptions(),
     });
     const result = await assertRuntimeAgentServiceConformance(runtime, 'runtime-host', 'parent-1');
@@ -217,11 +216,10 @@ describe('FEATURE_258 Host core and connected agent services', () => {
     await reopened.close();
   });
 
-  it('publishes externalAgentAdmin capability metadata on the Host core', async () => {
+  it('publishes externalAgentAdmin metadata on the Host core', async () => {
     homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-runtime-agent-caps-'));
     const runtime = await createKodaXRuntime({
       homeDir,
-      requirements: { externalAgents: true, externalAgentAdmin: 1 },
       externalAgents: externalAgentOptions(),
     });
     expect(runtime.capabilities).toMatchObject({
@@ -236,14 +234,6 @@ describe('FEATURE_258 Host core and connected agent services', () => {
   });
   it('fails closed when the executor plane is not enabled', async () => {
     homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-runtime-no-agents-'));
-    await expect(createKodaXRuntime({
-      homeDir,
-      requirements: { externalAgents: true, externalAgentAdmin: 1 },
-    })).rejects.toThrow(/required externalAgents capability/i);
-    await expect(createKodaXRuntime({
-      homeDir,
-      requirements: { externalAgentAdmin: 1 },
-    })).rejects.toThrow(/externalAgentAdmin capability/i);
     const runtime = await createKodaXRuntime({ homeDir });
     expect((await runtime.agents.listDispatchable({ actorId: 'runtime-host' }))
       .map((entry) => entry.descriptor.agentId)).toEqual(['native:kodax-child']);

@@ -11,8 +11,7 @@ import { inspectEpisodeReviewJob, listPendingEpisodeReviews } from '../dist/sdk-
 import { ensureKodaXHostClient } from '../dist/sdk-client.js';
 import { deriveCodingMemoryIdentity } from '../dist/sdk-coding.js';
 import { FileSessionStorage } from '../dist/sdk-repl.js';
-import { createKodaXRuntime, ensureKodaXRuntime, getKodaXRuntimeOwnerState,
-  waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
+import { getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
 
 // This suite covers the legacy episode review job. Note memory is the default and
 // has no such job, so pin the legacy plane, as vitest.config.ts does for its suites.
@@ -140,47 +139,6 @@ async function createFixture(t) {
     storage: new FileSessionStorage({ sessionsDir, configHome }) };
 }
 
-// V1_WIRE: deleted with v1 at T15 (FEATURE_314). `create` and `ensure` are the v1
-// launchers Space still embeds; `v2` opens the same Host through the v2 launcher.
-async function openRuntime(fixture, launcher = 'ensure') {
-  if (launcher === 'v2') return openHostClient(fixture);
-  const common = { homeDir: fixture.homeDir, sessionsDir: fixture.sessionsDir, defaultProvider: provider };
-  fixture.signal.throwIfAborted();
-  const options = { ...common, daemonOrphanExitMs: 1000,
-    clientInfo: { name: 'bundle-memory-close', instanceId: randomUUID(), instanceSecret: randomUUID() },
-    requirements: { daemonManagement: 1 } };
-  const opening = launcher === 'create'
-    ? createKodaXRuntime({ ...options, mode: 'daemon' })
-    : ensureKodaXRuntime(options);
-  let owner;
-  let stopped = false;
-  const handle = { runtime: undefined,
-    stopRun: (runId) => handle.runtime.runs.abort(runId),
-    async stop() {
-      if (stopped) return;
-      const runtime = await opening;
-      let stopError;
-      try {
-        const state = await runtime.daemon.inspect();
-        owner ??= state.owner;
-        await runtime.daemon.shutdown();
-      } catch (error) { stopError = error; }
-      await runtime.close();
-      await assertDaemonStopped(fixture, owner);
-      stopped = true;
-      if (stopError !== undefined) throw stopError;
-    },
-  };
-  // Register the startup promise before awaiting it, so timeout cleanup owns it.
-  fixture.handles.push(handle);
-  const runtime = await opening;
-  handle.runtime = runtime;
-  fixture.signal.throwIfAborted();
-  owner = (await runtime.daemon.inspect()).owner;
-  assert.notEqual(owner.pid, process.pid, 'Memory review must run in the independent Host');
-  return handle;
-}
-
 async function openHostClient(fixture) {
   fixture.signal.throwIfAborted();
   const opening = ensureKodaXHostClient({ homeDir: fixture.homeDir, daemonStartupTimeoutMs: 30_000,
@@ -221,21 +179,10 @@ async function assertDaemonStopped(fixture, owner) {
 /** `ended()` answers how the Run ended: `completed` or `interrupted`. */
 async function startTurn(fixture, handle) {
   fixture.signal.throwIfAborted();
-  const turn = handle.client ? await startHostTurn(fixture, handle) : await startRuntimeTurn(fixture, handle);
+  const turn = await startHostTurn(fixture, handle);
   return { ...turn, identity: deriveCodingMemoryIdentity({ provider,
     context: { configHome: fixture.configHome, executionCwd: fixture.homeDir, gitRoot: fixture.homeDir },
   }, fixture.homeDir, turn.session.id) };
-}
-
-async function startRuntimeTurn(fixture, handle) {
-  const session = await handle.runtime.sessions.create({ title: 'Review close', projectPath: fixture.homeDir });
-  fixture.signal.throwIfAborted();
-  const run = await handle.runtime.runs.start({ sessionId: session.id,
-    prompt: 'Inspect the current implementation.', mode: 'managed_task',
-    options: { provider, model: 'local-model', lsp: false, context: { repoIntelligenceMode: 'off' } },
-    ...(handle.lease ? { credential: { leaseId: handle.lease.id, mode: 'scoped', providers: [provider] } } : {}),
-  });
-  return { session, runId: run.runId, ended: async () => (await run.result).phase };
 }
 
 async function startHostTurn(fixture, handle) {
@@ -282,10 +229,10 @@ async function assertDeferredReview(fixture, identity, session, jobId, expectedP
   return snapshot;
 }
 
-async function resumeReviewInReplacementHost(fixture, session, jobId, launcher) {
+async function resumeReviewInReplacementHost(fixture, session, jobId) {
   fixture.endpoint.state.holdReview = false;
   fixture.endpoint.state.holdPrimary = false;
-  const replacement = await openRuntime(fixture, launcher === 'v2' ? 'v2' : 'ensure');
+  const replacement = await openHostClient(fixture);
   await completeTurn(fixture, replacement);
   const receipts = await eventually(() => reviewReceipts(fixture.storage, session.id),
     (entries) => entries.some((entry) => entry.jobId === jobId), 'recovered review receipt', fixture.signal);
@@ -293,52 +240,45 @@ async function resumeReviewInReplacementHost(fixture, session, jobId, launcher) 
   await replacement.stop();
 }
 
-for (const launcher of ['create', 'ensure', 'v2']) {
-  // Use the SDK's ambient credential mode with a loopback-only key. Run-scoped
-  // broker authority may already be closed when terminal review begins.
-  test(`bundled ${launcher} launcher cancels ambient-credential production review HTTP and the replacement Host resumes its durable job`,
-    { timeout: 60_000 }, async (t) => {
-      const fixture = await createFixture(t);
-      try {
-        const original = await openRuntime(fixture, launcher);
-        const { identity, session } = await completeTurn(fixture, original);
-        await eventually(() => fixture.endpoint.state.reviews.length, (count) => count === 1, 'review HTTP request', t.signal);
-        const [job] = await listPendingEpisodeReviews(identity);
-        assert.equal(job?.version, 2);
-        const started = performance.now();
-        await original.stop();
-        t.diagnostic(`${launcher} close and shutdown verification: ${Math.round(performance.now() - started)}ms`);
-        // Shutdown must disconnect the production reviewer before recovery begins.
-        await eventually(() => fixture.endpoint.state.disconnected, (count) => count === 1, 'HTTP peer disconnect', t.signal);
-        const deferred = await assertDeferredReview(fixture, identity, session, job.jobId);
-        await delay(100);
-        assert.deepEqual(await assertDeferredReview(fixture, identity, session, job.jobId), deferred);
-        await resumeReviewInReplacementHost(fixture, session, job.jobId, launcher);
-        assert.ok(fixture.endpoint.state.reviews.length >= 2);
-        assert.deepEqual(fixture.endpoint.state.errors, []);
-      } catch (error) {
-        fixture.evidence.keep = true;
-        t.diagnostic(JSON.stringify({ reviewRequests: fixture.endpoint.state.reviews.length }));
-        throw error;
-      }
-    });
-}
+// Use the SDK's ambient credential mode with a loopback-only key. Run-scoped
+// broker authority may already be closed when terminal review begins.
+test('bundled v2 launcher cancels ambient-credential production review HTTP and the replacement Host resumes its durable job',
+  { timeout: 60_000 }, async (t) => {
+    const fixture = await createFixture(t);
+    try {
+      const original = await openHostClient(fixture);
+      const { identity, session } = await completeTurn(fixture, original);
+      await eventually(() => fixture.endpoint.state.reviews.length, (count) => count === 1, 'review HTTP request', t.signal);
+      const [job] = await listPendingEpisodeReviews(identity);
+      assert.equal(job?.version, 2);
+      const started = performance.now();
+      await original.stop();
+      t.diagnostic(`v2 close and shutdown verification: ${Math.round(performance.now() - started)}ms`);
+      // Shutdown must disconnect the production reviewer before recovery begins.
+      await eventually(() => fixture.endpoint.state.disconnected, (count) => count === 1, 'HTTP peer disconnect', t.signal);
+      const deferred = await assertDeferredReview(fixture, identity, session, job.jobId);
+      await delay(100);
+      assert.deepEqual(await assertDeferredReview(fixture, identity, session, job.jobId), deferred);
+      await resumeReviewInReplacementHost(fixture, session, job.jobId);
+      assert.ok(fixture.endpoint.state.reviews.length >= 2);
+      assert.deepEqual(fixture.endpoint.state.errors, []);
+    } catch (error) {
+      fixture.evidence.keep = true;
+      t.diagnostic(JSON.stringify({ reviewRequests: fixture.endpoint.state.reviews.length }));
+      throw error;
+    }
+  });
 
 async function lendKey(handle) {
-  if (!handle.client) {
-    return handle.runtime.credentials.registerScoped({ providers: [provider] }, async () => 'loopback-only-test-key');
-  }
   handle.client.answerLeaseRequests(async () => 'loopback-only-test-key');
   return (await handle.client.call('lease.register', { requestId: randomUUID(), kind: 'credential', providers: [provider] })).lease;
 }
 
-for (const launcher of ['ensure', 'v2']) test(launcher === 'v2'
-  ? 'bundled v2 Host stops a Run with a lent key and an active startup review before quit and recovery'
-  : 'bundled scoped daemon aborts a Run with an active startup review before quit and recovery',
+test('bundled v2 Host stops a Run with a lent key and an active startup review before quit and recovery',
   { timeout: 100_000 }, async (t) => {
     const fixture = await createFixture(t);
     try {
-      const original = await openRuntime(fixture, launcher);
+      const original = await openHostClient(fixture);
       original.lease = await lendKey(original);
       const first = await completeTurn(fixture, original);
       const [job] = await listPendingEpisodeReviews(first.identity);
@@ -352,7 +292,6 @@ for (const launcher of ['ensure', 'v2']) test(launcher === 'v2'
       const second = await startTurn(fixture, original);
       await eventually(() => fixture.endpoint.state.reviews.length, (count) => count === 1, 'scoped startup review HTTP', t.signal);
       await eventually(() => fixture.endpoint.state.primaryRequests, (count) => count > primaryBefore, 'active primary HTTP', t.signal);
-      // Space stops its active Run before requesting the daemon's safe quit.
       await original.stopRun(second.runId);
       assert.equal(await second.ended(), 'interrupted');
       await eventually(() => inspectEpisodeReviewJob(first.identity, job.jobId),
@@ -367,7 +306,7 @@ for (const launcher of ['ensure', 'v2']) test(launcher === 'v2'
       const waitMs = Math.max(0, Date.parse(deferred.state.nextAttemptAt) - Date.now()) + 25;
       t.diagnostic(`Waiting ${waitMs}ms for the existing scoped-provider retry deadline`);
       await delay(waitMs, undefined, { signal: t.signal });
-      await resumeReviewInReplacementHost(fixture, first.session, job.jobId, launcher);
+      await resumeReviewInReplacementHost(fixture, first.session, job.jobId);
       assert.deepEqual(fixture.endpoint.state.errors, []);
     } catch (error) {
       fixture.evidence.keep = true;

@@ -190,7 +190,7 @@ import. Fix the bundler settings first.
 
 | Entry | What it is for | Guide |
 |---|---|---|
-| `@kodax-ai/kodax/client` | The v2 Host client for Node: `ensureKodaXHostClient` starts or joins the Host on this machine, `connectKodaXHost` reaches one over the network, `spawnKodaXHostClient` runs a Host of your own in a child process. Also the older v1 product client. | [Host client](host-client.md), [Platform backends](host-platform.md) |
+| `@kodax-ai/kodax/client` | The v2 Host client for Node: `ensureKodaXHostClient` starts or joins the Host on this machine, `connectKodaXHost` reaches one over the network, `spawnKodaXHostClient` runs a Host of your own in a child process. | [Host client](host-client.md), [Platform backends](host-platform.md) |
 | `@kodax-ai/kodax/browser` | The v2 Host client for a web page: `connectKodaXHost`, with no Node dependency. | [Host client](host-client.md) |
 | `@kodax-ai/kodax/a2a` | An A2A 1.0 client executor and an A2A server for a KodaX agent. | [Platform backends](host-platform.md) |
 | `@kodax-ai/kodax/coding` | The coding agent as a library: `runKodaX`, coding tools, prompts, extensions, workflows. | [In-process](in-process.md) |
@@ -204,8 +204,8 @@ import. Fix the bundler settings first.
 | `@kodax-ai/kodax/sandbox` | Run your own commands inside the OS sandbox. | [Optional modules](optional-modules.md) |
 | `@kodax-ai/kodax/artifacts`, `/artifacts/client`, `/artifacts/runtime`, `/artifacts/kodax` | Render and inspect documents and images (PPTX, PDF, DOCX, images, SVG, HTML) and read the pixels as evidence. | [Optional modules](optional-modules.md) |
 | `@kodax-ai/kodax/experimental-memory` | The legacy governed memory API. Kept for rollback; it will be removed. | [Optional modules](optional-modules.md) |
-| `@kodax-ai/kodax/runtime` | `createKodaXHost`, a Host in your process. Also the v1 low-level Runtime (`ensureKodaXRuntime`, `connectKodaXRuntime`), `copyKodaXDataRoot` and provider credential helpers. Importing it does not load Ink or React. | [Host client](host-client.md#a-host-of-your-own), this page |
-| `@kodax-ai/kodax` (root) | Everything in `/coding`, plus the terminal entry, the ACP server, the sandbox functions and the v1 Runtime. | Prefer a subpath |
+| `@kodax-ai/kodax/runtime` | `createKodaXHost`, a Host in your process, plus `copyKodaXDataRoot` and provider credential helpers. Importing it does not load Ink or React. | [Host client](host-client.md#a-host-of-your-own), this page |
+| `@kodax-ai/kodax` (root) | Everything in `/coding`, plus the terminal entry, the ACP server and the sandbox functions. | Prefer a subpath |
 
 Import from the narrowest entry that has what you need. A subpath loads less
 than the root, and `/repl` is the only one that needs Ink and React.
@@ -229,13 +229,14 @@ know.
   or `client_too_old`; see [The Host on this machine](host-client.md#the-host-on-this-machine).
 - [CHANGELOG](../../CHANGELOG.md) lists what each release adds or changes.
 
-### The v1 client
+### The v1 client (removed in `v0.8.0-alpha.1`)
 
 Before v2, apps used the v1 product client (`ensureKodaXClient`,
 `connectKodaXClient`, `KodaXProductClient` from `/client`) or the low-level
-v1 Runtime from `/runtime` (`ensureKodaXRuntime`, `connectKodaXRuntime`).
-They still work during the transition. Host protocol v1 is slated for removal
-in `v0.8.0`. Move to the v2 client before then.
+v1 Runtime from `/runtime` (`ensureKodaXRuntime`, `connectKodaXRuntime`,
+`createKodaXRuntime`). Host protocol v1 and those entries were removed in
+`v0.8.0-alpha.1` (FEATURE_314 T15). Use the v2 client (`ensureKodaXHostClient`,
+`connectKodaXHost`, `spawnKodaXHostClient`, `createKodaXHost`).
 
 - Do not mix them. A client uses one protocol, not both.
 - [Protocol v2: v1 method mapping](../../docs/SDK_MIGRATION.md#协议-v2v1-方法对照未发布)

@@ -2,8 +2,7 @@ import { ExternalAgentRegistrationConflictError } from '@kodax-ai/agent';
 import { describe, expect, it } from 'vitest';
 
 import type { HostProtocolError } from '../host-protocol/codec.js';
-import { DAEMON_ERROR_CODES, hostErrorFromEngine } from './host-errors.js';
-import { normalizeRuntimeDaemonError, RUNTIME_FAILURE_CODES } from './server.js';
+import { hostErrorFromEngine } from './host-errors.js';
 
 function failure(code: unknown, data?: unknown, message = 'refused'): Error {
   return Object.assign(new Error(message), { code }, data !== undefined ? { data } : {});
@@ -13,33 +12,7 @@ function seen(error: HostProtocolError): Readonly<Record<string, unknown>> {
   return { code: error.kodaxCode, message: error.message, reason: error.reason, retryable: error.retryable };
 }
 
-const CONFLICT_DATA = [
-  { conflict: 'cursor_expired' }, { conflict: 'actor_settlement_not_persisted' }, { conflict: 'recovery_stalled' },
-  { conflict: 'revision_conflict' }, { conflict: 'entry_not_found' }, { conflict: 7 },
-];
-const OTHER_DATA = [undefined, { reason: 'workflow_declined' }, { denialSource: 'stale_run', reason: 'ignored' }, { issues: [] }];
-
-/** Every kind of failure the engine throws today. */
-const ENGINE_FAILURES: readonly unknown[] = [
-  ...Object.keys(RUNTIME_FAILURE_CODES).map(code => failure(code)),
-  Object.assign(failure('revision_conflict'), { expectedRevision: 1, currentRevision: 2 }),
-  new ExternalAgentRegistrationConflictError('agent-1'),
-  ...Object.keys(DAEMON_ERROR_CODES).flatMap(code => [...CONFLICT_DATA, ...OTHER_DATA].map(data => failure(code, data))),
-  failure('not_a_code', { reason: 'said' }),
-  failure(undefined),
-  new Error('plain'),
-  'not an error',
-];
-
 describe('engine failures in v2 terms', () => {
-  it('gives each failure the answer it gets after first becoming a v1 failure', () => {
-    for (const error of ENGINE_FAILURES) {
-      const v1 = normalizeRuntimeDaemonError(error);
-      const throughV1 = hostErrorFromEngine(failure(v1.code, v1.data, v1.message));
-      expect({ error, ...seen(hostErrorFromEngine(error)) }).toEqual({ error, ...seen(throughV1) });
-    }
-  });
-
   it('names a Session that is recovering by the state its recovery reports', () => {
     expect(seen(hostErrorFromEngine(failure('actor_settlement_not_persisted'))))
       .toMatchObject({ code: 'invalid_state', reason: 'session_recovering' });

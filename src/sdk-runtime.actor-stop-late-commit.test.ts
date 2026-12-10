@@ -22,7 +22,9 @@ import {
   resolveRuntimeDaemonPaths,
   tryAcquireRuntimeDaemonLock,
 } from './runtime-daemon/state.js';
-import { createRuntimeDaemonSocketClientTransport } from './runtime-daemon/transport.js';
+import { connectHostRpc } from './host-protocol/client.js';
+import { createRequestId } from './host-protocol/host-client.js';
+import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
 
 const codingMock = vi.hoisted(() => ({ runManagedTask: vi.fn() }));
 
@@ -620,13 +622,15 @@ it('lets the Host stop while a Session it cannot repair stays fenced', async (co
     const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint: process.platform === 'win32'
       ? { kind: 'pipe', path: `\\\\.\\pipe\\kodax-fenced-stop-${randomUUID()}` }
       : { kind: 'unix', path: join(homeDir, 'daemon.sock') } });
-    const client = await createRuntimeDaemonSocketClientTransport(host.endpoint);
+    const client = await connectHostRpc(dialRuntimeDaemonHostRpc(host.endpoint), {
+      client: { name: 'actor-stop-test', version: '1.0.0', instanceId: `actor-stop-${randomUUID()}` },
+      auth: { scheme: 'ipc', token: readRuntimeDaemonToken(paths)! },
+    });
     try {
-      await client.request('initialize', { profile: 'default', token: readRuntimeDaemonToken(paths) });
-      await expect(client.request('daemon.stop')).resolves.toEqual({ ok: true });
+      await expect(client.request('host.stop', { requestId: createRequestId() })).resolves.toEqual({});
       await host.closed;
     } finally {
-      await client.close?.();
+      client.close();
     }
     expect(readRuntimeDaemonLockOwner(paths.lockFile)).toBeUndefined();
   });

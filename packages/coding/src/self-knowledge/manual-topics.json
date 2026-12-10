@@ -1229,7 +1229,7 @@
       "override. Default discovery still scans ~/.kodax/extensions. Equivalent directory and",
       "entrypoint paths are deduped by resolved entrypoint.",
       "Extensions load when a process becomes the Host, after it owns the daemon slot. A second",
-      "`kodax daemon serve` that finds the slot owned reports that the daemon is already owned",
+      "`kodax host serve` that finds the slot owned reports that the daemon is already owned",
       "and exits without loading any extension module.",
       "Until migration, config.json#extensions remains readable; the first managed mutation",
       "stages those legacy paths into the split file before changing it.",

@@ -8,6 +8,34 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking
 
+- **Host protocol v1 removed (`0.8.0-alpha.1`, FEATURE_314 T15)**:
+  - Removed the Host protocol v1 wire transport, dispatcher, schema sidecar
+    (`dist/runtime-daemon-schema.json`), `kodaxRuntimeContracts` package
+    metadata, and capability keys (`KODAX_RUNTIME_SDK_CAPABILITIES`,
+    `supportsRuntimeCapability`, `RuntimeDaemonCapabilityUpgradeError`,
+    `RuntimeDaemonDisconnectError`, `isRuntimeDaemonDisconnectError`,
+    `RuntimePermissionScopeUpgradeRequiredError`, `RuntimeTransportBoundaryError`,
+    `KODAX_DAEMON_PROTOCOL*`, `RUNTIME_DAEMON_*`, `listRuntimeDaemonSchemaMethods`).
+  - Removed v1 client and Runtime connection entries from `@kodax-ai/kodax`,
+    `@kodax-ai/kodax/client`, `@kodax-ai/kodax/runtime`, and
+    `@kodax-ai/kodax/artifacts/client`:
+    `ensureKodaXClient`, `connectKodaXClient`, `toKodaXProductClient`,
+    `createKodaXRuntime`, `ensureKodaXRuntime`, `connectKodaXRuntime`,
+    `createKodaXArtifactPort`, and
+    the retired `execPolicy`/`autoReview` owner-bootstrap options
+    (`RuntimeExecPolicyOptions`, `RuntimeAutoReviewOptions`). Use the v2 Host
+    SDK (`ensureKodaXHostClient`, `connectKodaXHost`, `spawnKodaXHostClient`,
+    `createKodaXHost`, `createKodaXArtifactHostPort`) instead; offline exit
+    inspection `readKodaXClientExits`
+    remains exported on `@kodax-ai/kodax/client`. See
+    [docs/SDK_MIGRATION.md](docs/SDK_MIGRATION.md).
+  - Removed pre-v2 launcher fallback; `ensureKodaXHostClient` refuses an active
+    pre-v2 Host with `unavailable` (`host_too_old`) without killing it.
+  - Removed the hidden `kodax daemon` CLI alias and the retired
+    `kodax -s list|delete|delete-all|cleanup-acp` / `--apply-session-cleanup`
+    management forms (FEATURE_318); use `kodax host` and `kodax sessions`
+    (regular `-s <sessionId>` / `-s resume` are unchanged).
+  - Version bumped to `0.8.0-alpha.1` across the root and workspace packages.
 - The `@kodax-ai/kodax/agent` Runner no longer ends a run when a tool result
   carries `metadata.isTerminal: true`. Nothing in KodaX produced that signal.
   Return `endRun: {}` from the tool instead (`FEATURE_331`, ADR-102).

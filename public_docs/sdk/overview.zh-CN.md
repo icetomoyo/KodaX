@@ -178,7 +178,7 @@ async function startKodaX(): Promise<void> {
 
 | 入口 | 用途 | 指南 |
 |---|---|---|
-| `@kodax-ai/kodax/client` | Node 用的 v2 Host 客户端：`ensureKodaXHostClient` 启动或加入本机的 Host，`connectKodaXHost` 通过网络连接 Host，`spawnKodaXHostClient` 在子进程里运行你自己的 Host。也包含旧的 v1 产品客户端。 | [Host 客户端](host-client.zh-CN.md)、[平台后端](host-platform.zh-CN.md) |
+| `@kodax-ai/kodax/client` | Node 用的 v2 Host 客户端：`ensureKodaXHostClient` 启动或加入本机的 Host，`connectKodaXHost` 通过网络连接 Host，`spawnKodaXHostClient` 在子进程里运行你自己的 Host。 | [Host 客户端](host-client.zh-CN.md)、[平台后端](host-platform.zh-CN.md) |
 | `@kodax-ai/kodax/browser` | 网页用的 v2 Host 客户端：`connectKodaXHost`，不依赖 Node。 | [Host 客户端](host-client.zh-CN.md) |
 | `@kodax-ai/kodax/a2a` | A2A 1.0 客户端执行器，以及为 KodaX Agent 提供的 A2A 服务端。 | [平台后端](host-platform.zh-CN.md) |
 | `@kodax-ai/kodax/coding` | 作为库使用的编码 Agent：`runKodaX`、编码工具、提示词、扩展、工作流。 | [进程内](in-process.zh-CN.md) |
@@ -192,8 +192,8 @@ async function startKodaX(): Promise<void> {
 | `@kodax-ai/kodax/sandbox` | 在操作系统沙箱里运行你自己的命令。 | [可选模块](optional-modules.zh-CN.md) |
 | `@kodax-ai/kodax/artifacts`、`/artifacts/client`、`/artifacts/runtime`、`/artifacts/kodax` | 渲染和检查文档与图片（PPTX、PDF、DOCX、图片、SVG、HTML），并把像素作为证据读出来。 | [可选模块](optional-modules.zh-CN.md) |
 | `@kodax-ai/kodax/experimental-memory` | 旧版受治理记忆 API。只为回退保留，之后会删除。 | [可选模块](optional-modules.zh-CN.md) |
-| `@kodax-ai/kodax/runtime` | `createKodaXHost`，在你的进程里运行 Host。也包含 v1 底层 Runtime（`ensureKodaXRuntime`、`connectKodaXRuntime`）、`copyKodaXDataRoot` 和提供商凭据辅助函数。导入它不会加载 Ink 或 React。 | [自己的 Host](host-client.zh-CN.md#自己的-host)、本页 |
-| `@kodax-ai/kodax`（根入口） | `/coding` 的全部内容，加上终端入口、ACP 服务端、沙箱函数和 v1 Runtime。 | 优先用子路径 |
+| `@kodax-ai/kodax/runtime` | `createKodaXHost`，在你的进程里运行 Host，以及 `copyKodaXDataRoot` 和提供商凭据辅助函数。导入它不会加载 Ink 或 React。 | [自己的 Host](host-client.zh-CN.md#自己的-host)、本页 |
+| `@kodax-ai/kodax`（根入口） | `/coding` 的全部内容，加上终端入口、ACP 服务端和沙箱函数。 | 优先用子路径 |
 
 从包含所需内容的最窄入口导入。子路径比根入口加载得少，而且只有 `/repl` 需要
 Ink 和 React。
@@ -214,12 +214,14 @@ Host 协议是 `kodax/2`。在它之内，客户端在 `initialize` 里发送自
   见[这台机器上的 Host](host-client.zh-CN.md#这台机器上的-host)。
 - [CHANGELOG](../../CHANGELOG.md) 列出每个版本新增和改变的内容。
 
-### v1 客户端
+### v1 客户端（已在 `v0.8.0-alpha.1` 移除）
 
 在 v2 之前，应用使用 v1 产品客户端（`/client` 里的 `ensureKodaXClient`、
 `connectKodaXClient`、`KodaXProductClient`），或者 `/runtime` 里的 v1 底层
-Runtime（`ensureKodaXRuntime`、`connectKodaXRuntime`）。过渡期仍可用；
-Host 协议 v1 计划在 `v0.8.0` 删除，请在此之前迁移到 v2 客户端。
+Runtime（`ensureKodaXRuntime`、`connectKodaXRuntime`、`createKodaXRuntime`）。
+Host 协议 v1 及这些入口已在 `v0.8.0-alpha.1`（FEATURE_314 T15）移除，请改用
+v2 客户端（`ensureKodaXHostClient`、`connectKodaXHost`、`spawnKodaXHostClient`、
+`createKodaXHost`）。
 
 - 不要混用。一个客户端只用一种协议，不要两种都用。
 - [协议 v2：v1 方法对照](../../docs/SDK_MIGRATION.md#协议-v2v1-方法对照未发布)

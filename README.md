@@ -314,7 +314,7 @@ The Host owns execution, settings and persistence (`kodax/2` protocol revision 6
 | `@kodax-ai/kodax/agent` | Runner, fan-out, session-lineage, MCP, skills, tracing |
 | `@kodax-ai/kodax/coding` | Coding agent + 50+ tools + repo-intelligence |
 | `@kodax-ai/kodax/repl` | Full Ink/React terminal UI |
-| `@kodax-ai/kodax/client` | Host v2 client (`ensureKodaXHostClient`, `connectKodaXHost`, `spawnKodaXHostClient`) + legacy v1 client |
+| `@kodax-ai/kodax/client` | Host v2 client (`ensureKodaXHostClient`, `connectKodaXHost`, `spawnKodaXHostClient`) |
 | `@kodax-ai/kodax/browser` | Browser Host v2 client (`connectKodaXHost`, no Node dependency) |
 | `@kodax-ai/kodax/runtime` | In-process Host library (`createKodaXHost`) + data-root helpers |
 | `@kodax-ai/kodax/sandbox` | Standalone ASRT capability/doctor/setup |

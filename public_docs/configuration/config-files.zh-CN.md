@@ -72,7 +72,7 @@ kodax -p "Review this repository"
 
 ## 共享 Host 所有权
 
-产品 CLI 使用共享 Daemon Host。产品 SDK 应用使用 `ensureKodaXHostClient` 或 `connectKodaXHost`（`kodax/2` 协议 v2；迁移期内仍保留 v1 兼容入口 `ensureKodaXClient` / `connectKodaXClient`）。详见 [SDK 迁移指南](../../docs/SDK_MIGRATION.md)。
+产品 CLI 使用共享 Daemon Host。产品 SDK 应用使用 `ensureKodaXHostClient`、`connectKodaXHost` 或 `createKodaXHost`（`kodax/2` 协议 v2；v1 入口 `ensureKodaXClient` / `connectKodaXClient` 已在 `v0.8.0-alpha.1` 移除）。详见 [SDK 迁移指南](../../docs/SDK_MIGRATION.md)。
 
 ```bash
 kodax host start
@@ -108,7 +108,7 @@ Daemon 状态、配置和 Runtime 会话存储默认使用解析后的 `KODAX_HO
 
 每条规则包含 token `prefix`、决策（`allow`、`prompt` 或 `forbidden`）和非空说明。`match` 与 `notMatch` 是加载时的校验示例，不是额外的运行时谓词。最严格的匹配决策优先。
 
-仓库策略文件 `<repo>/.kodax/exec-policy.jsonc` 仅在受信 SDK Host 将该仓库根目录加入 `execPolicy.trustedProjectRoots` 后才生效，以防新克隆的仓库自行获得非沙箱权限。诊断 CLI 使用 `--trust-project-policy` 参数才会包含它：
+仓库策略文件 `<repo>/.kodax/exec-policy.jsonc` 不会被 Host 自动加载，以防新克隆的仓库自行获得非沙箱权限。只有诊断 CLI 加上 `--trust-project-policy` 参数时才读取仓库策略文件：
 
 ```bash
 kodax execpolicy check -- git push origin main

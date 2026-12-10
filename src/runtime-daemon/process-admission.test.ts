@@ -10,13 +10,12 @@ const { observe, spawn } = vi.hoisted(() => ({
 vi.mock("./lifecycle.js", async (original) => ({
   ...(await original<typeof import("./lifecycle.js")>()),
   observeRuntimeDaemonHealth: observe,
-  observeRuntimeDaemonHealthV1: observe,
 }));
 vi.mock("./windows-job-supervisor.js", async (original) => ({
   ...(await original<typeof import("./windows-job-supervisor.js")>()),
   spawnWindowsJobContainedProcess: spawn,
 }));
-import { acquireRuntimeDaemonProcessLease } from "./process.js";
+import { ensureRuntimeDaemonProcess } from "./process.js";
 import { WindowsJobStartupCleanupError } from "./windows-job-supervisor.js";
 import { NATIVE_ARTIFACT_ERROR_CODES, NativeArtifactError } from "../windows-native-artifacts.js";
 
@@ -28,7 +27,7 @@ it("rejects a pre-cancelled admission without an unhandled background rejection"
   );
   try {
     await expect(
-      acquireRuntimeDaemonProcessLease({
+      ensureRuntimeDaemonProcess({
         configHome,
         startupSignal: AbortSignal.abort(),
       }),
@@ -72,7 +71,7 @@ it.skipIf(process.platform !== "win32")(
     });
     const controller = new AbortController();
     let settled = false;
-    const result = acquireRuntimeDaemonProcessLease({
+    const result = ensureRuntimeDaemonProcess({
       configHome,
       startupSignal: controller.signal,
     })
@@ -116,13 +115,13 @@ it.skipIf(process.platform !== "win32").each(["timeout", "cancelled"] as const)(
       })
       .mockResolvedValue(missing);
     spawn.mockRejectedValue(new Error("fixture spawn refusal"));
-    const first = acquireRuntimeDaemonProcessLease({ configHome }).catch(
+    const first = ensureRuntimeDaemonProcess({ configHome }).catch(
       (error) => error as unknown,
     );
     await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(1));
     let outcome: unknown;
     const controller = new AbortController();
-    const queued = acquireRuntimeDaemonProcessLease({
+    const queued = ensureRuntimeDaemonProcess({
       configHome,
       startupTimeoutMs: reason === "timeout" ? 25 : 60_000,
       startupSignal: controller.signal,
@@ -171,10 +170,10 @@ it.skipIf(process.platform !== "win32")(
       })
       .mockResolvedValue(missing);
     spawn.mockRejectedValue(new Error("fixture spawn refusal"));
-    const first = acquireRuntimeDaemonProcessLease({ configHome }).catch(
+    const first = ensureRuntimeDaemonProcess({ configHome }).catch(
       (error) => error as unknown,
     );
-    const second = acquireRuntimeDaemonProcessLease({ configHome }).catch(
+    const second = ensureRuntimeDaemonProcess({ configHome }).catch(
       (error) => error as unknown,
     );
     try {
@@ -219,7 +218,7 @@ it.skipIf(process.platform !== "win32")(
       .mockRejectedValue(new Error("replacement fixture refusal"));
     try {
       await expect(
-        acquireRuntimeDaemonProcessLease({ configHome }),
+        ensureRuntimeDaemonProcess({ configHome }),
       ).rejects.toMatchObject({
         code: "daemon_startup_failed",
         reason: "cleanup_incomplete",
@@ -227,13 +226,13 @@ it.skipIf(process.platform !== "win32")(
         errors: [original, cleanupFailure],
       });
       await expect(
-        acquireRuntimeDaemonProcessLease({ configHome }),
+        ensureRuntimeDaemonProcess({ configHome }),
       ).rejects.toMatchObject({ reason: "cleanup_incomplete" });
       expect(spawn).toHaveBeenCalledTimes(1);
-      const third = acquireRuntimeDaemonProcessLease({ configHome }).catch(
+      const third = ensureRuntimeDaemonProcess({ configHome }).catch(
         (error) => error as unknown,
       );
-      const fourth = acquireRuntimeDaemonProcessLease({ configHome }).catch(
+      const fourth = ensureRuntimeDaemonProcess({ configHome }).catch(
         (error) => error as unknown,
       );
       await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(2));
@@ -263,7 +262,7 @@ it.skipIf(process.platform !== "win32").each(NATIVE_ARTIFACT_ERROR_CODES)(
     });
     spawn.mockRejectedValue(failure);
     try {
-      await expect(acquireRuntimeDaemonProcessLease({ configHome })).rejects.toMatchObject({
+      await expect(ensureRuntimeDaemonProcess({ configHome })).rejects.toMatchObject({
         code: "daemon_startup_failed",
         reason: code,
         retryable: false,

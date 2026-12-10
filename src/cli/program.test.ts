@@ -50,6 +50,7 @@ describe('removed root options', () => {
     [['-y'], 'permissionMode'],
     [['--auto'], '/mode'],
     [['--extension', './ext.mjs'], 'kodax extensions add'],
+    [['--apply-session-cleanup'], 'kodax sessions cleanup-acp --apply'],
   ])('rejects %j with a pointer to %s', async (args, pointer) => {
     const result = await parse(args);
     expect(result.exitCode).toBe(2);
@@ -59,6 +60,6 @@ describe('removed root options', () => {
 
   it('keeps them out of help', () => {
     const program = createKodaXProgram({ version: '9.9.9' });
-    expect(program.helpInformation()).not.toMatch(/--new|--auto|--extension/);
+    expect(program.helpInformation()).not.toMatch(/--new|--auto|--extension|--apply-session-cleanup/);
   });
 });

@@ -68,9 +68,10 @@ import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {createArtifactSdk,validateVisualEvidence} from '@kodax-ai/kodax/artifacts';
 import {createNodeArtifactPort} from '@kodax-ai/kodax/artifacts/runtime';
-import {createKodaXArtifactPort} from '@kodax-ai/kodax/artifacts/client';
+import {createKodaXArtifactHostPort} from '@kodax-ai/kodax/artifacts/client';
 import {registerArtifactTools} from '@kodax-ai/kodax/artifacts/kodax';
-assert.equal(typeof createKodaXArtifactPort,'function');
+assert.equal(typeof createKodaXArtifactHostPort,'function');
+assert.equal('createKodaXArtifactPort' in (await import('@kodax-ai/kodax/artifacts/client')),false);
 const tools=[], skillPaths=[];
 const dispose=registerArtifactTools({registerSkillPath:p=>{skillPaths.push(p);return ()=>{};},registerTool:t=>{tools.push(t);return ()=>{};}},
  {nodeExecutable:process.execPath,execute:async()=>{throw new Error('Registration must not execute a tool.');}});
@@ -101,39 +102,18 @@ if(process.env.KODAX_ARTIFACT_TEST_BROWSER){
   assert.equal(pixels.status,'ready');assert.ok(pixels.image.width>0);assert.ok(pixels.image.height>0);
  }
 }
-const {ensureKodaXRuntime,waitForRuntimeDaemonShutdown}=await import('@kodax-ai/kodax/runtime');
-const {connectKodaXClient}=await import('@kodax-ai/kodax/client');
+const {getKodaXRuntimeOwnerState,waitForRuntimeDaemonShutdown}=await import('@kodax-ai/kodax/runtime');
+const {ensureKodaXHostClient,createRequestId}=await import('@kodax-ai/kodax/client');
 const home=path.join(process.cwd(),'host-home');
 await fs.mkdir(path.join(home,'.kodax','extensions'),{recursive:true});
 await fs.writeFile(path.join(home,'.kodax','extensions','artifacts.mjs'),
  'import{registerArtifactTools}from '+JSON.stringify(import.meta.resolve('@kodax-ai/kodax/artifacts/kodax'))+';'+
  'import{executeManagedProcess}from '+JSON.stringify(import.meta.resolve('@kodax-ai/kodax/coding'))+';'+
  'export default api=>registerArtifactTools(api,{execute:executeManagedProcess,nodeExecutable:'+JSON.stringify(process.execPath)+'});');
-const runtime=await ensureKodaXRuntime({homeDir:home,defaultProvider:'openai',daemonStartupTimeoutMs:30000});
-const owner=(await runtime.daemon.inspect()).owner;
-let client;
-try{
- client=await connectKodaXClient({homeDir:home});
- const session=await client.sessions.create({projectPath:process.cwd()});
- await client.sessions.updateSettings(session.id,{permissionMode:'full-access'});
- const remote=createArtifactSdk(createKodaXArtifactPort(client,session.id));
- const rendered=await remote.render({path:'source.png'});assert.equal(rendered.status,'ready');
- const read=await remote.readEvidence({source:rendered.evidence.source,raster:rendered.evidence.evidence[0]});
- assert.equal(read.status,'ready');assert.deepEqual(Buffer.from(read.image.dataBase64,'base64'),await fs.readFile('source.png'));
-}finally{
- await client?.disconnect();
- try{await runtime.daemon.shutdown();}finally{await runtime.close();}
- assert.equal((await waitForRuntimeDaemonShutdown({configHome:path.join(home,'.kodax'),owner})).status,'succeeded');
-}
-// The same remote render over protocol v2, the path the CLI and new clients use. The v1 part above goes in T15.
-const {getKodaXRuntimeOwnerState}=await import('@kodax-ai/kodax/runtime');
-const {ensureKodaXHostClient,createRequestId}=await import('@kodax-ai/kodax/client');
-const {createKodaXArtifactHostPort}=await import('@kodax-ai/kodax/artifacts/client');
 const host=await ensureKodaXHostClient({homeDir:home,daemonStartupTimeoutMs:30000,client:{name:'packed-artifacts',version:'1.0.0'}});
 const hostOwner=getKodaXRuntimeOwnerState({homeDir:home}).owner;
 try{
  const {session}=await host.call('session.create',{requestId:createRequestId(),projectRoot:process.cwd()});
- // A v2 local Host has no default provider of its own; the Session names the one the v1 Host was given.
  await host.call('session.settings.update',{requestId:createRequestId(),sessionId:session.id,patch:{permissionMode:'full-access',provider:'openai'}});
  const remote=createArtifactSdk(createKodaXArtifactHostPort(host,session.id));
  const rendered=await remote.render({path:'source.png'});assert.equal(rendered.status,'ready');
@@ -148,15 +128,13 @@ try{
   await fs.writeFile(path.join(root, 'consumer.ts'), `
 import type {ArtifactRef,ArtifactResults,ArtifactExecutionPort} from '@kodax-ai/kodax/artifacts';
 import {createArtifactSdk} from '@kodax-ai/kodax/artifacts';
-import {createKodaXArtifactHostPort,createKodaXArtifactPort} from '@kodax-ai/kodax/artifacts/client';
-import type {KodaXHostClient,KodaXProductClient} from '@kodax-ai/kodax/client';
+import {createKodaXArtifactHostPort} from '@kodax-ai/kodax/artifacts/client';
+import type {KodaXHostClient} from '@kodax-ai/kodax/client';
 // @ts-expect-error ready evidence must contain actual image data
 const missing:ArtifactResults['readEvidence']={status:'ready',diagnostics:[]};
 // @ts-expect-error DOCX has no intrinsic page count
 const invented:ArtifactRef={format:'docx',path:'a.docx',sourceHash:'a'.repeat(64),pages:1};
 declare const port:ArtifactExecutionPort;
-declare const client:KodaXProductClient;
-createKodaXArtifactPort(client,'existing-session');
 declare const host:KodaXHostClient<'local'>;
 createKodaXArtifactHostPort(host,'existing-session');
 const sdk=createArtifactSdk(port);

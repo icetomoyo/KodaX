@@ -28,27 +28,25 @@ async function workerMain() {
   // Import now, before commands arrive: the stale-launcher case keeps this
   // actual module graph loaded across replacement of the installation files.
   const sdk = await import(pathToFileURL(path.join(installation, 'dist/sdk-client.js')).href);
-  let heldClient;
   let heldHost;
   let observation;
   let updates = 0;
-  const options = { homeDir, daemonStartupTimeoutMs: 30_000,
-    clientInfo: { name: 'host-build-acceptance', instanceId: randomUUID(), instanceSecret: randomUUID() } };
   // Protocol v2 runs the launcher the CLI ships with (host-launcher.ts).
   const hostOptions = { homeDir, daemonStartupTimeoutMs: 30_000,
     client: { name: 'host-build-acceptance', version: '1.0.0' } };
   const readSaved = async (host, sessionId) => {
-    const { session } = await host.call('session.get', { sessionId });
+    const { session } = sessionId
+      ? await host.call('session.get', { sessionId })
+      : await host.call('session.create', { requestId: randomUUID(), title: 'Saved across same-version Host replacement', projectRoot: homeDir });
+    if (!sessionId) await host.call('session.notice.append', { requestId: randomUUID(), sessionId: session.id, text: 'HOST_BUILD_SAVED_NOTICE' });
     let items;
-    const snapshot = await host.observeSession(sessionId, { onView: view => { items = view.items; } });
+    const snapshot = await host.observeSession(session.id, { onView: view => { items = view.items; } });
     snapshot.close();
     return { owner: await readOwner(homeDir), session, history: JSON.stringify(items) };
   };
   const closeHeld = async () => {
     observation?.close();
     observation = undefined;
-    await heldClient?.disconnect();
-    heldClient = undefined;
     heldHost?.close();
     heldHost = undefined;
   };
@@ -76,36 +74,9 @@ async function workerMain() {
         process.send({ id, ok: true, ...await readSaved(heldHost, sessionId), updates });
         return;
       }
-      if (action === 'observe') {
-        heldClient = await sdk.connectKodaXClient(options);
-        observation = await heldClient.sessions.observe(sessionId, () => { updates += 1; });
-        process.send({ id, ok: true, owner: await readOwner(homeDir), updates });
-        return;
-      }
-      if (action === 'ping') {
-        assert.ok(heldClient, 'Observer connection remains available');
-        const session = await heldClient.sessions.read(sessionId);
-        process.send({ id, ok: true, owner: await readOwner(homeDir), session, updates });
-        return;
-      }
-      const client = await (action === 'ensure' ? sdk.ensureKodaXClient(options) : sdk.connectKodaXClient(options));
-      try {
-        if (action === 'shutdown') {
-          await client.host.shutdown();
-          process.send({ id, ok: true });
-        } else {
-          const session = sessionId ? await client.sessions.read(sessionId)
-            : await client.sessions.create({ title: 'Saved across same-version Host replacement', projectPath: homeDir });
-          if (!sessionId) await client.sessions.appendNotice(session.id, { content: 'HOST_BUILD_SAVED_NOTICE' });
-          let history;
-          const snapshot = await client.sessions.observe(session.id, view => { history = view.items; });
-          snapshot.close();
-          process.send({ id, ok: true, owner: await readOwner(homeDir), session,
-            history: JSON.stringify(history) });
-        }
-      } finally { await client.disconnect(); }
+      throw new Error(`Unknown worker action: ${action}`);
     } catch (error) {
-      process.send({ id, ok: false, error: error instanceof Error ? error.message : String(error), code: error?.code });
+      process.send({ id, ok: false, error: error instanceof Error ? error.message : String(error), code: error?.kodaxCode ?? error?.code });
     }
   });
   process.send({ ready: true });
@@ -228,8 +199,7 @@ async function acceptanceMain() {
     await cp(path.join(repo, 'config-templates'), path.join(installation, 'config-templates'), { recursive: true });
     await symlink(path.join(repo, 'node_modules'), path.join(installation, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
     await replaceDist('A');
-    // Actions without `-v2` drive the v1 product Client that Space still uses; T15 deletes them with v1.
-    const initial = await once('ensure');
+    const initial = await once('ensure-v2');
     assert.equal(initial.ok, true, initial.error);
     const sessionId = initial.session.id;
     saved(initial, sessionId);
@@ -237,50 +207,15 @@ async function acceptanceMain() {
     const staleLauncher = await openWorker();
 
     await replaceDist('B');
-    const updated = await once('ensure', sessionId);
+    const updated = await once('ensure-v2', sessionId);
     saved(updated, sessionId);
     await assertOwner(updated.owner, initial.owner);
-    results.push({ scenario: 'same-version changed bytes replace idle Host and preserve Session', passed: true });
+    results.push({ scenario: 'v2: same-version changed bytes replace idle Host and preserve Session', passed: true });
 
-    await replaceDist('B');
-    const unchanged = await once('ensure', sessionId);
-    saved(unchanged, sessionId);
-    assert.deepEqual(unchanged.owner, updated.owner);
-    results.push({ scenario: 'same bytes rebuilt at new mtimes preserve owner', passed: true });
-
-    await replaceDist('C');
-    const passive = await once('passive', sessionId);
-    saved(passive, sessionId);
-    assert.deepEqual(passive.owner, updated.owner);
-    results.push({ scenario: 'passive Client never replaces same-version older build', passed: true });
-
-    const observer = await openWorker();
-    assert.equal((await observer.request('observe', sessionId)).ok, true);
-    // A busy Host that has every capability the client needs is used as it is, not replaced.
-    const busy = await once('ensure', sessionId);
-    saved(busy, sessionId);
-    assert.deepEqual(busy.owner, updated.owner, 'A connected observer must keep its Host');
-    const stillObserved = await observer.request('ping', sessionId);
-    assert.equal(stillObserved.ok, true, stillObserved.error);
-    assert.ok(stillObserved.updates > 0);
-    assert.deepEqual(stillObserved.owner, updated.owner);
-    await assertOwner(updated.owner);
-    results.push({ scenario: 'connected observer keeps its Host and the Session readable', passed: true });
-    await observer.close();
-    const released = await once('ensure', sessionId);
-    saved(released, sessionId);
-    await assertOwner(released.owner, updated.owner);
-    results.push({ scenario: 'observer release permits safe replacement', passed: true });
-
-    const stale = await staleLauncher.request('ensure', sessionId);
-    assert.equal(stale.ok, false, 'A loaded old launcher must not replace the current Host');
-    assert.match(stale.error, /loaded|stale|changed|restart|relaunch/i);
-    assert.deepEqual(await readOwner(homeDir), released.owner);
-    results.push({ scenario: 'long-lived launcher refuses after its loaded installation changes', passed: true, refusal: stale.error });
     // v2 does not refuse: the outdated launcher uses the Host as it is and never stops it.
     const staleV2 = await staleLauncher.request('ensure-v2', sessionId);
     saved(staleV2, sessionId);
-    assert.deepEqual(staleV2.owner, released.owner, 'A loaded old v2 launcher must not replace the current Host');
+    assert.deepEqual(staleV2.owner, updated.owner, 'A loaded old v2 launcher must not replace the current Host');
     await staleLauncher.close();
     results.push({ scenario: 'v2: long-lived launcher uses the current Host after its loaded installation changes', passed: true });
 
@@ -296,7 +231,7 @@ async function acceptanceMain() {
     assert.equal(cliCode, 0, cliOutput);
     // Read the owner before any client connects: `host start` alone must have replaced the Host.
     const startedOwner = await readOwner(homeDir);
-    await assertOwner(startedOwner, released.owner);
+    await assertOwner(startedOwner, updated.owner);
     const started = await once('ensure-v2', sessionId);
     saved(started, sessionId);
     assert.deepEqual(started.owner, startedOwner);
@@ -345,10 +280,11 @@ async function acceptanceMain() {
     // stopped halfway through copying the isolated installation. v1 is the
     // only passive connect: a v2 local client would start a Host when none runs.
     try {
-      const { connectKodaXClient } = await import(pathToFileURL(path.join(repo, 'dist/sdk-client.js')).href);
-      const client = await connectKodaXClient({ homeDir });
       const owner = await readOwner(homeDir);
-      try { await client.host.shutdown(); } finally { await client.disconnect(); }
+      const cli = spawn(process.execPath, [path.join(repo, 'scripts/kodax-bin.cjs'),
+        'host', 'stop', '--home', homeDir, '--force', '--timeout-ms', '15000', '--json'],
+        { cwd: repo, env: environment, windowsHide: true, timeout: 30_000, stdio: 'ignore' });
+      await new Promise((resolve, reject) => { cli.once('error', reject); cli.once('exit', resolve); });
       await waitFor(`final isolated Host ${owner.pid} exit`, () => !alive(owner.pid));
     } catch (error) {
       process.stderr.write(`Isolated Host cleanup: ${error.message}\n`);

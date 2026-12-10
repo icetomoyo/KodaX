@@ -9,7 +9,6 @@ import type {
   KodaXRuntime,
   RuntimeIntegrationDomainStatus,
 } from '../sdk-runtime.js';
-import type { RuntimeDaemonClientTransport } from './client.js';
 import {
   privateHostHoldsHomeMessage,
   readLivePrivateHostOwner,
@@ -34,7 +33,6 @@ import {
   type RuntimeDaemonPaths,
 } from './state.js';
 import {
-  createRuntimeDaemonSocketClientTransport,
   defaultRuntimeDaemonEndpoint,
   type RuntimeDaemonEndpoint,
 } from './transport.js';
@@ -71,15 +69,22 @@ export interface RuntimeDaemonHostRuntimeOptions {
   readonly hostToolCeiling?: () => readonly string[] | undefined;
 }
 
-export interface RuntimeDaemonLease {
-  readonly transport: RuntimeDaemonClientTransport;
-  readonly endpoint: RuntimeDaemonEndpoint;
-  readonly paths: RuntimeDaemonPaths;
-  readonly ownsHost: boolean;
-  readonly hostClosed?: Promise<void>;
-  close(): Promise<void>;
-  shutdown(): Promise<void>;
-}
+export type RuntimeDaemonLease =
+  | {
+      readonly endpoint: RuntimeDaemonEndpoint;
+      readonly paths: RuntimeDaemonPaths;
+      readonly ownsHost: true;
+      readonly hostClosed: Promise<void>;
+      close(): Promise<void>;
+      shutdown(): Promise<void>;
+    }
+  | {
+      readonly endpoint: RuntimeDaemonEndpoint;
+      readonly paths: RuntimeDaemonPaths;
+      readonly ownsHost: false;
+      readonly hostClosed?: undefined;
+      close(): Promise<void>;
+    };
 
 export async function acquireRuntimeDaemonLease(
   options: RuntimeDaemonLeaseOptions,
@@ -289,15 +294,7 @@ async function createClaimedDaemonLease(
       ...(providerKeys !== undefined ? { providerKeys } : {}),
       sessionsDir: options.sessionsDir ?? path.join(paths.configHome, 'sessions'),
     });
-    try {
-      const transport = await createRuntimeDaemonSocketClientTransport(endpoint, {
-        connectTimeoutMs: options.connectTimeoutMs,
-      });
-      return createOwnedLease(paths, endpoint, transport, host);
-    } catch (error: unknown) {
-      await host.close();
-      throw error;
-    }
+    return createOwnedLease(paths, endpoint, host);
   } catch (error: unknown) {
     if (!hostStartAttempted) releaseRuntimeDaemonLock(lock);
     await runtime?.close();
@@ -308,82 +305,29 @@ async function createClaimedDaemonLease(
 async function createAttachedLease(
   paths: RuntimeDaemonPaths,
   endpoint: RuntimeDaemonEndpoint,
-  connectTimeoutMs: number | undefined,
+  _connectTimeoutMs: number | undefined,
 ): Promise<RuntimeDaemonLease> {
-  const transport = await createRuntimeDaemonSocketClientTransport(endpoint, {
-    connectTimeoutMs,
-  });
-  let transportClosed = false;
-  let closeAttempt: Promise<void> | undefined;
-  let shutdownRequested = false;
-  let shutdownAttempt: Promise<void> | undefined;
-  const closeTransport = (): Promise<void> => {
-    if (transportClosed) return Promise.resolve();
-    if (closeAttempt) return closeAttempt;
-    const attempt = Promise.resolve(transport.close?.()).then(() => {
-      transportClosed = true;
-    });
-    closeAttempt = attempt;
-    void attempt.finally(() => {
-      if (closeAttempt === attempt) closeAttempt = undefined;
-    }).catch(() => undefined);
-    return attempt;
-  };
   return {
-    transport,
     endpoint,
     paths,
     ownsHost: false,
-    close: closeTransport,
-    shutdown() {
-      if (shutdownAttempt) return shutdownAttempt;
-      const attempt = (async () => {
-        if (!shutdownRequested) {
-          await transport.request('runtime.shutdown');
-          shutdownRequested = true;
-        }
-        await closeTransport();
-      })();
-      shutdownAttempt = attempt;
-      void attempt.finally(() => {
-        if (shutdownAttempt === attempt) shutdownAttempt = undefined;
-      }).catch(() => undefined);
-      return attempt;
-    },
+    close: () => Promise.resolve(),
   };
 }
 
 function createOwnedLease(
   paths: RuntimeDaemonPaths,
   endpoint: RuntimeDaemonEndpoint,
-  transport: RuntimeDaemonClientTransport,
   host: RuntimeDaemonHost,
 ): RuntimeDaemonLease {
-  host.unref();
-  let transportClosed = false;
   let hostClosed = false;
-  let transportCloseAttempt: Promise<void> | undefined;
   let hostCloseAttempt: Promise<void> | undefined;
   return {
-    transport,
     endpoint,
     paths,
     ownsHost: true,
     hostClosed: host.closed,
-    close() {
-      if (transportClosed) return Promise.resolve();
-      if (transportCloseAttempt) return transportCloseAttempt;
-      const attempt = Promise.resolve(transport.close?.()).then(() => {
-        transportClosed = true;
-      });
-      transportCloseAttempt = attempt;
-      void attempt.finally(() => {
-        if (transportCloseAttempt === attempt) {
-          transportCloseAttempt = undefined;
-        }
-      }).catch(() => undefined);
-      return attempt;
-    },
+    close: () => Promise.resolve(),
     shutdown() {
       if (hostClosed) return Promise.resolve();
       if (hostCloseAttempt) return hostCloseAttempt;

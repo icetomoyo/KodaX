@@ -851,5 +851,5 @@ the Host when no other client is connected. The client then closes. `host.stop` 
 ## Moving from the v1 client
 
 The older product client, `ensureKodaXClient` / `connectKodaXClient` returning `KodaXProductClient`,
-works until v0.7.100, when it is removed.
+was removed in `v0.8.0-alpha.1` (FEATURE_314 T15).
 [协议 v2：v1 方法对照](../../docs/SDK_MIGRATION.md#协议-v2v1-方法对照未发布) maps each v1 call to its v2 method.

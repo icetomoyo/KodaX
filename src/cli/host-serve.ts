@@ -14,7 +14,6 @@ import {
 import { acquireRuntimeDaemonLease } from '../runtime-daemon/manager.js';
 import { captureRuntimeDaemonStartupHandoff } from '../runtime-daemon/startup-handoff.js';
 import {
-  consumeRuntimeDaemonOwnerBootstrap,
   detachRuntimeDaemonBootstrapOutput,
   RUNTIME_DAEMON_BOOTSTRAP_LOG_MAX_BYTES,
 } from '../runtime-daemon/process.js';
@@ -82,13 +81,6 @@ export async function serveDaemonCommand(input: {
     daemonConfigHome,
     input.profile,
   );
-  const ownerBootstrap = process.env.KODAX_DAEMON_SERVE === '1'
-    ? consumeRuntimeDaemonOwnerBootstrap({
-        configHome: daemonConfigHome,
-        profile: input.profile,
-        environment: process.env,
-      })
-    : undefined;
   if (process.env.KODAX_DAEMON_SERVE === '1') {
     detachRuntimeDaemonBootstrapOutput(
       daemonPaths,
@@ -298,8 +290,6 @@ export async function serveDaemonCommand(input: {
             onStartupProgress: progress => {
               if (progress.stage === 'initializing') reportDaemonStartupPhase(progress.phase);
             },
-            execPolicy: ownerBootstrap?.execPolicy,
-            autoReview: ownerBootstrap?.autoReview,
             ...host,
           },
           notice: (message, level) => console.error(
@@ -379,12 +369,6 @@ export async function serveDaemonCommand(input: {
     if (!assembly) throw new Error('Runtime daemon owner was not created.');
     ownedRuntimeId = assembly.runtime.identity.runtimeId;
     const hostClosed = lease.hostClosed;
-    if (!hostClosed) {
-      await lease.shutdown();
-      throw new Error(
-        'Owned Runtime daemon lease did not expose its close signal.',
-      );
-    }
     const testParentWatch = watchRuntimeDaemonTestParent(
       process.env.KODAX_INTERNAL_DAEMON_TEST_PARENT_PID,
     );

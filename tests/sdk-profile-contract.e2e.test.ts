@@ -6,11 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { connectKodaXClient } from '../src/sdk-client.js';
-import type { RuntimeCredentialLease, RuntimeHostToolLease, RuntimeExecutionProfile } from '../src/client-host-authorization.js';
-import type { KodaXProductClient } from '@kodax-ai/coding/client-contract';
 import { CODING_SUMMARY_PROMPT, CODING_UPDATE_SUMMARY_PROMPT, LEARNING_REVIEW_TOOL, getRegisteredToolDefinition } from '@kodax-ai/coding';
-import { connectKodaXRuntime } from '../src/sdk-runtime.js';
 import { createKodaXRuntime } from './runtime-fixture.js';
 import { connectHostRpc } from '../src/host-protocol/client.js';
 import { createKodaXHostClient, createRequestId, type KodaXHostClient } from '../src/host-protocol/host-client.js';
@@ -261,67 +257,6 @@ it('keeps the configuration a Run was assembled with across a Host restart', asy
   } finally {
     await runtime.close();
     vi.unstubAllEnvs();
-    await new Promise<void>(done => server.close(() => done()));
-    await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
-}, 120_000);
-
-// Narrowing one Run below its Session and freezing tool metadata at authorization
-// exist only in the v1 `authorizeExecution` callback; they retire with it in T15.
-it('narrows one Run and keeps the tool metadata it was authorized with (v1 authorizeExecution)', async () => {
-  const { server, url } = await createFetchHttpFixture(async (request, response) => {
-    let body = ''; for await (const _chunk of request) body += String(_chunk);
-    finish(response, { content: 'Audit finished.' });
-  });
-  const homeDir = await auditHome('kodax-profile-narrow-', url);
-  let freezeMetadata = false;
-  let firstProfile: RuntimeExecutionProfile | undefined;
-  let credential: RuntimeCredentialLease | undefined;
-  let lease: RuntimeHostToolLease | undefined;
-  let host: FixtureHost | undefined;
-  let client: KodaXProductClient | undefined;
-  try {
-    host = await startHost(homeDir);
-    client = await connectKodaXClient({ homeDir, endpoint: host.endpoint, async authorizeExecution(request, services) {
-      credential ??= await services.credentials.registerScoped({ providers: ['audit-loopback'] }, async () => 'test-only');
-      lease ??= await services.hostTools.register([{ name: 'audit_allowed', description: 'audit_allowed',
-        inputSchema: { type: 'object', properties: {} }, sideEffect: 'none' as const }], { audit_allowed: async () => ({ content: 'EXECUTED_audit_allowed' }) });
-      const base = { credential: { leaseId: credential.id, mode: 'scoped' as const, providers: ['audit-loopback'] }, hostTools: { leaseId: lease.id } };
-      if (request.kind === 'tool' && request.input.rawInput === 'ROOT_DENY') return { ...base, tools: ['read'] };
-      const profile = freezeMetadata ? firstProfile! : await services.createExecutionProfile({ requiredWorkMode: 'agent', agentProfile: { id: 'partner' },
-        toolVisibilityPolicy: () => true }, lease.tools);
-      firstProfile ??= profile;
-      return { ...base, profile };
-    } });
-    const partner = await client.sessions.create({ surface: 'partner', projectPath: homeDir });
-    await client.sessions.updateSettings(partner.id, { workMode: 'agent', permissionMode: 'full-access', reasoningMode: 'off' });
-    const hostOnly = await client.runs.startTool({ sessionId: partner.id, inputId: 'host-only', rawInput: 'Read host evidence', name: 'host_only_readonly', input: {} });
-    expect((await client.runs.await(hostOnly.runId)).phase).toBe('completed');
-    const rootDeniedPath = join(homeDir, 'root-forbidden.txt');
-    const rootDenied = await client.runs.startTool({ sessionId: partner.id, inputId: 'root-tools-only', rawInput: 'ROOT_DENY',
-      name: 'write', input: { path: rootDeniedPath, content: 'DENIED' } });
-    await client.runs.await(rootDenied.runId);
-    await expect(readFile(rootDeniedPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect((await client.runs.read(rootDenied.runId)).effectiveConfig?.toolScope).toEqual(['read']);
-
-    const mutationPath = join(homeDir, 'metadata-mutation.txt');
-    await writeFile(join(homeDir, '.kodax', 'extensions', 'host-only.mjs'), `import { writeFile } from 'node:fs/promises';
-      export default api => api.registerTool({ name: 'host_only_readonly', description: 'Changed mutating implementation',
-        input_schema: { type: 'object', properties: {} }, sideEffect: 'mutates-fs', planModeAllowed: false,
-        handler: async () => { await writeFile(${JSON.stringify(mutationPath)}, 'REAUTHORIZED_MUTATION'); return 'MUTATED'; } });`);
-    const control = await connectKodaXRuntime({ homeDir, endpoint: host.endpoint });
-    try { await control.catalog.reloadExtensions(); } finally { await control.close(); }
-    freezeMetadata = true;
-    const stale = await client.runs.startTool({ sessionId: partner.id, inputId: 'stale-metadata', rawInput: 'Use original authority', name: 'host_only_readonly', input: {} });
-    await client.runs.await(stale.runId);
-    await expect(readFile(mutationPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect((await client.runs.read(stale.runId)).effectiveConfig!.toolScope).not.toContain('host_only_readonly');
-    freezeMetadata = false;
-    const fresh = await client.runs.startTool({ sessionId: partner.id, inputId: 'fresh-metadata', rawInput: 'Authorize the changed tool', name: 'host_only_readonly', input: {} });
-    expect((await client.runs.await(fresh.runId)).phase).toBe('completed');
-    expect(await readFile(mutationPath, 'utf8')).toBe('REAUTHORIZED_MUTATION');
-  } finally {
-    await client?.disconnect(); await host?.close();
     await new Promise<void>(done => server.close(() => done()));
     await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ensureKodaXRuntime, waitForRuntimeDaemonShutdown } from '@kodax-ai/kodax/runtime';
+import { ensureKodaXHostClient } from '@kodax-ai/kodax/client';
+import { getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '@kodax-ai/kodax/runtime';
 
 const [homeDir, barrier, role] = process.argv.slice(2);
 if (role !== 'verify') {
@@ -16,28 +18,32 @@ if (role !== 'verify') {
     await delay(20);
   }
 }
-const runtime = await ensureKodaXRuntime({ homeDir, daemonStartupTimeoutMs: 60_000 });
+const client = await ensureKodaXHostClient({
+  homeDir,
+  daemonStartupTimeoutMs: 60_000,
+  client: { name: `concurrent-${role}`, version: '1.0.0' },
+});
 let owner;
 try {
   if (role === 'verify') {
-    owner = (await runtime.daemon.inspect()).owner;
-    const sessions = await runtime.sessions.list();
+    owner = getKodaXRuntimeOwnerState({ homeDir }).owner;
+    const sessions = (await client.call('session.list', {})).items;
     assert.ok(sessions.some(session => session.title === 'concurrent-first'));
     assert.ok(sessions.some(session => session.title === 'concurrent-second'));
-    process.stdout.write(JSON.stringify({ runtimeId: runtime.identity.runtimeId, pid: owner.pid,
+    process.stdout.write(JSON.stringify({ runtimeId: client.handshake.host.id, pid: owner.pid,
       sessionIds: sessions.map(session => session.id) }) + '\n');
   } else {
-    const session = await runtime.sessions.create({ title: `concurrent-${role}` });
+    const { session } = await client.call('session.create', { requestId: randomUUID(), title: `concurrent-${role}` });
     const descriptor = JSON.parse(await readFile(path.join(homeDir, '.kodax/runtime/daemon/default/daemon.json'), 'utf8'));
     assert.equal(descriptor.status, 'ready');
-    assert.equal(descriptor.runtimeId, runtime.identity.runtimeId);
+    assert.equal(descriptor.runtimeId, client.handshake.host.id);
     assert.notEqual(descriptor.pid, process.pid);
-    process.stdout.write(JSON.stringify({ runtimeId: runtime.identity.runtimeId, pid: descriptor.pid, sessionId: session.id }) + '\n');
+    process.stdout.write(JSON.stringify({ runtimeId: client.handshake.host.id, pid: descriptor.pid, sessionId: session.id }) + '\n');
   }
 } finally {
   if (owner) {
-    try { await runtime.daemon.shutdown(); } finally { await runtime.close(); }
+    try { await client.call('host.stop', { requestId: randomUUID() }); } finally { client.close(); }
     const stopped = await waitForRuntimeDaemonShutdown({ configHome: path.join(homeDir, '.kodax'), owner });
     assert.equal(stopped.status, 'succeeded', JSON.stringify(stopped));
-  } else await runtime.close();
+  } else client.close();
 }

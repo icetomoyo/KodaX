@@ -475,7 +475,7 @@ serves every transport:
 packages/llm -> packages/agent -> packages/coding            (unchanged)
                       |
    src/host-assembly  - Runtime + integrations + blobs + keys for one home
-   runtime-daemon/host-core - v2 (and v1) peers, management, close
+   runtime-daemon/host-core - v2 peers, management, close
                       |  one v2 contract, one KodaXHostClient
       +---------------+------------------+
    memory           stdio            IPC / WebSocket
@@ -496,13 +496,13 @@ packages/llm -> packages/agent -> packages/coding            (unchanged)
   never replaced. Every failure is `unavailable` with a `reason`. It keeps the
   process-safety rules: startup gate, single Session-storage writer, owner
   identity check against the lock, stop only when idle, never kill, wait for
-  the old owner to exit. It speaks v1 only to stop an idle pre-v2 Host of
-  this installation; a pre-v2 Host of another installation is refused with
-  `host_too_old`.
-- Still ahead: FEATURE_314 moves v2 handlers onto the engine and deletes v1
-  as a layer, including that v1 stop fallback. FEATURE_322
-  moves the engine and the Host into `packages/host` and splits the engine
-  file; until then the "not a fifth workspace package" rule above holds.
+  the old owner to exit. Any pre-v2 Host is refused with `host_too_old`
+  without killing it.
+- FEATURE_314 completed in `v0.8.0-alpha.1`: v2 handlers call the engine
+  directly and Host protocol v1 (including the v1 stop fallback) has been
+  removed. FEATURE_322 moves the engine and the Host into `packages/host` and
+  splits the engine file; until then the "not a fifth workspace package" rule
+  above holds.
 
 Design blocks and tickets: [v0.8.0](features/v0.8.0.md).
 
@@ -510,17 +510,15 @@ Design blocks and tickets: [v0.8.0](features/v0.8.0.md).
 
 ```text
 TUI / desktop / IDE / automation product consumers
-  -> KodaXProductClient (pure data and business methods)
-  -> @kodax-ai/kodax/client (Node connect / ensure)
-  -> client-runtime-adapter -> shared daemon Host
+  -> KodaXHostClient (kodax/2 protocol v2)
+  -> @kodax-ai/kodax/client (ensureKodaXHostClient / connectKodaXHost / spawnKodaXHostClient)
+     or @kodax-ai/kodax/runtime (createKodaXHost)
+  -> Host core (memory / stdio / IPC / WebSocket)
   -> coding -> agent -> llm
-
-Trusted Host / independent library
-  -> explicit low-level /runtime inline or daemon services
 ```
 
-`ensureKodaXClient` uses the common local launcher; `connectKodaXClient` is
-passive. Both return the same product contract. The Host owns Session storage,
+`ensureKodaXHostClient` uses the common local v2 launcher (`src/host-launcher.ts`).
+The Host owns Session storage,
 input admission, Run outcomes, interactions, config and integrations. Clients
 replace current views and explicitly page canonical history, rather than
 building an authority from raw event deltas or writing Session files.

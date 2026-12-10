@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
-import { ensureKodaXClient, ensureKodaXHostClient } from '../dist/sdk-client.js';
+import { ensureKodaXHostClient } from '../dist/sdk-client.js';
 import { FileSessionStorage } from '../dist/sdk-repl.js';
 
 const cli = fileURLToPath(new URL('../dist/kodax_cli.js', import.meta.url));
@@ -52,9 +52,8 @@ async function userTexts(observer, sessionId) {
 }
 
 // PTY variants run explicitly on developer/acceptance machines with the same
-// external terminal dependencies as repl-pty-acceptance.mjs. `scoped` is Space's
-// v1 client form; `scoped-v2` is the same lending through a v2 client.
-const modes = process.env.KODAX_RECOVERY_PTY === '1' ? ['print', 'scoped', 'scoped-v2', 'ink', 'classic'] : ['print', 'scoped', 'scoped-v2'];
+// external terminal dependencies as repl-pty-acceptance.mjs.
+const modes = process.env.KODAX_RECOVERY_PTY === '1' ? ['print', 'scoped-v2', 'ink', 'classic'] : ['print', 'scoped-v2'];
 for (const mode of modes) test(`bundled ${mode} automatically continues its original Run after Host death`, { timeout: 120_000 }, async t => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-cli-generation-'));
   const configHome = path.join(homeDir, '.kodax');
@@ -126,20 +125,6 @@ for (const mode of modes) test(`bundled ${mode} automatically continues its orig
       productView = await product.observeSession(session.id, { onView: () => {} });
       const { input } = await product.call('input.submit', { requestId: randomUUID(), sessionId: session.id, text: prompt, leases: await lend('input') });
       exit = input.runId;
-    } else if (mode === 'scoped') {
-      // V1_WIRE: deleted with v1 at T15 (FEATURE_314). Space lends credentials through this v1 form until then.
-      product = await ensureKodaXClient({ homeDir, authorizeExecution: async (request, host) => {
-        const key = `fixture-lease-${authorities.length + 1}`;
-        const lease = await host.credentials.registerScoped({ providers: ['recovery-local'] }, async () => key);
-        authorities.push({ kind: request.kind, lease: lease.id, runtime: host.identity.runtimeId });
-        return { credential: { leaseId: lease.id, mode: 'scoped', providers: ['recovery-local'] } };
-      } });
-      const session = await product.sessions.create({ projectPath: homeDir });
-      await product.sessions.updateSettings(session.id, { agentMode: 'ama', permissionMode: 'full-access', provider: 'recovery-local' });
-      const accepted = await product.inputs.submit({ sessionId: session.id, inputId: 'original-input', text: prompt });
-      exit = product.runs.await(accepted.runId);
-      // Keep rejection handled while the test observes the checkpoint.
-      void exit.catch(() => {});
     } else if (mode === 'print') {
       child = spawn(process.execPath, [...args, '-p', prompt], { cwd: homeDir, env, windowsHide: true });
       child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { output += data; });
@@ -223,12 +208,6 @@ for (const mode of modes) test(`bundled ${mode} automatically continues its orig
       assert.notEqual(authorities[0].runtime, authorities[1].runtime);
       assert.notEqual(authorities[0].lease, authorities[1].lease);
       assert.equal(observedKeys.at(-1), 'Bearer fixture-lease-2');
-    } else if (mode === 'scoped') {
-      assert.equal((await exit).phase, 'completed');
-      assert.deepEqual(authorities.map(value => value.kind), ['input', 'recovery']);
-      assert.notEqual(authorities[0].runtime, authorities[1].runtime);
-      assert.notEqual(authorities[0].lease, authorities[1].lease);
-      assert.equal(observedKeys.at(-1), 'Bearer fixture-lease-2');
     } else if (mode === 'print') { const [code] = await exit; assert.equal(code, 0, output); }
     else {
       await until('REPL displays resumed answer', () => output.includes('completed'));
@@ -258,7 +237,7 @@ for (const mode of modes) test(`bundled ${mode} automatically continues its orig
       }
     }
     productView?.close();
-    if (mode === 'scoped-v2') product?.close(); else await product?.disconnect();
+    product?.close();
     observer?.close();
     assert.equal(path.dirname(homeDir), path.resolve(os.tmpdir()));
     const owner = getKodaXRuntimeOwnerState({ homeDir }).owner;

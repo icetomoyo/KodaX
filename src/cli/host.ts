@@ -830,14 +830,9 @@ function formatHostHealth(health: HostHealthState): string {
   return chalk.red(health);
 }
 
-/** `kodax host`, with `kodax daemon` kept as a hidden alias until 0.7.100 (FEATURE_318). */
+/** `kodax host` command group (FEATURE_318). */
 export function configureKodaXHostCommand(program: Command): Command {
-  const host = configureHostCommandGroup(program.command('host'), 'host');
-  configureHostCommandGroup(program.command('daemon', { hidden: true }), 'daemon')
-    .hook('preAction', () => {
-      process.stderr.write('`kodax daemon` is now `kodax host`; the `daemon` name is removed in 0.7.100.\n');
-    });
-  return host;
+  return configureHostCommandGroup(program.command('host'), 'host');
 }
 
 function configureHostCommandGroup(daemonCommand: Command, name: string): Command {

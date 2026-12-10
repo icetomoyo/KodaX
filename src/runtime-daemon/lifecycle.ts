@@ -4,7 +4,6 @@ import { KODAX_VERSION } from '@kodax-ai/repl/headless';
 
 import { connectHostRpc, type HostRpcClient, type HostRpcDial } from '../host-protocol/client.js';
 import { HostProtocolError } from '../host-protocol/codec.js';
-import type { RuntimeDaemonClientTransport } from './client.js';
 import {
   claimRuntimeDaemonOwnership,
   readRuntimeDaemonLockOwner,
@@ -19,7 +18,6 @@ import {
   type RuntimeDaemonState,
 } from './state.js';
 import {
-  createRuntimeDaemonSocketClientTransport,
   dialRuntimeDaemonHostRpc,
   isRuntimeDaemonTransportError,
   type RuntimeDaemonEndpoint,
@@ -33,56 +31,17 @@ export interface RuntimeDaemonHealthCheckOptions {
   readonly isPidAlive?: (pid: number) => boolean;
   /** Opens the v2 link. */
   readonly dial?: (endpoint: RuntimeDaemonEndpoint) => HostRpcDial;
-  /** Opens the v1 transport a Host from before v2 is asked over. Removed with v1. */
-  readonly createTransport?: (
-    endpoint: RuntimeDaemonEndpoint,
-  ) => Promise<RuntimeDaemonClientTransport>;
 }
 
 /** What one authenticated handshake learned of the Host. */
 interface ProbeAnswer {
   readonly host: RuntimeDaemonProbedHost;
-  readonly initialization?: unknown;
 }
 
-/** Runs `whileOpen` after the handshake, before the connection closes. */
-type Probe = (
-  endpoint: RuntimeDaemonEndpoint,
-  token: string | undefined,
-  state: RuntimeDaemonState,
-  whileOpen: () => void,
-) => Promise<ProbeAnswer>;
-
-/** Observes the Host of a slot over v2. A Host from before v2 is asked over v1. */
-export function observeRuntimeDaemonHealth(
+/** Observes the Host of a slot over v2. */
+export async function observeRuntimeDaemonHealth(
   paths: RuntimeDaemonPaths,
   options: RuntimeDaemonHealthCheckOptions = {},
-): Promise<RuntimeDaemonHealthObservation> {
-  return observeWith(paths, options, async (endpoint, token, state, whileOpen) => {
-    let rpc: HostRpcClient;
-    try {
-      rpc = await connectV2(endpoint, token, options);
-    } catch (error: unknown) {
-      if (!mayAnswerV1(error)) throw error;
-      return probeV1(endpoint, token, state, options, whileOpen);
-    }
-    // A Host that completed the v2 handshake speaks v2, whatever fails after it.
-    return describeV2(rpc, options, whileOpen);
-  });
-}
-
-/** Observes over v1 only, for the v1 launcher that gates on v1 capabilities. Removed with v1. */
-export function observeRuntimeDaemonHealthV1(
-  paths: RuntimeDaemonPaths,
-  options: RuntimeDaemonHealthCheckOptions = {},
-): Promise<RuntimeDaemonHealthObservation> {
-  return observeWith(paths, options, (endpoint, token, state, whileOpen) => probeV1(endpoint, token, state, options, whileOpen));
-}
-
-async function observeWith(
-  paths: RuntimeDaemonPaths,
-  options: RuntimeDaemonHealthCheckOptions,
-  probe: Probe,
 ): Promise<RuntimeDaemonHealthObservation> {
   const state = readRuntimeDaemonState(paths);
   if (!state) {
@@ -104,7 +63,8 @@ async function observeWith(
     // The OS identity is read while the probe connection is still open: a
     // startup probe holds admission, so a fresh Host cannot exit meanwhile.
     let pidAlive = false;
-    const answer = await probe(endpoint, token, state, () => { pidAlive = readPidAlive(); });
+    const rpc = await connectV2(endpoint, token, options);
+    const answer = await describeV2(rpc, options, () => { pidAlive = readPidAlive(); });
     let observedState = state;
     if (state.status === 'starting') {
       // The descriptor may become ready during authentication/OS inspection.
@@ -121,7 +81,6 @@ async function observeWith(
     return {
       state: observedState,
       host: answer.host,
-      ...(answer.initialization !== undefined ? { initialization: answer.initialization } : {}),
       pidAlive,
       endpointReachable: true,
       identityMatches: answer.host.id === state.runtimeId && answer.host.profile === state.profile
@@ -189,74 +148,9 @@ async function describeV2(
   }
 }
 
-/**
- * Whether a failed v2 probe may still reach a v1 Host. A wrong credential or
- * a Host that stays silent would fail the same way over v1, so those end it.
- */
-function mayAnswerV1(error: unknown): boolean {
-  if (!(error instanceof HostProtocolError)) return true;
-  if (error.kodaxCode === 'unauthorized' || error.kodaxCode === 'timeout') return false;
-  const cause = (error as { readonly cause?: unknown }).cause;
-  return !(isRecord(cause) && cause.code === 'ETIMEDOUT');
-}
-
 function isUnauthorized(error: unknown): boolean {
   return (error instanceof HostProtocolError && error.kodaxCode === 'unauthorized')
     || (isRuntimeDaemonTransportError(error) && error.code === 'unauthorized');
-}
-
-async function probeV1(
-  endpoint: RuntimeDaemonEndpoint,
-  token: string | undefined,
-  state: RuntimeDaemonState,
-  options: RuntimeDaemonHealthCheckOptions,
-  whileOpen: () => void,
-): Promise<ProbeAnswer> {
-  let transport: RuntimeDaemonClientTransport | undefined;
-  try {
-    transport = await (
-      options.createTransport
-        ? options.createTransport(endpoint)
-        : createRuntimeDaemonSocketClientTransport(endpoint, {
-            connectTimeoutMs: options.connectTimeoutMs ?? 1_000,
-          })
-    );
-    const request = transport.request('initialize', {
-      profile: state.profile,
-      connectionPurpose: options.connectionPurpose ?? 'probe',
-      ...(token !== undefined ? { token } : {}),
-    });
-    request.catch(() => undefined);
-    const initialized = await withTimeout(
-      request,
-      options.handshakeTimeoutMs ?? 1_000,
-      'Timed out waiting for runtime daemon handshake.',
-    );
-    whileOpen();
-    return { host: v1ProbedHost(initialized), initialization: initialized };
-  } finally {
-    await transport?.close?.();
-  }
-}
-
-function v1ProbedHost(initialized: unknown): RuntimeDaemonProbedHost {
-  const record = asRecord(initialized);
-  const identity = asRecord(record?.identity) ?? record;
-  const build = asRecord(identity?.build);
-  const retention = record?.daemonRetention;
-  return {
-    protocol: 'v1',
-    id: typeof identity?.runtimeId === 'string' ? identity.runtimeId : '',
-    profile: typeof identity?.profile === 'string' ? identity.profile : '',
-    version: typeof identity?.version === 'string' ? identity.version : '',
-    ...(typeof build?.origin === 'string' && typeof build.fingerprint === 'string'
-      ? { build: { origin: build.origin, fingerprint: build.fingerprint } } : {}),
-    ...(retention === 'explicit' || retention === 'service' ? { retention } : {}),
-  };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object';
 }
 
 export async function resolveRuntimeDaemonOwnership(

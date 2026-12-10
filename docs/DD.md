@@ -728,14 +728,16 @@ current ceiling.
 
 ### 3.1 Runtime Host Facade
 
-This is the low-level Host layer. Product callers use `src/sdk-client.ts`:
-`ensureKodaXClient` shares the Runtime launcher; `connectKodaXClient` is passive.
-The internal adapter translates product operations into the same owner rather
-than creating a second execution/storage engine. `SessionViewOwner` supplies
+This is the Host runtime layer. Product and SDK callers use `src/sdk-client.ts`
+(`ensureKodaXHostClient`, `connectKodaXHost`, `spawnKodaXHostClient`,
+`createKodaXHost`) speaking Host protocol v2 (`kodax/2`). Host protocol v1
+(`ensureKodaXClient`, `connectKodaXClient`, `createKodaXRuntime`,
+`ensureKodaXRuntime`, `connectKodaXRuntime`, and `toKodaXProductClient`) was
+removed in `v0.8.0-alpha.1` (FEATURE_314 T15). `SessionViewOwner` supplies
 replacement views; complete history/item reads remain separate from display
-limits. Product methods do not expose Runtime events, storage or execution callbacks.
+limits.
 
-`onStartupProgress` on product and Runtime connection entries observes the same
+`onStartupProgress` on local launcher entries observes the same
 local launcher facts without new Host RPCs or polling. Observer work is not
 awaited; failures use existing diagnostics and leave startup's result intact.
 `initializing` carries one of modules/extensions/runtime/recovery/mcp/sessions/a2a/listener.
@@ -745,18 +747,12 @@ Absent observers disable the channel; no new RPC, health probe, timer or owner s
 Client `ready` and REPL `onBeforeRender` are separate connection/display boundaries;
 see the [Client contract](CLIENT_CONTRACT.md#连接启动与所有权).
 
-`createKodaXRuntime()` accepts only `mode: 'daemon'`: it starts or attaches to
-a detached `kodax host serve` owner at the home's endpoint, and custom daemon
-endpoints are attach-only. Any other mode throws
-`RuntimeHostMigrationRequiredError`; private Runtime construction and the
-v0.7.96 Worker-hosted form were removed.
-
 **Host library (ADR-094, FEATURE_321).** One Host, three ways to serve it:
 
 | Module | Role |
 |---|---|
 | `src/host-assembly.ts` `assembleHost` | Runtime (`createKodaXHostRuntime`), integrations, blob store and provider keys for one home; one `close()`. |
-| `src/runtime-daemon/host-core.ts` `createRuntimeHostCore` | Per-connection v1/v2 peers, management, client lifecycle, the bounded close, daemon.log through a stacked diagnostic sink. Transports attach as `RuntimeHostListener`s. |
+| `src/runtime-daemon/host-core.ts` `createRuntimeHostCore` | Per-connection v2 peers, management, client lifecycle, the bounded close, daemon.log through a stacked diagnostic sink. Transports attach as `RuntimeHostListener`s. |
 | `src/runtime-daemon/host.ts` | The daemon shell for `kodax host serve`: endpoint, token, network listener, A2A, orphan/idle exit. |
 | `src/kodax-host.ts` `createKodaXHost` / `openKodaXHost` | The library Host: claims the home, assembles, starts the core, adds the memory transport (`host-memory.ts`). `openKodaXHost(options, { holder, serve })` is the internal form `--stdio` uses. |
 | `src/runtime-daemon/host-stdio.ts` | `attachHostStdio` (Host side) and `dialHostStdio` (client side): one frame per line, owner by `transportProvesOwner`, a malformed message → one failure with `id: null`, link stays; a line over the frame limit → one `limit_exceeded`/`invalid_frame` and end. |
@@ -796,8 +792,7 @@ slot so passive connect and `kodax host stop|status|logs|restart` act on it,
 and `readKodaXClientExits` reads every slot listed by `listRuntimeDaemonSlots`.
 At startup the canonical Host merges each legacy `runtime/profiles/<p>/` into
 `default` once and renames it to `<p>.merged-<YYYYMMDD>`
-(`src/runtime-daemon/profile-state-merge.ts`, rules in
-[the design](designs/one-host-per-kodax-home-2026-11-10.md#43-state-migration-one-time-idempotent)).
+(`src/runtime-daemon/profile-state-merge.ts`, ADR-075).
 
 When the host is packaged Electron, daemon auto-start launches through an
 internal Node bootstrap and scrubs `ELECTRON_RUN_AS_NODE` before loading the
@@ -815,19 +810,10 @@ deployment-specific close contract is intentional:
 | daemon client | closes only that transport | yes |
 
 
-`CreateKodaXRuntimeOptions.execPolicy` and `.autoReview` are trusted host-owner
-inputs in every ownership form. Inline hosts receive them through
-their owner bootstrap. A detached daemon receives them only while a new owner
-is auto-started, through a bounded one-shot file under its daemon state root;
-the daemon consumes and deletes the file before extension loading. The client
-protocol never carries these fields. Supplying them while attaching an existing
-daemon fails closed instead of mutating or silently reusing a different
-administrator policy.
-
 Extension loading waits for ownership: `serveDaemonCommand` creates the
 daemon-owned extension runtime inside the lease's `createRuntime`, after
 `acquireRuntimeDaemonLease` has made this process the owner. A second
-`kodax daemon serve` that finds the slot owned exits without creating one. At
+`kodax host serve` that finds the slot owned exits without creating one. At
 Runtime creation the persisted per-Session MCP servers of every known,
 unarchived Session are rebuilt together, not one Session after another.
 

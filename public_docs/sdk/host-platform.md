@@ -602,5 +602,5 @@ and `leases` as a service, and it can answer approvals.
 
 The older product client, `ensureKodaXClient` / `connectKodaXClient`, took an
 `authorizeExecution` option, often built with the `createExecutionProfile` helper, to
-authorize each Run in the Main process. That client will be removed. Move that logic to a Session `policy` and to
+authorize each Run in the Main process. That client was removed in `v0.8.0-alpha.1`. Move that logic to a Session `policy` and to
 leases; see [Moving from the v1 client](host-client.md#moving-from-the-v1-client).

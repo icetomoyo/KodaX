@@ -450,7 +450,10 @@ FEATURE_298 now retires public in-process product ownership. Default/embedded
 Runtime construction, caller-owned external-agent daemons and public inline-owner
 switching are removed. The shared Host uses the same internal Runtime core;
 independent llm/agent/coding libraries remain available. A daemon-only compatibility
-launcher preserves trusted new-owner execPolicy/autoReview bootstrap. The public
+launcher initially preserved trusted new-owner execPolicy/autoReview bootstrap
+(retracted in FEATURE_314 T15 / `v0.8.0-alpha.1`: administrator command rules
+belong in `<KODAX_HOME>/exec-policy.jsonc` and public `createKodaXRuntime` is
+removed). The public
 Runtime facade retains connections, bridges and diagnostics, but cannot construct
 an owner in the calling process. Its packaged exports and declarations enforce
 this boundary; isolated core tests use an internal fixture.
@@ -7998,7 +8001,7 @@ DD §10 "Agent-home retention" lists every path and the paths that are kept.
 ## ADR-075: One Host per KODAX_HOME; Profile Is Not Host Identity
 
 **Status**: Accepted (2026-11-10); implemented in KodaX by FEATURE_305 T1–T7, and it ships in
-`v0.7.97-beta.6`, and Space follows with its dependency bump. See the [design](designs/one-host-per-kodax-home-2026-11-10.md). Tracks Issue 407.
+`v0.7.97-beta.6`, and Space follows with its dependency bump (design record retired in `v0.8.0-alpha.1`; see Git history). Tracks Issue 407.
 
 **Context**: A Host is identified by its profile name (`runtime/daemon/<profile>/`,
 `runtime/profiles/<profile>/`) and, since v0.7.97-alpha.7, also by the Session
@@ -8654,7 +8657,9 @@ Several commands printed only JSON, and some flags were no-ops or threw.
   lazy groups load their subcommands first. A parent and child may not share
   an option name with different meanings, because the parent consumes it first.
   REPL commands carry a `category` and `/help` groups by it.
-- **`kodax daemon` is now `kodax host`** (decision A). `daemon` is a hidden
+- **`kodax daemon` is now `kodax host`** (decision A). `daemon` remained a hidden
+  alias during the v0.7.97 transition and was removed in `v0.8.0-alpha.1`
+  (FEATURE_314 T15).
   alias that prints a rename notice to stderr; it is listed in the 0.7.100
   removal test and goes with protocol v1. `status` and `stop` use v2; a probe
   connection (`initialize` with `purpose: 'probe'`) may only call `ping`,

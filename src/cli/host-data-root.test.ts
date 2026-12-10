@@ -8,7 +8,7 @@ const own = path.join(home, '.kodax');
 describe('servedHostDataRoot', () => {
   it('names the Host\'s own data root for every command that runs a Host in this process', () => {
     expect(servedHostDataRoot(['host', 'serve', '--home', home])).toBe(own);
-    expect(servedHostDataRoot(['daemon', 'serve', `--home=${home}`])).toBe(own);
+    expect(servedHostDataRoot(['host', 'serve', `--home=${home}`])).toBe(own);
     expect(servedHostDataRoot(['a2a', 'serve', '--port', '9000', '--home', home])).toBe(own);
   });
 
@@ -19,6 +19,7 @@ describe('servedHostDataRoot', () => {
 
   it('names nothing when the command keeps the default root or runs no Host here', () => {
     expect(servedHostDataRoot(['host', 'serve'])).toBeUndefined();
+    expect(servedHostDataRoot(['daemon', 'serve', `--home=${home}`])).toBeUndefined();
     expect(servedHostDataRoot(['host', 'start', '--home', home])).toBeUndefined();
     expect(servedHostDataRoot(['-p', 'host serve --home x'])).toBeUndefined();
     expect(servedHostDataRoot(['host', 'serve', '--', '--home', home])).toBeUndefined();

@@ -401,4 +401,4 @@ const { actorPath, turnId } = await host.call('actor.spawn', {
 
 Host 旁边的应用，比如桌面外壳，用 `ensureKodaXHostClient` 连接。它是 `owner`，能到达每个平面。它和 service 一样设置 `policy`、`prompt`、`budget` 和 `leases`，还能回答审批。
 
-旧的产品客户端 `ensureKodaXClient` / `connectKodaXClient` 用 `authorizeExecution` 选项（常用 `createExecutionProfile` 辅助函数构造）在 Main 进程里授权每个 Run。这个客户端将被移除。把这部分逻辑移到 Session 的 `policy` 和租约上；见[从 v1 客户端迁移](host-client.zh-CN.md#从-v1-客户端迁移)。
+旧的产品客户端 `ensureKodaXClient` / `connectKodaXClient` 用 `authorizeExecution` 选项（常用 `createExecutionProfile` 辅助函数构造）在 Main 进程里授权每个 Run。这个客户端已在 `v0.8.0-alpha.1` 移除。把这部分逻辑移到 Session 的 `policy` 和租约上；见[从 v1 客户端迁移](host-client.zh-CN.md#从-v1-客户端迁移)。

@@ -24,7 +24,6 @@ interface InteractiveMainHarness {
   readonly shutdownTracing: ReturnType<typeof vi.fn>;
   readonly runtimeDispose: ReturnType<typeof vi.fn>;
   readonly createKodaXHostRuntime: ReturnType<typeof vi.fn>;
-  readonly ensureKodaXRuntime: ReturnType<typeof vi.fn>;
   readonly connectReplHost: ReturnType<typeof vi.fn>;
   /** What each one-shot Run was given: the options and the prompt. */
   readonly oneShotRuns: Array<{ readonly options: Record<string, unknown>; readonly prompt: string }>;
@@ -317,7 +316,6 @@ async function importMainWithMocks(options: {
   };
   const createKodaXHostRuntime = vi.fn((input: { readonly mode?: string } = {}) =>
     createMockRuntime(input, input.mode === 'daemon' ? 'daemon' : 'embedded'));
-  const ensureKodaXRuntime = vi.fn((input: unknown) => createMockRuntime(input, 'daemon'));
 
   vi.doMock('@kodax-ai/agent', () => ({
     applyProcessHardening: vi.fn(() => {
@@ -479,7 +477,6 @@ async function importMainWithMocks(options: {
   if (options.mockSdkRuntime !== false) {
     vi.doMock('./sdk-runtime.js', () => ({
       createKodaXHostRuntime,
-      ensureKodaXRuntime,
       readHostRuntimeConfig: () => ({}),
     }));
   }
@@ -574,7 +571,6 @@ async function importMainWithMocks(options: {
       shutdownTracing,
       runtimeDispose,
       createKodaXHostRuntime,
-      ensureKodaXRuntime,
       connectReplHost,
       oneShotRuns,
       runtimeOptions,
@@ -883,7 +879,6 @@ describe('CLI interactive exit lifecycle', () => {
       expect(harness.runInkInteractiveMode).not.toHaveBeenCalled();
       expect(harness.runInteractiveMode).not.toHaveBeenCalled();
       expect(harness.createKodaXHostRuntime).not.toHaveBeenCalled();
-      expect(harness.ensureKodaXRuntime).not.toHaveBeenCalled();
       expect(writeSpy).toHaveBeenCalled();
     } finally {
       if (stdinDescriptor) Object.defineProperty(process.stdin, 'isTTY', stdinDescriptor);
@@ -920,7 +915,6 @@ describe('CLI interactive exit lifecycle', () => {
       expect(harness.runProviderSetupWizard).not.toHaveBeenCalled();
       expect(harness.runInkInteractiveMode).not.toHaveBeenCalled();
       expect(harness.createKodaXHostRuntime).not.toHaveBeenCalled();
-      expect(harness.ensureKodaXRuntime).not.toHaveBeenCalled();
     } finally {
       if (stdinDescriptor) Object.defineProperty(process.stdin, 'isTTY', stdinDescriptor);
       else Reflect.deleteProperty(process.stdin, 'isTTY');
@@ -1178,7 +1172,6 @@ describe('CLI interactive exit lifecycle', () => {
         version: expect.any(String),
         authorize: expect.any(Function),
       }));
-      expect(harness.ensureKodaXRuntime).not.toHaveBeenCalled();
       expect(harness.createKodaXHostRuntime).not.toHaveBeenCalled();
       const replOptions = harness.runInkInteractiveMode.mock.calls[0]?.[0] as {
         getRuntimeStatus?: () => Promise<unknown>;
@@ -1214,7 +1207,6 @@ describe('CLI interactive exit lifecycle', () => {
     await main();
 
     expect(harness.connectReplHost).toHaveBeenCalledOnce();
-    expect(harness.ensureKodaXRuntime).not.toHaveBeenCalled();
     expect(harness.createKodaXHostRuntime).not.toHaveBeenCalled();
     expect(harness.oneShotRuns).toEqual([expect.objectContaining({ prompt: 'inspect the repo' })]);
     expect(harness.runManagedTask).not.toHaveBeenCalled();
@@ -1260,7 +1252,6 @@ describe('CLI interactive exit lifecycle', () => {
     await main();
 
     expect(harness.connectReplHost).toHaveBeenCalledOnce();
-    expect(harness.ensureKodaXRuntime).not.toHaveBeenCalled();
     expect(harness.createKodaXHostRuntime).not.toHaveBeenCalled();
     expect(harness.oneShotRuns[0]?.options).not.toHaveProperty('worker');
   });
@@ -1286,7 +1277,6 @@ describe('CLI interactive exit lifecycle', () => {
       expect(harness.runInkInteractiveMode).not.toHaveBeenCalled();
       expect(harness.runInteractiveMode).not.toHaveBeenCalled();
       expect(harness.createKodaXHostRuntime).not.toHaveBeenCalled();
-      expect(harness.ensureKodaXRuntime).not.toHaveBeenCalled();
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('"health": "stopped"'));
       expect(process.exitCode).toBe(3);
     } finally {
@@ -1317,7 +1307,6 @@ describe('CLI interactive exit lifecycle', () => {
       expect(harness.runInkInteractiveMode).not.toHaveBeenCalled();
       expect(harness.runInteractiveMode).not.toHaveBeenCalled();
       expect(harness.createKodaXHostRuntime).not.toHaveBeenCalled();
-      expect(harness.ensureKodaXRuntime).not.toHaveBeenCalled();
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('"health": "stopped"'));
       expect(process.exitCode).toBe(3);
     } finally {

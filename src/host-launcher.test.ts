@@ -26,7 +26,6 @@ const mocks = vi.hoisted(() => ({
   ensure: vi.fn(),
   waitForExit: vi.fn(),
   dial: vi.fn(),
-  v1Transport: vi.fn(),
   build: { origin: '/install/a', fingerprint: 'a-new' },
   installed: undefined as { readonly origin: string; readonly fingerprint: string } | undefined,
 }));
@@ -43,7 +42,6 @@ vi.mock('./runtime-daemon/process.js', () => ({
 vi.mock('./runtime-daemon/transport.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('./runtime-daemon/transport.js')>(),
   dialRuntimeDaemonHostRpc: mocks.dial,
-  createRuntimeDaemonSocketClientTransport: mocks.v1Transport,
 }));
 
 const { launchLocalHost } = await import('./host-launcher.js');
@@ -162,42 +160,6 @@ describe('launchLocalHost', () => {
       .rejects.toMatchObject({ kodaxCode: 'unavailable', reason: 'startup_timeout', retryable: true });
     expect(older.calls).not.toContain('host.stop');
     expect(mocks.waitForExit).not.toHaveBeenCalled();
-  });
-
-  it('stops an idle older Host from before v2 over v1, then connects to its replacement', async () => {
-    const lock = writeLock('host-old');
-    const v1 = fakeV1Transport({ runtimeId: 'host-old', owner: { ...lock, kind: 'daemon' }, preflight: { canStop: true, blockers: [] } });
-    const newer = fakeHost('host-new');
-    mocks.ensure
-      .mockResolvedValueOnce(ensured(probed('host-old', { protocol: 'v1', revision: undefined, version: '0.1.0', build: OLDER_BUILD })))
-      .mockResolvedValueOnce(ensured(probed('host-new'), { ownsHost: true }));
-    mocks.v1Transport.mockResolvedValue(v1.transport);
-    mocks.dial.mockReturnValue(newer.dial);
-    const launched = await launchLocalHost({ client: CLIENT, homeDir });
-    expect(v1.calls).toEqual(['initialize', 'daemon.management.get', 'runtime.shutdown', 'close']);
-    expect(mocks.waitForExit).toHaveBeenCalledOnce();
-    expect(launched.rpc.handshake.host.id).toBe('host-new');
-    launched.rpc.close();
-  });
-
-  it('refuses a busy Host from before v2, which it can neither use nor stop', async () => {
-    const lock = writeLock('host-old');
-    const v1 = fakeV1Transport({ runtimeId: 'host-old', owner: { ...lock, kind: 'daemon' }, preflight: { canStop: false, blockers: ['active_runs'] } });
-    mocks.ensure.mockResolvedValue(ensured(probed('host-old', { protocol: 'v1', revision: undefined, version: '0.1.0', build: OLDER_BUILD })));
-    mocks.v1Transport.mockResolvedValue(v1.transport);
-    await expect(launchLocalHost({ client: CLIENT, homeDir }))
-      .rejects.toMatchObject({ kodaxCode: 'unavailable', reason: 'host_busy', retryable: true });
-    expect(v1.calls).not.toContain('runtime.shutdown');
-  });
-
-  it('refuses a Host from before v2 that another installation runs', async () => {
-    mocks.ensure.mockResolvedValue(ensured(probed('host-other', {
-      protocol: 'v1', revision: undefined, version: '0.1.0', build: { origin: '/install/b', fingerprint: 'b' },
-    })));
-    await expect(launchLocalHost({ client: CLIENT, homeDir }))
-      .rejects.toMatchObject({ kodaxCode: 'unavailable', reason: 'host_too_old', retryable: false, message: expect.stringContaining('kodax daemon stop') });
-    expect(mocks.dial).not.toHaveBeenCalled();
-    expect(mocks.v1Transport).not.toHaveBeenCalled();
   });
 
   it('looks again when the Host it reached is not the one it decided about', async () => {
@@ -319,22 +281,4 @@ function fakeHost(id: string, options: {
     };
   };
   return { dial, calls, get closed() { return closed; } };
-}
-
-function fakeV1Transport(management: Readonly<Record<string, unknown>>): {
-  readonly transport: { request(method: string): Promise<unknown>; subscribe(): { close(): void }; close(): Promise<void> };
-  readonly calls: string[];
-} {
-  const calls: string[] = [];
-  return {
-    calls,
-    transport: {
-      async request(method) {
-        calls.push(method);
-        return method === 'daemon.management.get' ? management : {};
-      },
-      subscribe() { return { close() {} }; },
-      async close() { calls.push('close'); },
-    },
-  };
 }

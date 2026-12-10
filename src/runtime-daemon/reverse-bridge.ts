@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createExecutionBindingChannel } from './execution-bindings.js';
 import * as fs from 'node:fs';
 import path from 'node:path';
 
@@ -27,18 +26,14 @@ import {
   MIN_HOST_TOOL_TIMEOUT_MS,
 } from '../host-protocol/codec.js';
 import type { HostLeaseCancel, HostLeaseCancelReason, HostLeaseRequest } from '../host-protocol/lease.js';
-import type { ExecutionResolveCall } from './execution-bindings.js';
-import type { RuntimeDaemonErrorCode } from './protocol.js';
+import type { RuntimeDaemonErrorCode } from './host-errors.js';
 
 /**
- * What the Host asks of the client that holds a lease or an execution binding.
- * A lease request has the shape of protocol v2's `lease.request`; a v1
- * connection translates it. Execution bindings exist only in v1.
+ * What the Host asks of the client that holds a lease.
  */
 export type RuntimeDaemonReverseCall =
   | { readonly method: 'lease.request'; readonly params: HostLeaseRequest }
-  | { readonly method: 'lease.cancel'; readonly params: HostLeaseCancel }
-  | ExecutionResolveCall;
+  | { readonly method: 'lease.cancel'; readonly params: HostLeaseCancel };
 
 export type RuntimeDaemonReverseCallSink = (call: RuntimeDaemonReverseCall) => void;
 
@@ -105,7 +100,6 @@ export function runtimeDaemonReverseBridgeLimits(): RuntimeDaemonReverseBridgeLi
 }
 
 export interface RuntimeDaemonReverseBridge {
-  readonly executionBindings: ReturnType<typeof createExecutionBindingChannel>;
   attachTransport(
     notify: RuntimeDaemonReverseCallSink,
   ): RuntimeSubscription;
@@ -251,7 +245,6 @@ export function createRuntimeDaemonReverseBridge(
     readonly notify: RuntimeDaemonReverseCallSink;
   } | undefined;
   let closed = false;
-  const executionBindings = createExecutionBindingChannel(() => closed ? undefined : activeTransport?.notify, limits.callTimeoutMs);
 
   const requireOpen = (): void => {
     if (closed) throw bridgeError('host_tool_unavailable', 'Host bridge connection is closed.');
@@ -676,11 +669,9 @@ export function createRuntimeDaemonReverseBridge(
   }
 
   return {
-    executionBindings,
     isConnected: () => !closed && activeTransport !== undefined,
     attachTransport(notify) {
       requireOpen();
-      executionBindings.detach();
       if (activeTransport !== undefined) {
         rejectPendingCredentialRequests('Credential client connection was replaced.');
         rejectDispatchedHostCalls();
@@ -693,7 +684,6 @@ export function createRuntimeDaemonReverseBridge(
       return {
         close() {
           if (activeTransport?.id !== id) return;
-          executionBindings.detach();
           activeTransport = undefined;
           activeHostLeases.clear();
           rejectPendingCredentialRequests('Credential client disconnected.');
@@ -1002,13 +992,11 @@ export function createRuntimeDaemonReverseBridge(
       };
     },
     retireLeases() {
-      executionBindings.close();
       for (const [id, lease] of [...credentials]) retireCredentialLease(id, lease, 'Client exited.');
       for (const id of [...hostTools.keys()]) this.revokeHostTools(id);
     },
     close() {
       if (closed) return;
-      executionBindings.close();
       closed = true;
       activeTransport = undefined;
       activeHostLeases.clear();

@@ -312,9 +312,9 @@ Host 使用 `kodax/2` 协议（revision 6）负责执行、设置和持久化；
 | `@kodax-ai/kodax/agent` | Runner、扇出、会话谱系、MCP、Skills、追踪 |
 | `@kodax-ai/kodax/coding` | 编程 Agent + 50+ 工具 + 仓库智能 |
 | `@kodax-ai/kodax/repl` | 完整 Ink/React 终端 UI |
-| `@kodax-ai/kodax/client` | 共享 Host 连接（v2 `ensureKodaXHostClient` / `connectKodaXHost` 与兼容层） |
+| `@kodax-ai/kodax/client` | Host v2 客户端（`ensureKodaXHostClient`、`connectKodaXHost`、`spawnKodaXHostClient`） |
 | `@kodax-ai/kodax/browser` | 浏览器端 WebSocket Host 连接（`connectKodaXHost`，零 Node 依赖） |
-| `@kodax-ai/kodax/runtime` | 受信 Host Facade——会话/运行/事件/权限 |
+| `@kodax-ai/kodax/runtime` | 进程内 Host 库（`createKodaXHost`）与数据根/凭据辅助函数 |
 | `@kodax-ai/kodax/sandbox` | 独立 ASRT 能力检测/setup |
 | `@kodax-ai/kodax/a2a` | A2A 1.0 Agent Card 发现与 Runtime 支持的服务端 |
 | `@kodax-ai/kodax/skills` | 仅 Skills 系统（体积更小） |

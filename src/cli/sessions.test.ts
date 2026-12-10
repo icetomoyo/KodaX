@@ -1,7 +1,5 @@
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CliOptions } from '../cli_option_helpers.js';
-import type { CliHost } from './cli-host.js';
 
 const host = vi.hoisted(() => ({ call: vi.fn(), close: vi.fn() }));
 const storage = vi.hoisted(() => ({ delete: vi.fn(async () => {}), deleteAll: vi.fn(async () => {}) }));
@@ -23,7 +21,7 @@ vi.mock('@kodax-ai/repl', async (importOriginal) => ({
   },
 }));
 
-const { configureKodaXSessionsCommand, runLegacySessionOperation } = await import('./sessions.js');
+const { configureKodaXSessionsCommand, rejectRemovedSessionOperation } = await import('./sessions.js');
 
 const SESSION = { id: 'session-1', title: 'Fix the parser', archived: false, messageCount: 4, lastMessageAt: Date.parse('2026-11-20T10:00:00Z') };
 
@@ -34,11 +32,6 @@ async function kodax(...args: string[]): Promise<void> {
   const program = new Command().name('kodax').exitOverride();
   configureKodaXSessionsCommand(program, '9.9.9');
   await program.parseAsync(['node', 'kodax', ...args]);
-}
-
-function legacy(session: string, prompt: string[] = [], applySessionCleanup?: boolean): Promise<boolean> {
-  const options = { session, prompt, outputMode: 'text' } as unknown as CliOptions;
-  return runLegacySessionOperation(options, { applySessionCleanup }, async () => ({ client: host } as unknown as CliHost));
 }
 
 beforeEach(() => {
@@ -96,32 +89,28 @@ describe('kodax sessions', () => {
   });
 });
 
-describe('legacy -s session operations', () => {
+describe('retired -s session operations', () => {
   it.each([
     ['list', 'kodax sessions list'],
+    ['delete', 'kodax sessions delete <id>'],
+    ['delete session-2', 'kodax sessions delete <id>'],
     ['delete-all', 'kodax sessions delete-all'],
     ['cleanup-acp', 'kodax sessions cleanup-acp'],
-  ])('-s %s still works and points at %s', async (operation, replacement) => {
-    expect(await legacy(operation)).toBe(true);
-    expect(stderr).toContain(`\`kodax -s ${operation}\` is now \`${replacement}\``);
-    expect(stderr).toContain('0.7.100');
+  ])('rejects -s %s with exit code 2 and points at %s', (session, replacement) => {
+    expect(rejectRemovedSessionOperation(session)).toBe(true);
+    expect(process.exitCode).toBe(2);
+    expect(stderr).toContain('was removed in 0.8.0');
+    expect(stderr).toContain(`\`${replacement}\``);
+    expect(host.call).not.toHaveBeenCalled();
+    expect(storage.delete).not.toHaveBeenCalled();
+    expect(storage.deleteAll).not.toHaveBeenCalled();
+    expect(acp.archive).not.toHaveBeenCalled();
   });
 
-  it('-s delete takes the id from the prompt or the quoted operation', async () => {
-    await legacy('delete', ['session-1']);
-    await legacy('delete session-2');
-    expect(storage.delete.mock.calls).toEqual([['session-1'], ['session-2']]);
-    expect(stderr).toContain('`kodax sessions delete <id>`');
-  });
-
-  it('-s cleanup-acp keeps --apply-session-cleanup', async () => {
-    await legacy('cleanup-acp', [], true);
-    expect(acp.archive).toHaveBeenCalledTimes(1);
-  });
-
-  it('leaves -s <id> and -s resume to the resume path', async () => {
-    expect(await legacy('resume')).toBe(false);
-    expect(await legacy('session-1')).toBe(false);
+  it('leaves -s <id> and -s resume to the resume path', () => {
+    expect(rejectRemovedSessionOperation('resume')).toBe(false);
+    expect(rejectRemovedSessionOperation('session-1')).toBe(false);
+    expect(process.exitCode).toBeUndefined();
     expect(stderr).toBe('');
   });
 });

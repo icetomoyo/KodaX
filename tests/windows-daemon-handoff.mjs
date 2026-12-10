@@ -18,7 +18,6 @@ const argument = name => {
   return index < 0 ? undefined : process.argv[index + 1];
 };
 const repo = path.resolve(argument('--repo') ?? path.join(path.dirname(self), '..'));
-const sdkUrl = pathToFileURL(path.join(repo, 'dist/sdk-runtime.js')).href;
 const clientUrl = pathToFileURL(path.join(repo, 'dist/sdk-client.js')).href;
 const cli = path.join(repo, 'dist/kodax_cli.js');
 const home = argument('--home');
@@ -103,28 +102,6 @@ async function client() {
     process.send({ kind: 'completed' });
   } finally {
     host.close();
-    process.disconnect();
-  }
-}
-
-// V1_WIRE: deleted with v1 at T15 (FEATURE_314). Space starts its Host through ensureKodaXClient until then.
-async function clientV1() {
-  const sdk = await import(sdkUrl);
-  const runtime = await sdk.ensureKodaXRuntime({
-    homeDir: home, defaultProvider: 'handoff-local', defaultModel: 'handoff-model',
-  });
-  try {
-    const owner = (await runtime.daemon.inspect()).owner;
-    process.send({ kind: 'connected', owner });
-    const session = await runtime.sessions.create({ projectPath: home });
-    const run = await runtime.runs.start({ sessionId: session.id, prompt: 'Return the local acceptance marker.',
-      options: {} });
-    const result = await run.result;
-    assert.equal(result.phase, 'completed', JSON.stringify(result));
-    assert.ok(JSON.stringify(result.result).includes(output), JSON.stringify(result));
-    process.send({ kind: 'completed' });
-  } finally {
-    await runtime.close();
     process.disconnect();
   }
 }
@@ -252,7 +229,7 @@ async function scenario(kind) {
       a = worker('launcher', homeDir, environment);
       await message(a, 'held');
     }
-    b = worker(kind === 'ensure-v1' ? 'client-v1' : 'client', homeDir, environment);
+    b = worker('client', homeDir, environment);
     owner = (await message(b, 'connected')).owner;
     await until('active local SSE request', () => {
       if (b.exited) throw new Error(`Client exited before provider request: ${b.logs}`);
@@ -304,7 +281,7 @@ async function rejectedA2A() {
 }
 
 if (role) {
-  try { await ({ launcher, client, 'client-v1': clientV1 })[role](); }
+  try { await ({ launcher, client })[role](); }
   catch (error) {
     process.stderr.write(`${error.stack ?? error}\n`);
     process.exitCode = 1;
@@ -315,6 +292,6 @@ if (role) {
 } else {
   await access(cli);
   await access(path.join(repo, 'src/runtime-daemon/windows-job-supervisor.ts'));
-  for (const kind of ['ensure', 'ensure-v1', 'kill', 'abort-a2a']) await scenario(kind);
+  for (const kind of ['ensure', 'kill', 'abort-a2a']) await scenario(kind);
   await rejectedA2A();
 }

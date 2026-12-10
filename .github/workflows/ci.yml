@@ -141,92 +141,109 @@ jobs:
           KODAX_UNIX_GATE_HOME="$home_dir" node --input-type=module <<'NODE'
           import path from 'node:path';
           import { readFile } from 'node:fs/promises';
-          import { createKodaXRuntime, connectKodaXRuntime, waitForRuntimeDaemonShutdown } from '@kodax-ai/kodax/runtime';
+          import { ensureKodaXHostClient, createRequestId } from '@kodax-ai/kodax/client';
+          import { getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '@kodax-ai/kodax/runtime';
 
           const homeDir = process.env.KODAX_UNIX_GATE_HOME;
           if (!homeDir) {
             throw new Error('Missing Unix runtime gate environment.');
           }
 
-          const capabilities = {
-            richEvents: true,
-            permissionPrompts: true,
-            contextDiagnostics: true,
-          };
           let first;
           let second;
           let owner;
-          let eventSubscription;
+          let observation;
           let permissionTimeout;
           try {
-            first = await createKodaXRuntime({
-              mode: 'daemon',
+            first = await ensureKodaXHostClient({
               homeDir,
-              defaultProvider: 'mock-provider',
-              clientInfo: { name: 'ci-unix-a', version: '0.7.66' },
-              capabilities,
+              client: { name: 'ci-unix-a', version: '0.8.0-alpha.1' },
             });
-            owner = (await first.daemon.inspect()).owner;
-            second = await connectKodaXRuntime({
+            owner = getKodaXRuntimeOwnerState({ homeDir }).owner;
+            second = await ensureKodaXHostClient({
               homeDir,
-              clientInfo: { name: 'ci-unix-b', version: '0.7.66' },
-              capabilities,
+              client: { name: 'ci-unix-b', version: '0.8.0-alpha.1' },
             });
 
-            const session = await first.sessions.create({ title: 'CI Unix Runtime Gate', projectPath: homeDir });
-            await first.sessions.updateSettings(session.id, { permissionMode: 'accept-edits' });
+            const { session } = await first.call('session.create', {
+              requestId: createRequestId(),
+              projectRoot: homeDir,
+              title: 'CI Unix Runtime Gate',
+            });
+            await first.call('session.settings.update', {
+              requestId: createRequestId(),
+              sessionId: session.id,
+              patch: { permissionMode: 'accept-edits', provider: 'openai' },
+            });
             // Project .kodax writes always require confirmation, without a model or shell sandbox.
             const marker = path.join(homeDir, '.kodax', 'ci-permission-marker.txt');
-            const events = [];
+            let sawPermissionPending = false;
+            let sawPermissionCleared = false;
+            let answered = false;
             let resolveDecision;
             let rejectDecision;
             const permissionDecision = new Promise((resolve, reject) => {
               resolveDecision = resolve;
               rejectDecision = reject;
             });
-            eventSubscription = second.events.subscribe({ sessionId: session.id }, (event) => {
-              events.push(event.type);
-              if (event.type !== 'permission.requested') return;
-              const payload = event.payload;
-              if (!payload || typeof payload !== 'object' || typeof payload.id !== 'string'
-                || typeof payload.runId !== 'string' || payload.toolName !== 'write') {
-                rejectDecision(new Error('Unexpected Host permission request.'));
-                return;
-              }
-              second.permissions.respond(payload.id, { type: 'allow_once' }, { runId: payload.runId }).then(
-                (accepted) => accepted
-                  ? resolveDecision('allow_once')
-                  : rejectDecision(new Error('Host rejected the bound permission response.')),
-                rejectDecision,
-              );
+            observation = await second.observeSession(session.id, {
+              onView(view) {
+                const pending = view.interactions.find((item) => item.kind === 'permission');
+                if (pending) {
+                  sawPermissionPending = true;
+                  if (answered) return;
+                  if (pending.request.toolName !== 'write') {
+                    rejectDecision(new Error(`Unexpected Host permission request: ${JSON.stringify(pending)}`));
+                    return;
+                  }
+                  answered = true;
+                  second.call('interaction.respond', {
+                    requestId: createRequestId(),
+                    interactionId: pending.id,
+                    response: { kind: 'permission', decision: { type: 'allow_once' } },
+                  }).then(
+                    (reply) => reply.status === 'answered'
+                      ? resolveDecision('allow_once')
+                      : rejectDecision(new Error(`Host rejected the permission response: ${JSON.stringify(reply)}`)),
+                    rejectDecision,
+                  );
+                } else if (sawPermissionPending) {
+                  sawPermissionCleared = true;
+                }
+              },
             });
-            const [decisionType, { run, outcome }] = await Promise.all([
+            const [decisionType, outcome] = await Promise.all([
               permissionDecision,
               (async () => {
-                await eventSubscription.ready;
                 permissionTimeout = setTimeout(() => rejectDecision(new Error('Host permission response timed out.')), 30_000);
-                const run = await first.runs.start({
+                const started = await first.call('run.startTool', {
+                  requestId: createRequestId(),
                   sessionId: session.id,
-                  prompt: 'Write the CI permission marker.',
-                  options: { lsp: false, toolInvocation: { name: 'write', input: { path: marker, content: 'ok' } } },
+                  tool: 'write',
+                  input: { path: marker, content: 'ok' },
+                  text: 'Write the CI permission marker.',
                 });
-                return { run, outcome: await run.result };
+                let current = started.run;
+                while (current.outcome === undefined) {
+                  current = (await first.call('run.wait', { runId: started.run.id, timeoutMs: 30_000 })).run;
+                }
+                return current;
               })(),
             ]);
 
-            const status = await second.status.snapshot();
-            const pending = await second.permissions.listPending({ runId: run.runId });
+            const sessions = (await second.call('session.list', {})).items;
+            const pending = (await second.call('interaction.list', { sessionId: session.id })).items;
             const statePath = path.join(homeDir, '.kodax', 'runtime', 'daemon', 'default', 'daemon.json');
             const state = JSON.parse(await readFile(statePath, 'utf8'));
             const endpoint = typeof state.endpoint === 'string' ? state.endpoint : '';
             const proof = {
-              sameRuntime: first.identity.runtimeId === second.identity.runtimeId,
+              sameRuntime: first.handshake.host.id === second.handshake.host.id,
               endpointKind: endpoint.startsWith('\\\\.\\pipe\\') ? 'pipe' : 'unix',
-              sessions: status.sessions.length,
+              sessions: sessions.length,
               decisionType,
-              hasPermissionEvents: events.includes('permission.requested') && events.includes('permission.resolved'),
+              hasPermissionEvents: sawPermissionPending && (sawPermissionCleared || pending.length === 0),
               pending: pending.length,
-              toolSucceeded: outcome.phase === 'completed' && outcome.result?.success === true,
+              toolSucceeded: outcome.outcome?.status === 'completed',
               marker: await readFile(marker, 'utf8'),
             };
 
@@ -245,12 +262,14 @@ jobs:
             process.stdout.write(`${JSON.stringify(proof)}\n`);
           } finally {
             clearTimeout(permissionTimeout);
-            eventSubscription?.close();
+            observation?.close();
             try {
               // Client close only detaches. Stop this isolated fixture's owner
               // and verify its exit before the shell removes its Home.
-              await second?.close();
-              await first?.daemon.shutdown();
+              second?.close();
+              if (first) {
+                await first.call('host.stop', { requestId: createRequestId() });
+              }
               if (owner) {
                 const stopped = await waitForRuntimeDaemonShutdown({
                   configHome: path.join(homeDir, '.kodax'), owner,
@@ -260,7 +279,7 @@ jobs:
                 }
               }
             } finally {
-              await first?.close();
+              first?.close();
             }
           }
           NODE
@@ -415,7 +434,6 @@ jobs:
           packages/agent/src/runtime/process-tree.identity-batch.test.ts
           src/runtime-daemon/process.test.ts src/runtime-daemon/lifecycle.test.ts
           src/runtime-daemon/manager-containment.test.ts
-          src/runtime-daemon/transport-startup.test.ts
           src/runtime-daemon/windows-job-supervisor.test.ts
           src/sdk-runtime-daemon-upgrade.test.ts
 

@@ -1,8 +1,6 @@
 /**
  * One set of scenarios, driven against a real Host over every way of reaching
- * it: v1 and v2 over IPC, and v2 over memory and over the stdio binding. A
- * scenario speaks only the driver below, so a difference in what the Host does
- * on one of them shows up as that one failing.
+ * it: v2 over IPC, over memory and over the stdio binding.
  */
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
@@ -19,10 +17,7 @@ import { createKodaXHost, openKodaXHost } from '../kodax-host.js';
 import { startRuntimeDaemonHost } from '../runtime-daemon/host.js';
 import type { RuntimeHostCore } from '../runtime-daemon/host-core.js';
 import { attachHostStdio, dialHostStdio } from '../runtime-daemon/host-stdio.js';
-import {
-  createRuntimeDaemonSocketClientTransport, dialRuntimeDaemonHostRpc, RuntimeDaemonTransportError, type RuntimeDaemonEndpoint,
-} from '../runtime-daemon/transport.js';
-import type { RuntimeDaemonMethod } from '../runtime-daemon/protocol.js';
+import { dialRuntimeDaemonHostRpc, type RuntimeDaemonEndpoint } from '../runtime-daemon/transport.js';
 import { readRuntimeDaemonToken, resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '../runtime-daemon/state.js';
 import { connectHostRpc, type HostRpcClient } from './client.js';
 import { HostProtocolError } from './codec.js';
@@ -75,78 +70,11 @@ function refusalOf(error: unknown): Refusal {
     if (error.kodaxCode === 'conflict' && error.reason === 'revision_mismatch') return 'stale_revision';
     return error.kodaxCode === 'not_found' ? 'not_found' : 'other';
   }
-  if (error instanceof RuntimeDaemonTransportError) {
-    const conflict = typeof error.data === 'object' && error.data !== null ? (error.data as { conflict?: unknown }).conflict : undefined;
-    if (error.code === 'conflict' && conflict === 'revision_conflict') return 'stale_revision';
-    return error.code === 'not_found' ? 'not_found' : 'other';
-  }
   return 'other';
 }
 
 async function refusal(work: Promise<unknown>): Promise<Refusal | undefined> {
   return work.then(() => undefined, refusalOf);
-}
-
-interface V1Session { readonly id: string; readonly title?: string }
-interface V1Run {
-  readonly phase: string;
-  readonly terminal?: { readonly kind: string };
-  readonly stop?: { readonly state: string };
-}
-
-async function v1Driver(endpoint: RuntimeDaemonEndpoint, token: string, projectRoot: string): Promise<ScenarioDriver> {
-  const transport = await createRuntimeDaemonSocketClientTransport(endpoint);
-  const call = async <T>(method: RuntimeDaemonMethod, params?: Readonly<Record<string, unknown>>): Promise<T> => (
-    await transport.request(method, params) as T
-  );
-  await call('initialize', { token, clientInfo: { name: 'scenario-v1', instanceId: `scenario-v1-${randomUUID()}` } });
-  const runFacts = (status: V1Run): RunFacts => {
-    const ended = status.terminal?.kind ?? (ENDED_PHASES.has(status.phase) ? status.phase : undefined);
-    return {
-      phase: status.phase,
-      ...(ended !== undefined ? { ended } : {}),
-      ...(status.stop !== undefined ? { stopConfirmed: status.stop.state === 'confirmed' } : {}),
-    };
-  };
-  const run = async (runId: string): Promise<RunFacts> => runFacts(await call<V1Run>('run.get', { runId }));
-  return {
-    createSession: async (requestId, title) => (await call<V1Session>('session.create', { requestId, title, projectPath: projectRoot })).id,
-    sessionTitle: async sessionId => (await call<V1Session>('session.load', { sessionId })).title,
-    sessionIds: async () => (await call<readonly V1Session[]>('session.list', {})).map(session => session.id),
-    archive: async (sessionId) => { await call('session.archive', { sessionId }); },
-    unarchive: async (sessionId) => { await call('session.unarchive', { sessionId }); },
-    remove: async (sessionId) => { await call('session.delete', { sessionId }); },
-    settings: async (sessionId) => {
-      const { revision, value } = await call<{ revision: number; value: { permissionMode?: string } }>(
-        'session.settings.getVersioned', { sessionId });
-      return { revision: String(revision), ...(value.permissionMode !== undefined ? { permissionMode: value.permissionMode } : {}) };
-    },
-    updateSettings: async (sessionId, patch, ifRevision) => String((await call<{ revision: number }>(
-      'session.settings.updateVersioned', { sessionId, patch, expectedRevision: Number(ifRevision) })).revision),
-    submit: async (sessionId, requestId, text) => {
-      const accepted = await call<{ runId?: string }>('input.submit', { sessionId, inputId: requestId, text });
-      return accepted.runId!;
-    },
-    waitRun: async (runId) => {
-      await call('run.await', { runId });
-      return run(runId);
-    },
-    run,
-    stopRun: async (runId) => { await call('run.abort', { runId }); },
-    interactions: async sessionId => (await call<ReadonlyArray<{ requestId: string; kind: string }>>('interaction.list', { sessionId }))
-      .map(interaction => ({ id: interaction.requestId, kind: interaction.kind })),
-    answer: async (interactionId, answer) => (await call<{ status: string }>('interaction.respond', {
-      requestId: interactionId, response: { kind: 'question', answer },
-    })).status,
-    conversation: async (sessionId) => {
-      const subscriptionId = `scenario-${randomUUID()}`;
-      const { view } = await call<{ view: { items: ReadonlyArray<{ type: string; text?: string }> } }>(
-        'session.view.observe', { sessionId, subscriptionId });
-      await call('session.view.close', { subscriptionId });
-      return spoken(view.items);
-    },
-    close: () => { void transport.close?.(); },
-  };
 }
 
 function v2Driver(client: KodaXHostClient<'local'>, projectRoot: string): ScenarioDriver {
@@ -210,7 +138,7 @@ interface RunningHost {
 }
 
 /** A daemon Host, reached on its IPC endpoint with the token it wrote. */
-async function ipcHost(homeDir: string, protocol: 'v1' | 'v2'): Promise<RunningHost> {
+async function ipcHost(homeDir: string): Promise<RunningHost> {
   const paths = resolveRuntimeDaemonPaths(homeDir);
   const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: MODEL });
   const lock = tryAcquireRuntimeDaemonLock(paths, {
@@ -225,7 +153,6 @@ async function ipcHost(homeDir: string, protocol: 'v1' | 'v2'): Promise<RunningH
     connect: async () => {
       const token = readRuntimeDaemonToken(paths);
       if (token === undefined) throw new Error('The scenario Host wrote no token.');
-      if (protocol === 'v1') return v1Driver(host.endpoint, token, homeDir);
       const client = await createKodaXHostClient<'local'>({
         open: () => connectHostRpc(dialRuntimeDaemonHostRpc(host.endpoint), {
           client: { name: 'scenario-v2', version: '1.0.0', instanceId: `scenario-v2-${randomUUID()}` },
@@ -280,8 +207,7 @@ async function stdioHost(homeDir: string): Promise<RunningHost> {
 }
 
 const TRANSPORTS = {
-  'v1 over IPC': (homeDir: string) => ipcHost(homeDir, 'v1'),
-  'v2 over IPC': (homeDir: string) => ipcHost(homeDir, 'v2'),
+  'v2 over IPC': ipcHost,
   'v2 over memory': memoryHost,
   'v2 over stdio': stdioHost,
 } as const;
@@ -467,7 +393,7 @@ describe.each(Object.keys(TRANSPORTS) as Array<keyof typeof TRANSPORTS>)('Host s
     expect(await client.run(runId)).toEqual({ phase: 'interrupted', ended: 'interrupted', stopConfirmed: true });
   });
 
-  it.skipIf(protocol === 'v1 over IPC')('keeps a schedule across clients and deletes it once', async () => {
+  it('keeps a schedule across clients and deletes it once', async () => {
     const host = await scenarioHost(protocol, 'answer');
     const first = await host.connect();
     const second = await host.connect();

@@ -584,4 +584,4 @@ await host.call('input.submit', {
 
 ## 从 v1 客户端迁移
 
-旧的产品客户端，即返回 `KodaXProductClient` 的 `ensureKodaXClient` / `connectKodaXClient`，在 v0.7.100 之前仍可使用，到时会被移除。[协议 v2：v1 方法对照](../../docs/SDK_MIGRATION.md#协议-v2v1-方法对照未发布)列出了每个 v1 调用对应的 v2 方法。
+旧的产品客户端，即返回 `KodaXProductClient` 的 `ensureKodaXClient` / `connectKodaXClient`，已在 `v0.8.0-alpha.1`（FEATURE_314 T15）移除。[协议 v2：v1 方法对照](../../docs/SDK_MIGRATION.md#协议-v2v1-方法对照未发布)列出了每个 v1 调用对应的 v2 方法。

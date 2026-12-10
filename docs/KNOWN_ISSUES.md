@@ -1,11 +1,24 @@
 # Known Issues
 
-_Last Updated: 2026-12-07_
+_Last Updated: 2026-12-10_
 
 ---
 
 > **Archive Notice**: Historical issue records are maintained in `docs/ISSUES_ARCHIVED.md`.
 > This file tracks the active issue backlog plus recently resolved issue records that have not yet been archived.
+
+## Host protocol v2 non-blocking follow-ups after v1 removal (2026-12-10, FEATURE_314 T15)
+
+Migrated from the retired `feature-314-test-classification.md` design record upon closing FEATURE_314:
+
+- Launcher handshake cancellation does not abort in-flight handshakes (`HostRpcClientOptions` has no `signal`), and the window between discovery and `ensureHost` does not re-check the deadline.
+- Cancelling `host.preflight` does not cancel an in-flight engine scan (`management.inspect()` does not accept an `AbortSignal`).
+- History item IDs and `blobId` values change across Host restarts.
+- `skill.list` does not support `userInvocableOnly`.
+- `config.json` `autoMode.classifierModel` is not forwarded to the v2 Host Session defaults (Host reads flat Session keys).
+- `ensureKodaXHostClient` does not take a `defaultProvider` option and has no public passive "connect-only, never-start" local v2 helper.
+- For non-canonical `KODAX_HOME`, daemon files live under `<home>/runtime/daemon` while Run state lives under `<home>/.kodax/runtime/profiles`; home retention inspects `<home>/runtime/profiles` so non-canonical profile state is retained rather than pruned.
+- On Windows with very deep `KODAX_HOME` paths, 68-character input-derived Run IDs combined with Workflow worktree paths can exceed Git's path-length limit.
 
 ## Artifact SDK acceptance gaps (2026-10-13)
 

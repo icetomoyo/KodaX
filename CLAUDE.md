@@ -1,13 +1,13 @@
 # KodaX Development Rules
 
-> Project-specific rules. For general standards see `~/.claude/rules/`.
+Spend time on thinking. DO NOT send optional commentary.
 
 ---
 
 **⚠️ CORE PHILOSOPHY: Minimalist & Intelligent**
 
 > **Add code cautiously** — Before adding: Is it necessary? Is it minimal? Is it LLM-friendly?
-> **Avoid over-engineering** — Never design for hypothetical needs. Abstract only after 3+ real cases.
+> **Avoid over-engineering** — Requirements are the measure: fully meet functional & performance needs, add nothing beyond them.
 > **Leverage LLM intelligence** — Design for LLM comprehension. Use LLM for generation, review, and testing.
 
 **KodaX 极致轻量化** — every package is independently usable.
@@ -28,13 +28,7 @@ If the user did not give a concrete task, read `README.md`, then check `docs/` f
 3. Is it **LLM-friendly**? Can an LLM understand and extend it?
 
 **Rules**:
-- ✅ Composition over inheritance
-- ✅ Small focused functions (< 50 lines, single responsibility)
-- ✅ Clear, self-documenting names
-- ✅ Data-driven over complex control flow
-- ✅ Explicit over implicit; structured types as context
 - ❌ NEVER add "flexibility" for hypothetical futures (YAGNI)
-- ❌ NEVER abstract until 3+ concrete use cases
 - ❌ NEVER add config options unless required
 - ❌ NEVER deep inheritance / nested factories / sprawling state machines
 
@@ -44,25 +38,11 @@ If the user did not give a concrete task, read `README.md`, then check `docs/` f
 - ✅ Use LLM for generation, review, refactoring, test-case generation, docs
 - ✅ Let LLM handle boilerplate; humans focus on business logic
 
-## Prompt Design Principles (ADR-033)
-
-When writing or modifying any LLM-facing prompt (role prompts in `packages/coding/src/agents/*-role-prompt.ts`, tool `description` fields, system prompt sections, etc.), use these 5 principles as the default way to write. Deviate when you have a reason, and record it. Full rationale, evidence and the 2026-11-16 revision in [`docs/ADR.md` ADR-033](docs/ADR.md).
-
-1. **Qualitative criteria over quantitative thresholds** — write "when independent work would fill your context with raw output you won't need again" not "when ≥3 investigations". LLM is colleague making judgment, not a program looking up a table.
-2. **Single-concept sentences** — never compound `do X AND do Y` rules. One concept per sentence. Compound ✗-clauses cause cross-case regression (FEATURE_177 panel C5 kimi -60pp).
-3. **✗ 反模式 sparing, must include WHY** — every "do NOT X" must explain the failure mode it prevents. Bare negation lets the LLM over-suppress adjacent behavior.
-4. **No enumerated taxonomies** — don't classify with "RULE A/B/C/D" labels. Use informal use-case examples (claudecode style: "Research:..." / "Implementation:..."). Taxonomies make LLM treat dispatch as a classification problem rather than a judgment.
-5. **No version metadata in prompt body** — `FEATURE_xxx vX.Y.Z` annotations belong in code comments, not in the prompt the LLM reads. They're noise + break prompt cache.
-
-**Trigger**: any change touching LLM-facing prompt content must (a) review against ADR-033 + (b) add/update a prompt eval per `benchmark/EVAL_GUIDELINES.md`. The eval is the binding rule; it applies to simplifications too.
-
-Tool `description` fields carry what the model needs to choose and use the tool correctly. The ADR-033 rule to cut them to a few words was withdrawn: it contradicts Anthropic's tool-use guidance.
-
 ## Technology Stack
 
 | Category | Technology | Version |
 |---|---|---|
-| Runtime | Node.js | >= 20.16.0 |
+| Runtime | Node.js | >= 22.4.0 |
 | Language | TypeScript | >= 5.7.0 (root uses 5.9.x) |
 | Package Manager | npm workspaces | — |
 | CLI Framework | Ink (React for CLI) | ^6.7.0 / React >= 19 |
@@ -87,38 +67,23 @@ Each workspace package must remain independently usable — never break layer in
 
 ## Documentation Layout
 
-Every tracked `.md` belongs to one of the categories below. Anything else (research drafts, scratch probes, review reports, handoffs) goes to the local-only, gitignored `docs/research/`.
+Every tracked `.md` belongs to one of these categories:
 
-**Root**
+- **Root**: `README.md`, `README_CN.md`, `AGENTS.md`, `CHANGELOG.md`, `packages/*/README.md` — optional: `CLAUDE.md`, `CONTRIBUTING.md` (contributor setup, architecture, code style)
+- **User docs (`public_docs/`, shipped in the npm package)**: guides for CLI users and SDK embedders; a user guide is `name.md` (English) plus `name.zh-CN.md` (Chinese)
+- **`docs/` core**: `PRD.md`, `ADR.md`, `HLD.md`, `DD.md`, `FEATURE_LIST.md`, `features/v{VERSION}.md` (git submodule), `test-guides/*.md` — optional: `KNOWN_ISSUES.md` and the `FEATURES_ARCHIVED.md` / `ISSUES_ARCHIVED.md` / `CHANGELOG_ARCHIVE.md` archives
+- **`docs/` SDK contracts (shipped in the npm package)**: `CLIENT_CONTRACT.md`, `SDK_MIGRATION.md`, `SPACE_SDK_SEAMS.md`, `ARTIFACT_SDK.md`, `LLM_INTEGRATION.md`; plus `release.md` for the release and binary pipeline
+- **`docs/designs/*.md`**: design and eval records for work in flight. When the work ships or is rejected, move the decision and rejected alternatives to ADR, the current design to HLD/DD, open problems to KNOWN_ISSUES and verification steps to a test guide, then delete the record. Git keeps the history.
+- **`docs/patches/*`**: upstream dependency patches and their notes
+- **Test guide naming**: prefer one consolidated guide per release (`v{VERSION}_TEST_GUIDE.md`, sectioned by feature/issue); historical `FEATURE_{ID}_{VERSION}_TEST_GUIDE.md` / `ISSUE_{ID}_{VERSION}_REGRESSION_GUIDE.md` files are kept as-is.
 
-| File | Purpose | Required |
-|---|---|---|
-| `README.md` / `README_CN.md` | Project pitch, quick start, links into the docs | ✅ |
-| `AGENTS.md` | Agent development rules | ✅ |
-| `CLAUDE.md` | Claude Code project rules (this file) | ⚠️ Optional |
-| `CHANGELOG.md` | Release notes | ✅ |
-| `CONTRIBUTING.md` | Contributor setup, architecture, code style | ⚠️ Optional |
-| `packages/*/README.md` | Per-package usage | ✅ |
-
-**User docs (`public_docs/`, shipped in the npm package)**: guides for CLI users and SDK embedders. A user guide is `name.md` (English) plus `name.zh-CN.md` (Chinese).
-
-**Project docs (`docs/`)**
-
-| Path | Purpose | Required |
-|---|---|---|
-| `PRD.md`, `ADR.md`, `HLD.md`, `DD.md`, `FEATURE_LIST.md` | Requirements, decisions, design, feature tracking | ✅ |
-| `KNOWN_ISSUES.md` | Open problems and workarounds | ⚠️ Optional |
-| `FEATURES_ARCHIVED.md`, `ISSUES_ARCHIVED.md`, `CHANGELOG_ARCHIVE.md` | Archives of the files above | ⚠️ Optional |
-| `features/v{VERSION}.md` | Per-version feature design (git submodule) | ✅ |
-| `test-guides/*.md` | Human test guides | ✅ |
-| `CLIENT_CONTRACT.md`, `SDK_MIGRATION.md`, `SPACE_SDK_SEAMS.md`, `ARTIFACT_SDK.md`, `LLM_INTEGRATION.md` | SDK contracts for embedders (shipped in the npm package) | ✅ |
-| `release.md` | Release and binary pipeline | ✅ |
-| `designs/*.md` | Design and eval records for work in flight | ⚠️ Optional |
-| `patches/*` | Upstream dependency patches and their notes | ⚠️ Optional |
-
-**Design record lifecycle**: a `designs/` record lives only while its work is in flight. When the work ships or is rejected, move the decision and the rejected alternatives to ADR, the current design to HLD/DD, open problems to KNOWN_ISSUES and verification steps to a test guide, then delete the record. Git keeps the history.
-
-**Test guide naming**: prefer one consolidated guide per release (`v{VERSION}_TEST_GUIDE.md`, sectioned by feature/issue); historical `FEATURE_{ID}_{VERSION}_TEST_GUIDE.md` / `ISSUE_{ID}_{VERSION}_REGRESSION_GUIDE.md` files are kept as-is.
+`docs/research/` is local-only and ignored by Git. Do not commit research drafts,
+scratch probes, or raw experiment outputs. Before a tracked document depends on
+a research conclusion, move the necessary decision, contract, limitation, or
+acceptance evidence into the appropriate ADR, design/SDK document, issue record,
+or test guide and link there. Keep historical dates, source revisions, failures,
+and unverified scope explicit; do not turn research proposals into accepted design.
+Keep executable regressions in tests/benchmark. LLM eval raw remains in OS temporary storage per EVAL_GUIDELINES.
 
 ## Test Requirements
 
@@ -140,7 +105,6 @@ Before any benchmark/eval work (datasets, eval design, runs, analysis), **MUST**
 - ❌ NEVER silently swallow errors
 
 **Architecture**
-- ❌ NEVER add abstractions without 3+ use cases
 - ❌ NEVER add configuration for hypothetical needs
 - ❌ NEVER break layer independence
 

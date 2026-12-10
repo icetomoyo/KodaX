@@ -19,7 +19,7 @@ import { createRequestId, type KodaXHostClient } from './host-protocol/host-clie
 import { createKodaXHost } from './kodax-host.js';
 import { readDaemonStatusSnapshot } from './cli/host.js';
 import { acquireRuntimeDaemonLease, claimRuntimePrivateHostHome } from './runtime-daemon/manager.js';
-import { acquireRuntimeDaemonProcessLease } from './runtime-daemon/process.js';
+import { ensureRuntimeDaemonProcess } from './runtime-daemon/process.js';
 import { readRuntimeDaemonLockOwner, resolveRuntimeDaemonPathsFromConfigHome } from './runtime-daemon/state.js';
 
 const MODEL = 'in-process-host-model';
@@ -190,7 +190,7 @@ describe('createKodaXHost', () => {
     const holder = new RegExp(`${escapeRegExp(program!)}.*PID ${process.pid}`);
 
     const started = Date.now();
-    await expect(acquireRuntimeDaemonProcessLease({ configHome: home, startupTimeoutMs: 30_000 }))
+    await expect(ensureRuntimeDaemonProcess({ configHome: home, startupTimeoutMs: 30_000 }))
       .rejects.toMatchObject({ reason: 'home_private', retryable: false, message: expect.stringMatching(holder) });
     expect(Date.now() - started).toBeLessThan(1_000);
 

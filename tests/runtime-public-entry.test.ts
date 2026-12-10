@@ -1,22 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import * as runtime from '@kodax-ai/kodax/runtime';
+import * as client from '@kodax-ai/kodax/client';
 import * as root from '../src/index.js';
 
 describe('published Runtime ownership boundary', () => {
   it.each([['runtime', runtime], ['root', root]] as const)(
-    '%s exposes no engine constructor or mode switches',
+    '%s exposes no engine constructor, mode switches, or removed v1 exports',
     (_name, entry) => {
-      for (const name of ['createKodaXHostRuntime', 'acquireKodaXInlineOwner',
-        'setKodaXRuntimeOwnerMode', 'enableKodaXDaemonOwner']) {
+      for (const name of [
+        'createKodaXHostRuntime', 'acquireKodaXInlineOwner',
+        'setKodaXRuntimeOwnerMode', 'enableKodaXDaemonOwner',
+        'createKodaXRuntime', 'connectKodaXRuntime', 'ensureKodaXRuntime',
+        'KODAX_DAEMON_PROTOCOL', 'KODAX_DAEMON_PROTOCOL_VERSION', 'KODAX_RUNTIME_SDK_CAPABILITIES',
+        'RUNTIME_DAEMON_METHODS', 'RUNTIME_DAEMON_PROTOCOL_SCHEMA',
+        'RuntimeDaemonCapabilityUpgradeError', 'RuntimeDaemonDisconnectError',
+        'isRuntimeDaemonDisconnectError', 'supportsRuntimeCapability',
+      ]) {
         expect(entry).not.toHaveProperty(name);
       }
     },
   );
 
-  // V1_WIRE: deleted with v1 at T15 (FEATURE_314).
-  it.each([['runtime', runtime], ['root', root]] as const)('%s exposes the v1 connections', (_name, entry) => {
-    expect(entry.createKodaXRuntime).toBeTypeOf('function');
-    expect(entry.connectKodaXRuntime).toBeTypeOf('function');
+  it('client entry exposes v2 Host clients and offline exit recovery without v1 connections', () => {
+    for (const name of ['ensureKodaXClient', 'connectKodaXClient', 'KODAX_RUNTIME_SDK_CAPABILITIES', 'supportsRuntimeCapability']) {
+      expect(client).not.toHaveProperty(name);
+    }
+    expect(client.ensureKodaXHostClient).toBeTypeOf('function');
+    expect(client.spawnKodaXHostClient).toBeTypeOf('function');
+    expect(client.connectKodaXHost).toBeTypeOf('function');
+    expect(client.readKodaXClientExits).toBeTypeOf('function');
   });
 
   it('offers a Host in this process, which owns a home of its own', () => {

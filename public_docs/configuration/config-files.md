@@ -92,9 +92,9 @@ When a proxy variable is set but some requests would bypass it, the Host writes 
 
 The product CLI uses a shared daemon Host. `runtimeMode`, `KODAX_RUNTIME_MODE`
 and `--runtime-mode` are removed; do not use them to select an execution owner.
-Product SDK applications use `ensureKodaXHostClient` or `connectKodaXHost`
-(`kodax/2` protocol v2; legacy v1 compatibility wrappers `ensureKodaXClient` /
-`connectKodaXClient` remain available during migration).
+Product SDK applications use `ensureKodaXHostClient`, `connectKodaXHost`, or
+`createKodaXHost` (`kodax/2` protocol v2; v1 wrappers `ensureKodaXClient` /
+`connectKodaXClient` were removed in `v0.8.0-alpha.1`).
 Explicit low-level `/runtime` embedding remains separate, and Worker-hosted
 embedded Runtime is removed. See the [SDK migration guide](../../docs/SDK_MIGRATION.md).
 
@@ -145,11 +145,10 @@ load-time validation examples, not additional runtime predicates. Optional
 trusted caller supplies those exact facts. The strictest matching decision
 wins.
 
-A repository policy at `<repo>/.kodax/exec-policy.jsonc` is ignored unless the
-trusted SDK host opts that canonical repository root into
-`execPolicy.trustedProjectRoots`. This prevents a newly checked-out repository
-from granting itself unsandboxed authority. The diagnostic CLI includes it
-only with `--trust-project-policy`:
+A repository policy at `<repo>/.kodax/exec-policy.jsonc` is not loaded by the
+Host automatically, preventing a newly checked-out repository from granting
+itself unsandboxed authority. Only the diagnostic CLI with
+`--trust-project-policy` reads repository policy files:
 
 ```bash
 kodax execpolicy check -- git push origin main

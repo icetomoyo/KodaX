@@ -63,7 +63,7 @@ import { showKodaXHelp } from './help.js';
 import { cleanupInteractiveProcessResources } from './process-cleanup.js';
 import { getReplHostStatus, readA2AServingNotice } from './host.js';
 import { CliHost, runCliTaskViaClient } from './cli-host.js';
-import { loadResumableSessions, readResumeTarget, runLegacySessionOperation } from './sessions.js';
+import { loadResumableSessions, readResumeTarget, rejectRemovedSessionOperation } from './sessions.js';
 import { loadSandboxRuntimeModule, prepareSetupSandboxReport, prepareInteractiveSandboxStartupInChild, prepareInteractiveSandboxStartup, reportInteractiveSandboxStartup, inspectSandboxReport } from './interactive-sandbox.js';
 import { executeProviderSetup } from './setup.js';
 
@@ -284,7 +284,7 @@ export async function runKodaXRootCommand(
   };
 
   try {
-    if (await runLegacySessionOperation(options, opts, getCliHost)) return;
+    if (rejectRemovedSessionOperation(options.session)) return;
 
     let userPrompt = options.prompt.join(' ');
 

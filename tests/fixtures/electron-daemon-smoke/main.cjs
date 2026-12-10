@@ -55,16 +55,15 @@ async function run() {
     fs.symlinkSync(profileToolchainVersion, profileToolchainActive, 'junction');
   }
   fs.appendFileSync(guiCountFile, `${process.pid}\n`, 'utf8');
-  if (process.argv.includes('daemon') && process.argv.includes('serve')) {
-    throw new Error('The daemon child re-entered the packaged Electron GUI application.');
+  if (process.argv.includes('host') && process.argv.includes('serve')) {
+    throw new Error('The Host child re-entered the packaged Electron GUI application.');
   }
 
   prepareEnvironmentProbeExtension();
-  const { ensureKodaXRuntime } = await import('@kodax-ai/kodax/runtime');
-  const runtime = await ensureKodaXRuntime({
+  const { createRequestId, ensureKodaXHostClient } = await import('@kodax-ai/kodax/client');
+  const client = await ensureKodaXHostClient({
     homeDir,
-    clientInfo: { name: 'packaged-electron-smoke', instanceId: 'packaged-electron-smoke' },
-    requirements: { daemonManagement: 1 },
+    client: { name: 'packaged-electron-smoke', version: '1.0.0', instanceId: 'packaged-electron-smoke' },
   });
   await waitForFile(environmentProofFile, 270_000);
   const environmentProof = JSON.parse(fs.readFileSync(environmentProofFile, 'utf8'));
@@ -115,14 +114,16 @@ async function run() {
   }
   const sessions = await Promise.all(Array.from(
     { length: parallelSessionCount },
-    (_, index) => runtime.sessions.create({
+    async (_, index) => (await client.call('session.create', {
+      requestId: createRequestId(),
       sessionId: `${sessionId}-${index}`,
       title: `Windows GUI query smoke ${index}`,
-      projectPath: workspaceDir,
+      projectRoot: workspaceDir,
       surface: 'space-desktop',
-    }),
+    })).session,
   ));
   const settings = {
+    provider: 'windows-hide-smoke',
     permissionMode: 'auto',
     autoModeEngine: 'rules',
     shellExecution: {
@@ -143,34 +144,27 @@ async function run() {
     },
   };
   await Promise.all(sessions.map((session) => (
-    runtime.sessions.updateSettings(session.id, settings)
+    client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id, patch: settings })
   )));
-  const permissionSubscriptions = sessions.map((session) => runtime.events.subscribe({
-      sessionId: session.id,
-      type: 'permission.requested',
-    }, (event) => {
-      const request = event.payload;
-      if (request?.toolName !== 'bash' || typeof request.id !== 'string') return;
-      void runtime.permissions.respond(request.id, { type: 'allow_once' }, {
-        runId: request.runId,
-      });
-    }));
-  const sandboxObservations = new Map();
-  const sandboxSubscriptions = sessions.map((session) => runtime.events.subscribe({
-      sessionId: session.id,
-      type: 'tool.sandbox',
-    }, (event) => {
-      const observation = event.payload?.update?.observation;
-      if (typeof event.runId === 'string' && observation && typeof observation === 'object') {
-        sandboxObservations.set(event.runId, observation);
+  const answeredInteractions = new Set();
+  const observations = await Promise.all(sessions.map((session) => client.observeSession(session.id, {
+    onView(view) {
+      for (const interaction of view.interactions) {
+        if (interaction.kind !== 'permission' || answeredInteractions.has(interaction.id)) continue;
+        answeredInteractions.add(interaction.id);
+        void client.call('interaction.respond', {
+          requestId: createRequestId(),
+          interactionId: interaction.id,
+          response: { kind: 'permission', decision: { type: 'allow_once' } },
+        });
       }
-    }));
-  await Promise.all([...permissionSubscriptions, ...sandboxSubscriptions]
-    .map((subscription) => subscription.ready));
-  const waitForAppliedSandboxObservation = async (runId) => {
+    },
+  })));
+  const verifyAppliedSandboxObservation = async (targetSessionId, runId) => {
     const deadline = Date.now() + 30_000;
     while (Date.now() <= deadline) {
-      const observation = sandboxObservations.get(runId);
+      const { items } = await client.call('stats.tools', { sessionId: targetSessionId, runId });
+      const observation = items.flatMap((entry) => entry.sandbox ?? []).at(-1);
       if (observation !== undefined) {
         if (
           observation.state !== 'applied'
@@ -193,21 +187,24 @@ async function run() {
     const runQuery = async (index) => {
       try {
         const session = sessions[index % sessions.length];
-        const handle = await runtime.runs.start({
+        const { input } = await client.call('input.submit', {
+          requestId: createRequestId(),
           sessionId: session.id,
-          prompt: `ordinary query ${index}`,
-          options: { provider: 'windows-hide-smoke' },
+          text: `ordinary query ${index}`,
         });
-        const completed = await handle.result;
-        if (completed.phase !== 'completed') {
-          throw completed.error ?? new Error(`Runtime shell query ended in phase ${completed.phase}.`);
+        if (!input.runId) {
+          throw new Error(`Ordinary query ${index} did not start a Run: ${JSON.stringify(input)}`);
         }
-        if (completed.result?.lastText !== 'done') {
+        const { run: completed } = await client.call('run.wait', { runId: input.runId, timeoutMs: 300_000 });
+        if (completed.outcome?.status !== 'completed') {
+          throw new Error(`Runtime shell query ended in status ${completed.outcome?.status ?? 'unknown'}: ${completed.outcome?.error ?? ''}`);
+        }
+        if (completed.outcome.finalText !== 'done') {
           throw new Error(
-            `Runtime shell query returned an invalid sandbox result: ${completed.result?.lastText ?? 'missing result'}`,
+            `Runtime shell query returned an invalid sandbox result: ${completed.outcome.finalText ?? 'missing result'}`,
           );
         }
-        await waitForAppliedSandboxObservation(handle.runId);
+        await verifyAppliedSandboxObservation(session.id, input.runId);
         appliedSandboxCount += 1;
       } catch (error) {
         const detail = error instanceof Error ? error.stack : String(error);
@@ -223,8 +220,7 @@ async function run() {
     }
     fs.writeFileSync(consoleProbeQueryFile, 'idle', 'utf8');
   } finally {
-    for (const subscription of sandboxSubscriptions) subscription.close();
-    for (const subscription of permissionSubscriptions) subscription.close();
+    for (const observation of observations) observation.close();
   }
   const executionDenyReceiptCount = countExecutionDenyReceiptsForPath(
     path.join(homeDir, '.kodax', 'config.json'),
@@ -232,12 +228,12 @@ async function run() {
   if (executionDenyReceiptCount !== 0) {
     throw new Error(`Packaged Runtime left ${executionDenyReceiptCount} execution deny receipt(s).`);
   }
-  const preflight = await runtime.status.preflight();
+  const preflight = await client.call('host.preflight');
   writeResult({
     ok: true,
     appPid: process.pid,
-    runtimeId: runtime.identity.runtimeId,
-    clientCount: preflight.clientCount,
+    runtimeId: client.handshake.host.id,
+    clientCount: preflight.clients,
     environmentProof,
     ordinaryQueryCount,
     parallelSessionCount,
@@ -246,7 +242,7 @@ async function run() {
   });
 
   await waitForFile(detachFile, 90_000);
-  await runtime.close();
+  client.close();
   app.quit();
 }
 

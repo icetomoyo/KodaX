@@ -6,7 +6,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createRequestId, ensureKodaXClient, ensureKodaXHostClient } from '../dist/sdk-client.js';
+import { createRequestId, ensureKodaXHostClient } from '../dist/sdk-client.js';
 import { FileSessionStorage } from '../dist/sdk-repl.js';
 import { waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
 
@@ -26,16 +26,6 @@ const LAUNCHERS = {
         // Closed at once, so the client does not start a new Host when this one goes away.
         client.close();
       },
-    };
-  },
-  // V1_WIRE: deleted with v1 at T15 (FEATURE_314). Space starts its Host through ensureKodaXClient until then.
-  v1: async options => {
-    const client = await ensureKodaXClient(options);
-    return {
-      messageCount: async sessionId => (await client.sessions.read(sessionId)).msgCount,
-      historyTexts: async sessionId => (await client.sessions.readHistory(sessionId, { limit: 10 })).items.map(item => item.text),
-      disconnect: () => client.disconnect(),
-      shutdown: () => client.host.shutdown(),
     };
   },
 };

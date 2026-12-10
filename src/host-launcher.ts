@@ -3,9 +3,7 @@
  *
  * The launcher finds the Host that owns the home's Sessions, starts one when
  * none runs, and decides by build identity and protocol what to do with the
- * one it found: use it, stop it for this build, or refuse with a reason. A
- * Host from before v2 is only ever stopped for a newer one, over the v1
- * adapter at the end of this file, which goes with v1 (T15).
+ * one it found: use it, stop it for this build, or refuse with a reason.
  */
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -36,7 +34,7 @@ import {
   type RuntimeDaemonLockOwner,
   type RuntimeDaemonProbedHost,
 } from './runtime-daemon/state.js';
-import { createRuntimeDaemonSocketClientTransport, dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
+import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
 import { compareSemanticVersions } from './semantic-version.js';
 
 export interface LaunchLocalHostOptions {
@@ -90,20 +88,14 @@ const MAX_REPLACEMENTS = 2;
 
 /**
  * What to do with the Host found. Only this installation's older builds are
- * replaced, and only by a process that runs the installed build. A Host from
- * before v2 cannot be spoken to, so it is replaced or refused.
+ * replaced, and only by a process that runs the installed build.
  */
 export function chooseHost(found: RuntimeDaemonProbedHost, local: LocalHostBuild): HostChoice {
-  const speaksV2 = found.protocol === 'v2';
-  if (speaksV2 && found.build?.fingerprint === local.build.fingerprint) return { kind: 'use' };
+  if (found.build?.fingerprint === local.build.fingerprint) return { kind: 'use' };
   const order = versionOrder(found.version, local.version);
   const sameInstallation = found.build !== undefined && found.build.origin === local.build.origin;
   if (sameInstallation && local.launcherCurrent && (order === -1 || order === 0)) return { kind: 'replace' };
-  if (speaksV2) return { kind: 'use' };
-  return {
-    kind: 'refuse',
-    reason: sameInstallation && (order === 1 || !local.launcherCurrent) ? 'client_too_old' : 'host_too_old',
-  };
+  return { kind: 'use' };
 }
 
 /** The development version 0.0.0 has no order against a release, so it counts as equal. */
@@ -114,21 +106,16 @@ function versionOrder(host: string, local: string): -1 | 0 | 1 | undefined {
 
 /**
  * Whether an older Host may be stopped now. Only an idle Host whose owner is
- * confirmed is stopped. A busy Host that speaks v2 is used as it is; a busy
- * Host from before v2 cannot be, so one that only has other clients is waited for.
+ * confirmed is stopped. A busy v2 Host is used as it is.
  */
 export function chooseReplacement(input: {
-  readonly protocol: 'v1' | 'v2';
+  readonly protocol?: 'v2';
   readonly canStop: boolean;
   readonly blockers: readonly string[];
   readonly ownerConfirmed: boolean;
 }): ReplacementStep {
   if (input.canStop) return input.ownerConfirmed ? { kind: 'stop' } : { kind: 'retry', progress: { stage: 'checking' } };
-  if (input.protocol === 'v2') return { kind: 'use' };
-  if (input.blockers.length === 1 && input.blockers[0] === 'connected_clients') {
-    return { kind: 'retry', progress: { stage: 'waiting', reason: 'connected_clients' } };
-  }
-  return { kind: 'refuse', reason: 'host_busy' };
+  return { kind: 'use' };
 }
 
 /** Starts the Host of the home when none runs, replaces an idle older one, and connects the client to it. */
@@ -325,9 +312,7 @@ async function replaceHost(
   if (lockOwner === undefined) return { kind: 'retry', progress: { stage: 'checking' } };
   // An update installed during the check makes this process the outdated one; it then must not stop the Host.
   const mayStop = (owner: ReportedOwner): boolean => localBuild().launcherCurrent && ownerConfirmed(lockOwner, shared, found.id, owner);
-  const step = found.protocol === 'v2'
-    ? await stopV2Host(launch, ensured, found, mayStop)
-    : await stopV1Host(launch, ensured, found, mayStop);
+  const step = await stopV2Host(launch, ensured, found, mayStop);
   if (step.kind !== 'stop') return step;
   launch.progress({ stage: 'waiting', reason: 'host_stopping' });
   await waitForRuntimeDaemonOwnerExit(lockOwner, remaining(launch), launch.options.signal);
@@ -486,47 +471,4 @@ function pause(milliseconds: number, signal: AbortSignal | undefined): Promise<v
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object';
-}
-
-/**
- * Stops a Host from before v2 the way a v1 launcher did: a client connection
- * of its own, the management check, then a shutdown. Removed with v1.
- */
-async function stopV1Host(
-  launch: Launch,
-  ensured: RuntimeDaemonEnsuredProcess,
-  found: RuntimeDaemonProbedHost,
-  confirm: (owner: ReportedOwner) => boolean,
-): Promise<ReplacementStep> {
-  const transport = await createRuntimeDaemonSocketClientTransport(ensured.endpoint, {
-    connectTimeoutMs: Math.min(2_000, remaining(launch)), signal: launch.options.signal,
-  });
-  try {
-    const token = readRuntimeDaemonToken(ensured.paths);
-    await transport.request('initialize', {
-      profile: ensured.paths.profile, connectionPurpose: 'client', autoStart: true,
-      ...(token !== undefined ? { token } : {}),
-      clientInfo: { name: 'kodax-host-launcher', instanceId: `sdk_launcher_${randomUUID().replace(/-/g, '')}`, clientType: 'automation' },
-      capabilities: {}, endpoint: ensured.endpoint.path,
-    });
-    const management = await transport.request('daemon.management.get') as {
-      readonly runtimeId?: string;
-      readonly owner: ReportedOwner;
-      readonly preflight: { readonly canStop: boolean; readonly blockers: readonly string[] };
-    };
-    const confirmed = management.runtimeId === found.id && confirm(management.owner);
-    const step = chooseReplacement({ protocol: 'v1', ...management.preflight, ownerConfirmed: confirmed });
-    if (step.kind !== 'stop') return step;
-    assertActive(launch);
-    launch.progress({ stage: 'upgrading' });
-    try {
-      await transport.request('runtime.shutdown');
-    } catch (error: unknown) {
-      if (isRecord(error) && error.code === 'conflict') return { kind: 'retry', progress: { stage: 'checking' } };
-      throw error;
-    }
-    return step;
-  } finally {
-    await transport.close?.();
-  }
 }

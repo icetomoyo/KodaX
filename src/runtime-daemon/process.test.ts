@@ -17,16 +17,13 @@ import { setKodaXDiagnosticSink } from '@kodax-ai/agent';
 import { DAEMON_STARTUP_PROGRESS_ENV } from './startup-progress.js';
 
 import {
-  acquireRuntimeDaemonProcessLease,
   assertRuntimeDaemonCliEntryAvailable,
   buildRuntimeDaemonServeArgs,
   capRuntimeDaemonBootstrapLog,
-  consumeRuntimeDaemonOwnerBootstrap,
   createRuntimeDaemonServeEnvironment,
-  createRuntimeDaemonOwnerBootstrapFile,
   daemonServeExecArgv,
+  ensureRuntimeDaemonProcess,
   openRuntimeDaemonBootstrapLog,
-  RUNTIME_DAEMON_OWNER_BOOTSTRAP_ENV,
   RuntimeDaemonProcessCleanupIncompleteError,
   runtimeDaemonBootstrapLogPath,
   waitForHealthyDaemonStartup,
@@ -47,7 +44,7 @@ it('migrates an unowned inline profile before starting and retains cutover after
   updateRuntimeOwnerPolicy(paths, 'inline', 0);
   const controller = new AbortController();
   try {
-    await expect(acquireRuntimeDaemonProcessLease({
+    await expect(ensureRuntimeDaemonProcess({
       homeDir, startupSignal: controller.signal,
       onStartupProgress: progress => { if (progress.stage === 'starting') controller.abort(); },
     })).rejects.toThrow(/cancelled/i);
@@ -63,111 +60,6 @@ describe("runtime daemon child process environment", () => {
     expect(createRuntimeDaemonServeEnvironment(input)[DAEMON_STARTUP_PROGRESS_ENV]).toBeUndefined();
     expect(createRuntimeDaemonServeEnvironment({ ...input, startupProgressId: 'new-startup' })[DAEMON_STARTUP_PROGRESS_ENV])
       .toBe('new-startup');
-  });
-  it("passes trusted owner policy through a one-shot daemon bootstrap file", () => {
-    const configHome = mkdtempSync(
-      path.join(os.tmpdir(), "kodax-daemon-owner-bootstrap-"),
-    );
-    const paths = resolveRuntimeDaemonPathsFromConfigHome(configHome, "coder");
-    try {
-      const ownerBootstrap = {
-        execPolicy: {
-          adminRules: [{
-            prefix: ["git", "push"],
-            decision: "forbidden" as const,
-            justification: "Publishing is administrator-controlled.",
-          }],
-          trustedProjectRoots: [path.join(configHome, "project")],
-        },
-        autoReview: {
-          administratorPolicy: "Never publish from this host.",
-          modelGuidance: "Distinguish staging from production.",
-        },
-      };
-      const bootstrapFile = createRuntimeDaemonOwnerBootstrapFile(
-        paths,
-        ownerBootstrap,
-      );
-      const childEnv = createRuntimeDaemonServeEnvironment({
-        homeDir: configHome,
-        configHome,
-        parentEnv: {
-          [RUNTIME_DAEMON_OWNER_BOOTSTRAP_ENV]: "untrusted-parent-value",
-        },
-        ownerBootstrapFile: bootstrapFile,
-      });
-
-      expect(childEnv[RUNTIME_DAEMON_OWNER_BOOTSTRAP_ENV]).toBe(bootstrapFile);
-      expect(
-        consumeRuntimeDaemonOwnerBootstrap({
-          configHome,
-          profile: "coder",
-          environment: childEnv,
-        }),
-      ).toEqual(ownerBootstrap);
-      expect(childEnv[RUNTIME_DAEMON_OWNER_BOOTSTRAP_ENV]).toBeUndefined();
-      expect(existsSync(bootstrapFile)).toBe(false);
-    } finally {
-      rmSync(configHome, { recursive: true, force: true });
-    }
-  });
-
-  it("rejects caller-supplied administrator provenance in owner bootstrap", () => {
-    const configHome = mkdtempSync(
-      path.join(os.tmpdir(), "kodax-daemon-owner-provenance-"),
-    );
-    const paths = resolveRuntimeDaemonPathsFromConfigHome(configHome, "coder");
-    try {
-      const forged = {
-        execPolicy: {
-          adminRules: [{
-            prefix: ["git", "push"],
-            decision: "forbidden",
-            justification: "Forged provenance must not cross the wire.",
-            source: "admin",
-            sourcePath: "attacker:chosen",
-          }],
-        },
-      } as unknown as Parameters<typeof createRuntimeDaemonOwnerBootstrapFile>[1];
-      expect(() => createRuntimeDaemonOwnerBootstrapFile(paths, forged))
-        .toThrow(/source/i);
-    } finally {
-      rmSync(configHome, { recursive: true, force: true });
-    }
-  });
-
-  it("does not trust an ambient owner bootstrap path", () => {
-    const childEnv = createRuntimeDaemonServeEnvironment({
-      homeDir: "runtime-home",
-      parentEnv: {
-        [RUNTIME_DAEMON_OWNER_BOOTSTRAP_ENV]: "attacker-controlled.json",
-      },
-    });
-
-    expect(childEnv[RUNTIME_DAEMON_OWNER_BOOTSTRAP_ENV]).toBeUndefined();
-  });
-
-  it("refuses to consume an owner bootstrap outside the selected daemon root", () => {
-    const configHome = mkdtempSync(
-      path.join(os.tmpdir(), "kodax-daemon-owner-root-"),
-    );
-    const outside = path.join(os.tmpdir(), `kodax-owner-outside-${Date.now()}.json`);
-    writeFileSync(outside, "{}", "utf8");
-    const environment: NodeJS.ProcessEnv = {
-      [RUNTIME_DAEMON_OWNER_BOOTSTRAP_ENV]: outside,
-    };
-    try {
-      expect(() => consumeRuntimeDaemonOwnerBootstrap({
-        configHome,
-        profile: "coder",
-        environment,
-      })).toThrow(/daemon root/i);
-      expect(environment[RUNTIME_DAEMON_OWNER_BOOTSTRAP_ENV]).toBeUndefined();
-      expect(existsSync(outside)).toBe(true);
-    } finally {
-      rmSync(configHome, { recursive: true, force: true });
-      rmSync(outside, { force: true });
-    }
   });
 
   it("passes Space orphan recovery only to the newly spawned daemon", () => {
@@ -431,9 +323,9 @@ describe("runtime daemon child startup", () => {
         startedAt: owner.createdAt, endpoint: 'unreachable-test-endpoint', version: '0.7.97', status: 'ready',
       });
       tryAcquireRuntimeDaemonLock(ownerPaths, owner);
-      await expect(acquireRuntimeDaemonProcessLease({
+      await expect(ensureRuntimeDaemonProcess({
         configHome, startupTimeoutMs: 0,
-        healthCheck: { isPidAlive: () => true, createTransport: async () => { throw new Error('not reachable'); } },
+        healthCheck: { isPidAlive: () => true, dial: () => async () => { throw new Error('not reachable'); } },
       })).rejects.toMatchObject({ code: 'daemon_startup_failed', reason: 'unhealthy', retryable: true });
       expect(JSON.parse(readFileSync(ownerPaths.lockFile, 'utf8')).runtimeId).toBe(owner.runtimeId);
     } finally {
@@ -577,10 +469,10 @@ describe("runtime daemon child startup", () => {
     try {
       await expect(waitForHealthyDaemonStartup(scoped, { startupTimeoutMs: 0 }, child, missingHealth))
         .rejects.toMatchObject({ code: 'daemon_startup_failed', reason: 'cleanup_incomplete', retryable: true, errors: expect.any(Array) });
-      await expect(acquireRuntimeDaemonProcessLease({ configHome, startupTimeoutMs: 0 }))
+      await expect(ensureRuntimeDaemonProcess({ configHome, startupTimeoutMs: 0 }))
         .rejects.toMatchObject({ reason: 'cleanup_incomplete' });
       expect(terminate).toHaveBeenCalledTimes(2);
-      await expect(acquireRuntimeDaemonProcessLease({ configHome, startupTimeoutMs: 0 }))
+      await expect(ensureRuntimeDaemonProcess({ configHome, startupTimeoutMs: 0 }))
         .rejects.toMatchObject({ reason: 'timeout' });
       expect(terminate).toHaveBeenCalledTimes(3);
     } finally { rmSync(configHome, { recursive: true, force: true }); }

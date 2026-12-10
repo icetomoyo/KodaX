@@ -346,7 +346,7 @@ Markdown Agent / SDK profile 的行为指令通过 `agentProfile.instructions` �
 - `kodax config`、`integrations`、`mcp`、`extensions`、`a2a`、`sandbox`、`execpolicy` 默认打印给人看的文本。解析输出的脚本加 `--json`，得到的 JSON 与以前相同；`execpolicy --pretty` 隐含 `--json`。`kodax integrations` 检查失败时两种形式都退出 1。
 - 用法错误退出 2，以前是 1：未知命令或开关、缺少或多余的参数、取值不合法，以及 `kodax -h` 后跟未知主题。命令运行失败仍是 1。
 - `-n`/`--new`、`-y`/`--auto`、`--extension` 已删除，使用时退出 2 并说明替代写法。
-- `kodax -s list|delete <id>|delete-all|cleanup-acp` 改为 `kodax sessions list|delete <id>|delete-all|cleanup-acp`。旧写法在 0.7.100 之前仍可用，会往 stderr 打一行提示；`kodax sessions list --json` 给脚本用。
+- `kodax -s list|delete <id>|delete-all|cleanup-acp`（以及 `--apply-session-cleanup`）已在 `v0.8.0-alpha.1` 移除，改用 `kodax sessions list|delete <id>|delete-all|cleanup-acp [--apply]`；`kodax sessions list --json` 给脚本用（普通 `-s <sessionId>` 与 `-s resume` 保持不变）。
 - `kodax execpolicy check --mode <profile>` 改为 `--permission-mode <profile>`；旧写法在命令行上从来没有生效过。
 - 不带子命令的 `kodax memory`、`kodax skill` 把帮助打到 stderr 并退出 1，和其他命令组一致。
 
@@ -1031,7 +1031,7 @@ next_run 值在新 Run
 | 原入口 | 迁移结果 |
 | --- | --- |
 | `createKodaXRuntime()` 或 `mode:'embedded'` | 改用 Client；旧 JS 调用返回 `runtime_host_migration_required`，不静默改写生命周期 |
-| `createKodaXRuntime({mode:'daemon'})` | 保留为统一启动器的薄委托；`execPolicy/autoReview` 仍只用于新 Host 的一次性 bootstrap |
+| `createKodaXRuntime({mode:'daemon'})` | 已在 `v0.8.0-alpha.1`（FEATURE_314 T15）随 v1 一起移除；新应用改用 `ensureKodaXHostClient` / `createKodaXHost`，管理员命令规则改写进 `<KODAX_HOME>/exec-policy.jsonc` |
 | `sharedDaemonHost` / `daemonHostRuntimeId` | 内部装配字段，不再在公开类型或构造中接受 |
 | `acquireKodaXInlineOwner` / `setKodaXRuntimeOwnerMode` / `enableKodaXDaemonOwner` | 不再从根入口或 `/runtime` 导出；迁移交给启动器 |
 | `externalAgents` 函数型工厂/策略注入，包括 `mode:'daemon'` 的旧进程内 Host | 明确退役，无透明等价替代；configured A2A 留在唯一 Host 内，独立 `/agent` executor-plane 库继续可用 |

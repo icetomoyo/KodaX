@@ -18,7 +18,7 @@ test('ordinary CLI Host exits after 30 idle seconds and releases ownership', { t
   let ownerPid;
   let supervisorPid;
   try {
-    execFileSync(process.execPath, [cli, '--session', 'list'], {
+    execFileSync(process.execPath, [cli, 'sessions', 'list'], {
       env: environment, windowsHide: true, timeout: 30_000, encoding: 'utf8',
     });
     assert.doesNotMatch(await fs.readFile(path.join(ownerDir, 'bootstrap.log'), 'utf8'), /\[kodax-startup\]/,
