@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -6,6 +6,8 @@ import { createAgent } from '@kodax-ai/agent';
 import type { CapabilityResult } from '@kodax-ai/llm';
 import { createScriptPilot } from './pilot.js';
 import { buildRuntimeSessionState } from '../runtime-session-state.js';
+import { registerConfiguredMcpCapabilityProvider } from '../../capabilities/providers/mcp-adapter.js';
+import { createExtensionRuntime } from '../../extensions/runtime.js';
 import { allowAll } from '../permission-gate.js';
 import { registerTool } from '../../tools/registry.js';
 import type { ExtensionRuntimeContract } from '../../extensions/runtime-contract.js';
@@ -43,7 +45,7 @@ async function fixture(result: CapabilityResult, pagedReads: boolean) {
     getCapabilityPrompt: async () => undefined, getCapabilityPromptContext: async () => undefined,
   };
   const ctx: KodaXToolExecutionContext = { backups: new Map(), extensionRuntime, configHome };
-  const activeToolNames = ['mcp_call', 'web_fetch', definition.name];
+  const activeToolNames = ['mcp_call', 'mcp_read_resource', 'web_fetch', definition.name];
   const budget = { totalBudget: 8, spentBudget: 0, currentHarness: 'H0_DIRECT' as const };
   const dispatch = { ctx, activeToolNames, events: { beforeToolExecute: allowAll },
     runtimeSessionState: buildRuntimeSessionState({
@@ -64,6 +66,56 @@ it('gives cell code the whole result when display truncation shortens an oversiz
   expect(cell.receipts[0]?.result.metadata).toMatchObject({ truncated: true, capacityFallback: true });
   expect(executeCapability).toHaveBeenCalledOnce();
   expect(budget.spentBudget).toBe(1);
+});
+
+it('reads the complete resource text and JSON in a cell after display truncation', async () => {
+  const source = JSON.stringify({ payload: oversized, last: 42 });
+  const { pilot } = await fixture({ kind: 'resource', content: source }, true);
+  const cell = await pilot.run(`const r = await tools.mcp_read_resource({id:'mcp:fixture:resource:oversized'});
+    return {length:r.text().length, last:r.json().last};`, limits);
+  expect(cell.status, cell.error).toBe('completed');
+  expect(cell.value).toEqual({ length: source.length, last: 42 });
+  expect(cell.receipts[0]?.result.metadata).toMatchObject({ truncated: true });
+});
+
+it('cancels the pending MCP resource request when its cell is stopped', async () => {
+  const { dispatch, budget } = await fixture({ kind: 'resource' }, false);
+  const directory = await temporaryDirectory();
+  const server = join(directory, 'slow.cjs');
+  const requestPath = join(directory, 'read.json');
+  const cancelPath = join(directory, 'cancel.json');
+  await writeFile(server, String.raw`
+    const fs = require('node:fs');
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const m = JSON.parse(line);
+      if (m.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id,
+        result: { protocolVersion: '2025-11-25', capabilities: {}, serverInfo: { name: 'slow', version: '1' } } }) + '\n');
+      if (m.method === 'resources/read') fs.writeFileSync(process.argv[2], line);
+      if (m.method === 'notifications/cancelled') fs.writeFileSync(process.argv[3], line);
+    });
+  `);
+  const runtime = createExtensionRuntime().activate();
+  const controller = new AbortController();
+  try {
+    await registerConfiguredMcpCapabilityProvider(runtime, {
+      slow: { type: 'stdio', command: process.execPath, args: [server, requestPath, cancelPath], requestTimeoutMs: 4_000 },
+    }, { cacheDir: directory });
+    const pilot = createScriptPilot({ ...dispatch, abortSignal: controller.signal,
+      ctx: { ...dispatch.ctx, extensionRuntime: runtime } }, budget);
+    const running = pilot.run(`await tools.mcp_read_resource({id:'mcp:slow:resource:memory://slow'});`, limits);
+    await expect.poll(() => readFile(requestPath, 'utf8').catch(() => '')).toContain('resources/read');
+    const request = JSON.parse(await readFile(requestPath, 'utf8'));
+    expect(request.params).toEqual({ uri: 'memory://slow' });
+    controller.abort();
+    await expect.poll(() => readFile(cancelPath, 'utf8').catch(() => '')).toContain('notifications/cancelled');
+    expect(JSON.parse(await readFile(cancelPath, 'utf8')).params).toMatchObject({
+      requestId: request.id, reason: expect.stringMatching(/cancel/i),
+    });
+    expect((await running).status).toBe('cancelled');
+  } finally {
+    controller.abort();
+    await runtime.dispose();
+  }
 });
 
 it('gives cell code the whole fetched page when a web_fetch result is truncated for display', async () => {

@@ -373,6 +373,7 @@ export type {
   CapabilityCacheEntry,
   CapabilityCacheSource,
   CapabilityExecuteOptions,
+  CapabilityReadOptions,
   CapabilityProgressUpdate,
   CapabilityKind,
   CapabilityProvider,

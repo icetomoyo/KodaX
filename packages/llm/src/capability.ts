@@ -65,6 +65,10 @@ export interface CapabilityExecuteOptions {
   onProgress?: (update: CapabilityProgressUpdate) => void;
 }
 
+export interface CapabilityReadOptions {
+  signal?: AbortSignal;
+}
+
 export interface CapabilityProvider {
   id: string;
   kinds: CapabilityKind[];
@@ -84,7 +88,11 @@ export interface CapabilityProvider {
     input: Record<string, unknown>,
     options?: CapabilityExecuteOptions,
   ): Promise<CapabilityResult>;
-  read?: (id: string, options?: Record<string, unknown>) => Promise<CapabilityResult>;
+  read?(
+    id: string,
+    options?: Record<string, unknown>,
+    controls?: CapabilityReadOptions,
+  ): Promise<CapabilityResult>;
   getPrompt?: (id: string, args?: Record<string, unknown>) => Promise<unknown>;
   getPromptContext?: (
     options?: CapabilityPromptContextOptions,

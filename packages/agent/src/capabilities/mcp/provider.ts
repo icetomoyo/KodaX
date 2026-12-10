@@ -14,6 +14,7 @@ import type {
   CapabilityPromptContextOptions,
   CapabilityProvider,
   CapabilityExecuteOptions,
+  CapabilityReadOptions,
   CapabilityResult,
   CapabilitySearchFailure,
   CapabilitySearchFreshness,
@@ -222,6 +223,7 @@ export class McpCapabilityProvider implements CapabilityProvider {
   async read(
     id: string,
     options: Record<string, unknown> = {},
+    controls?: CapabilityReadOptions,
   ): Promise<CapabilityResult> {
     const normalizedId = normalizeMcpCapabilityId(id);
     const { serverId, kind, name } = parseMcpCapabilityId(normalizedId);
@@ -229,7 +231,7 @@ export class McpCapabilityProvider implements CapabilityProvider {
       throw new Error(`Capability ${normalizedId} is not an MCP resource.`);
     }
     const runtime = this.requireRuntime(serverId);
-    const result = await runtime.readResource(name, options);
+    const result = await runtime.readResource(name, options, controls);
     return {
       kind: 'resource',
       content: result.content,

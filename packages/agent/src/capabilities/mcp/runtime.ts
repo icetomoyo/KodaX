@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { McpServerConfig as KodaXMcpServerConfig } from './config.js';
 import { getActiveMcpCallContext, runWithMcpCallContext } from './call-context.js';
-import type { CapabilityExecuteOptions, CapabilityProgressUpdate, CapabilityResult, KodaXToolResultContentItem } from '@kodax-ai/llm';
+import type { CapabilityExecuteOptions, CapabilityProgressUpdate, CapabilityReadOptions, CapabilityResult, KodaXToolResultContentItem } from '@kodax-ai/llm';
 import { prepareValidatedImageBlock, validateImageBytesInRun } from '@kodax-ai/llm';
 import { persistImageAsBlock } from '../../media/persist-image.js';
 import { getVisualImageAdmission } from '../../media/visual-admission.js';
@@ -123,10 +123,10 @@ function collectContentMetadata(value: unknown): unknown[] | undefined {
     if (!record) {
       return [];
     }
-    const image = mcpImageRecord(record);
-    if (image) {
+    const attachment = mcpImageRecord(record) ?? mcpBlobResource(record);
+    if (attachment) {
       const remaining = omitRecordKeys(record, new Set(['type', 'data', 'blob', 'resource']));
-      if (record.resource) remaining.resource = omitRecordKeys(image, new Set(['data', 'blob']));
+      if (record.resource) remaining.resource = omitRecordKeys(attachment, new Set(['data', 'blob']));
       return Object.keys(remaining).length > 0 ? [remaining] : [];
     }
     const selectedKey = readString(record.text) !== undefined
@@ -224,12 +224,16 @@ function flattenMcpContent(value: unknown): string | undefined {
         if (!record) {
           return stringifyStructuredValue(entry);
         }
+        const resource = mcpBlobResource(record);
+        if (resource && typeof resource.blob === 'string') {
+          return renderResourceBlob(resource, resource.blob);
+        }
         return readTextContent(record.text)
           ?? readTextContent(record.content)
           ?? readString(record.uri)
           ?? stringifyStructuredValue(record);
       })
-      .filter((part): part is string => part !== undefined && part.length > 0);
+      .filter((part): part is string => part !== undefined);
     return parts.length > 0 ? parts.join('\n\n') : undefined;
   }
 
@@ -300,12 +304,41 @@ async function normalizeMcpContent(value: unknown, sourceKey: string): Promise<C
   } finally { if (!retained) reservation?.cancel(); }
 }
 
+const MAX_TEXT_RESOURCE_BLOB_BYTES = 1024 * 1024;
+
+function renderResourceBlob(resource: Record<string, unknown>, blob: string): string {
+  const mimeType = readString(resource.mimeType) ?? 'application/octet-stream';
+  const uri = readString(resource.uri) ?? 'unknown URI';
+  // Buffer's base64 decoder accepts malformed input and can silently drop bytes.
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(blob) || blob.length % 4 === 1
+    || (blob.endsWith('=') && blob.length % 4 !== 0)) {
+    return `[MCP resource has invalid base64: ${mimeType}, ${uri}]`;
+  }
+  const size = Buffer.byteLength(blob, 'base64');
+  if (!isTextResource(mimeType)) return `[Binary MCP resource: ${mimeType}, ${size} bytes, ${uri}]`;
+  if (size > MAX_TEXT_RESOURCE_BLOB_BYTES) {
+    return `[MCP resource exceeds text decoding limit: ${mimeType}, ${size} bytes, ${uri}]`;
+  }
+  return Buffer.from(blob, 'base64').toString('utf8');
+}
+
+function mcpBlobResource(entry: Record<string, unknown>): Record<string, unknown> | undefined {
+  const resource = entry.type === 'resource' ? asRecord(entry.resource) : entry;
+  return typeof resource?.blob === 'string' ? resource : undefined;
+}
+
+function isTextResource(mimeType: string): boolean {
+  const type = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return type.startsWith('text/') || type.endsWith('+json') || type.endsWith('+xml')
+    || ['application/json', 'application/xml', 'application/javascript', 'application/yaml'].includes(type);
+}
+
 function mcpImageRecord(entry: unknown): Record<string, unknown> | undefined {
   const record = asRecord(entry);
   if (record?.type === 'image') return record;
-  const resource = record?.type === 'resource' ? asRecord(record.resource) : record;
+  const resource = record && mcpBlobResource(record);
   return typeof resource?.mimeType === 'string' && resource.mimeType.startsWith('image/')
-    && typeof resource.blob === 'string' ? resource : undefined;
+    && !isTextResource(resource.mimeType) ? resource : undefined;
 }
 
 function jsonRpcString(payload: Record<string, unknown>): string {
@@ -915,7 +948,11 @@ export class McpServerRuntime {
     });
   }
 
-  async readResource(name: string, options: Record<string, unknown>): Promise<{
+  async readResource(
+    name: string,
+    options: Record<string, unknown>,
+    controls?: CapabilityReadOptions,
+  ): Promise<{
     content?: CapabilityResult['content'];
     structuredContent?: unknown;
     metadata?: Record<string, unknown>;
@@ -924,7 +961,7 @@ export class McpServerRuntime {
     const response = await this.request('resources/read', {
       uri: name,
       ...options,
-    });
+    }, getRequestTimeoutMs(this.config), true, controls);
     const record = asRecord(response);
     const contents = Array.isArray(record?.contents) ? record.contents : [];
     const contentMetadata = collectContentMetadata(contents);

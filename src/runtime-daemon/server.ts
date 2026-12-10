@@ -4126,8 +4126,8 @@ function mergeExtensionRuntimeContracts(
         ? host.executeCapability(providerId, capabilityId, input, options)
         : base.executeCapability(providerId, capabilityId, input, options);
     },
-    readCapability(providerId, capabilityId, options) {
-      return base.readCapability(providerId, capabilityId, options);
+    readCapability(providerId, capabilityId, options, controls) {
+      return base.readCapability(providerId, capabilityId, options, controls);
     },
     getCapabilityPrompt(providerId, capabilityId, args) {
       return base.getCapabilityPrompt(providerId, capabilityId, args);

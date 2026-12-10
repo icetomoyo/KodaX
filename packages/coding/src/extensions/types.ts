@@ -27,6 +27,7 @@ export type { ExecOptions, ExecResult, WebhookOptions, WebhookResult } from './h
 // without a coding dependency. Re-exported here for backward compatibility.
 import type {
   CapabilityExecuteOptions,
+  CapabilityReadOptions,
   CapabilityKind,
   CapabilityProvider,
   CapabilityResult,
@@ -38,6 +39,7 @@ import type {
 } from '@kodax-ai/agent';
 export type {
   CapabilityExecuteOptions,
+  CapabilityReadOptions,
   CapabilityKind,
   CapabilityProvider,
   CapabilityResult,

@@ -16,6 +16,7 @@ import type {
   CapabilityKind,
   CapabilityProvider,
   CapabilityExecuteOptions,
+  CapabilityReadOptions,
   CapabilityResult,
   CapabilitySearchSnapshot,
   KodaXExtensionSessionRecord,
@@ -89,6 +90,7 @@ export interface CapabilityRuntimeContract {
     providerId: string,
     capabilityId: string,
     options?: Record<string, unknown>,
+    controls?: CapabilityReadOptions,
   ): Promise<CapabilityResult>;
 
   getCapabilityPrompt(

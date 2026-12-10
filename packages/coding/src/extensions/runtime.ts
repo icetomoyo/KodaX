@@ -1085,6 +1085,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
     providerId: string,
     capabilityId: string,
     options: Record<string, unknown> = {},
+    controls?: import('./types.js').CapabilityReadOptions,
   ): Promise<import('./types.js').CapabilityResult> {
     const provider = this.getCapabilityProvider(providerId);
     if (!provider?.read) {
@@ -1096,7 +1097,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
       capabilityId,
       kind: 'resource',
     });
-    return this.withCapabilityProvider(provider, () => provider.read!(capabilityId, options));
+    return this.withCapabilityProvider(provider, () => provider.read!(capabilityId, options, controls));
   }
 
   async getCapabilityPrompt(
@@ -2263,10 +2264,11 @@ export class CombinedExtensionRuntime implements ExtensionRuntimeContract {
     providerId: string,
     capabilityId: string,
     options: Record<string, unknown> = {},
+    controls?: import('./types.js').CapabilityReadOptions,
   ): ReturnType<KodaXExtensionRuntime['readCapability']> {
     return this.firstCapabilityResult(providerId, [
-      () => this.primary.readCapability(providerId, capabilityId, options),
-      () => this.secondary.readCapability(providerId, capabilityId, options),
+      () => this.primary.readCapability(providerId, capabilityId, options, controls),
+      () => this.secondary.readCapability(providerId, capabilityId, options, controls),
     ]);
   }
 

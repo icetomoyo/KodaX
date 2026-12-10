@@ -369,6 +369,7 @@ export type {
 // (commands / files / logger) stays in @kodax-ai/coding/src/extensions/.
 export type {
   CapabilityExecuteOptions,
+  CapabilityReadOptions,
   CapabilityProgressUpdate,
   CapabilityKind,
   CapabilityPromptContextOptions,

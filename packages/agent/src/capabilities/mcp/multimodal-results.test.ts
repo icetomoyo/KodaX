@@ -26,7 +26,11 @@ beforeEach(async () => {
       const resource = { uri: 'image://pixel', mimeType: 'image/png', blob: '${PNG}' };
       if (m.method === 'initialize') result = { protocolVersion: '2025-11-25', capabilities: {}, serverInfo: { name: 'media', version: '1' } };
       if (m.method === 'tools/list') result = { tools: [] };
-      if (m.method === 'resources/read') result = { contents: [resource] };
+      if (m.method === 'resources/read') {
+        const { uri, mimeType, blob } = m.params;
+        const data = uri === 'memory://large' ? Buffer.alloc(1024 * 1024 + 1, 97).toString('base64') : blob;
+        result = { contents: [data === undefined ? resource : { uri, mimeType, blob: data }] };
+      }
       if (m.method === 'tools/call') result = { isError: true, content: [
         { type: 'text', text: 'Server evidence' }, { type: 'resource', resource },
         ...(['mixed', 'malformed-base64', 'unsupported-mime'].includes(m.params.name) ? [{ type: 'image',
@@ -45,6 +49,44 @@ afterEach(async () => {
   await runtime?.dispose();
   vi.unstubAllEnvs();
   await rm(directory, { recursive: true, force: true });
+});
+
+it('decodes text resource blobs by MIME type and preserves UTF-8 and whitespace', async () => {
+  const samples = [
+    ['text/plain', ''],
+    ['application/json; charset=UTF-8', '  {"n":4}  '],
+    ['text/csv', 'name,value\nalpha,42\n'],
+    ['application/vnd.test+json', '{"value":42}'],
+    ['application/xml', '<x/>'],
+    ['application/atom+xml', '<feed/>'],
+    ['image/svg+xml', '<svg>星</svg>'],
+    ['application/javascript', 'read();'],
+    ['application/yaml', 'value: 42'],
+  ] as const;
+  for (const [mimeType, text] of samples) {
+    const blob = Buffer.from(text).toString('base64');
+    const result = await runtime.readResource('memory://text', { mimeType, blob });
+    expect(result.content, mimeType).toBe(text);
+    expect(result.metadata?.contentMetadata).toEqual([{ uri: 'memory://text', mimeType }]);
+  }
+});
+
+it('reports malformed base64 instead of returning an empty or partial resource', async () => {
+  const result = await runtime.readResource('memory://broken', { mimeType: 'text/plain', blob: '!!' });
+  expect(result.content).toMatch(/invalid base64/i);
+  expect(result.content).toContain('memory://broken');
+});
+
+it.each([
+  ['memory://pdf', 'application/pdf', 'AP8=', '2 bytes', /binary/i],
+  ['memory://large', 'text/plain', undefined, '1048577 bytes', /limit/i],
+] as const)('summarizes %s with its URI, MIME type and decoded byte count', async (uri, mimeType, blob, size, reason) => {
+  const result = await runtime.readResource(uri, { mimeType, blob });
+  expect(JSON.stringify(result).length).toBeLessThan(500);
+  expect(result.content).toContain(uri);
+  expect(result.content).toContain(mimeType);
+  expect(result.content).toContain(size);
+  expect(result.content).toMatch(reason);
 });
 
 it.each(['resource', 'embedded-resource'])('preserves %s image bytes as durable attachments', async (route) => {

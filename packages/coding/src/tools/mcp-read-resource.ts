@@ -34,7 +34,7 @@ export async function toolMcpReadResource(
       id: _id,
       ...options
     } = input;
-    const result = await ctx.extensionRuntime.readCapability('mcp', capabilityId, options);
+    const result = await ctx.extensionRuntime.readCapability('mcp', capabilityId, options, { signal: ctx.abortSignal });
     return renderCapabilityToolResult(result, content => renderRetrievalResult({
       tool: 'mcp_read_resource',
       scope: 'remote',
@@ -48,7 +48,7 @@ export async function toolMcpReadResource(
         capabilityKind: result.kind,
         ...omitRepeatedMetadata(result.metadata),
       },
-    }));
+    }), ctx);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return `[Tool Error] mcp_read_resource: ${message}`;
