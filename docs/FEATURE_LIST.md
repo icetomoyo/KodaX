@@ -2831,7 +2831,7 @@ fixed GitHub binary archive sidecar omission before tagging.
 | `324` | TUI v2 Interface | REPL / TUI + SDK / Host Protocol | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_324-tui-v2-interface) and [Addition](#2026-12-03-feature_324-addition) — Implemented on `KodaX-next-dev` 2026-12-05 (U01–U19), unreleased, manual checklist pending (SSH real-terminal pass, by-hand checks, bundle re-measure) |
 | `333` | REPL Interaction and Visual Unification | REPL / TUI | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_333-repl-interaction-and-visual-unification) and [Addition](#2026-12-06-feature_333-addition) — Planned; follows `324`: measured defects first, then one keyboard and mouse grammar, one visual grammar, motion (V01–V20) |
 | `336` | Rewind with Workspace File Checkpoints and Safe Rollback | Enhancement / Session + Host Protocol + REPL | High | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_336-rewind-with-workspace-file-checkpoints-and-safe-rollback) and [Addition](#2026-12-07-feature_336-addition) — Planned; protocol v2 revision 7, tool-level file checkpointing behind `WorkspaceCheckpointBackend`, preview, conflict guard, transactional compensation, and `pre-rewind` undo (R01–R06) |
-| `319` | MCP Tool Call Progress | MCP / Host Protocol | Medium | After SDK v2 | [Addition](#2026-11-25-feature_319-addition) — Planned; starts after the v2 protocol work on `KodaX-next-dev` settles |
+| `319` | MCP Tool Call Progress and Protocol Hardening | MCP / Host Protocol | Medium | `v0.8.0` | [v0.8.0](features/v0.8.0.md#feature_319-mcp-tool-call-progress-and-protocol-hardening) and [Addition](#2026-11-25-feature_319-addition) — Planned; spec & tickets landed on `KodaX-next-dev` (2026-12-10, rides protocol v2 rev 7, `M01`–`M04`: MCP progress forwarding + `mcp_read_resource` script projection/cancel + `structuredContent` dedup + `resources/templates/list` + non-image blob handling) |
 | `300` | Git Execution Consolidation with Shared macOS Preflight | Refactor | Medium | `v0.7.99` | [v0.7.99](features/v0.7.99.md#feature_300-git-execution-consolidation-with-shared-macos-preflight) — Planned; design only |
 | `287` | Advisor Mode Virtual Provider | Enhancement / LLM Provider + Session Quality | High | `v0.8.13` | [v0.8.13](features/v0.8.13.md#feature_287-advisor-mode-virtual-provider) |
 | `288` | CLI-Space Daemon Profile Alignment | Enhancement / Runtime + Multi-Client UX | High | `v0.8.14` | [v0.8.14](features/v0.8.14.md#feature_288-cli-space-daemon-profile-alignment) |
@@ -3275,23 +3275,12 @@ fixed GitHub binary archive sidecar omission before tagging.
 
 ## 2026-11-25 FEATURE_319 Addition
 
-- Status: Planned. Owner decision (2026-11-25): customers need to see progress
-  of long MCP tool calls; build it on `KodaX-next-dev` after the v2 protocol
-  work settles, so it is not built against the old protocol first.
-- Today: the MCP client sends `_meta.progressToken` on `tools/call` and each
-  `notifications/progress` re-arms the call timeout, so long calls are no
-  longer killed. The progress itself is dropped.
-- Shape: `McpServerRuntime.callTool` takes a progress callback; `mcp_call`
-  (and run-scoped Host MCP tools) forward each update to
-  `ctx.reportToolProgress`, which already feeds `onToolProgress`, the Session
-  view `tool.progress` field, `tool.progress` Runtime events and the REPL tool
-  row. Text is the server `message`, else `Progress {progress}/{total}`.
-- Open for the v2 contract: whether `tool.progress` carries numeric
-  `progress`/`total` next to the text so SDK and Space clients can draw a bar,
-  and how often updates are coalesced before they reach the wire.
-- Peers (2026-11-25): pi shows MCP progress in the live tool card and over
-  RPC; codex defines `item/mcpToolCall/progress` but never sends it; opencode
-  requests progress only to keep proxies alive and drops it.
+- Status: Planned (updated 2026-12-10 on `KodaX-next-dev` for `v0.8.0`, rides unreleased Host protocol v2 revision 7). Owner decision (2026-11-25): customers need to see progress of long MCP tool calls; build it on `KodaX-next-dev` after the v2 protocol work settles, so it is not built against the old protocol first.
+- 2026-12-10 scope alignment (after OpenAI `mcpfs` primary-source evaluation): keep KodaX's zero-dependency MCP + default QuickJS `script_exec` architecture (no FUSE/virtio-fs/CLI shim projection, no `resources/subscribe` or Resource TTL cache to avoid stale reads); bundle four tightly related universal MCP gaps with `FEATURE_319`: `mcp_read_resource` `ctx` projection & `AbortSignal` cancellation, `structuredContent`/`content` semantic JSON dedup, `resources/templates/list` discovery, and explicit non-image `blob` handling + `callTool` non-replay verification. MCP Skills extension (`io.modelcontextprotocol/skills` / SEP-2640) is slated as a separate follow-up Feature right after `FEATURE_319`.
+- Spec & design block: [v0.8.0](features/v0.8.0.md#feature_319-mcp-tool-call-progress-and-protocol-hardening).
+- Today: the MCP client sends `_meta.progressToken` on `tools/call` and each `notifications/progress` re-arms the call timeout, so long calls are no longer killed. The progress itself is dropped.
+- Shape: `McpServerRuntime.callTool` takes a progress callback; `mcp_call` (and run-scoped Host MCP tools) forward each update to `ctx.reportToolProgress` (covering both `direct` and default `toolMode: 'script'`), which feeds `onToolProgress`, the Session view `tool.progress` + optional numeric `progressValue`/`progressTotal`, `tool.progress` Runtime events and the REPL tool row. Text is the server `message`, else `Progress {progress}/{total}`.
+- Peers (2026-11-25): pi shows MCP progress in the live tool card and over RPC; codex defines `item/mcpToolCall/progress` but never sends it; opencode requests progress only to keep proxies alive and drops it.
 
 ## 2026-11-23 FEATURE_318 Addition
 
