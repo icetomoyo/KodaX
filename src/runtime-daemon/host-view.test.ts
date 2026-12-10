@@ -588,4 +588,24 @@ describe('a v1 view in v2 terms', () => {
       expect.objectContaining({ id: 'verdict', type: 'info', text: 'Check the result.' }),
     ]);
   });
+
+  it('omits non-finite or non-positive tool progress numbers so live views stay schema-valid', () => {
+    const items: ClientViewItem[] = [
+      { id: 'zero-total', type: 'tool', text: '', tool: { callId: 'c1', name: 'custom', status: 'running',
+        progress: 'Working', progressValue: 2, progressTotal: 0 } },
+      { id: 'nan-value', type: 'tool', text: '', tool: { callId: 'c2', name: 'custom', status: 'running',
+        progress: 'Working', progressValue: Number.NaN, progressTotal: 5 } },
+      { id: 'orphan-total', type: 'tool', text: '', tool: { callId: 'c3', name: 'custom', status: 'running',
+        progress: 'Working', progressTotal: 5 } },
+      { id: 'valid', type: 'tool', text: '', tool: { callId: 'c4', name: 'custom', status: 'running',
+        progress: 'Uploading', progressValue: 3, progressTotal: 5 } },
+    ];
+    const parsed = SessionView.parse(toSessionView(v1View(items))).items.map(item => item.tool);
+    expect(parsed).toEqual([
+      expect.objectContaining({ callId: 'c1', progress: 'Working', progressValue: 2, progressTotal: undefined }),
+      expect.objectContaining({ callId: 'c2', progress: 'Working', progressValue: undefined, progressTotal: undefined }),
+      expect.objectContaining({ callId: 'c3', progress: 'Working', progressValue: undefined, progressTotal: undefined }),
+      expect.objectContaining({ callId: 'c4', progress: 'Uploading', progressValue: 3, progressTotal: 5 }),
+    ]);
+  });
 });

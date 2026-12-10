@@ -438,6 +438,10 @@ export function toViewItem(
   item: ClientViewItem, id: string = item.id, writing?: ReadonlyMap<string, string | undefined>, workspaceRoot?: string,
 ): Readonly<Record<string, unknown>> {
   const { tool } = item;
+  const progressValue = typeof tool?.progressValue === 'number' && Number.isFinite(tool.progressValue)
+    ? tool.progressValue : undefined;
+  const progressTotal = progressValue !== undefined && typeof tool?.progressTotal === 'number'
+    && Number.isFinite(tool.progressTotal) && tool.progressTotal > 0 ? tool.progressTotal : undefined;
   const kind = noticeKind(item.icon) ?? (item.noticeCode === 'provider_declined' ? 'output' : item.noticeCode !== undefined ? 'notice' : undefined);
   const code = item.noticeCode ?? (kind === 'compaction' ? 'compaction' : undefined);
   const live = writing !== undefined && (tool !== undefined
@@ -464,8 +468,8 @@ export function toViewItem(
       outputSaved: tool.outputPath !== undefined ? true : undefined,
       change: tool.fileChange === undefined ? undefined : toFileChange(tool.fileChange, workspaceRoot),
       progress: tool.progress,
-      progressValue: tool.progressValue,
-      progressTotal: tool.progressTotal,
+      progressValue,
+      progressTotal,
       startedAt: wholeNumber(tool.startedAt),
       endedAt: wholeNumber(tool.endedAt),
     },

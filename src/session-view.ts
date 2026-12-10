@@ -462,8 +462,13 @@ export class SessionViewOwner {
       onToolProgress: (update, meta) => {
         if (!isPrimary(meta)) { childActivity('progress', update.message, meta); return; }
         const item = state.items.find((item) => item.id === toolItemId(update.id));
-        if (item?.tool?.status === 'running') upsert({ ...item, tool: { ...item.tool,
-          progress: update.message, progressValue: update.progress, progressTotal: update.total } });
+        if (item?.tool?.status === 'running') {
+          const progressValue = typeof update.progress === 'number' && Number.isFinite(update.progress)
+            ? update.progress : undefined;
+          const progressTotal = progressValue !== undefined && typeof update.total === 'number'
+            && Number.isFinite(update.total) && update.total > 0 ? update.total : undefined;
+          upsert({ ...item, tool: { ...item.tool, progress: update.message, progressValue, progressTotal } });
+        }
       },
       onToolResult: (result, meta) => {
         if (!isPrimary(meta)) { childActivity('tool', `${result.name} completed`, meta); return; }

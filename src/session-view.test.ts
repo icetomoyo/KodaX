@@ -93,6 +93,30 @@ it.each(['result', 'cancelled run'])('keeps numeric tool progress live only thro
   } finally { observation.close(); await owner.close(); }
 });
 
+it('drops non-finite or non-positive numeric tool progress while keeping the stage message', async () => {
+  const owner = new SessionViewOwner(async () => ({ session: { id: 'session', title: 'Sanitize' },
+    settings: {}, items: [], queue: [], interactions: [], runs: [] }), async () => {});
+  const views: ClientSessionView[] = [];
+  const observation = await owner.observe('session', view => views.push(view));
+  const events = owner.events('session', 'run');
+  const tool = { id: 'call', name: 'custom_tool' };
+  const latest = () => views.at(-1)?.items.find(item => item.tool?.callId === tool.id)?.tool;
+  try {
+    events.onToolUseStart?.(tool);
+    events.onToolProgress?.({ id: tool.id, message: 'Step 1', progress: 2, total: 0 });
+    await expect.poll(latest).toMatchObject({ progress: 'Step 1', progressValue: 2 });
+    expect(latest()?.progressTotal).toBeUndefined();
+    events.onToolProgress?.({ id: tool.id, message: 'Step 2', progress: Number.NaN, total: 5 });
+    await expect.poll(() => latest()?.progress).toBe('Step 2');
+    expect(latest()?.progressValue).toBeUndefined();
+    expect(latest()?.progressTotal).toBeUndefined();
+    events.onToolProgress?.({ id: tool.id, message: 'Step 3', progress: Number.POSITIVE_INFINITY, total: -1 });
+    await expect.poll(() => latest()?.progress).toBe('Step 3');
+    expect(latest()?.progressValue).toBeUndefined();
+    expect(latest()?.progressTotal).toBeUndefined();
+  } finally { observation.close(); await owner.close(); }
+});
+
 it('retains separate checkpoints when different outputs reuse a tool call ID', async () => {
   let saved: KodaXSessionData['uiHistory'];
   const owner = new SessionViewOwner(async () => ({ session: { id: 'session', title: 'Repeated calls' },
