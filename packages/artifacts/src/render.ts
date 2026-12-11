@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import type { PresentationData, SlideHandle } from '@aiden0z/pptx-renderer';
 import type { PresentationRef, ArtifactResult, Diagnostic, RasterEvidence, RenderInput } from './types.js';
-import type { ArtifactRuntimeOptions } from './runtime.js';
+import type { ArtifactRuntimeOptions } from './types.js';
 import { hashBytes } from './files.js';
 import { convertWithLibreOffice } from './libreoffice.js';
 import { saveEvidence } from './evidence-files.js';

@@ -10,15 +10,17 @@
  * Example: /mode ac -> suggests accept-edits, auto
  */
 
-import type { Completer, Completion } from '../autocomplete.js';
-import { findCommandSlashIndex } from '../autocomplete.js';
+import {
+  findCommandSlashIndex,
+  type ArgumentDefinition,
+  type CommandArgumentsRegistry,
+  type Completer,
+  type Completion,
+} from './types.js';
 import { getCommandArguments } from './command-arguments.js';
 
-// FEATURE_093 (v0.7.24): type declarations moved to `./types.ts` so
-// `command-arguments.ts` can consume them without a back-edge to this file.
 // Re-exported here for backward compatibility with existing consumers.
 export type { ArgumentDefinition, CommandArgumentsRegistry } from './types.js';
-import type { ArgumentDefinition, CommandArgumentsRegistry } from './types.js';
 import type { CommandCallbacks, CurrentConfig } from '../../commands/types.js';
 
 export interface HostArgumentSource {

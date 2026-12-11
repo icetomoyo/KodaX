@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { ArtifactRuntimeOptions } from './runtime.js';
+import type { ArtifactRuntimeOptions } from './types.js';
 
 const run = promisify(execFile);
 // Windows soffice.exe is a GUI launcher that blocks on CLI calls; its sibling soffice.com is the console entry.

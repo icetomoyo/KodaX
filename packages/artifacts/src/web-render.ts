@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { ArtifactRef, ArtifactResult, CaptureInput, Diagnostic, EvidenceLocator, RasterEvidence, VisualSource } from './types.js';
-import type { ArtifactRuntimeOptions } from './runtime.js';
+import type { ArtifactRuntimeOptions } from './types.js';
 import { withArtifactPage } from './browser.js';
 import { artifactPath, hashBytes } from './files.js';
 import { saveEvidence } from './evidence-files.js';

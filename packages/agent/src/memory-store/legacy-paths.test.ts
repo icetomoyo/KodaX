@@ -39,7 +39,7 @@ import {
   resolveScopedMemoryRoot,
   sanitizeProjectKey,
   tryGitRemote,
-} from './paths.js';
+} from './legacy-paths.js';
 
 describe('sanitizeProjectKey', () => {
   it('strips https:// + .git → host-user-repo', () => {

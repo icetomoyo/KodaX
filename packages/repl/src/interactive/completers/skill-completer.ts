@@ -8,7 +8,7 @@
  *   /skill:code-review
  */
 
-import type { Completer, Completion } from '../autocomplete.js';
+import type { Completer, Completion } from './types.js';
 import {
   getSkillRegistry,
   initializeSkillRegistry,

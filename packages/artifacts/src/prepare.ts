@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { defaultBrowserExecutable } from './render.js';
 import { withArtifactPage } from './browser.js';
-import type { ArtifactRuntimeOptions } from './runtime.js';
+import type { ArtifactRuntimeOptions } from './types.js';
 import type { ArtifactResult } from './types.js';
 
 export async function browserAvailable(options: ArtifactRuntimeOptions): Promise<boolean> {

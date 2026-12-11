@@ -641,8 +641,8 @@ export type {
 } from './runtime-middleware/index.js';
 
 export { hashCwd, isAutoManagedMemoryFile, parseMemoryTypeFromFilename, resolveMemoryRoot,
-  resolveScopedMemoryRoot, type DurableMemoryScope, sanitizeProjectKey, tryGitRemote } from './memory/paths.js';
-export type { MemoryContextIdentity } from './memory/identity.js';
+  resolveScopedMemoryRoot, type DurableMemoryScope, sanitizeProjectKey, tryGitRemote } from './memory-store/legacy-paths.js';
+export type { MemoryContextIdentity } from './memory-store/identity.js';
 export * from './memory-store/index.js';
 export { importApprovedLearnedSkills } from './learning/learned-skill-driver.js';
 export {

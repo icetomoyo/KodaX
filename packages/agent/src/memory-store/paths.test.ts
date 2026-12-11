@@ -5,7 +5,7 @@ import * as path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { isAutoManagedMemoryFile } from '../memory/paths.js';
+import { isAutoManagedMemoryFile } from './legacy-paths.js';
 import { setAgentConfigHome } from '../runtime/agent-home.js';
 import { resolveNoteRoot } from './paths.js';
 

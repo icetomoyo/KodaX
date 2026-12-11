@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
 import type { ArtifactRef, ArtifactResult, CaptureInput, Diagnostic, RasterEvidence, VisualSource } from './types.js';
-import type { ArtifactRuntimeOptions } from './runtime.js';
+import type { ArtifactRuntimeOptions } from './types.js';
 import { withArtifactPage } from './browser.js';
 import { saveEvidence } from './evidence-files.js';
 import { decodeArtifactResult } from './contract.js';

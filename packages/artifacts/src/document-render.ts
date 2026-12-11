@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
 import type { Page } from 'playwright-core';
 import type { ArtifactRef, ArtifactResult, Diagnostic, RenderInput, RasterEvidence } from './types.js';
-import type { ArtifactRuntimeOptions } from './runtime.js';
+import type { ArtifactRuntimeOptions } from './types.js';
 import { withArtifactPage } from './browser.js';
 import { saveEvidence } from './evidence-files.js';
 import { decodeArtifactResult } from './contract.js';

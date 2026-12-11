@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { ArtifactCapability, ArtifactOperation, ArtifactRef, ArtifactRequest, ArtifactResult, ArtifactResults, ArtifactExecutionPort } from './types.js';
+import type { ArtifactCapability, ArtifactOperation, ArtifactRef, ArtifactRequest, ArtifactResult, ArtifactResults, ArtifactExecutionPort, ArtifactRuntimeOptions } from './types.js';
 import { artifactPath, hashBytes, readArtifactSource, writePresentation } from './files.js';
 import { decodeArtifactRequest, decodeArtifactResult } from './contract.js';
 import { assertCurrentSource, readEvidenceFile, saveEvidence } from './evidence-files.js';
@@ -9,7 +9,7 @@ import { browserAvailable, prepareBrowser } from './prepare.js';
 import { detectFormat, isAnimatedWebp, isVideoFormat } from './formats.js';
 import type { AnimatedFormat, VideoFormat } from './formats.js';
 
-export interface ArtifactRuntimeOptions { readonly workspaceRoot: string; readonly browserExecutable?: string; readonly libreOfficeExecutable?: string; readonly ffmpegExecutable?: string; readonly maxRenderPages?: number; readonly signal?: AbortSignal }
+export type { ArtifactRuntimeOptions } from './types.js';
 /** Explicit local authority for independent, trusted Node hosts. Product UIs use the Host port. */
 export function createNodeArtifactPort(options: ArtifactRuntimeOptions): ArtifactExecutionPort {
  return { execute: (request, signal) => executeArtifactRequest(request, { ...options,

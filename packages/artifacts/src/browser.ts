@@ -1,5 +1,5 @@
 import { chromium, type Page } from 'playwright-core';
-import type { ArtifactRuntimeOptions } from './runtime.js';
+import type { ArtifactRuntimeOptions } from './types.js';
 import { defaultBrowserExecutable } from './render.js';
 
 export async function withArtifactPage<T>(options: ArtifactRuntimeOptions, use: (page: Page) => Promise<T>): Promise<T> {

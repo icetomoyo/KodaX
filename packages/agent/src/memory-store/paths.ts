@@ -8,7 +8,7 @@
 import * as path from 'node:path';
 
 import { getAgentConfigHome } from '../runtime/agent-home.js';
-import { resolveProjectKey } from '../memory/paths.js';
+import { resolveProjectKey } from './legacy-paths.js';
 import type { NoteScope } from './record.js';
 
 /** `home` is the config home of the runtime that owns the run; it defaults to the process's agent home. */

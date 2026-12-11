@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ArtifactRef, ArtifactResult, CaptureInput, Diagnostic, RasterEvidence, VisualSource } from './types.js';
-import type { ArtifactRuntimeOptions } from './runtime.js';
+import type { ArtifactRuntimeOptions } from './types.js';
 import type { VideoFormat } from './formats.js';
 import { saveEvidence } from './evidence-files.js';
 import { decodeArtifactResult } from './contract.js';

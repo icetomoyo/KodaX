@@ -3,7 +3,7 @@
  * (no sidecar). A hand-edited file with only a `description:` is a valid active
  * note; an unrecognised `status:` never activates a note.
  */
-import { parseFrontmatterFields } from '../memory/frontmatter.js';
+import { parseFrontmatterFields } from './frontmatter.js';
 
 export type NoteType = 'user' | 'feedback' | 'project' | 'reference' | 'procedure';
 export type NoteScope = 'user' | 'project';

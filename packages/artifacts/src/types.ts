@@ -81,3 +81,4 @@ export type ArtifactRequest<Operation extends ArtifactOperation = ArtifactOperat
  { [Key in Operation]: { readonly operation: Key; readonly input: ArtifactInputs[Key] } }[Operation];
 export type ArtifactResult<O extends ArtifactOperation = ArtifactOperation> = ArtifactResults[O] & ResultFields;
 export interface ArtifactExecutionPort { execute<O extends ArtifactOperation>(request: ArtifactRequest<O>, signal?: AbortSignal): Promise<ArtifactResults[O]> }
+export interface ArtifactRuntimeOptions { readonly workspaceRoot: string; readonly browserExecutable?: string; readonly libreOfficeExecutable?: string; readonly ffmpegExecutable?: string; readonly maxRenderPages?: number; readonly signal?: AbortSignal }
