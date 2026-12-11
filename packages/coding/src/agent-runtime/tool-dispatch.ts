@@ -315,6 +315,9 @@ export async function executeToolCall(
       extensionActorIdentity(ctx),
     );
     if (override !== undefined) {
+      if (!toolExecution(toolCall).handoffRequested) {
+        toolExecution(toolCall).isErrorOverride = true;
+      }
       return override;
     }
     if (abortSignal?.aborted) {
@@ -615,6 +618,9 @@ async function executeBridgeToolCall(input: {
     extensionActorIdentity(input.ctx),
   );
   if (override !== undefined) {
+    if (!toolExecution(input.bridgeCall).handoffRequested) {
+      toolExecution(input.bridgeCall).isErrorOverride = true;
+    }
     return override;
   }
   if (input.abortSignal?.aborted) {

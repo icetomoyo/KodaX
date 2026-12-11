@@ -3,7 +3,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
-import type { RunnerToolResult } from '@kodax-ai/agent';
+import type { RunnerToolResult, RunnerWrapUpSignal } from '@kodax-ai/agent';
 import type { KodaXJsonValue, ToolResultData, ToolResultProjection } from '../../types.js';
 import { createScriptControlBudget } from './control.js';
 
@@ -36,6 +36,8 @@ export interface ScriptCellResult {
   readonly pendingCalls?: readonly (Omit<ScriptReceipt, 'result'> & { readonly status: 'pending' | 'unknown' })[];
   /** A leaf asked to end the Run; the call that reports this cell settled carries it. */
   readonly endRun?: { readonly reason?: string };
+  /** A leaf/observer triggered a circuit-breaker wrap-up turn; closes the cell to later calls. */
+  readonly wrapUpRun?: RunnerWrapUpSignal;
 }
 /** Ephemeral Run-owned data; never serialized as a recovery checkpoint. */
 export interface ScriptCellScope {
@@ -131,9 +133,10 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
   const chargeControl = createScriptControlBudget(input.limits);
   let yielded = false;
   let stopped = false;
-  // Set once a leaf ends or hands off the Run: admitted calls drain, later ones are refused.
+  // Set once a leaf ends, suspends, or requests wrap-up of the Run: admitted calls drain, later ones are refused.
   let runControlled = false;
   let endRun: ScriptCellResult['endRun'];
+  let wrapUpRun: ScriptCellResult['wrapUpRun'];
   let deadline!: ReturnType<typeof createCellDeadline>;
   let finish!: (result: Omit<ScriptCellResult, 'receipts' | 'hadToolErrors'>) => void;
   const onAbort = (): void => finish({ status: 'cancelled', error: `Script cancelled (${String(input.signal?.reason ?? 'requested')}); inspect the settled calls before retrying.` });
@@ -228,7 +231,9 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
         await waiting;
         controller.signal.throwIfAborted();
         // Without concurrent preparation, admission precedes the request check below.
-        if (runControlled && input.concurrentPreparation) throw new Error(refusedAfterRunControl(canonical?.name ?? message.name));
+        if (runControlled && input.concurrentPreparation) {
+          throw new Error(refusedAfterRunControl(canonical?.name ?? message.name, wrapUpRun?.reason));
+        }
         if (input.concurrentPreparation) enterPause();
       };
       const pending = (async () => {
@@ -237,12 +242,22 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
         let parameters: Record<string, unknown> = {};
         let result: ScriptToolResult | undefined;
         try {
-          if (runControlled) throw new Error(refusedAfterRunControl(message.name));
-          if (!allowed.has(message.name)) throw new Error(`Tool ${message.name} is outside this Script cell.`);
-          if (Buffer.byteLength(message.input) > input.limits.maxTransferBytes) throw new Error('Script tool input exceeds the transfer limit.');
-          const parsed: unknown = JSON.parse(message.input);
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Tool input must be a JSON object.');
-          parameters = parsed as Record<string, unknown>;
+          if (runControlled) {
+            result = {
+              content: refusedAfterRunControl(message.name, wrapUpRun?.reason),
+              isError: true,
+              metadata: {
+                refusedAfterRunControl: true,
+                ...(wrapUpRun ? { closedForWrapUp: true } : {}),
+              },
+            };
+          } else {
+            if (!allowed.has(message.name)) throw new Error(`Tool ${message.name} is outside this Script cell.`);
+            if (Buffer.byteLength(message.input) > input.limits.maxTransferBytes) throw new Error('Script tool input exceeds the transfer limit.');
+            const parsed: unknown = JSON.parse(message.input);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Tool input must be a JSON object.');
+            parameters = parsed as Record<string, unknown>;
+          }
         } catch (error) { result = { content: `[Tool Error] ${String(error)}`, isError: true }; }
         if (!result) {
           const requested = { id: message.id, name: message.name, input: structuredClone(parameters) };
@@ -252,13 +267,25 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
           try {
             if (!input.concurrentPreparation) enterPause();
             result = await input.invoke(message.name, parameters, controller.signal, message.id, admit, prepare, deadline.awaitPerson);
-          } catch (error) { result = { content: `[Tool Error] ${String(error)}`, isError: true }; }
+          } catch (error) {
+            const errorText = String(error);
+            result = {
+              content: runControlled && errorText.includes('admits no further tool calls')
+                ? refusedAfterRunControl(message.name, wrapUpRun?.reason)
+                : `[Tool Error] ${errorText}`,
+              isError: true,
+              ...(runControlled
+                ? { metadata: { refusedAfterRunControl: true, ...(wrapUpRun ? { closedForWrapUp: true } : {}) } }
+                : {}),
+            };
+          }
           finally { invokeSettled = true; releasePause(); }
         }
         const control = takeRunControl(result);
         result = control.result;
         runControlled ||= control.closesCell;
         endRun ??= control.endRun;
+        wrapUpRun ??= control.wrapUpRun;
         receipts.push({ id: message.id, name: message.name, input: parameters, result });
         const encoded = encodeScriptResult(result);
         const receipt = receipts.at(-1)!;
@@ -292,7 +319,7 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
     const pendingCalls = started.filter(call => !receipts.some(receipt => receipt.id === call.id)).map(call => ({ ...call, status: 'unknown' as const }));
     return { ...(persistenceFailure === undefined ? result : { status: 'failed' as const, error: String(persistenceFailure) }),
       receipts, hadToolErrors: receipts.some(receipt => receipt.result.isError === true), ...(outputs.length ? { outputs } : {}),
-      ...(pendingCalls.length ? { pendingCalls } : {}), ...(endRun ? { endRun } : {}) };
+      ...(pendingCalls.length ? { pendingCalls } : {}), ...(endRun ? { endRun } : {}), ...(wrapUpRun ? { wrapUpRun } : {}) };
   } finally {
     deadline.clear(); input.signal?.removeEventListener('abort', onAbort);
   }
@@ -337,13 +364,28 @@ function createCellDeadline(timeoutMs: number, expire: () => void) {
  * A leaf's Run control applies as for a native call. It leaves the result here,
  * so the guest and the receipts see what a native transcript shows.
  */
-function takeRunControl(result: ScriptToolResult): { result: ScriptToolResult; endRun?: ScriptCellResult['endRun']; closesCell: boolean } {
-  if (result.endRun === undefined && result.handoffRequested === undefined) return { result, closesCell: false };
-  const { endRun, handoffRequested: _handoff, ...rest } = result;
-  return { result: rest, ...(endRun ? { endRun } : {}), closesCell: true };
+function takeRunControl(result: ScriptToolResult): {
+  result: ScriptToolResult;
+  endRun?: ScriptCellResult['endRun'];
+  wrapUpRun?: ScriptCellResult['wrapUpRun'];
+  closesCell: boolean;
+} {
+  if (result.endRun === undefined && result.wrapUpRun === undefined && result.handoffRequested === undefined) {
+    return { result, closesCell: false };
+  }
+  const { endRun, wrapUpRun, handoffRequested: _handoff, ...rest } = result;
+  return {
+    result: rest,
+    ...(endRun ? { endRun } : {}),
+    ...(wrapUpRun ? { wrapUpRun } : {}),
+    closesCell: true,
+  };
 }
 
-function refusedAfterRunControl(name: string): string {
+function refusedAfterRunControl(name: string, wrapUpReason?: string): string {
+  if (wrapUpReason) {
+    return `Tool ${name} was not run: an earlier call in this cell triggered wrap-up (${wrapUpReason}), so this cell admits no further tool calls.`;
+  }
   return `Tool ${name} was not run: an earlier call in this cell ended or suspended the Run, so this cell admits no further tool calls.`;
 }
 

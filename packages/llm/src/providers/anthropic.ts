@@ -21,7 +21,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { KodaXBaseProvider } from './base.js';
 import { parseToolInputWithSalvageTracked } from './tool-input-parser.js';
 import { isCleanStop } from '../stop-reason.js';
-import { KodaXProviderError } from '../errors.js';
+import { isCallerCallbackError, KodaXProviderError } from '../errors.js';
 import {
   KodaXContentBlock,
   KodaXAssistantBlock,
@@ -320,6 +320,10 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
   abstract override readonly name: string;
   readonly supportsThinking = true;
   protected abstract override readonly config: KodaXProviderConfig;
+
+  public override replaysHistoricalThinking(_model?: string): boolean {
+    return this.config.supportsThinking;
+  }
   private _client?: Anthropic;
   private _clientPromise?: Promise<Anthropic>;
 
@@ -1011,6 +1015,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
   ): Promise<KodaXStreamResult> {
     const toolNames = anthropicToolNames(messages, tools, this.name);
     return this.withRateLimit(async (retryState) => {
+      const trackedOptions = this.trackDeliveredCallbacks(streamOptions, retryState);
       const normalizedReasoning = this.normalizeReasoning(reasoning);
       const model = streamOptions?.modelOverride ?? this.config.model;
       const native = this.nativeHistoryInput(messages, model, normalizedReasoning, streamOptions);
@@ -1063,6 +1068,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
                 );
       // Native Claude models return 400 on forced tool choice; skip the doomed attempt and use the auto fallback.
       let shouldForceToolChoice = tools.length > 0 && Boolean(streamOptions?.forcedToolName) && !native.native;
+      let shouldDisableToolChoice = tools.length > 0 && !streamOptions?.forcedToolName && streamOptions?.toolChoice === 'none';
 
       const buildRequest = (
         capability: 'profile' | 'native-budget' | 'native-toggle' | 'native-adaptive' | 'none',
@@ -1087,6 +1093,8 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             type: 'tool',
             name: streamOptions.forcedToolName,
           };
+        } else if (shouldDisableToolChoice) {
+          kwargs.tool_choice = { type: 'none' };
         }
 
         if (capability === 'none') {
@@ -1190,7 +1198,8 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             ).catch(error => { recordRejectedImage(error, request!); throw error; });
             acceptedRequest = request as unknown as Record<string, unknown>;
           } catch (error) {
-            const learned = this.learnRejectedControl(error, request, model, streamOptions);
+            if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
+            const learned = this.learnRejectedControl(error, request, model, trackedOptions);
             if (streamOptions?.singleAttempt) throw error;
             lastError = error;
             if (learned) {
@@ -1200,6 +1209,13 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
               shouldForceToolChoice = false;
               this.logStreamDiagnostic(
                 `[${this.name}] upstream rejected forced tool_choice; retrying without forced tool choice`,
+              );
+              continue;
+            }
+            if (shouldDisableToolChoice && !streamOptions?.singleAttempt && this.shouldFallbackForToolChoiceNoneError(error)) {
+              shouldDisableToolChoice = false;
+              this.logStreamDiagnostic(
+                `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
               );
               continue;
             }
@@ -1268,9 +1284,9 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
         // The hard request timeout (10 min) still guards against genuinely
         // stuck connections when the idle timer is paused.
         if (event.type === 'content_block_start' || event.type === 'content_block_stop') {
-          streamOptions?.onHeartbeat?.(true);   // pause at block boundaries
+          trackedOptions?.onHeartbeat?.(true);   // pause at block boundaries
         } else {
-          streamOptions?.onHeartbeat?.();        // reset on data / lifecycle events
+          trackedOptions?.onHeartbeat?.();        // reset on data / lifecycle events
         }
 
         if (event.type === 'content_block_start') {
@@ -1321,15 +1337,15 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
           }
           if (delta.type === 'thinking_delta') {
             currentThinking += delta.thinking ?? '';
-            streamOptions?.onThinkingDelta?.(delta.thinking ?? '');
+            trackedOptions?.onThinkingDelta?.(delta.thinking ?? '');
           } else if (delta.type === 'signature_delta') {
             currentThinkingSignature += delta.signature;
           } else if (delta.type === 'text_delta') {
             currentText += delta.text ?? '';
-            streamOptions?.onTextDelta?.(delta.text ?? '');
+            trackedOptions?.onTextDelta?.(delta.text ?? '');
           } else if (delta.type === 'input_json_delta') {
             currentToolInput += delta.partial_json ?? '';
-            streamOptions?.onToolInputDelta?.(
+            trackedOptions?.onToolInputDelta?.(
               currentToolName,
               delta.partial_json ?? '',
               currentToolId ? { toolId: currentToolId } : undefined,
@@ -1351,7 +1367,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             }
             if (currentThinking) {
               // thinking block 结束时通知 CLI 层
-              streamOptions?.onThinkingEnd?.(currentThinking);
+              trackedOptions?.onThinkingEnd?.(currentThinking);
             }
           } else if (currentBlockType === 'redacted_thinking') {
             // Read from state captured at content_block_start — the stop
@@ -1524,7 +1540,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
         : toolBlocks;
 
       for (const block of thinkingBlocks) block.source = this.getGenerationSource(model);
-      streamOptions?.onReasoningResolved?.(resolution);
+      trackedOptions?.onReasoningResolved?.(resolution);
       const finalized = new Map(finalToolBlocks.map(block => [block.id, block]));
       const contentBlocks = [...orderedBlocks.entries()].sort(([a], [b]) => a - b)
         .map(([, block]) => block.type === 'tool_use' ? finalized.get(block.id) ?? block : block);
@@ -1533,7 +1549,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
           [...nativeBlocks.entries()].sort(([a], [b]) => a - b).map(([, block]) => block), transformations) } : {}) };
     }, signal, streamOptions?.singleAttempt ? 1 : 3, streamOptions?.onRateLimit, streamOptions?.onRetryAfter, {
       model: streamOptions?.modelOverride ?? this.config.model,
-      onRejected: streamOptions?.onReasoningEffortRejected,
+      onRejected: streamOptions ? (event) => streamOptions.onReasoningEffortRejected?.call(streamOptions, event) : undefined,
       tools,
       sessionId: streamOptions?.sessionId,
     });
@@ -1553,6 +1569,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
   ): Promise<KodaXStreamResult> {
     const toolNames = anthropicToolNames(messages, tools, this.name);
     return this.withRateLimit(async (retryState) => {
+      const trackedOptions = this.trackDeliveredCallbacks(streamOptions, retryState);
       const normalizedReasoning = this.normalizeReasoning(reasoning);
       const model = streamOptions?.modelOverride ?? this.config.model;
       const native = this.nativeHistoryInput(messages, model, normalizedReasoning, streamOptions);
@@ -1605,6 +1622,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
                 );
       // Native Claude models return 400 on forced tool choice; skip the doomed attempt and use the auto fallback.
       let shouldForceToolChoice = tools.length > 0 && Boolean(streamOptions?.forcedToolName) && !native.native;
+      let shouldDisableToolChoice = tools.length > 0 && !streamOptions?.forcedToolName && streamOptions?.toolChoice === 'none';
 
       const buildRequest = (
         capability: 'profile' | 'native-budget' | 'native-toggle' | 'native-adaptive' | 'none',
@@ -1628,6 +1646,8 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             type: 'tool',
             name: streamOptions.forcedToolName,
           };
+        } else if (shouldDisableToolChoice) {
+          kwargs.tool_choice = { type: 'none' };
         }
 
         if (capability === 'none') {
@@ -1700,7 +1720,8 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             ).catch(error => { recordRejectedImage(error, request!); throw error; });
             acceptedRequest = request as unknown as Record<string, unknown>;
           } catch (error) {
-            const learned = this.learnRejectedControl(error, request, model, streamOptions);
+            if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
+            const learned = this.learnRejectedControl(error, request, model, trackedOptions);
             if (streamOptions?.singleAttempt) throw error;
             lastError = error;
             if (learned) {
@@ -1710,6 +1731,13 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
               shouldForceToolChoice = false;
               this.logStreamDiagnostic(
                 `[${this.name}] upstream rejected forced tool_choice; retrying without forced tool choice`,
+              );
+              continue;
+            }
+            if (shouldDisableToolChoice && !streamOptions?.singleAttempt && this.shouldFallbackForToolChoiceNoneError(error)) {
+              shouldDisableToolChoice = false;
+              this.logStreamDiagnostic(
+                `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
               );
               continue;
             }
@@ -1750,11 +1778,11 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
       for (const block of (response as Anthropic.Messages.Message).content) {
         if (block.type === 'text') {
           textBlocks.push({ type: 'text', text: block.text });
-          streamOptions?.onTextDelta?.(block.text);
+          trackedOptions?.onTextDelta?.(block.text);
         } else if (block.type === 'thinking') {
           thinkingBlocks.push({ type: 'thinking', thinking: block.thinking, signature: block.signature ?? '' });
-          streamOptions?.onThinkingDelta?.(block.thinking);
-          streamOptions?.onThinkingEnd?.(block.thinking);
+          trackedOptions?.onThinkingDelta?.(block.thinking);
+          trackedOptions?.onThinkingEnd?.(block.thinking);
         } else if (block.type === 'redacted_thinking') {
           thinkingBlocks.push({ type: 'redacted_thinking', data: block.data });
         } else if (block.type === 'tool_use') {
@@ -1783,7 +1811,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
       }
 
       for (const block of thinkingBlocks) block.source = this.getGenerationSource(model);
-      streamOptions?.onReasoningResolved?.(resolution);
+      trackedOptions?.onReasoningResolved?.(resolution);
       return {
         reasoningResolution: resolution,
         contentBlocks,
@@ -1798,7 +1826,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
       };
     }, signal, streamOptions?.singleAttempt ? 1 : 3, streamOptions?.onRateLimit, streamOptions?.onRetryAfter, {
       model: streamOptions?.modelOverride ?? this.config.model,
-      onRejected: streamOptions?.onReasoningEffortRejected,
+      onRejected: streamOptions ? (event) => streamOptions.onReasoningEffortRejected?.call(streamOptions, event) : undefined,
       tools,
       sessionId: streamOptions?.sessionId,
     });

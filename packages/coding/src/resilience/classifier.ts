@@ -13,6 +13,7 @@ import {
   KodaXProviderError,
   KodaXNetworkError,
   isProviderQuotaError,
+  isCallerCallbackError,
 } from '@kodax-ai/llm';
 import type {
   ResilienceErrorClass,
@@ -203,6 +204,17 @@ export function classifyResilienceError(
   // with code `UND_ERR_SOCKET`). Matching only `error.message` would miss
   // those and mis-classify transient failures as permanent.
   const message = collectErrorText(error);
+
+  // 0. Caller callback / hook failure — never retry or blame upstream provider
+  if (isCallerCallbackError(error)) {
+    return {
+      errorClass: 'non_retryable_provider_error',
+      failureStage: currentStage ?? 'mid_stream_text',
+      retryable: false,
+      maxRetries: 0,
+      baseRetryDelay: 0,
+    };
+  }
 
   // 1. User abort — never retry
   if (error.name === 'AbortError') {

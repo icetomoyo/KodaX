@@ -4,20 +4,62 @@ import type {
   KodaXTokenUsage,
 } from './types.js';
 import { estimateTokens } from './tokenizer.js';
+import type { EstimateTokensOptions } from '@kodax-ai/agent';
 import type { KodaXContextOverflowError } from '@kodax-ai/llm';
+
+/** Minimum local wire token estimate before computing an API calibration ratio (avoids noise on tiny turns). */
+const MIN_CALIBRATION_WIRE_TOKENS = 1_000;
+
+/**
+ * Compute clamped API-to-local wire token calibration ratio in `[1.0, 2.0]`.
+ * Returns `undefined` when inputs are too small or non-finite to calibrate safely.
+ */
+export function computeWireCalibrationRatio(
+  apiInputTokens: number | undefined,
+  localEstimatedWireTokens: number,
+): number | undefined {
+  if (
+    typeof apiInputTokens !== 'number'
+    || !Number.isFinite(apiInputTokens)
+    || apiInputTokens <= 0
+    || !Number.isFinite(localEstimatedWireTokens)
+    || localEstimatedWireTokens < MIN_CALIBRATION_WIRE_TOKENS
+  ) {
+    return undefined;
+  }
+  const ratio = apiInputTokens / localEstimatedWireTokens;
+  if (!Number.isFinite(ratio)) return undefined;
+  return Math.min(2.0, Math.max(1.0, ratio));
+}
 
 /** Rejection pressure is never recorded as a successful usage sample. */
 export function createOverflowContextTokenSnapshot(
   messages: KodaXMessage[], error: KodaXContextOverflowError,
   contextWindow: number, snapshot?: KodaXContextTokenSnapshot,
+  estimateOptions?: EstimateTokensOptions,
 ): KodaXContextTokenSnapshot {
   const capacityWindow = Math.min(contextWindow, error.capacity.contextWindow ?? contextWindow);
   const input = error.capacity.inputTokens;
   const relief = Math.max(0, error.requestInputReliefTokens);
+  const effectiveIncludeThinking = estimateOptions?.includeThinking ?? snapshot?.includeThinking;
+  const resolvedOpts = effectiveIncludeThinking !== undefined
+    ? { includeThinking: effectiveIncludeThinking }
+    : undefined;
   const currentTokens = error.capacity.inputTokensKind === 'exact' && input !== undefined
-    ? input + relief : Math.max(capacityWindow + relief, (input ?? 0) + relief, resolveContextTokenCount(messages, snapshot));
-  return { currentTokens, baselineEstimatedTokens: estimateTokens(messages),
-    source: 'estimate', capacityWindow };
+    ? input + relief : Math.max(capacityWindow + relief, (input ?? 0) + relief, resolveContextTokenCount(messages, snapshot, resolvedOpts));
+  const baselineEstimatedTokens = estimateTokens(messages, resolvedOpts);
+  const overflowRatio = error.capacity.inputTokensKind === 'exact'
+    ? computeWireCalibrationRatio(input, Math.max(1, baselineEstimatedTokens - relief))
+    : undefined;
+  const wireCalibrationRatio = overflowRatio ?? snapshot?.wireCalibrationRatio;
+  return {
+    currentTokens,
+    baselineEstimatedTokens,
+    ...(wireCalibrationRatio !== undefined ? { wireCalibrationRatio } : {}),
+    ...(effectiveIncludeThinking !== undefined ? { includeThinking: effectiveIncludeThinking } : {}),
+    source: 'estimate',
+    capacityWindow,
+  };
 }
 
 function isFiniteNonNegative(value: unknown): value is number {
@@ -60,11 +102,13 @@ export function hasValidTokenUsage(
 
 export function createEstimatedContextTokenSnapshot(
   messages: KodaXMessage[],
+  estimateOptions?: EstimateTokensOptions,
 ): KodaXContextTokenSnapshot {
-  const baselineEstimatedTokens = estimateTokens(messages);
+  const baselineEstimatedTokens = estimateTokens(messages, estimateOptions);
   return {
     currentTokens: baselineEstimatedTokens,
     baselineEstimatedTokens,
+    ...(estimateOptions?.includeThinking !== undefined ? { includeThinking: estimateOptions.includeThinking } : {}),
     source: 'estimate',
   };
 }
@@ -72,11 +116,13 @@ export function createEstimatedContextTokenSnapshot(
 export function createApiContextTokenSnapshot(
   messages: KodaXMessage[],
   usage: KodaXTokenUsage,
+  estimateOptions?: EstimateTokensOptions,
 ): KodaXContextTokenSnapshot {
-  const baselineEstimatedTokens = estimateTokens(messages);
+  const baselineEstimatedTokens = estimateTokens(messages, estimateOptions);
   return {
     currentTokens: usage.inputTokens,
     baselineEstimatedTokens,
+    ...(estimateOptions?.includeThinking !== undefined ? { includeThinking: estimateOptions.includeThinking } : {}),
     source: 'api',
     usage,
   };
@@ -85,14 +131,16 @@ export function createApiContextTokenSnapshot(
 export function createCompletedTurnTokenSnapshot(
   messages: KodaXMessage[],
   usage?: KodaXTokenUsage | null,
+  estimateOptions?: EstimateTokensOptions,
 ): KodaXContextTokenSnapshot {
   if (!hasValidTokenUsage(usage)) {
-    return createEstimatedContextTokenSnapshot(messages);
+    return createEstimatedContextTokenSnapshot(messages, estimateOptions);
   }
 
   return {
     currentTokens: usage.totalTokens,
-    baselineEstimatedTokens: estimateTokens(messages),
+    baselineEstimatedTokens: estimateTokens(messages, estimateOptions),
+    ...(estimateOptions?.includeThinking !== undefined ? { includeThinking: estimateOptions.includeThinking } : {}),
     source: 'api',
     usage,
   };
@@ -101,19 +149,32 @@ export function createCompletedTurnTokenSnapshot(
 export function createContextTokenSnapshot(
   messages: KodaXMessage[],
   usage?: KodaXTokenUsage | null,
+  estimateOptions?: EstimateTokensOptions,
 ): KodaXContextTokenSnapshot {
   if (hasValidTokenUsage(usage)) {
-    return createApiContextTokenSnapshot(messages, usage);
+    return createApiContextTokenSnapshot(messages, usage, estimateOptions);
   }
 
-  return createEstimatedContextTokenSnapshot(messages);
+  return createEstimatedContextTokenSnapshot(messages, estimateOptions);
+}
+
+function resolveSnapshotEstimateOptions(
+  snapshot?: KodaXContextTokenSnapshot | null,
+  estimateOptions?: EstimateTokensOptions,
+): EstimateTokensOptions | undefined {
+  if (snapshot?.includeThinking !== undefined) {
+    return { includeThinking: snapshot.includeThinking };
+  }
+  return estimateOptions;
 }
 
 export function resolveContextTokenCount(
   messages: KodaXMessage[],
   snapshot?: KodaXContextTokenSnapshot | null,
+  estimateOptions?: EstimateTokensOptions,
 ): number {
-  const estimated = estimateTokens(messages);
+  const resolvedOpts = resolveSnapshotEstimateOptions(snapshot, estimateOptions);
+  const estimated = estimateTokens(messages, resolvedOpts);
 
   if (!snapshot) {
     return estimated;
@@ -137,34 +198,35 @@ export function resolveContextTokenCount(
 export function rebaseContextTokenSnapshot(
   messages: KodaXMessage[],
   snapshot?: KodaXContextTokenSnapshot | null,
+  estimateOptions?: EstimateTokensOptions,
 ): KodaXContextTokenSnapshot {
+  const resolvedOpts = resolveSnapshotEstimateOptions(snapshot, estimateOptions);
   return {
-    currentTokens: resolveContextTokenCount(messages, snapshot),
-    baselineEstimatedTokens: estimateTokens(messages),
+    currentTokens: resolveContextTokenCount(messages, snapshot, resolvedOpts),
+    baselineEstimatedTokens: estimateTokens(messages, resolvedOpts),
+    ...(snapshot?.wireCalibrationRatio !== undefined
+      ? { wireCalibrationRatio: snapshot.wireCalibrationRatio }
+      : {}),
+    ...(resolvedOpts?.includeThinking !== undefined
+      ? { includeThinking: resolvedOpts.includeThinking }
+      : {}),
     source: snapshot?.source ?? 'estimate',
     usage: snapshot?.usage,
   };
 }
 
-/**
- * FEATURE_076 Q2: full recompute of a context token snapshot from the new
- * message set. Unlike `rebaseContextTokenSnapshot` this does NOT preserve
- * the old snapshot's `currentTokens` / `baselineEstimatedTokens` /
- * `usage` — those are stale (they measured the worker session, not the
- * user dialog that the round-boundary reshape produced).
- *
- * Only `source` is preserved from the old snapshot (informational tag;
- * does not encode token counts). When no old snapshot is supplied the
- * source defaults to `'estimate'`.
- */
 export function recomputeContextTokenSnapshot(
   messages: KodaXMessage[],
   snapshot?: KodaXContextTokenSnapshot | null,
 ): KodaXContextTokenSnapshot {
-  const estimated = estimateTokens(messages);
+  const resolvedOpts = resolveSnapshotEstimateOptions(snapshot);
+  const estimated = estimateTokens(messages, resolvedOpts);
   return {
     currentTokens: estimated,
     baselineEstimatedTokens: estimated,
+    ...(resolvedOpts?.includeThinking !== undefined
+      ? { includeThinking: resolvedOpts.includeThinking }
+      : {}),
     source: snapshot?.source ?? 'estimate',
   };
 }

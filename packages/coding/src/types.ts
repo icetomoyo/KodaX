@@ -634,6 +634,8 @@ export interface KodaXEvents {
     readonly checkpoint?: KodaXGenerationCheckpoint;
     readonly requiredTokens?: number;
     readonly availableTokens?: number;
+    readonly reason?: string;
+    readonly detail?: string;
     readonly configurationRevision?: number;
   }, signal?: AbortSignal, meta?: KodaXActivityEventMeta) => Promise<void | {
     readonly provider?: string;
@@ -985,6 +987,10 @@ export interface KodaXContextTokenSnapshot {
   currentTokens: number;
   /** Local estimate for the same message set, used to adjust later message deltas. */
   baselineEstimatedTokens: number;
+  /** Observed API-to-local wire token calibration ratio clamped to [1.0, 2.0]. */
+  wireCalibrationRatio?: number;
+  /** Whether historical thinking blocks were included when computing `baselineEstimatedTokens`. */
+  includeThinking?: boolean;
   /** Whether the snapshot is based on provider/API usage or local estimation. */
   source: 'api' | 'estimate';
   /** Optional turn usage from the latest provider response. */
@@ -2707,6 +2713,8 @@ export interface KodaXResult {
   tokenLimitReached?: boolean;
   /** 是否在触及迭代上限的最后一轮完成了禁工具收尾 (`budget.wrapUpOnLastIter`) */
   wrappedUpAtIterationLimit?: boolean;
+  /** 是否在触发停滞熔断后完成了收尾轮 (`stall_circuit_breaker`) */
+  wrappedUpByCircuitBreaker?: boolean;
   /** Error metadata for recovery - 错误元数据用于恢复 */
   errorMetadata?: SessionErrorMetadata;
   /** Terminal execution failure, independent of assistant text. */

@@ -23,6 +23,8 @@ export interface HistoryCapacityRecoveryInput {
   readonly reservedResponseTokens: number;
   /** True only when the active tool set can retrieve saved originals. */
   readonly canReadPagedContent?: boolean;
+  /** Whether historical assistant thinking blocks count toward wire token size. */
+  readonly includeThinking?: boolean;
   readonly executionContext?: KodaXToolExecutionContext;
   readonly persist?: KodaXEvents['onCompactedMessages'];
 }
@@ -93,10 +95,13 @@ async function shrinkResult(
 /** Persist artifacts and the replacement context before exposing any relief. */
 async function measureUserInputRelief(input: HistoryCapacityRecoveryInput): Promise<number> {
   const cache = createUserInputDegradationCache();
+  const estimateOpts = input.includeThinking === undefined
+    ? undefined
+    : { includeThinking: input.includeThinking };
   try {
     const wire = await degradeIrreducibleUserInputs(input.messages,
       input.executionContext ?? { backups: new Map() }, input.contextWindow, cache, input);
-    return estimateTokens([...input.messages]) - estimateTokens(wire);
+    return estimateTokens([...input.messages], estimateOpts) - estimateTokens(wire, estimateOpts);
   } finally {
     await cleanupUserInputDegradationCache(cache);
   }
@@ -108,14 +113,20 @@ export async function recoverContextHistory(input: HistoryCapacityRecoveryInput)
 }> {
   const messages = [...input.messages];
   let currentTokens = input.currentTokens;
-  const baseEstimate = estimateTokens(messages);
+  const estimateOpts = input.includeThinking === undefined
+    ? undefined
+    : { includeThinking: input.includeThinking };
+  const baseEstimate = estimateTokens(messages, estimateOpts);
   let maxInput = calculateMaxContextInputTokens(input.contextWindow,
     Math.min(input.reservedResponseTokens, RESERVE_SHRINK_FLOOR_TOKENS));
   const physicalMaxInput = maxInput;
   if (input.canReadPagedContent !== true) {
     if (needsHistoryCapacityRelief(input)) {
-      throw new ContextCapacityError({ ...input, reservedResponseTokens: reclaimReservedResponseTokens(input) },
-        'Context capacity recovery requires an authorized read tool');
+      throw new ContextCapacityError(
+        { ...input, reservedResponseTokens: reclaimReservedResponseTokens(input) },
+        'Context capacity recovery requires an authorized read tool',
+        'read_tool_unavailable',
+      );
     }
     return { messages, currentTokens, changed: false };
   }
@@ -148,7 +159,7 @@ export async function recoverContextHistory(input: HistoryCapacityRecoveryInput)
       if (estimateTokens([candidate]) >= estimateTokens([messages[index]!])) continue;
       blocks[offset] = reduced;
       messages[index] = candidate;
-      currentTokens = Math.max(0, input.currentTokens + estimateTokens(messages) - baseEstimate);
+      currentTokens = Math.max(0, input.currentTokens + estimateTokens(messages, estimateOpts) - baseEstimate);
     }
   }
   // Last-resort paging of old assistant analysis. User instructions (including
@@ -179,7 +190,7 @@ export async function recoverContextHistory(input: HistoryCapacityRecoveryInput)
     const candidate: KodaXMessage = { ...message, content, _source: 'capacity-history' };
     if (estimateTokens([candidate]) >= estimateTokens([message])) continue;
     messages[index] = candidate;
-    currentTokens = Math.max(0, input.currentTokens + estimateTokens(messages) - baseEstimate);
+    currentTokens = Math.max(0, input.currentTokens + estimateTokens(messages, estimateOpts) - baseEstimate);
   }
   // User requirements are the last material paged out, after recoverable
   // evidence and old assistant analysis. Prefer keeping all constraints inline.

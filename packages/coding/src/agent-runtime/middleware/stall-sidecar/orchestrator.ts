@@ -56,12 +56,14 @@ import {
   type StallSignal,
 } from '../../../multi-instance/stall-detector.js';
 
+import { STALL_CIRCUIT_BREAKER_WRAP_UP_INSTRUCTION } from '../../run-budget.js';
+
 const CONSECUTIVE_INTERVENTION_END_RUN_THRESHOLD = 3;
 const MAX_CONSECUTIVE_SIDECAR_TIMEOUTS = 2;
 
 export interface StallIntervention {
   readonly text: string;
-  readonly endRun?: { readonly reason: string };
+  readonly wrapUpRun?: { readonly reason: string; readonly instruction?: string };
 }
 
 /**
@@ -139,10 +141,10 @@ export interface StallOrchestrator {
 
   /**
    * Consume a pending intervention (L2 nudge or L1 deterministic block)
-   * with escalation to `endRun` after repeated interventions without progress.
+   * with escalation to `wrapUpRun` after repeated interventions without progress.
    */
   consumePendingIntervention(
-    call: { name: string; input: Record<string, unknown> },
+    call: { id?: string; name: string; input: Record<string, unknown> },
   ): StallIntervention | undefined;
 
   /**
@@ -185,9 +187,13 @@ export function createStallOrchestrator(
   let generation = 0;
   let progressGeneration = 0;
   let consecutiveInterventions = 0;
+  let interventionCountedInBatch = false;
+  let batchInterventionNudge: typeof pendingNudge;
   let consecutiveTimeouts = 0;
   let sidecarPausedForTimeouts = false;
   let inFlightSignal: Extract<StallSignal, { kind: 'stall' }> | undefined;
+  const activeBatchCallIds = new Set<string>();
+  const stallBlockedCallIds = new Set<string>();
   const pendingPromises: Promise<unknown>[] = [];
 
   function pushTranscript(message: KodaXMessage): void {
@@ -211,25 +217,53 @@ export function createStallOrchestrator(
   }
 
   function consumeInternal(
-    call: { name: string; input: Record<string, unknown> },
+    call: { id?: string; name: string; input: Record<string, unknown> },
   ): StallIntervention | undefined {
-    if (!pendingNudge || !matchesStallSignal(pendingNudge.signal, call.name, call.input)) {
+    const activeNudge =
+      (pendingNudge && matchesStallSignal(pendingNudge.signal, call.name, call.input) ? pendingNudge : undefined)
+      ?? (call.id !== undefined
+        && activeBatchCallIds.has(call.id)
+        && batchInterventionNudge
+        && matchesStallSignal(batchInterventionNudge.signal, call.name, call.input)
+        ? batchInterventionNudge
+        : undefined);
+    if (!activeNudge) {
       return undefined;
     }
-    const nudge = pendingNudge;
-    pendingNudge = undefined;
-    consecutiveInterventions += 1;
-    const shouldEndRun =
+    const nudge = activeNudge;
+    if (pendingNudge === nudge) pendingNudge = undefined;
+    if (nudge.deterministicAction !== undefined && activeBatchCallIds.size > 0) {
+      batchInterventionNudge = nudge;
+    }
+    // Blocked calls never execute: retract them from the L1 window so they do
+    // not double-count into exact_repeat or consecutive_errors.
+    if (call.id) {
+      options.detector.retractToolUse(call.id);
+      stallBlockedCallIds.add(call.id);
+    }
+    if (!interventionCountedInBatch) {
+      consecutiveInterventions += 1;
+      interventionCountedInBatch = true;
+    }
+    const shouldWrapUp =
       nudge.deterministicAction === 'end_run'
       || consecutiveInterventions >= CONSECUTIVE_INTERVENTION_END_RUN_THRESHOLD;
     return {
       text: nudge.text,
-      ...(shouldEndRun ? { endRun: { reason: 'stall_circuit_breaker' } } : {}),
+      ...(shouldWrapUp
+        ? {
+            wrapUpRun: {
+              reason: 'stall_circuit_breaker',
+              instruction: STALL_CIRCUIT_BREAKER_WRAP_UP_INSTRUCTION,
+            },
+          }
+        : {}),
     };
   }
 
   return {
     recordToolUse(call) {
+      if (call.id) activeBatchCallIds.add(call.id);
       // Reuse the detector's progress boundaries. Planning alone does not
       // discard an inspection warning, but an actual repair must not receive
       // a delayed verdict about inspection that preceded it.
@@ -318,6 +352,11 @@ export function createStallOrchestrator(
     },
 
     recordToolResult(call, content, isError = false) {
+      if (call.id) activeBatchCallIds.delete(call.id);
+      if (activeBatchCallIds.size === 0) {
+        interventionCountedInBatch = false;
+        batchInterventionNudge = undefined;
+      }
       pushTranscript({
         role: 'user',
         content: [
@@ -329,6 +368,11 @@ export function createStallOrchestrator(
           },
         ],
       });
+      // Calls blocked by stall-check never ran; skip L1 error/boundary accounting
+      // so self-blocks cannot trigger consecutive_errors escalation.
+      if (stallBlockedCallIds.delete(call.id)) {
+        return;
+      }
       const resultSignal = options.detector.recordToolResult(call.id, isError);
       if (resultSignal.kind === 'stall' && resultSignal.deterministicAction) {
         armDeterministic(resultSignal);
@@ -340,6 +384,7 @@ export function createStallOrchestrator(
     },
 
     recordIsolatedToolOutcome(call, isError = false) {
+      interventionCountedInBatch = false;
       const outcomeSignal = options.detector.recordIsolatedToolOutcome(
         call.name,
         call.input ?? {},
@@ -371,9 +416,13 @@ export function createStallOrchestrator(
       generation += 1;
       progressGeneration = 0;
       consecutiveInterventions = 0;
+      interventionCountedInBatch = false;
+      batchInterventionNudge = undefined;
       consecutiveTimeouts = 0;
       sidecarPausedForTimeouts = false;
       inFlightSignal = undefined;
+      activeBatchCallIds.clear();
+      stallBlockedCallIds.clear();
     },
 
     debug: {

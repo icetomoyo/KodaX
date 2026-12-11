@@ -90,6 +90,7 @@ export function parseRuntimeRunStatus(value: unknown): RuntimeRunStatus | undefi
             || value.contextRecovery.suspensionKind === 'handoff'
             ? { suspensionKind: value.contextRecovery.suspensionKind } : {}),
           ...(typeof value.contextRecovery.reason === 'string' ? { reason: value.contextRecovery.reason } : {}),
+          ...(typeof value.contextRecovery.detail === 'string' ? { detail: value.contextRecovery.detail } : {}),
           ...(typeof value.contextRecovery.interactionId === 'string' ? { interactionId: value.contextRecovery.interactionId } : {}),
           ...(typeof value.contextRecovery.activeElapsedMs === 'number' && Number.isFinite(value.contextRecovery.activeElapsedMs)
             ? { activeElapsedMs: Math.max(0, value.contextRecovery.activeElapsedMs) } : {}),
@@ -120,6 +121,8 @@ export function parseRuntimeRunStatus(value: unknown): RuntimeRunStatus | undefi
               ? [{ waitingSince: child.waitingSince, agentId: child.agentId,
                   ...(parseGenerationCheckpoint(child.checkpoint) ? { checkpoint: parseGenerationCheckpoint(child.checkpoint) } : {}),
                   ...(typeof child.turnId === 'string' ? { turnId: child.turnId } : {}),
+                  ...(typeof child.reason === 'string' ? { reason: child.reason } : {}),
+                  ...(typeof child.detail === 'string' ? { detail: child.detail } : {}),
                   ...(typeof child.requiredTokens === 'number' && Number.isFinite(child.requiredTokens)
                     ? { requiredTokens: Math.max(0, child.requiredTokens) } : {}),
                   ...(typeof child.availableTokens === 'number' && Number.isFinite(child.availableTokens)
@@ -638,6 +641,8 @@ function isRuntimeTerminalCode(value: unknown): value is RuntimeTerminalCode {
   return (
     value === "completed" ||
     value === "iteration_limit_wrapped_up" ||
+    value === "stall_wrapped_up" ||
+    value === "stall_circuit_breaker" ||
     value === "run_failed" ||
     value === "blocked" ||
     value === "cancelled" ||

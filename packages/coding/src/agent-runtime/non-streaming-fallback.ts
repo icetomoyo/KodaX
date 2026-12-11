@@ -56,7 +56,7 @@ import type {
   KodaXEphemeralSuffix,
   KodaXProviderStreamOptions,
 } from '@kodax-ai/llm';
-import { withProviderRequestCredential } from '@kodax-ai/llm';
+import { createCallerCallbackTracker, withProviderRequestCredential } from '@kodax-ai/llm';
 import { getProviderReasoningCacheOptions, recordRejectedEffort } from '@kodax-ai/agent';
 import type { BoundaryTrackerSession } from './boundary-tracker-session.js';
 import type { ExtensionEventEmitter } from './stream-handler-wiring.js';
@@ -75,6 +75,7 @@ export interface NonStreamingFallbackInput {
   readonly modelOverride: string | undefined;
   readonly maxOutputTokensOverride?: number;
   readonly ephemeralSuffix?: KodaXEphemeralSuffix;
+  readonly toolChoice?: 'none';
   readonly hardTimeoutMs: number;
   readonly boundarySession: BoundaryTrackerSession;
   readonly emitActiveExtensionEvent: ExtensionEventEmitter;
@@ -119,6 +120,7 @@ export async function executeNonStreamingFallback(
   }, input.hardTimeoutMs);
 
   let providerRequestId: string | undefined;
+  const callbackTracker = createCallerCallbackTracker();
   try {
     input.clearStreamTimers();
     providerRequestId = input.boundarySession.beginAttempt(
@@ -135,7 +137,7 @@ export async function executeNonStreamingFallback(
       mode: 'replace',
     });
     const requestMeta = { providerRequestId } as const;
-    const result = await withProviderRequestCredential(
+    const result = await callbackTracker.run(() => withProviderRequestCredential(
       input.streamProvider,
       'fallback',
       fallbackSignal,
@@ -171,14 +173,16 @@ export async function executeNonStreamingFallback(
           maxOutputTokensOverride: input.maxOutputTokensOverride,
           requestTimeoutMs: input.hardTimeoutMs,
           ephemeralSuffix: input.ephemeralSuffix,
+          ...(input.toolChoice !== undefined ? { toolChoice: input.toolChoice } : {}),
           signal: credentialSignal,
         },
         credentialSignal,
       ),
       providerRequestId,
-    );
+    ));
     return { ok: true, result, providerRequestId };
   } catch (rawError) {
+    if (callbackTracker.isCallerError(rawError)) throw rawError;
     const error = rawError instanceof Error ? rawError : new Error(String(rawError));
     if (providerRequestId === undefined) throw error;
     return { ok: false, error, providerRequestId };

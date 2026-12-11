@@ -121,8 +121,9 @@ export const RunBudget = z.strictObject({
   maxTokens: z.int().min(1).optional(),
   /**
    * When `true`, if a Run that already executed at least one tool turn reaches
-   * its final allowed turn (`maxIter`), that final turn runs without tools and
-   * prompts the model to output its final synthesis instead of stopping empty;
+   * its final allowed turn (`maxIter`), that final turn keeps tool schemas
+   * intact for prompt-cache reuse while setting `toolChoice: 'none'` and
+   * prompting the model to output its final synthesis instead of stopping empty;
    * its outcome has status `completed` and code `iteration_limit_wrapped_up`.
    * Once set to `true` on the Session policy, a Run cannot disable it.
    */

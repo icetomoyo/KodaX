@@ -293,12 +293,21 @@ function updateSnapshot(
   ref: ContextTokenSnapshotRef | undefined,
   messages: KodaXMessage[],
   currentTokens: number,
+  estimateOpts?: { readonly includeThinking?: boolean },
 ): void {
   if (!ref) return;
   ref.current = {
     ...(ref.current?.capacityWindow !== undefined ? { capacityWindow: ref.current.capacityWindow } : {}),
     currentTokens,
-    baselineEstimatedTokens: estimateTokens(messages),
+    baselineEstimatedTokens: estimateTokens(messages, estimateOpts),
+    ...(ref.current?.wireCalibrationRatio !== undefined
+      ? { wireCalibrationRatio: ref.current.wireCalibrationRatio }
+      : {}),
+    ...(estimateOpts?.includeThinking !== undefined
+      ? { includeThinking: estimateOpts.includeThinking }
+      : ref.current?.includeThinking !== undefined
+        ? { includeThinking: ref.current.includeThinking }
+        : {}),
     source: ref.current?.source ?? 'estimate',
     usage: ref.current?.usage,
   };
@@ -308,9 +317,10 @@ function initializeEnvelopeEstimate(
   ref: ContextTokenSnapshotRef | undefined,
   messages: KodaXMessage[],
   toolDefinitions: readonly KodaXToolDefinition[],
+  estimateOpts?: { readonly includeThinking?: boolean },
 ): KodaXContextTokenSnapshot | undefined {
   if (ref?.current) return ref.current;
-  const baselineEstimatedTokens = estimateTokens(messages);
+  const baselineEstimatedTokens = estimateTokens(messages, estimateOpts);
   let leadingSystemCount = 0;
   const systemParts: string[] = [];
   while (messages[leadingSystemCount]?.role === 'system') {
@@ -325,10 +335,11 @@ function initializeEnvelopeEstimate(
     0,
   );
   const snapshot: KodaXContextTokenSnapshot = {
-    currentTokens: estimateTokens(messages.slice(leadingSystemCount))
+    currentTokens: estimateTokens(messages.slice(leadingSystemCount), estimateOpts)
       + countTokens(systemParts.join('\n\n'))
       + toolSchemaTokens,
     baselineEstimatedTokens,
+    ...(estimateOpts?.includeThinking !== undefined ? { includeThinking: estimateOpts.includeThinking } : {}),
     source: 'estimate',
   };
   if (ref) ref.current = snapshot;
@@ -358,19 +369,20 @@ function resolveManagedCompactionInput(
   messages: KodaXMessage[],
   currentTokens: number,
   stripManagedContext: boolean,
+  estimateOpts?: { readonly includeThinking?: boolean },
 ): ManagedCompactionInput {
   const { immutableSystem, mutableMessages } = splitImmutableSystem(messages);
   const compactableMessages = stripManagedContext
     ? stripManagedRunContextMessages(mutableMessages)
     : mutableMessages;
-  const fixedOverheadTokens = Math.max(0, currentTokens - estimateTokens(mutableMessages));
+  const fixedOverheadTokens = Math.max(0, currentTokens - estimateTokens(mutableMessages, estimateOpts));
   return {
     immutableSystem,
     rawMutableMessages: mutableMessages,
     compactableMessages,
     fixedOverheadTokens,
     compactableCurrentTokens: stripManagedContext
-      ? fixedOverheadTokens + estimateTokens(compactableMessages)
+      ? fixedOverheadTokens + estimateTokens(compactableMessages, estimateOpts)
       : currentTokens,
   };
 }
@@ -383,6 +395,7 @@ function admitManagedCompactionAttempt(input: {
   readonly contextWindow: number;
   readonly reservedResponseTokens: number;
   readonly stripManagedContext: boolean;
+  readonly includeThinking?: boolean;
   readonly state: ManagedCompactionState;
 }): ManagedCompactionAdmission {
   if (!input.force && !needsCompaction(
@@ -402,6 +415,7 @@ function admitManagedCompactionAttempt(input: {
     input.messages,
     input.currentTokens,
     input.stripManagedContext,
+    input.includeThinking === undefined ? undefined : { includeThinking: input.includeThinking },
   );
   const breakerTripped = input.state.breaker.consecutiveFailures
     >= COMPACT_CIRCUIT_BREAKER_LIMIT;
@@ -420,7 +434,7 @@ function admitManagedCompactionAttempt(input: {
       contextWindow: input.contextWindow,
       currentTokens: input.currentTokens,
       reservedResponseTokens: input.reservedResponseTokens,
-    }, 'Managed history compaction');
+    }, 'Managed history compaction', 'compaction_failed');
   }
   const compactableNeedsCompaction = needsCompaction(
     compactable.compactableMessages,
@@ -482,8 +496,12 @@ async function buildManagedCompactionCandidate(input: {
   readonly fixedOverheadTokens: number;
   readonly contextWindow: number;
   readonly reservedResponseTokens: number;
+  readonly includeThinking?: boolean;
   readonly preCompactionMessages: readonly KodaXMessage[];
 }): Promise<ManagedCompactionCandidate> {
+  const estimateOpts = input.includeThinking === undefined
+    ? undefined
+    : { includeThinking: input.includeThinking };
   const attached = await attachManagedCompactionContext(
     input.result,
     input.fixedOverheadTokens,
@@ -494,7 +512,7 @@ async function buildManagedCompactionCandidate(input: {
     ? installCanonicalManagedRunContext(attached.messages, input.canonicalManagedContext)
     : attached.messages;
   const finalMessages = prependImmutableSystem(input.immutableSystem, attachedMessages);
-  const finalTokens = input.fixedOverheadTokens + estimateTokens(attachedMessages);
+  const finalTokens = input.fixedOverheadTokens + estimateTokens(attachedMessages, estimateOpts);
   // FEATURE_296 T3: judge the compacted transcript against the floor-bounded
   // shrunk reserve first — a reclaimable escalation reserve is relief, not
   // debt. Only an input that cannot fit even at the floor records debt.
@@ -510,7 +528,7 @@ async function buildManagedCompactionCandidate(input: {
   return {
     finalMessages,
     finalTokens,
-    finalCompactableTokens: input.fixedOverheadTokens + estimateTokens(attached.messages),
+    finalCompactableTokens: input.fixedOverheadTokens + estimateTokens(attached.messages, estimateOpts),
     update: buildCompactionUpdate(
       input.result,
       finalTokens,
@@ -770,6 +788,9 @@ async function commitManagedCompactionResult(
   startedAt: number,
 ): Promise<ManagedCommitOutcome> {
   const { attempt, state } = input;
+  const includeThinking = input.provider.replaysHistoricalThinking?.(input.activeModel)
+    ?? input.provider.getEffectiveReplayReasoningContent?.(input.activeModel)
+    ?? false;
   const candidate = await buildManagedCompactionCandidate({
     result: summary.result,
     canonicalManagedContext: summary.canonicalManagedContext,
@@ -777,6 +798,7 @@ async function commitManagedCompactionResult(
     fixedOverheadTokens: attempt.fixedOverheadTokens,
     contextWindow: input.contextWindow,
     reservedResponseTokens: input.reservedResponseTokens,
+    includeThinking,
     preCompactionMessages: attempt.messages,
   });
   const commitStartedAt = performance.now();
@@ -803,7 +825,7 @@ async function commitManagedCompactionResult(
   }).state;
   notifyPostCompact(input.hookOptions.onPostCompact);
   if (input.hookOptions.sessionId) clearLastSessionModelRequest(input.hookOptions.sessionId);
-  updateSnapshot(input.snapshotRef, candidate.finalMessages, candidate.finalTokens);
+  updateSnapshot(input.snapshotRef, candidate.finalMessages, candidate.finalTokens, { includeThinking });
   if (candidate.stillOverCapacity) {
     emitKodaXDiagnostic({
       source: 'coding:managed-compaction',
@@ -908,6 +930,11 @@ async function requestManagedCompactionSummary(
         messageCacheBreakpoint,
       }
     : undefined;
+  const wireCalibrationRatio = input.snapshotRef?.current?.wireCalibrationRatio;
+  const routing = {
+    ...(resolvedPromptCacheKey !== undefined ? { promptCacheKey: resolvedPromptCacheKey } : {}),
+    ...(wireCalibrationRatio !== undefined ? { wireCalibrationRatio } : {}),
+  };
   return intelligentCompact(
     input.attempt.compactableMessages,
     input.compactionConfig,
@@ -923,7 +950,7 @@ async function requestManagedCompactionSummary(
     input.reservedResponseTokens,
     cacheContext,
     observer,
-    resolvedPromptCacheKey !== undefined ? { promptCacheKey: resolvedPromptCacheKey } : undefined,
+    Object.keys(routing).length > 0 ? routing : undefined,
   );
 }
 
@@ -947,7 +974,7 @@ function capacityError(input: ManagedCompactionExecutionInput, operation = 'Mana
     contextWindow: input.contextWindow,
     currentTokens: input.attempt.currentTokens,
     reservedResponseTokens: input.reservedResponseTokens,
-  }, operation);
+  }, operation, 'compaction_failed');
 }
 
 function emitCompactionFailure(message: string, error: unknown): void {
@@ -1055,15 +1082,20 @@ export async function buildManagedTaskCompactionHook(
         ? { state: hookOptions.rollingVideoRetentionState, dryRun: true }
         : undefined,
     ).messages;
+    const includeThinking = provider.replaysHistoricalThinking?.(activeModel)
+      ?? provider.getEffectiveReplayReasoningContent?.(activeModel)
+      ?? false;
+    const estimateOpts = { includeThinking };
     const snapshot = initializeEnvelopeEstimate(
       snapshotRef,
       projectedMessages,
       fitToolSchemasToContext(hookOptions.activeToolDefinitions ?? [], { contextWindow, reservedResponseTokens,
         systemTokens: estimateTokens(projectedMessages.filter(message => message.role === 'system')) }),
+      estimateOpts,
     );
     const currentTokens = snapshot
-      ? resolveContextTokenCount(projectedMessages, snapshot)
-      : estimateTokens(projectedMessages);
+      ? resolveContextTokenCount(projectedMessages, snapshot, estimateOpts)
+      : estimateTokens(projectedMessages, estimateOpts);
     snapshotRef.compactionBudget = { triggerPercent: policy.config.triggerPercent, absoluteTriggerTokens: policy.absoluteTriggerTokens,
         triggerTokens: effectiveTriggerTokens, physicalCapacityTokens: policy.physicalCapacityTokens,
         reservedResponseTokens, reservedMemoryTokens: 0 };
@@ -1075,6 +1107,7 @@ export async function buildManagedTaskCompactionHook(
       contextWindow,
       reservedResponseTokens,
       stripManagedContext: hookOptions.canonicalManagedContext !== undefined,
+      includeThinking,
       state,
     });
     if (admission.kind === 'none') return undefined;
@@ -1130,29 +1163,35 @@ export async function buildManagedTaskCompactionHook(
     setImagePixelCap(resolved.provider.getModelDescriptor(resolved.activeModel)?.imagePixelCap);
     const reservedResponseTokens = resolved.provider.getEffectiveMaxOutputTokens(resolved.activeModel);
     const original = transcript as KodaXMessage[];
+    const includeThinking = resolved.provider.replaysHistoricalThinking?.(resolved.activeModel)
+      ?? resolved.provider.getEffectiveReplayReasoningContent?.(resolved.activeModel)
+      ?? false;
+    const estimateOpts = { includeThinking };
     if (rejection) {
-      snapshotRef.current = createOverflowContextTokenSnapshot(original, rejection, contextWindow, snapshotRef.current);
+      snapshotRef.current = createOverflowContextTokenSnapshot(original, rejection, contextWindow, snapshotRef.current, estimateOpts);
       contextWindow = snapshotRef.current.capacityWindow!;
     }
     snapshotRef.contextWindow = contextWindow;
     const before = initializeEnvelopeEstimate(snapshotRef, original,
       fitToolSchemasToContext(hookOptions.activeToolDefinitions ?? [], { contextWindow, reservedResponseTokens,
-        systemTokens: estimateTokens(original.filter(message => message.role === 'system')) }));
-    const beforeTokens = resolveContextTokenCount(original, before);
+        systemTokens: estimateTokens(original.filter(message => message.role === 'system')) }), estimateOpts);
+    const beforeTokens = resolveContextTokenCount(original, before, estimateOpts);
     let result: readonly AgentMessage[] | undefined;
     try {
       result = await semanticHook(transcript, rejection, resolved, contextWindow);
     } catch (error) {
-      if (!(error instanceof ContextCapacityError) || ![
-        'History compaction', 'Managed history compaction', 'Compaction summary request',
-      ].includes(error.operation)) throw error;
+      if (!(error instanceof ContextCapacityError) || (
+        error.reason !== 'compaction_failed'
+        && !['History compaction', 'Managed history compaction', 'Compaction summary request'].includes(error.operation)
+      )) throw error;
     }
     const messages = (result ?? original) as KodaXMessage[];
-    const currentTokens = result ? resolveContextTokenCount(messages, snapshotRef?.current)
+    const currentTokens = result ? resolveContextTokenCount(messages, snapshotRef?.current, estimateOpts)
       : beforeTokens;
     const capacity = { contextWindow, currentTokens, reservedResponseTokens };
     if (!needsHistoryCapacityRelief(capacity)) return result;
     const recovered = await recoverContextHistory({ ...capacity, messages,
+      includeThinking,
       canReadPagedContent: hookOptions.canReadPagedContent ?? hookOptions.activeToolDefinitions?.some(tool => tool.name === 'read') === true,
       executionContext: hookOptions.executionContext, persist: events?.onCompactedMessages }).catch((error: unknown) => {
       if (result && error instanceof Error) {
@@ -1162,7 +1201,7 @@ export async function buildManagedTaskCompactionHook(
     });
     if (!recovered.changed) return result;
     state.breaker = createSummaryCircuitBreaker();
-    updateSnapshot(snapshotRef, recovered.messages, recovered.currentTokens);
+    updateSnapshot(snapshotRef, recovered.messages, recovered.currentTokens, estimateOpts);
     notifyPostCompact(hookOptions.onPostCompact);
     return recovered.messages;
   };

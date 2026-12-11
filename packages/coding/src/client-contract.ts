@@ -846,6 +846,8 @@ export interface ClientRunWaiting {
   /** ISO time the Run began to wait. */
   readonly since: string;
   readonly reason?: string;
+  /** Sanitized diagnostic summary (e.g. safe operation label for context waits). */
+  readonly detail?: string;
   readonly interactionId?: string;
   readonly requiredTokens?: number;
   readonly availableTokens?: number;
@@ -916,6 +918,12 @@ export interface ClientSessionActivity {
     readonly fanoutCount?: number;
   };
   readonly compacting?: boolean;
+  /** Latest root automatic compaction failure / circuit-breaker state; cleared on successful compaction or new session. */
+  readonly compactionFailure?: {
+    readonly count: number;
+    readonly circuitOpen: boolean;
+    readonly reason?: string;
+  };
   readonly iteration?: { readonly current: number; readonly maximum: number };
   readonly context?: { readonly tokenCount: number; readonly tokenSource: 'api' | 'estimate'; readonly scope: 'parent' | 'worker' };
   /** Latest root iteration/compaction fact; child events never overwrite it. */

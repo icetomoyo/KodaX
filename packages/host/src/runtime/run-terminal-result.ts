@@ -255,6 +255,19 @@ export function createRunTerminalResult(deps: Pick<RuntimeRunServiceDeps,
         failureKind: detail.failureKind,
       };
     }
+    if (!value.success && !value.interrupted && value.signal === "BLOCKED" && value.signalReason === "stall_circuit_breaker") {
+      return {
+        code: "stall_circuit_breaker",
+        effectOutcome: "known",
+        message: value.signalReason,
+      };
+    }
+    if (phase === "completed" && value.wrappedUpByCircuitBreaker === true) {
+      return {
+        code: "stall_wrapped_up",
+        effectOutcome: "known",
+      };
+    }
     if (value.tokenLimitReached === true) {
       return {
         code: "token_limit",

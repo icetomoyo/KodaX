@@ -26,6 +26,7 @@ import type {
 } from '@kodax-ai/llm';
 import { resolveProvider } from '../../../providers/index.js';
 import { estimateTokens } from '../../../tokenizer.js';
+import { resolveContextTokenCount } from '../../../token-accounting.js';
 import type { KodaXContextTokenSnapshot, KodaXOptions } from '../../../types.js';
 import {
   buildManagedTaskCompactionHook,
@@ -435,17 +436,23 @@ describe('managed history compaction', () => {
     expect(messages).toEqual(original);
   });
 
-  it('commits the best-effort compacted transcript when the summary alone still exceeds capacity', async () => {
+  it('commits the best-effort compacted transcript when the compacted result still exceeds capacity due to protected user input', async () => {
     const messages = makeMessages();
     const ref: ContextTokenSnapshotRef = { current: snapshot(88_000, messages) };
-    // Summary so large that even the compacted transcript stays over the
-    // physical next-request budget.
-    const oversizedMessages = [{
-      role: 'user' as const,
-      content: `oversized summary\n${'summary '.repeat(40_000)}`,
-      _synthetic: true,
-      _source: 'compaction-checkpoint',
-    }];
+    // Compacted transcript has a concise checkpoint plus an oversized protected
+    // user message that request paging can admit without deleting canonical history.
+    const oversizedMessages = [
+      {
+        role: 'user' as const,
+        content: 'Compacted summary checkpoint.',
+        _synthetic: true,
+        _source: 'compaction-checkpoint',
+      },
+      {
+        role: 'user' as const,
+        content: `oversized user payload\n${'requirement '.repeat(40_000)}`,
+      },
+    ];
     const overSized: CompactionResult = {
       ...compactedResult(messages),
       messages: oversizedMessages,
@@ -459,8 +466,6 @@ describe('managed history compaction', () => {
 
     // FEATURE_296 (ADR-067): a still-over compaction is committed best-effort
     // instead of aborting the run; the ladder owns the next request.
-    // Request paging can now admit this summary without deleting its canonical
-    // user-query ledger or requiring another summary request.
     expect(await hook?.(messages)).toEqual(oversizedMessages);
     expect(onCompactEnd).toHaveBeenCalledWith(undefined, expect.objectContaining({
       outcome: 'compacted',
@@ -812,12 +817,18 @@ describe('managed history compaction', () => {
   it('bounds repeated still-over compactions while request paging admits the next generation', async () => {
     const messages = makeMessages();
     const ref: ContextTokenSnapshotRef = { current: snapshot(88_000, messages) };
-    const oversizedMessages = [{
-      role: 'user' as const,
-      content: `oversized summary\n${'summary '.repeat(40_000)}`,
-      _synthetic: true,
-      _source: 'compaction-checkpoint',
-    }];
+    const oversizedMessages = [
+      {
+        role: 'user' as const,
+        content: 'Compacted summary checkpoint.',
+        _synthetic: true,
+        _source: 'compaction-checkpoint',
+      },
+      {
+        role: 'user' as const,
+        content: `oversized user payload\n${'requirement '.repeat(40_000)}`,
+      },
+    ];
     compactMock.mockResolvedValue({
       ...compactedResult(messages),
       messages: oversizedMessages,
@@ -951,5 +962,64 @@ describe('managed history compaction', () => {
       onContextCompactionFinished.mock.invocationCallOrder[0]!,
     );
     expect(onPostCompact).toHaveBeenCalledTimes(1);
+  });
+
+  it('stamps includeThinking=false on initialized and post-compaction snapshots for non-replaying providers', async () => {
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: 'Inspect module.' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'hidden reasoning '.repeat(3_000) },
+          { type: 'text', text: 'Done.' },
+        ],
+      },
+    ];
+    const nonReplayingProvider = resolveProvider('openai');
+    vi.spyOn(nonReplayingProvider, 'getEffectiveMaxOutputTokens').mockReturnValue(10_000);
+    const snapshotRef: { current: KodaXContextTokenSnapshot | undefined } = { current: undefined };
+    const hook = await buildManagedTaskCompactionHook(
+      { ...options({}), provider: 'openai', model: 'gpt-4o' },
+      {
+        activeToolDefinitions: [],
+        resolvedContextCapacity: {
+          provider: nonReplayingProvider,
+          activeModel: 'gpt-4o',
+          compactionConfig: { enabled: true, triggerPercent: 100 },
+          contextWindow: 100_000,
+        },
+        contextTokenSnapshotRef: snapshotRef,
+      },
+    );
+    await hook?.(messages);
+    expect(snapshotRef.current?.includeThinking).toBe(false);
+    // Consuming the initialized snapshot without explicit estimateOptions must not add thinking tokens.
+    expect(resolveContextTokenCount(messages, snapshotRef.current)).toBe(snapshotRef.current?.currentTokens);
+
+    // Post-compaction update must also preserve includeThinking=false.
+    compactMock.mockResolvedValue({
+      compacted: true,
+      messages,
+      tokensBefore: 90_000,
+      tokensAfter: snapshotRef.current!.currentTokens,
+      entriesRemoved: 1,
+      report: {
+        strategy: 'full_prefix',
+        tokensBefore: 90_000,
+        tokensAfter: snapshotRef.current!.currentTokens,
+        messagesRemoved: 1,
+        protectedTailMessages: messages.length,
+        protectedTailTokens: snapshotRef.current!.currentTokens,
+      },
+    });
+    snapshotRef.current = {
+      currentTokens: 90_000,
+      baselineEstimatedTokens: estimateTokens(messages, { includeThinking: false }),
+      includeThinking: false,
+      source: 'api',
+    };
+    await hook?.(messages);
+    expect(snapshotRef.current?.includeThinking).toBe(false);
+    expect(resolveContextTokenCount(messages, snapshotRef.current)).toBe(snapshotRef.current?.currentTokens);
   });
 });

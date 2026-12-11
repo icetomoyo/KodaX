@@ -9548,6 +9548,9 @@
                           "reason": {
                             "type": "string"
                           },
+                          "detail": {
+                            "type": "string"
+                          },
                           "interactionId": {
                             "type": "string"
                           },
@@ -10492,6 +10495,27 @@
                     },
                     "compacting": {
                       "type": "boolean"
+                    },
+                    "compactionFailure": {
+                      "type": "object",
+                      "properties": {
+                        "count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "circuitOpen": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "circuitOpen"
+                      ],
+                      "additionalProperties": false
                     },
                     "iteration": {
                       "type": "object",
@@ -12233,6 +12257,9 @@
                           "reason": {
                             "type": "string"
                           },
+                          "detail": {
+                            "type": "string"
+                          },
                           "interactionId": {
                             "type": "string"
                           },
@@ -13188,6 +13215,27 @@
                     },
                     "compacting": {
                       "type": "boolean"
+                    },
+                    "compactionFailure": {
+                      "type": "object",
+                      "properties": {
+                        "count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "circuitOpen": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "circuitOpen"
+                      ],
+                      "additionalProperties": false
                     },
                     "iteration": {
                       "type": "object",
@@ -16109,6 +16157,9 @@
                 "reason": {
                   "type": "string"
                 },
+                "detail": {
+                  "type": "string"
+                },
                 "interactionId": {
                   "type": "string"
                 },
@@ -16380,6 +16431,9 @@
                   "reason": {
                     "type": "string"
                   },
+                  "detail": {
+                    "type": "string"
+                  },
                   "interactionId": {
                     "type": "string"
                   },
@@ -16646,6 +16700,9 @@
                   "maximum": 9007199254740991
                 },
                 "reason": {
+                  "type": "string"
+                },
+                "detail": {
                   "type": "string"
                 },
                 "interactionId": {
@@ -16961,6 +17018,9 @@
                   "maximum": 9007199254740991
                 },
                 "reason": {
+                  "type": "string"
+                },
+                "detail": {
                   "type": "string"
                 },
                 "interactionId": {
@@ -17327,6 +17387,9 @@
                 "reason": {
                   "type": "string"
                 },
+                "detail": {
+                  "type": "string"
+                },
                 "interactionId": {
                   "type": "string"
                 },
@@ -17630,6 +17693,9 @@
                 "reason": {
                   "type": "string"
                 },
+                "detail": {
+                  "type": "string"
+                },
                 "interactionId": {
                   "type": "string"
                 },
@@ -17926,6 +17992,9 @@
                 "reason": {
                   "type": "string"
                 },
+                "detail": {
+                  "type": "string"
+                },
                 "interactionId": {
                   "type": "string"
                 },
@@ -18219,6 +18288,9 @@
                 "reason": {
                   "type": "string"
                 },
+                "detail": {
+                  "type": "string"
+                },
                 "interactionId": {
                   "type": "string"
                 },
@@ -18506,6 +18578,9 @@
                 "reason": {
                   "type": "string"
                 },
+                "detail": {
+                  "type": "string"
+                },
                 "interactionId": {
                   "type": "string"
                 },
@@ -18791,6 +18866,9 @@
                   "maximum": 9007199254740991
                 },
                 "reason": {
+                  "type": "string"
+                },
+                "detail": {
                   "type": "string"
                 },
                 "interactionId": {

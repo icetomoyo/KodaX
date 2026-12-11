@@ -49,6 +49,7 @@ import {
   KODAX_ESCALATED_MAX_OUTPUT_TOKENS,
   KodaXProviderError,
   KodaXContextOverflowError,
+  createCallerCallbackTracker,
   classifyStopReason,
   resolvePromptCacheDisabled,
   resolveWireEffort,
@@ -144,7 +145,7 @@ import type {
   KodaXToolExecutionContext,
   KodaXWireReasoningEffort,
 } from '../../../types.js';
-import { resolveContextTokenCount } from '../../../token-accounting.js';
+import { computeWireCalibrationRatio, resolveContextTokenCount } from '../../../token-accounting.js';
 import {
   applyContextCapacityReserveOverride,
   degradeIrreducibleUserInputs,
@@ -385,12 +386,13 @@ function estimateFinalEnvelopeTokens(
   tools: readonly KodaXToolDefinition[],
   system: string,
   ephemeralSuffix?: KodaXEphemeralSuffix,
+  estimateOpts?: { readonly includeThinking?: boolean },
 ): number {
   const toolSchemaTokens = tools.reduce(
     (total, definition) => total + estimateToolSchemaTokens(definition),
     0,
   );
-  return estimateTokens(messages)
+  return estimateTokens(messages, estimateOpts)
     + countTokens(system)
     + toolSchemaTokens
     + countTokens(ephemeralSuffix?.content ?? '');
@@ -513,6 +515,7 @@ export function buildRunnerLlmAdapter(
     readonly onUsage?: (usage: KodaXTokenUsage) => void;
     readonly isTokenBudgetExhausted?: () => boolean;
     readonly isWrapUpTurn?: () => boolean;
+    readonly isCircuitBreakerWrapUpTurn?: () => boolean;
   },
   rollingVideoRetentionState?: RollingVideoRetentionState,
 ): (messages: readonly KodaXMessage[], agent: Agent) => Promise<RunnerLlmResult> {
@@ -684,10 +687,12 @@ export function buildRunnerLlmAdapter(
     const registryManaged = managedContext !== undefined;
     const managedToolView = usesManagedToolView(agent, options.context);
     const assembledTools = resolveManagedAssembledTools(agent, options);
+    // Preserve `wireTools` and `system` prefix on wrap-up turns so Prompt Cache
+    // (38K-150K prefix) stays warm; disable tool calling via `toolChoice: 'none'`
+    // (with automatic 400 fallback) + ephemeral wrap-up instruction + Runner's
+    // `stripToolCallsFromLlmResult`.
     const activateTools = (_source: readonly KodaXMessage[]) =>
-      runBudgetControls?.isWrapUpTurn?.()
-        ? []
-        : resolveManagedWireTools(agent, options, getToolActivationFacts?.());
+      resolveManagedWireTools(agent, options, getToolActivationFacts?.());
     let wireTools = activateTools(transcript);
     const projectSearchResults = (source: readonly KodaXMessage[], tools: readonly KodaXToolDefinition[] = wireTools): KodaXMessage[] => {
       if (!managedToolView
@@ -698,6 +703,8 @@ export function buildRunnerLlmAdapter(
     };
     const buildWireSystem = (source: string, tools: readonly KodaXToolDefinition[]) =>
       buildManagedWireSystem(agent, tools, source, options.context);
+    let lastSentWireMessages: readonly KodaXMessage[] = transcript;
+    let lastWireEstimateOpts: { readonly includeThinking: boolean } | undefined;
 
     // Built-in Worker/Script roots inherit the current Session effort.
     // Only an explicitly declared specialist profile adds a role constraint.
@@ -979,10 +986,16 @@ export function buildRunnerLlmAdapter(
       // while the assembled request is still over capacity so the request
       // the provider receives is legal. The provider stays the authoritative
       // judge; Runner owns bounded history recovery after a confirmed rejection.
+      const includeThinkingOnWire =
+        provider.replaysHistoricalThinking?.(activeModel)
+        ?? provider.getEffectiveReplayReasoningContent?.(activeModel)
+        ?? false;
+      const wireEstimateOpts = { includeThinking: includeThinkingOnWire };
+      lastWireEstimateOpts = wireEstimateOpts;
       const recoveryContextWindow = contextTokenSnapshotRef?.contextWindow
         ?? contextTokenSnapshotRef?.current?.capacityWindow
         ?? contextBudgetCatalogs?.contextWindow;
-      const canonicalInputEstimate = estimateTokens(providerMessages);
+      const canonicalInputEstimate = estimateTokens(providerMessages, wireEstimateOpts);
       let requestMaxOutputTokens = provider.getEffectiveMaxOutputTokens(activeModel);
       if (recoveryContextWindow !== undefined) {
         providerMessages = await degradeIrreducibleUserInputs(
@@ -990,8 +1003,9 @@ export function buildRunnerLlmAdapter(
           userInputSpillCtx,
           recoveryContextWindow,
           requireUserInputDegradationCache(),
-          { currentTokens: resolveContextTokenCount(providerMessages, contextTokenSnapshotRef?.current),
+          { currentTokens: resolveContextTokenCount(providerMessages, contextTokenSnapshotRef?.current, wireEstimateOpts),
             reservedResponseTokens: requestMaxOutputTokens,
+            includeThinking: includeThinkingOnWire,
             canReadPagedContent: canReadWithModelTools(agent, availableToolDefinitions),
             retainInput: original => prepareUserInputMemory({ original, contextWindow: recoveryContextWindow,
               provider, model: activeModel, signal: options.abortSignal, timeoutMs: API_HARD_TIMEOUT_MS,
@@ -1009,9 +1023,11 @@ export function buildRunnerLlmAdapter(
           currentTokens: resolveContextTokenCount(
             providerMessages,
             contextTokenSnapshotRef?.current,
+            wireEstimateOpts,
           ),
         });
       }
+      lastSentWireMessages = providerMessages;
       if (contextTokenSnapshotRef) {
         // Runner must compare the projected requests, not canonical history:
         // paging or reclaiming output reserve leaves original user text intact.
@@ -1024,7 +1040,7 @@ export function buildRunnerLlmAdapter(
           const candidateAvailableTools = activateTools(candidate.slice(leading));
           const window = contextTokenSnapshotRef.contextWindow ?? recoveryContextWindow
             ?? schemaContextWindow;
-          if (window === undefined) return estimateTokens(projectSearchResults(candidate.slice(leading), candidateAvailableTools))
+          if (window === undefined) return estimateTokens(projectSearchResults(candidate.slice(leading), candidateAvailableTools), wireEstimateOpts)
             + countTokens(buildWireSystem(candidateBaseSystem, candidateAvailableTools))
             + candidateAvailableTools.reduce((total, tool) => total + estimateToolSchemaTokens(tool), 0);
           const reserve = provider.getEffectiveMaxOutputTokens(activeModel);
@@ -1041,13 +1057,14 @@ export function buildRunnerLlmAdapter(
           ).messages;
           const projected = await degradeIrreducibleUserInputs(clean, userInputSpillCtx, window,
             requireUserInputDegradationCache(), {
-              currentTokens: resolveContextTokenCount(clean, contextTokenSnapshotRef.current), reservedResponseTokens: reserve,
+              currentTokens: resolveContextTokenCount(clean, contextTokenSnapshotRef.current, wireEstimateOpts), reservedResponseTokens: reserve,
+              includeThinking: includeThinkingOnWire,
               canReadPagedContent: canReadWithModelTools(agent, candidateTools),
             });
-          return estimateTokens(projectSearchResults(projected, candidateTools)) + countTokens(candidateSystem)
+          return estimateTokens(projectSearchResults(projected, candidateTools), wireEstimateOpts) + countTokens(candidateSystem)
             + candidateTools.reduce((total, tool) => total + estimateToolSchemaTokens(tool), 0)
             + reclaimReservedResponseTokens({ contextWindow: window, reservedResponseTokens: reserve,
-              currentTokens: resolveContextTokenCount(projected, contextTokenSnapshotRef.current) });
+              currentTokens: resolveContextTokenCount(projected, contextTokenSnapshotRef.current, wireEstimateOpts) });
         };
       }
       let attempt = 0;
@@ -1148,6 +1165,7 @@ export function buildRunnerLlmAdapter(
           maxOutputTokensOverride: requestMaxOutputTokens,
           requestTimeoutMs: API_HARD_TIMEOUT_MS,
           ephemeralSuffix: nativeEphemeralSuffix,
+          ...(runBudgetControls?.isWrapUpTurn?.() ? { toolChoice: 'none' as const } : {}),
           onTextDelta: (text: string) => {
             boundaryTracker.markTextDelta(text);
             resetIdleTimer();
@@ -1183,10 +1201,11 @@ export function buildRunnerLlmAdapter(
           },
         };
 
+        const callbackTracker = createCallerCallbackTracker();
         try {
           emitContextBudgetSnapshot(providerMessages, requestMaxOutputTokens);
           let cacheDiagnostic = beginPromptCacheDiagnostic(providerMessages, attempt);
-          raw = await raceManagedProviderStop(withProviderRequestCredential(
+          raw = await callbackTracker.run(() => raceManagedProviderStop(withProviderRequestCredential(
             provider,
             'primary',
             retrySignal,
@@ -1203,7 +1222,7 @@ export function buildRunnerLlmAdapter(
                 ...(textRecoveryRetry ? { singleAttempt: true } : {}), signal: credentialSignal },
               credentialSignal,
             ),
-          ), options.abortSignal, () => retryTimeoutController.abort(new Error('Run stopped')));
+          ), options.abortSignal, () => retryTimeoutController.abort(new Error('Run stopped'))));
           completePromptCacheDiagnostic(cacheDiagnostic, raw.usage);
           acceptRequestImages(wireProviderMessages, provider, activeModel);
           acceptRequestVideos(wireProviderMessages, provider, activeModel);
@@ -1216,6 +1235,7 @@ export function buildRunnerLlmAdapter(
           // the escalated threshold. Mirrors agent.ts:2264-2284.
           if (
             classifyStopReason(raw.stopReason) === 'truncated'
+            && !(isEmptyCompletion(raw) && runBudgetControls?.isCircuitBreakerWrapUpTurn?.())
             && !hasEscalatedForCurrentAdapterCall
             && !process.env.KODAX_MAX_OUTPUT_TOKENS
             && requestMaxOutputTokens < KODAX_ESCALATED_MAX_OUTPUT_TOKENS
@@ -1269,6 +1289,7 @@ export function buildRunnerLlmAdapter(
           // ladder above keeps sole ownership of that path.
           if (
             isEmptyCompletion(raw)
+            && !runBudgetControls?.isCircuitBreakerWrapUpTurn?.()
             && classifyStopReason(raw.stopReason) !== 'truncated'
             && emptyCompletionRetries < KODAX_MAX_EMPTY_COMPLETION_RETRIES
             && !options.abortSignal?.aborted
@@ -1294,6 +1315,7 @@ export function buildRunnerLlmAdapter(
           }
           break;
         } catch (rawError) {
+          if (callbackTracker.isCallerError(rawError)) throw rawError;
           let error = rawError instanceof Error ? rawError : new Error(String(rawError));
           if (textRecoveryRetry) {
             const classified = classifyResilienceError(error, boundaryTracker.inferFailureStage());
@@ -1303,7 +1325,7 @@ export function buildRunnerLlmAdapter(
           }
           // Runner owns canonical history and bounded recovery retries.
           if (error instanceof KodaXContextOverflowError) {
-            error.requestInputReliefTokens = Math.max(0, canonicalInputEstimate - estimateTokens(providerMessages));
+            error.requestInputReliefTokens = Math.max(0, canonicalInputEstimate - estimateTokens(providerMessages, wireEstimateOpts));
             throw error;
           }
           if (
@@ -1366,6 +1388,7 @@ export function buildRunnerLlmAdapter(
             const fallbackHardTimer = setTimeout(() => {
               fallbackTimeoutController.abort(new Error('API Hard Timeout (10 minutes)'));
             }, API_HARD_TIMEOUT_MS);
+            const fallbackCallbackTracker = createCallerCallbackTracker();
             try {
               if (idleTimer) clearTimeout(idleTimer);
               if (hardTimer) clearTimeout(hardTimer);
@@ -1397,7 +1420,7 @@ export function buildRunnerLlmAdapter(
                 attempt,
                 'complete',
               );
-              raw = await withProviderRequestCredential(
+              raw = await fallbackCallbackTracker.run(() => withProviderRequestCredential(
                 provider,
                 'fallback',
                 fallbackSignal,
@@ -1418,6 +1441,7 @@ export function buildRunnerLlmAdapter(
                     maxOutputTokensOverride: requestMaxOutputTokens,
                     requestTimeoutMs: API_HARD_TIMEOUT_MS,
                     ephemeralSuffix: nativeEphemeralSuffix,
+                    ...(runBudgetControls?.isWrapUpTurn?.() ? { toolChoice: 'none' as const } : {}),
                     onTextDelta: (text: string) => {
                       boundaryTracker.markTextDelta(text);
                       const outText = outputTextFilter.push(text);
@@ -1434,13 +1458,14 @@ export function buildRunnerLlmAdapter(
                   },
                   credentialSignal,
                 ),
-              );
+              ));
               completePromptCacheDiagnostic(fallbackCacheDiagnostic, raw.usage);
               acceptRequestImages(wireFallbackMessages, provider, activeModel);
               acceptRequestVideos(wireFallbackMessages, provider, activeModel);
               commitSessionOmissions(providerMessages, textRecovery, provider, activeModel);
               break;
             } catch (fallbackError) {
+              if (fallbackCallbackTracker.isCallerError(fallbackError)) throw fallbackError;
               error = fallbackError instanceof Error ? fallbackError : new Error(String(fallbackError));
               rethrowObservedManagedProviderAbort(
                 options.abortSignal,
@@ -1530,8 +1555,9 @@ export function buildRunnerLlmAdapter(
 
       // Refuse no-public-output turns after all same-turn recovery attempts;
       // returning one would commit an empty assistant turn into the runner
-      // transcript.
-      if (isEmptyCompletion(raw)) {
+      // transcript. On a circuit-breaker wrap-up turn, pass empty responses
+      // straight to Runner so Host can emit `stall_circuit_breaker` cleanly.
+      if (isEmptyCompletion(raw) && !runBudgetControls?.isCircuitBreakerWrapUpTurn?.()) {
         const error = new KodaXProviderError(
           'Provider returned no user-visible text or tool calls after recovery attempts; refusing to commit an empty assistant turn.',
           providerName,
@@ -1604,33 +1630,34 @@ export function buildRunnerLlmAdapter(
         );
         const l5Signal = options.abortSignal ?? undefined;
         let continuationText = '';
+        const contCallbackTracker = createCallerCallbackTracker();
+        refreshWireTools(providerMessages);
+        const wireContinuationMessages = lowerProviderMessages(providerMessages);
+        boundaryTracker.beginRequest(
+          providerName,
+          activeModel ?? provider.getModel?.() ?? 'unknown',
+          wireContinuationMessages,
+          attempt + l5Retries,
+          false,
+        );
+        system = buildWireSystem(baseSystem, wireTools);
+        const continuationRequest = boundaryTracker.snapshot();
+        telemetryBoundary(continuationRequest);
+        const continuationMeta = {
+          providerRequestId: continuationRequest.requestId,
+        } as const;
+        activeProviderRequestId = continuationRequest.requestId;
+        options.events?.onOutputSegmentStart?.(
+          { responseId, outputId, providerRequestId: continuationRequest.requestId, mode: 'append' },
+          continuationMeta,
+        );
+        emitContextBudgetSnapshot(providerMessages, requestMaxOutputTokens);
+        let cacheDiagnostic = beginPromptCacheDiagnostic(
+          providerMessages,
+          attempt + l5Retries,
+        );
         try {
-          refreshWireTools(providerMessages);
-          const wireContinuationMessages = lowerProviderMessages(providerMessages);
-          boundaryTracker.beginRequest(
-            providerName,
-            activeModel ?? provider.getModel?.() ?? 'unknown',
-            wireContinuationMessages,
-            attempt + l5Retries,
-            false,
-          );
-          system = buildWireSystem(baseSystem, wireTools);
-          const continuationRequest = boundaryTracker.snapshot();
-          telemetryBoundary(continuationRequest);
-          const continuationMeta = {
-            providerRequestId: continuationRequest.requestId,
-          } as const;
-          activeProviderRequestId = continuationRequest.requestId;
-          options.events?.onOutputSegmentStart?.(
-            { responseId, outputId, providerRequestId: continuationRequest.requestId, mode: 'append' },
-            continuationMeta,
-          );
-          emitContextBudgetSnapshot(providerMessages, requestMaxOutputTokens);
-          let cacheDiagnostic = beginPromptCacheDiagnostic(
-            providerMessages,
-            attempt + l5Retries,
-          );
-          raw = await raceManagedProviderStop(withProviderRequestCredential(
+          raw = await contCallbackTracker.run(() => raceManagedProviderStop(withProviderRequestCredential(
             provider,
             'primary',
             l5Signal,
@@ -1681,10 +1708,9 @@ export function buildRunnerLlmAdapter(
               },
               credentialSignal,
             ),
-          ), l5Signal, () => undefined);
-          completePromptCacheDiagnostic(cacheDiagnostic, raw.usage);
-          if (raw.usage) runBudgetControls?.onUsage?.(raw.usage);
+          ), l5Signal, () => undefined));
         } catch (error: unknown) {
+          if (contCallbackTracker.isCallerError(error)) throw error;
           rethrowObservedManagedProviderAbort(
             options.abortSignal,
             error instanceof Error ? error : new Error(String(error)),
@@ -1695,6 +1721,8 @@ export function buildRunnerLlmAdapter(
           accumulatedText += continuationText;
           break;
         }
+        completePromptCacheDiagnostic(cacheDiagnostic, raw.usage);
+        if (raw.usage) runBudgetControls?.onUsage?.(raw.usage);
         const nextText = (raw.textBlocks ?? []).map((b) => b.text).join('');
         if (nextText) accumulatedText += nextText;
         if (raw.thinkingBlocks && accumulatedThinking) {
@@ -1823,9 +1851,22 @@ export function buildRunnerLlmAdapter(
       ] as KodaXMessage[];
       const apiTotal = streamResult.usage?.totalTokens;
       if (typeof apiTotal === 'number' && Number.isFinite(apiTotal) && apiTotal >= 0) {
+        const estimatedWireInputTokens = estimateFinalEnvelopeTokens(
+          projectSearchResults(lastSentWireMessages),
+          wireTools,
+          system,
+          ephemeralSuffix,
+          lastWireEstimateOpts,
+        );
+        const wireCalibrationRatio = computeWireCalibrationRatio(
+          streamResult.usage?.inputTokens,
+          estimatedWireInputTokens,
+        ) ?? contextTokenSnapshotRef.current?.wireCalibrationRatio;
         contextTokenSnapshotRef.current = {
           currentTokens: apiTotal,
-          baselineEstimatedTokens: estimateTokens(completedRunnerTranscript),
+          baselineEstimatedTokens: estimateTokens(completedRunnerTranscript, lastWireEstimateOpts),
+          ...(wireCalibrationRatio !== undefined ? { wireCalibrationRatio } : {}),
+          ...(lastWireEstimateOpts !== undefined ? { includeThinking: lastWireEstimateOpts.includeThinking } : {}),
           source: 'api',
           usage: streamResult.usage,
         };
@@ -1840,8 +1881,13 @@ export function buildRunnerLlmAdapter(
             wireTools,
             system,
             ephemeralSuffix,
+            lastWireEstimateOpts,
           ),
-          baselineEstimatedTokens: estimateTokens(completedRunnerTranscript),
+          baselineEstimatedTokens: estimateTokens(completedRunnerTranscript, lastWireEstimateOpts),
+          ...(contextTokenSnapshotRef.current?.wireCalibrationRatio !== undefined
+            ? { wireCalibrationRatio: contextTokenSnapshotRef.current.wireCalibrationRatio }
+            : {}),
+          ...(lastWireEstimateOpts !== undefined ? { includeThinking: lastWireEstimateOpts.includeThinking } : {}),
           source: 'estimate',
         };
       }

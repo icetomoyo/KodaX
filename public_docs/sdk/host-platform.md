@@ -105,10 +105,11 @@ model is not shown the memory index, and nothing after a Run writes to the memor
   `maxTokens`, the lower holds. Once reached after a model turn, the Run stops without
   dispatching further tools or turns and ends `interrupted` with the code `token_limit`.
 - `wrapUpOnLastIter` (revision 7, default `false`): when `true` and a Run that already
-  executed at least one tool turn reaches its final `maxIter` turn, the Host strips tools
-  for that last turn (in both `direct` and `script` modes) and prompts the model to write
-  its final synthesis without exceeding `maxIter`. The Run ends `completed` with `finalText`
-  and `code: 'iteration_limit_wrapped_up'`. `maxIter: 1` never strips Turn 1 tools. Once set
+  executed at least one tool turn reaches its final `maxIter` turn, the Host keeps tool
+  schemas intact for prompt-cache reuse while setting `toolChoice: 'none'` and prompting
+  the model to write its final synthesis (in both `direct` and `script` modes) without
+  exceeding `maxIter`. The Run ends `completed` with `finalText` and
+  `code: 'iteration_limit_wrapped_up'`. `maxIter: 1` never disables Turn 1 tools. Once set
   to `true` in Session policy, a Run cannot turn it back to `false`.
 - A Run that used all its turns without wrapping up has `limitReached: true` in its outcome.
 - `allowPrivateNetwork` (revision 7, default `true`): built-in `web_fetch` always refuses

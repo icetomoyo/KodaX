@@ -48,6 +48,8 @@ export interface RunnerStallSidecarAdapterDeps {
   readonly mainModel: string | undefined;
   /** Declared side effect of any tool this run can call, run-scoped ones included. */
   readonly sideEffectOf?: (toolName: string) => ToolSideEffect | undefined;
+  /** Whether the run has external-mutation write tools available. */
+  readonly hasWriteTools?: boolean | (() => boolean);
 }
 
 export interface RunnerStallSidecarAdapter {
@@ -78,7 +80,10 @@ export interface RunnerStallSidecarAdapter {
 export function buildRunnerStallSidecarAdapter(
   deps: RunnerStallSidecarAdapterDeps,
 ): RunnerStallSidecarAdapter {
-  const detector = createStallDetector({ sideEffectOf: deps.sideEffectOf });
+  const detector = createStallDetector({
+    sideEffectOf: deps.sideEffectOf,
+    ...(deps.hasWriteTools !== undefined ? { hasWriteTools: deps.hasWriteTools } : {}),
+  });
   const resolved = resolveStallSidecarProvider({
     mainProvider: deps.mainProvider,
     mainProviderName: deps.mainProviderName,

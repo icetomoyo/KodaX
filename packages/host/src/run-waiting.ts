@@ -4,6 +4,7 @@ interface ContextWait {
   readonly waitingSince: string;
   readonly suspensionKind?: 'context' | 'paused' | 'handoff';
   readonly reason?: string;
+  readonly detail?: string;
   readonly interactionId?: string;
   readonly requiredTokens?: number;
   readonly availableTokens?: number;
@@ -28,11 +29,17 @@ export function contextWaiting(
   }
   // A Host that closes also stops the Run's other generations at a boundary.
   // Those waits carry no counts, so the counts come from the wait that has them.
-  const wait = [recovery, ...(recovery.children ?? [])]
-    .find(each => each.requiredTokens !== undefined || each.availableTokens !== undefined) ?? recovery;
+  const candidates = [recovery, ...(recovery.children ?? [])];
+  const wait = candidates.find(each => each.requiredTokens !== undefined || each.availableTokens !== undefined)
+    ?? candidates.find(each => each.reason !== undefined || each.detail !== undefined)
+    ?? recovery;
+  const reason = wait.reason ?? recovery.reason;
+  const detail = wait.detail ?? recovery.detail;
   return {
     kind: 'context',
     since: wait.waitingSince,
+    ...(reason === undefined ? {} : { reason }),
+    ...(detail === undefined ? {} : { detail }),
     ...(wait.requiredTokens === undefined ? {} : { requiredTokens: Math.round(wait.requiredTokens) }),
     ...(wait.availableTokens === undefined ? {} : { availableTokens: Math.round(wait.availableTokens) }),
   };

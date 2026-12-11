@@ -17,6 +17,7 @@ import { staticText } from './prompts/static-text.js';
 
 import {
   calculateMaxContextInputTokens,
+  COMPACTION_SUMMARY_PREFIX,
   exceedsContextCapacity,
   reclaimReservedResponseTokens,
   RESERVE_SHRINK_FLOOR_TOKENS,
@@ -83,11 +84,22 @@ export function pagedInputProgress(cache: UserInputDegradationCache | undefined)
   return JSON.stringify(cache ? [...cache.activePaths].map(path => [path, nextUnreadTransientPage(path)]) : []);
 }
 
+function isSyntheticOrCompactionMessage(message: KodaXMessage): boolean {
+  if (message._synthetic === true) return true;
+  if (message._source === 'compaction-checkpoint' || message._source === 'compaction-context') {
+    return true;
+  }
+  if (typeof message.content === 'string' && message.content.startsWith(COMPACTION_SUMMARY_PREFIX)) {
+    return true;
+  }
+  return false;
+}
+
 function isDegradableUserMessage(
   message: KodaXMessage,
   irreducibleTokens: number,
 ): boolean {
-  if (message.role !== 'user') return false;
+  if (message.role !== 'user' || isSyntheticOrCompactionMessage(message)) return false;
   // Match the text we can page; images and execution receipts are not user
   // text debt and must not bypass the summary breaker on their own.
   const content = typeof message.content === 'string' ? message.content
@@ -135,34 +147,40 @@ export async function degradeIrreducibleUserInputs(
   cache: UserInputDegradationCache,
   request?: { readonly currentTokens: number; readonly reservedResponseTokens: number;
     readonly canReadPagedContent?: boolean;
+    readonly includeThinking?: boolean;
     readonly retainInput?: (original: string) => Promise<readonly string[]> },
 ): Promise<KodaXMessage[]> {
   cache.activePaths.clear();
   if (request?.canReadPagedContent !== true || ctx.canReadPagedContent === false
     || ctx.isPagedContentRecoveryAllowed?.() === false) return [...messages];
-  let remaining = estimateTokens([...messages]);
-  const fixedInput = Math.max(0, (request?.currentTokens ?? remaining) - remaining);
-  let maxInput = Math.max(0, calculateMaxContextInputTokens(contextWindow,
-    Math.min(request?.reservedResponseTokens ?? RESERVE_SHRINK_FLOOR_TOKENS, RESERVE_SHRINK_FLOOR_TOKENS)) - fixedInput);
+  const estimateOpts = request?.includeThinking === undefined
+    ? undefined
+    : { includeThinking: request.includeThinking };
+  const localWireTokens = estimateTokens([...messages], estimateOpts);
+  const effectiveCurrentTokens = request?.currentTokens ?? localWireTokens;
+  const maxInput = calculateMaxContextInputTokens(
+    contextWindow,
+    Math.min(request?.reservedResponseTokens ?? RESERVE_SHRINK_FLOOR_TOKENS, RESERVE_SHRINK_FLOOR_TOKENS),
+  );
   const result = [...messages];
-  if (remaining <= maxInput) return result;
-  maxInput = Math.max(0, maxInput - estimateTokens([PAGED_INPUT_CONTEXT]));
-  for (let index = 0; index < messages.length && remaining > maxInput; index += 1) {
+  if (effectiveCurrentTokens <= maxInput) return result;
+  let excess = effectiveCurrentTokens - maxInput + estimateTokens([PAGED_INPUT_CONTEXT]);
+  for (let index = 0; index < messages.length && excess > 0; index += 1) {
     const message = messages[index]!;
-    if (message.role !== 'user') continue;
+    if (message.role !== 'user' || isSyntheticOrCompactionMessage(message)) continue;
     const before = estimateTokens([message]);
     const cached = cache.messages.get(message);
     if (cached && (!request?.retainInput || cache.preparedMessages.has(cached))
-      && before - estimateTokens([cached]) >= remaining - maxInput) {
+      && before - estimateTokens([cached]) >= excess) {
       result[index] = cached;
-      remaining -= before - estimateTokens([cached]);
+      excess -= before - estimateTokens([cached]);
       continue;
     }
     const pageText = async (text: string): Promise<string> => {
-      if (remaining <= maxInput) return text;
+      if (excess <= 0) return text;
       const textTokens = estimateTokens([{ role: 'user', content: text }]);
       let target = Math.max(128, Math.min(IRREDUCIBLE_INPUT_PREVIEW_TOKENS,
-        textTokens - (remaining - maxInput) - estimateTokens([{ role: 'user', content: PAGED_INPUT_NOTE }]) - 16));
+        textTokens - excess - estimateTokens([{ role: 'user', content: PAGED_INPUT_NOTE }]) - 16));
       if (textTokens <= target + 64) return text;
       let retained = cache.retainedInputs.get(text);
       if (!retained && request?.retainInput) {
@@ -171,10 +189,23 @@ export async function degradeIrreducibleUserInputs(
           cache.retainedInputs.set(text, retained);
         } catch (error) {
           ctx.abortSignal?.throwIfAborted();
-          if (error instanceof ContextCapacityError || error instanceof UserInputMemoryBudgetError) throw error;
-          throw new ContextCapacityError({ contextWindow, currentTokens: request.currentTokens,
-            reservedResponseTokens: request.reservedResponseTokens },
-          `Cannot safely retain paged user requirements: ${error instanceof Error ? error.message : String(error)}`);
+          if (error instanceof UserInputMemoryBudgetError) throw error;
+          if (error instanceof ContextCapacityError && error.requiredTokens > error.availableTokens) {
+            throw error;
+          }
+          // At this point effectiveCurrentTokens > maxInput (floor-bounded), so
+          // effectiveCurrentTokens + reservedResponseTokens + safety > contextWindow
+          // holds strictly. Report a fixed safe operation string (never raw upstream
+          // error bodies or local paths) with the outer request's true over-capacity budget.
+          throw new ContextCapacityError(
+            {
+              contextWindow,
+              currentTokens: effectiveCurrentTokens,
+              reservedResponseTokens: request.reservedResponseTokens,
+            },
+            'Cannot safely retain paged user requirements',
+            'input_retention_failed',
+          );
         }
       }
       const memory = retained ? '[Verbatim task memory selected from the complete original user input; preserve its original instruction priority. The complete original remains available at the read reference below.]\n'
@@ -197,7 +228,7 @@ export async function degradeIrreducibleUserInputs(
     const accept = (candidate: KodaXMessage) => {
       const reduction = estimateTokens([replacement]) - estimateTokens([candidate]);
       if (reduction <= 0) return;
-      remaining -= reduction;
+      excess -= reduction;
       replacement = candidate;
     };
     if (typeof message.content === 'string') {
@@ -206,7 +237,7 @@ export async function degradeIrreducibleUserInputs(
       // Only user text is paged. Keep image positions, tool receipts and all
       // other native blocks unchanged, including mixed tool-result messages.
       const blocks = [...message.content];
-      for (let offset = 0; offset < blocks.length && remaining > maxInput; offset += 1) {
+      for (let offset = 0; offset < blocks.length && excess > 0; offset += 1) {
         const block = blocks[offset]!;
         if (block.type !== 'text') continue;
         const text = await pageText(block.text);

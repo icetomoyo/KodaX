@@ -18,6 +18,7 @@ interface Cell {
   failure?: unknown;
   finished: boolean;
   endRunReported?: true;
+  wrapUpRunReported?: true;
 }
 export type ScriptModelRun = (code: string, caller: RunnerToolContext, scope: ScriptCellScope) => Promise<ScriptCellResult>;
 
@@ -28,12 +29,25 @@ export function createScriptModelSession(run: ScriptModelRun) {
   let caller: RunnerToolContext | undefined;
   let closed = false;
   function update(context: RunnerToolContext): void { caller = context; }
-  /** A leaf's `endRun` reaches the Run once, through the first call that reports the cell settled. */
-  function reportOnce<T extends { readonly endRun?: ScriptCellResult['endRun'] }>(cell: Cell, value: T): T {
-    if (!value.endRun) return value;
-    if (!cell.endRunReported) { cell.endRunReported = true; return value; }
-    const { endRun: _reported, ...rest } = value;
-    return rest as T;
+  /** A leaf's `endRun` or `wrapUpRun` reaches the Run once, through the first call that reports the cell settled. */
+  function reportOnce<T extends { readonly endRun?: ScriptCellResult['endRun']; readonly wrapUpRun?: ScriptCellResult['wrapUpRun'] }>(cell: Cell, value: T): T {
+    let next: Record<string, unknown> | undefined;
+    if (value.endRun) {
+      if (!cell.endRunReported) cell.endRunReported = true;
+      else {
+        const { endRun: _reported, ...rest } = value;
+        next = { ...rest };
+      }
+    }
+    if (value.wrapUpRun) {
+      if (!cell.wrapUpRunReported) cell.wrapUpRunReported = true;
+      else {
+        const source = next ?? value;
+        const { wrapUpRun: _reported, ...rest } = source as T;
+        next = { ...rest };
+      }
+    }
+    return (next as T | undefined) ?? value;
   }
   async function observe(cell: Cell, cursor: number, waitMs?: number, initial = false): Promise<ScriptObservation> {
     if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > cell.events.length) throw new Error('Invalid Script observation cursor.');

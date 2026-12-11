@@ -618,6 +618,11 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
               ...(record.pauseSuspension?.reason !== undefined ? { reason: record.pauseSuspension.reason } : {}),
               ...(activeElapsedMs !== undefined ? { activeElapsedMs } : {}),
             };
+          } else {
+            suspensionFields = {
+              ...(state.reason !== undefined ? { reason: state.reason } : {}),
+              ...(state.detail !== undefined ? { detail: state.detail } : {}),
+            };
           }
           waiters.set(key, { state: { requiredTokens: state.requiredTokens,
             ...(state.checkpoint ? { checkpoint: state.checkpoint } : {}),

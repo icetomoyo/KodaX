@@ -72,12 +72,23 @@ type VideoBlock = KodaXVideoBlock | KodaXToolResultVideoItem;
 /** Text tokens are fixed per message; media blocks are kept so their size-based cost is read at each call. */
 interface MessageEstimate {
   readonly text: number;
+  readonly thinking: number;
   readonly images: readonly ImageBlock[];
   readonly videos: readonly VideoBlock[];
 }
 
+export interface EstimateTokensOptions {
+  /**
+   * Whether to include assistant `thinking` blocks in the token estimate.
+   * Defaults to `true` for backward compatibility; pass `false` when estimating
+   * wire payloads for providers/models that do not replay historical thinking.
+   */
+  readonly includeThinking?: boolean;
+}
+
 function estimateMessage(message: KodaXMessage): MessageEstimate {
   let text = 4;
+  let thinking = 0;
   const images: ImageBlock[] = [];
   const videos: VideoBlock[] = [];
 
@@ -102,7 +113,7 @@ function estimateMessage(message: KodaXMessage): MessageEstimate {
           }
         }
       } else if (block.type === 'thinking') {
-        text += countTextTokens(block.thinking);
+        thinking += countTextTokens(block.thinking);
       } else if (block.type === 'image') {
         images.push(block);
       } else if (block.type === 'video') {
@@ -111,13 +122,17 @@ function estimateMessage(message: KodaXMessage): MessageEstimate {
     }
   }
 
-  return { text, images, videos };
+  return { text, thinking, images, videos };
 }
 
 /** Messages are immutable, so repeated budget checks only estimate new tails. */
 const messageEstimateCache = new WeakMap<KodaXMessage, MessageEstimate>();
 
-export function estimateTokens(messages: readonly KodaXMessage[]): number {
+export function estimateTokens(
+  messages: readonly KodaXMessage[],
+  options?: EstimateTokensOptions,
+): number {
+  const includeThinking = options?.includeThinking !== false;
   let total = 0;
 
   for (const message of messages) {
@@ -127,6 +142,9 @@ export function estimateTokens(messages: readonly KodaXMessage[]): number {
       messageEstimateCache.set(message, estimate);
     }
     total += estimate.text;
+    if (includeThinking) {
+      total += estimate.thinking;
+    }
     // The run learns a media attachment's size when it prepares/stats it, and the model can change between turns.
     for (const image of estimate.images) total += estimateImageTokens(image);
     for (const video of estimate.videos) total += estimateVideoTokens(video);

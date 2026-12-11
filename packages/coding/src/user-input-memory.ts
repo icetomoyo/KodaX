@@ -11,9 +11,52 @@ export class UserInputMemoryBudgetError extends Error {
 
 export const USER_INPUT_MEMORY_SYSTEM = staticText("user-input-memory.system");
 
+function parseRetainedQuotesJson(raw: string): unknown {
+  const trimmed = raw.trim();
+  const fenceMatch = /^```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?```$/i.exec(trimmed);
+  const unwrapped = fenceMatch ? fenceMatch[1]!.trim() : trimmed;
+  try {
+    return JSON.parse(unwrapped);
+  } catch (primaryError) {
+    const start = unwrapped.indexOf('[');
+    const end = unwrapped.lastIndexOf(']');
+    if (start >= 0 && end > start) {
+      return JSON.parse(unwrapped.slice(start, end + 1));
+    }
+    throw primaryError;
+  }
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Resolve a model-returned quote back to an exact verbatim substring of `chunk`,
+ * tolerating CRLF/LF differences and minor internal whitespace normalization
+ * without altering the source requirement text.
+ */
+function resolveVerbatimQuote(chunk: string, quote: string): string | undefined {
+  if (!quote.trim()) return undefined;
+  if (chunk.includes(quote)) return quote;
+  const trimmed = quote.trim();
+  if (trimmed !== quote && chunk.includes(trimmed)) return trimmed;
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return undefined;
+  const pattern = tokens.map(escapeRegExp).join('\\s+');
+  const match = new RegExp(pattern).exec(chunk);
+  return match?.[0];
+}
+
+const RETAIN_RETRY_FEEDBACK =
+  'Your previous output could not be validated as a JSON array of exact verbatim substrings. '
+  + 'Return ONLY a raw JSON array of exact verbatim quotes copied directly from the input text, with no markdown fences or extra commentary.';
+
 /** Append-only, verbatim memory. A small window cannot justify silently dropping an obligation. */
 export async function retainUserInput(
-  original: string, contextWindow: number, generate: (chunk: string) => Promise<string>,
+  original: string,
+  contextWindow: number,
+  generate: (chunk: string, retryFeedback?: string) => Promise<string>,
 ): Promise<string[]> {
   const retained: string[] = [];
   const chunkBudget = Math.max(128, Math.floor(contextWindow / 4));
@@ -32,17 +75,49 @@ export async function retainUserInput(
     if (end < original.length && newline >= offset + low / 2) end = newline + 1;
     if (end < original.length && /[\uD800-\uDBFF]/u.test(original[end - 1]!)) end -= 1;
     const chunk = original.slice(offset, end);
-    const raw = await generate(chunk);
-    let quotes: unknown;
-    try { quotes = JSON.parse(raw); }
-    catch (cause) { throw new Error('User input memory must be a JSON array.', { cause }); }
-    if (!Array.isArray(quotes) || quotes.some(quote => typeof quote !== 'string' || !quote.trim() || !chunk.includes(quote))) {
-      throw new Error('User input memory must contain only verbatim quotations.');
+
+    let validatedQuotes: string[] | undefined;
+    let lastError: Error | undefined;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const raw = await generate(chunk, attempt === 0 ? undefined : RETAIN_RETRY_FEEDBACK);
+      let quotes: unknown;
+      try {
+        quotes = parseRetainedQuotesJson(raw);
+      } catch (cause) {
+        lastError = new Error('User input memory must be a JSON array.', { cause });
+        continue;
+      }
+      if (!Array.isArray(quotes)) {
+        lastError = new Error('User input memory must be a JSON array.');
+        continue;
+      }
+      const resolved: string[] = [];
+      let allValid = true;
+      for (const quote of quotes) {
+        if (typeof quote !== 'string') {
+          allValid = false;
+          break;
+        }
+        const verbatim = resolveVerbatimQuote(chunk, quote);
+        if (verbatim === undefined) {
+          allValid = false;
+          break;
+        }
+        resolved.push(verbatim);
+      }
+      if (!allValid) {
+        lastError = new Error('User input memory must contain only verbatim quotations.');
+        continue;
+      }
+      validatedQuotes = resolved;
+      break;
     }
-    for (const quote of quotes as string[]) if (!retained.includes(quote)) retained.push(quote);
+    if (validatedQuotes === undefined) {
+      throw lastError ?? new Error('User input memory must contain only verbatim quotations.');
+    }
+    for (const quote of validatedQuotes) if (!retained.includes(quote)) retained.push(quote);
     if (countTokens(JSON.stringify(retained)) > chunkBudget) {
-      throw new ContextCapacityError({ contextWindow, currentTokens: countTokens(JSON.stringify(retained)),
-        reservedResponseTokens: 1000 }, 'Retained user constraints exceed working memory capacity');
+      throw new Error('Retained user constraints exceed working memory capacity');
     }
     offset = end;
   }
@@ -54,19 +129,22 @@ export async function prepareUserInputMemory(input: {
   signal?: AbortSignal; timeoutMs?: number; onUsage?: (usage: KodaXTokenUsage) => void;
   goalRuntime?: Pick<GoalRuntimeBinding, 'refresh' | 'lifecycleCtx'>;
 }): Promise<string[]> {
-  return retainUserInput(input.original, input.contextWindow, async chunk => {
+  return retainUserInput(input.original, input.contextWindow, async (chunk, retryFeedback) => {
     input.signal?.throwIfAborted();
     await input.goalRuntime?.refresh?.();
     if (input.goalRuntime?.lifecycleCtx.getGoal()?.status === 'budget_limited') throw new UserInputMemoryBudgetError();
+    const systemPrompt = retryFeedback
+      ? `${USER_INPUT_MEMORY_SYSTEM}\n\n${retryFeedback}`
+      : USER_INPUT_MEMORY_SYSTEM;
     const budget = { contextWindow: input.contextWindow,
-      currentTokens: estimateTokens([{ role: 'user', content: chunk }]) + countTokens(USER_INPUT_MEMORY_SYSTEM),
+      currentTokens: estimateTokens([{ role: 'user', content: chunk }]) + countTokens(systemPrompt),
       reservedResponseTokens: Math.max(128, Math.floor(input.contextWindow / 4)) };
-    if (exceedsContextCapacity(budget)) throw new ContextCapacityError(budget, 'User constraint extraction');
+    if (exceedsContextCapacity(budget)) throw new ContextCapacityError(budget, 'User constraint extraction', 'input_retention_failed');
     const signals = [input.signal, input.timeoutMs ? AbortSignal.timeout(input.timeoutMs) : undefined]
       .filter((signal): signal is AbortSignal => signal !== undefined);
     const result = await withProviderRequestCredential(input.provider, 'compaction',
       signals.length ? AbortSignal.any(signals) : undefined, signal =>
-      input.provider.stream([{ role: 'user', content: chunk }], [], USER_INPUT_MEMORY_SYSTEM,
+      input.provider.stream([{ role: 'user', content: chunk }], [], systemPrompt,
         resolveDefaultSideQueryReasoning(input.provider.getReasoningProfile?.(input.model)) ?? false, {
           ...(input.model ? { modelOverride: input.model } : {}),
           maxOutputTokensOverride: budget.reservedResponseTokens, singleAttempt: true,

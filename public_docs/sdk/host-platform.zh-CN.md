@@ -76,7 +76,7 @@ const { session } = await host.call('session.create', {
 
 - `maxDurationMs` 从 Run 开始工作时算起，等人回答的时间也算在内。到时的 Run 以 `interrupted` 结束，code 为 `time_limit`。
 - `maxTokens`（revision 7）限制本 Run 及其派生子 Agent 累计消耗的 `inputTokens + outputTokens`。Session 策略和 `input.submit.budget` 同时设置时取较小值。模型轮次结算后达到上限即不再派发后续工具或轮次，Run 以 `interrupted` 结束，`code` 为 `token_limit`。
-- `wrapUpOnLastIter`（revision 7，默认 `false`）：设为 `true` 时，若此前至少执行过一轮工具的 Run 到达 `maxIter` 最后一轮，Host 会清空该轮工具列表（覆盖 `direct` 与 `script` 模式）并提示模型立即输出最终总结（严格不超出 `maxIter`），Run 以 `completed`、`code: 'iteration_limit_wrapped_up'` 结束并带回完整 `finalText`。`maxIter: 1` 不会剥夺首轮工具；Session 策略设为 `true` 后，子 Run 不可关回 `false`。
+- `wrapUpOnLastIter`（revision 7，默认 `false`）：设为 `true` 时，若此前至少执行过一轮工具的 Run 到达 `maxIter` 最后一轮，Host 会保留工具定义以复用 Prompt Cache，同时下发 `toolChoice: 'none'` 并提示模型立即输出最终总结（覆盖 `direct` 与 `script` 模式，严格不超出 `maxIter`），Run 以 `completed`、`code: 'iteration_limit_wrapped_up'` 结束并带回完整 `finalText`。`maxIter: 1` 不会禁用首轮工具；Session 策略设为 `true` 后，子 Run 不可关回 `false`。
 - 未启用收尾而用完全部轮次的 Run，结局里有 `limitReached: true`。
 - `allowPrivateNetwork`（revision 7，默认 `true`）：内置 `web_fetch` 始终拒绝云元数据地址、公网到私网的重定向，以及带凭据的 URL（`username:password@`，含初始请求与每一跳重定向）。省略或 `true` 保留默认的 `localhost` 与内网访问；设为 `false` 后，整个 Run 及其子 Agent 从首跳起即阻断直连回环、私网、链路本地与 CGNAT 地址（含连接时 DNS 校验），同时不误杀经本机 HTTP 代理（`NODE_USE_ENV_PROXY=1`）访问的公网域名。
 - `service` 创建 Session 时不设 `interactions`，就是 `reject`。人创建的是 `wait`。

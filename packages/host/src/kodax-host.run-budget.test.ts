@@ -41,6 +41,7 @@ interface RecordedBudgetTurn {
   readonly tools: readonly string[];
   readonly system: string;
   readonly ephemeralSuffix?: string;
+  readonly toolChoice?: string;
 }
 
 type TurnResponder = (
@@ -94,6 +95,9 @@ class ScriptedBudgetProvider extends KodaXBaseProvider {
       system,
       ...(streamOptions?.ephemeralSuffix?.content !== undefined
         ? { ephemeralSuffix: streamOptions.ephemeralSuffix.content }
+        : {}),
+      ...(streamOptions?.toolChoice !== undefined
+        ? { toolChoice: streamOptions.toolChoice }
         : {}),
     };
     this.recordedTurns.push(recorded);
@@ -565,7 +569,9 @@ describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
     expect(provider.recordedTurns).toHaveLength(3);
     expect(provider.recordedTurns[0]!.tools).toContain('gather_fact');
     expect(provider.recordedTurns[1]!.tools).toContain('gather_fact');
-    expect(provider.recordedTurns[2]!.tools).toEqual([]);
+    // KV-cache-friendly wrap-up preserves tool prefix and disables tool calls via toolChoice: 'none'.
+    expect(provider.recordedTurns[2]!.tools).toEqual(provider.recordedTurns[0]!.tools);
+    expect(provider.recordedTurns[2]!.toolChoice).toBe('none');
     expect(provider.recordedTurns[2]!.ephemeralSuffix).toMatch(/final turn|iteration budget/i);
 
     // Canonical history must NOT contain the ephemeral wrap-up instruction.
@@ -573,7 +579,7 @@ describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
     expect(JSON.stringify(history.items)).not.toContain('[Iteration budget reached]');
   });
 
-  it('wraps up on the final iteration in script mode omitting script_exec as well', async () => {
+  it('wraps up on the final iteration in script mode keeping prompt-cache prefix with toolChoice none', async () => {
     const providerName = 'budget-wrap-up-script';
     const provider = new ScriptedBudgetProvider(providerName, (turn) => {
       if (turn === 0) {
@@ -625,7 +631,8 @@ describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
     });
     expect(provider.recordedTurns).toHaveLength(2);
     expect(provider.recordedTurns[0]!.tools).toContain('script_exec');
-    expect(provider.recordedTurns[1]!.tools).toEqual([]);
+    expect(provider.recordedTurns[1]!.tools).toEqual(provider.recordedTurns[0]!.tools);
+    expect(provider.recordedTurns[1]!.toolChoice).toBe('none');
     expect(provider.recordedTurns[1]!.ephemeralSuffix).toMatch(/final turn|iteration budget/i);
   });
 
@@ -744,7 +751,8 @@ describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
       finalText: 'Policy-enforced wrap-up output.',
     });
     expect(provider.recordedTurns).toHaveLength(2);
-    expect(provider.recordedTurns[1]!.tools).toEqual([]);
+    expect(provider.recordedTurns[1]!.tools).toEqual(provider.recordedTurns[0]!.tools);
+    expect(provider.recordedTurns[1]!.toolChoice).toBe('none');
   });
 
   it('does not let a turn:complete stop hook reanimate past maxIter on a wrap-up turn', async () => {
@@ -926,7 +934,8 @@ describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
 
     expect(executedSteps).toEqual([1]);
     expect(provider.recordedTurns).toHaveLength(2);
-    expect(provider.recordedTurns[1]!.tools).toEqual([]);
+    expect(provider.recordedTurns[1]!.tools).toEqual(provider.recordedTurns[0]!.tools);
+    expect(provider.recordedTurns[1]!.toolChoice).toBe('none');
     expect(run.outcome).toMatchObject({
       status: 'completed',
       code: 'iteration_limit_wrapped_up',
@@ -1005,11 +1014,81 @@ describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
     const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 10_000 });
 
     expect(provider.recordedTurns).toHaveLength(2);
-    expect(provider.recordedTurns[1]!.tools).toEqual([]);
+    expect(provider.recordedTurns[1]!.tools).toEqual(provider.recordedTurns[0]!.tools);
+    expect(provider.recordedTurns[1]!.toolChoice).toBe('none');
     expect(run.outcome).toMatchObject({
       status: 'completed',
       code: 'iteration_limit_wrapped_up',
       finalText: 'Goal progress wrap-up synthesis.',
     });
   });
+
+  it.each(['end_turn', 'max_tokens'] as const)(
+    'maps an empty circuit-breaker wrap-up completion (%s) straight to Host stall_circuit_breaker without extra retries',
+    async (wrapUpStopReason) => {
+      const providerName = `budget-stall-empty-wrap-up-${wrapUpStopReason}`;
+      let wrapUpCalls = 0;
+      const provider = new ScriptedBudgetProvider(providerName, (turn, recorded) => {
+        if (recorded.toolChoice === 'none') {
+          wrapUpCalls += 1;
+          return {
+            textBlocks: [],
+            thinkingBlocks: [],
+            toolBlocks: [],
+            stopReason: wrapUpStopReason,
+            usage: usage(120, 0),
+          };
+        }
+        return {
+          textBlocks: [],
+          thinkingBlocks: [],
+          toolBlocks: [{ type: 'tool_use', id: `loop-${turn}`, name: 'stuck_probe', input: { key: 'same' } }],
+          stopReason: 'tool_use',
+          usage: usage(100, 20),
+        };
+      });
+
+      const { client, workspace } = await startBudgetHost({
+        providerName,
+        provider,
+        extensions: [(api) => {
+          api.registerTool({
+            name: 'stuck_probe',
+            description: 'Repeated probe.',
+            sideEffect: 'readonly',
+            toClassifierInput: () => '',
+            input_schema: { type: 'object', properties: { key: { type: 'string' } } },
+            handler: async (): Promise<StructuredToolResult> => ({ content: 'unchanged' }),
+          });
+        }],
+      });
+
+      const { session } = await client.call('session.create', {
+        requestId: createRequestId(),
+        projectRoot: workspace,
+      });
+      await client.call('session.settings.update', {
+        requestId: createRequestId(),
+        sessionId: session.id,
+        patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
+      });
+
+      const { input } = await client.call('input.submit', {
+        requestId: createRequestId(),
+        sessionId: session.id,
+        text: 'Run repeated probe until circuit breaker trips.',
+        budget: { maxIter: 15 },
+      });
+      const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 15_000 });
+
+      expect(wrapUpCalls).toBe(1);
+      expect(run.outcome).toMatchObject({
+        status: 'failed',
+        code: 'stall_circuit_breaker',
+        signal: 'blocked',
+        signalReason: 'stall_circuit_breaker',
+        limitReached: true,
+      });
+    },
+  );
 });

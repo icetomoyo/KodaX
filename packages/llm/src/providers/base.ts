@@ -29,7 +29,16 @@ import {
 } from '../types.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { observeProviderAttempt } from '../provider-request-observation.js';
-import { KodaXError, KodaXRateLimitError, KodaXProviderError, KodaXNetworkError, KodaXContextOverflowError, KodaXReasoningEffortRejectedError } from '../errors.js';
+import {
+  isCallerCallbackError,
+  KodaXContextOverflowError,
+  KodaXError,
+  KodaXNetworkError,
+  KodaXProviderError,
+  KodaXRateLimitError,
+  KodaXReasoningEffortRejectedError,
+  markCallerCallbackError,
+} from '../errors.js';
 import { isContextOverflowMessage, parseContextOverflowFacts } from './context-overflow.js';
 import { isProviderQuotaError } from '../retry/provider-quota.js';
 import { isProviderConnectionFailure } from '../retry/provider-network.js';
@@ -66,6 +75,10 @@ export interface ProviderRequestRetryState {
   maxOutputTokensLimit?: number;
   suppressReasoningEffort: boolean;
   disablePreferredToolConstraints?: boolean;
+  /** Set once visible output deltas were delivered to the caller on this attempt. */
+  emittedVisibleDelta?: boolean;
+  /** Set when a caller-supplied observer callback threw on this attempt. */
+  callerCallbackThrew?: boolean;
 }
 import { parseRetryAfter, extractHeadersFromError, readHeader } from '../retry/retry-after.js';
 import type { RetryAfterSource } from '../retry/retry-after.js';
@@ -405,6 +418,16 @@ export abstract class KodaXBaseProvider {
   }
 
   /**
+   * Protocol-aware check for whether historical assistant `thinking` blocks
+   * are actually serialized onto the wire for this provider/model.
+   * OpenAI-compatible providers follow `getEffectiveReplayReasoningContent`;
+   * Anthropic overrides this based on `supportsThinking`.
+   */
+  public replaysHistoricalThinking(model?: string): boolean {
+    return this.getEffectiveReplayReasoningContent(model);
+  }
+
+  /**
    * Resolves whether Anthropic-style thinking signatures must verify
    * strictly (Anthropic proper only). Same cascade as
    * `getStreamMaxDurationMs`. Defaults to false (lenient) when neither
@@ -686,6 +709,90 @@ export abstract class KodaXBaseProvider {
       return true;
     }
 
+    return this.isServerError(error);
+  }
+
+  /**
+   * Wrap caller options via a forwarding Proxy over an empty mutable target
+   * (avoiding JS Proxy invariants on `Object.freeze(options)` while still
+   * preserving prototype getters, `#private` accessors, `in` checks, live
+   * listener lookup/unsubscription, and `this === options` binding). Marks
+   * `emittedVisibleDelta` before invoking non-empty visible output callbacks
+   * and tags any callback exception so it never triggers retries, capability
+   * learning, or credential recovery.
+   */
+  protected trackDeliveredCallbacks(
+    options: KodaXProviderStreamOptions | undefined,
+    retryState: ProviderRequestRetryState,
+  ): KodaXProviderStreamOptions | undefined {
+    if (!options) return undefined;
+    const visibleKeys = new Set<PropertyKey>([
+      'onTextDelta',
+      'onThinkingDelta',
+      'onThinkingEnd',
+      'onToolInputDelta',
+    ]);
+    const trackedKeys = new Set<PropertyKey>([
+      'onTextDelta',
+      'onThinkingDelta',
+      'onThinkingEnd',
+      'onToolInputDelta',
+      'onHeartbeat',
+      'onReasoningResolved',
+      'onReasoningEffortRejected',
+      'onProviderStreamEvent',
+      'onRequestPrepared',
+    ]);
+    return new Proxy({} as KodaXProviderStreamOptions, {
+      get(_target, prop) {
+        const value: unknown = Reflect.get(options, prop, options);
+        if (typeof value !== 'function' || !trackedKeys.has(prop)) return value;
+        const visibleDelivery = visibleKeys.has(prop);
+        const listener = value as (this: KodaXProviderStreamOptions, ...args: unknown[]) => unknown;
+        return (...args: unknown[]): unknown => {
+          if (visibleDelivery) {
+            const payload = prop === 'onToolInputDelta' ? args[1] : args[0];
+            if (typeof payload === 'string' && payload.length > 0) retryState.emittedVisibleDelta = true;
+          }
+          try {
+            return listener.apply(options, args);
+          } catch (error) {
+            retryState.callerCallbackThrew = true;
+            markCallerCallbackError(error);
+            throw error;
+          }
+        };
+      },
+      has(_target, prop) {
+        return Reflect.has(options, prop);
+      },
+    });
+  }
+
+  /**
+   * Lenient fallback for `tool_choice: 'none'` (wrap-up turns).
+   * Backends (vLLM, SGLang, llama.cpp, Ollama, DashScope, relays) vary widely in
+   * 400/422 error phrasing when rejecting `tool_choice: 'none'`. Since `tool_choice`
+   * is an optional hint on top of an already-valid request, drop it and retry once
+   * on any non-overflow, non-auth/rate-limit 400/422 or server error.
+   */
+  protected shouldFallbackForToolChoiceNoneError(error: unknown): boolean {
+    if (this.isContextOverflowError(error)) return false;
+    const message = getErrorMessage(error);
+    const status = extractHttpStatus(error);
+    if (status === 401 || status === 403 || status === 429) return false;
+    if (
+      message.includes('tool_choice')
+      || message.includes('tool choice')
+      || message.includes('toolchoice')
+      || message.includes('auto-tool-choice')
+      || message.includes('tool_call_parser')
+    ) {
+      return true;
+    }
+    if (status === 400 || status === 422) {
+      return true;
+    }
     return this.isServerError(error);
   }
 
@@ -1037,6 +1144,18 @@ export abstract class KodaXBaseProvider {
     let effortRetried = false;
     const legacyMaxOutputTokensOverride = this.pendingLegacyMaxOutputTokensOverride;
     this.pendingLegacyMaxOutputTokensOverride = undefined;
+    const invokeRetryObserver = <TArgs extends unknown[]>(
+      cb: ((...args: TArgs) => void) | undefined,
+      ...args: TArgs
+    ): void => {
+      if (!cb) return;
+      try {
+        cb(...args);
+      } catch (callbackErr) {
+        markCallerCallbackError(callbackErr);
+        throw callbackErr;
+      }
+    };
     const retryState: ProviderRequestRetryState = {
       ...(legacyMaxOutputTokensOverride === undefined
         ? {}
@@ -1046,6 +1165,8 @@ export abstract class KodaXBaseProvider {
         ? { disablePreferredToolConstraints: true } : {}),
     };
     for (let i = 0; i < retries; i++) {
+      retryState.emittedVisibleDelta = false;
+      retryState.callerCallbackThrew = false;
       try {
         return await this.activeLegacyRequestOverride.run(
           retryState.maxOutputTokensOverride === undefined
@@ -1056,7 +1177,12 @@ export abstract class KodaXBaseProvider {
       } catch (e) {
         const terminal = nonRetryableCause(e);
         if (terminal) throw terminal;
+        if (retryState.callerCallbackThrew || isCallerCallbackError(e)) throw e;
         if (e instanceof KodaXContextOverflowError) throw e;
+        // Once visible deltas have been delivered to the caller, disable all
+        // opaque in-provider retries while preserving standard error classification
+        // (AbortError, TimeoutError, KodaXRateLimitError, etc.).
+        const canRetryAttempt = !retryState.emittedVisibleDelta && i < retries - 1;
         const headers = extractHeadersFromError(e);
         const shouldRetry = readHeader(headers, 'x-should-retry');
         const quotaError = isProviderQuotaError(e);
@@ -1079,40 +1205,40 @@ export abstract class KodaXBaseProvider {
           && reasoningGuard.tools?.some(tool => tool.strict === 'prefer' || tool.grammar?.mode === 'prefer')
           && isToolConstraintRejection(status, getErrorMessage(e))) {
           rememberToolConstraintRejection(this.name, reasoningGuard.model, reasoningGuard.sessionId);
-          if (i < retries - 1) {
+          if (canRetryAttempt) {
             retryState.disablePreferredToolConstraints = true;
             continue;
           }
         }
         if (status === 408 || status === 409 || (status !== undefined && status >= 500)
           || (status !== 429 && shouldRetry === 'true' && !this.isContextOverflowError(e))) {
-          if (i === retries - 1) {
+          if (!canRetryAttempt) {
             throw new KodaXProviderError(e instanceof Error ? e.message : String(e), this.name, this.providerErrorMetadata(e));
           }
           const decision = parseRetryAfter(headers, { attempt: i, baseBackoffMs: 500 });
-          if (status !== undefined && status >= 500) onRetryAfter?.({
+          if (status !== undefined && status >= 500) invokeRetryObserver(onRetryAfter, {
             provider: this.name, ...decision, reason: 'overloaded', attempt: i + 1, maxAttempts: retries,
           });
-          onRateLimit?.(i + 1, retries, decision.waitMs);
+          invokeRetryObserver(onRateLimit, i + 1, retries, decision.waitMs);
           await waitForRetryDelay(decision.waitMs, signal);
           continue;
         }
         // SDK retries are disabled for chat requests: retain connection recovery
         // here so singleAttempt and the physical-attempt budget apply uniformly.
         // Host deadlines bypass SDK loading and retain their existing recovery path.
-        if (!signal?.aborted && i < retries - 1 && e instanceof Error && !hasTypedTimeout(e)
+        if (!signal?.aborted && canRetryAttempt && e instanceof Error && !hasTypedTimeout(e)
           && (isProviderConnectionFailure(e) || await isProviderSdkError(e, 'APIConnectionError'))) {
           this.onStaleConnection();
           await waitForRetryDelay(parseRetryAfter({}, { attempt: i, baseBackoffMs: 500 }).waitMs, signal);
           continue;
         }
         // Context window overflow: compute reduced max_tokens and retry once
-        if (retries > 1 && this.isContextOverflowError(e) && retryState.maxOutputTokensOverride === undefined) {
+        if (canRetryAttempt && this.isContextOverflowError(e) && retryState.maxOutputTokensOverride === undefined) {
           const reduced = this.parseContextOverflow(e);
           const currentLimit = retryState.maxOutputTokensLimit;
           if (reduced && (currentLimit === undefined || reduced < currentLimit)) {
             retryState.maxOutputTokensOverride = reduced;
-            onRateLimit?.(i + 1, retries, 0);
+            invokeRetryObserver(onRateLimit, i + 1, retries, 0);
             continue; // Retry immediately with reduced max_tokens
           }
         }
@@ -1127,12 +1253,15 @@ export abstract class KodaXBaseProvider {
           // Last retry exhausted — throw. Append the provider's own error detail
           // (quota code, reset time — e.g. GLM's [1308] 5-hour-window message) so
           // users see WHY they were limited instead of only generic guidance.
-          if (i === retries - 1) {
+          if (!canRetryAttempt) {
             const detail = getErrorMessage(e).trim();
             const suffix = detail ? `\n${detail}` : '';
             const metadata = this.providerErrorMetadata(e);
+            const prefix = i === 0
+              ? 'API rate limit exceeded. Please wait and try again later.'
+              : `API rate limit exceeded after ${i} ${i === 1 ? 'retry' : 'retries'}. Please wait and try again later.`;
             throw new KodaXRateLimitError(
-              `API rate limit exceeded after ${retries} retries. Please wait and try again later.${suffix}`,
+              `${prefix}${suffix}`,
               metadata.retryAfterMs ?? 60000,
               metadata,
             );
@@ -1156,7 +1285,7 @@ export abstract class KodaXBaseProvider {
           // Structured event for the FEATURE_130 UI countdown / cost
           // tracker. Fired BEFORE the sleep so the spinner can render
           // the wait duration in real time.
-          onRetryAfter?.({
+          invokeRetryObserver(onRetryAfter, {
             provider: this.name,
             waitMs: delay,
             reason,
@@ -1165,7 +1294,7 @@ export abstract class KodaXBaseProvider {
             maxAttempts: retries,
           });
           if (onRateLimit) {
-            onRateLimit(i + 1, retries, delay);
+            invokeRetryObserver(onRateLimit, i + 1, retries, delay);
           } else if (!onRetryAfter) {
             // Only log to console when neither the legacy nor the
             // structured callback is wired — UI surfaces handle it
@@ -1191,14 +1320,19 @@ export abstract class KodaXBaseProvider {
         // effort) AND self-heal THIS turn: flip the suppress flag and retry
         // once with the effort param dropped, so the request still completes
         // and the user never has to re-send their query.
-        if (retries > 1 && this.useLegacyReasoningFallback && reasoningGuard && !effortRetried) {
+        if (canRetryAttempt && this.useLegacyReasoningFallback && reasoningGuard && !effortRetried) {
           const rejection = classifyReasoningEffortRejection(e, reasoningGuard.effort);
           if (rejection) {
-            reasoningGuard.onRejected?.({
-              provider: this.name,
-              model: reasoningGuard.model,
-              effort: rejection.rejectedEffort,
-            });
+            try {
+              reasoningGuard.onRejected?.({
+                provider: this.name,
+                model: reasoningGuard.model,
+                effort: rejection.rejectedEffort,
+              });
+            } catch (callbackErr) {
+              markCallerCallbackError(callbackErr);
+              throw callbackErr;
+            }
             retryState.suppressReasoningEffort = true;
             effortRetried = true;
             continue; // transparent retry without the rejected effort

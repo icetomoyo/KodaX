@@ -3,7 +3,7 @@ import { inheritRejectedImage } from './providers/rejected-image.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { deserializeProviderCredentialGrant } from './credential-grant.js';
 import { credentialFingerprint } from './credential-fingerprint.js';
-import { KodaXProviderError } from './errors.js';
+import { isCallerCallbackError, KodaXProviderError, markCallerCallbackError } from './errors.js';
 import { cloudCredentialSecrets, deserializeCloudCredential, isCloudCredentialCarrier, type KodaXCloudCredential } from './cloud/credentials.js';
 import { observeProviderOperation, currentProviderRequestAbortSignal, currentProviderRequestAttribution, hasProviderOperationOwner } from './provider-request-observation.js';
 
@@ -312,7 +312,7 @@ async function withProviderRequestCredentialInternal<T>(
       try {
         return await operation(requestSignal);
       } catch (error: unknown) {
-        if (grant.recoverable && lease.access.recoverRejectedCredential && !requestSignal.aborted && rejectedAuthentication(error)) {
+        if (!isCallerCallbackError(error) && grant.recoverable && lease.access.recoverRejectedCredential && !requestSignal.aborted && rejectedAuthentication(error)) {
           try {
             await lease.access.recoverRejectedCredential(provider, credentialFingerprint(credential), requestSignal, lease.attribution, connectionFingerprint);
           } catch {
@@ -530,6 +530,7 @@ function redactCredentialError(
       value: redactCredentialValue(descriptor.value, credential, seen),
     });
   }
+  if (isCallerCallbackError(value)) markCallerCallbackError(redacted);
   return inheritRejectedImage(value, redacted);
 }
 
@@ -547,6 +548,7 @@ function redactCredentialValue(
     const redacted: unknown[] = [];
     seen.set(value, redacted);
     for (const item of value) redacted.push(redactCredentialValue(item, credential, seen));
+    if (isCallerCallbackError(value)) markCallerCallbackError(redacted);
     return redacted;
   }
   const redacted: Record<string, unknown> = {};
@@ -556,5 +558,6 @@ function redactCredentialValue(
     const safeKey = redactText(key, credential);
     redacted[safeKey] = redactCredentialValue(descriptor.value, credential, seen);
   }
+  if (isCallerCallbackError(value)) markCallerCallbackError(redacted);
   return redacted;
 }

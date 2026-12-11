@@ -131,6 +131,7 @@ export {
 
 export {
   serializeConversation,
+  type SerializeConversationOptions,
 } from './compaction/utils.js';
 
 export {

@@ -125,7 +125,7 @@ function compactInput(input: Record<string, unknown>): unknown {
  * When a cell itself fails, times out or is cancelled after earlier calls succeeded, include a
  * compact input and preview for settled calls so the model does not blindly replay writes.
  */
-function presentCell(cell: ScriptCellResult | ScriptObservation): string {
+function presentCell(cell: ScriptCellResult | ScriptObservation, wrapUpReason?: string): string {
   const { receipts, ...rest } = cell;
   const settledFailure = !['completed', 'running', 'cancelling'].includes(cell.status);
   const calls = receipts.map(({ id, name, input, result }) => {
@@ -142,6 +142,12 @@ function presentCell(cell: ScriptCellResult | ScriptObservation): string {
   return JSON.stringify({
     ...rest,
     calls,
+    ...(wrapUpReason
+      ? {
+          closedForWrapUp: true,
+          wrapUpNote: `Cell closed early because "${wrapUpReason}" triggered a wrap-up stop; later calls in the cell were skipped. Synthesize your final answer on the next turn.`,
+        }
+      : {}),
     ...(hasSettledSuccess ? { settledCallsNote: 'Settled calls above already took effect; do not replay them.' } : {}),
   });
 }
@@ -157,10 +163,10 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
   const session = createScriptModelSession((code, caller, scope) => run(code, caller, { ...scope, callableToolNames: described }));
   function render(observed: ScriptCellResult | ScriptObservation) {
     // A Run control is not tool output: a native call's transcript does not show it either.
-    const { endRun, ...result } = observed;
+    const { endRun, wrapUpRun, ...result } = observed;
     const images = result.receipts.flatMap(receipt => typeof receipt.result.content === 'string' ? []
       : receipt.result.content.filter(item => item.type === 'image'));
-    const text = presentCell(result);
+    const text = presentCell(result, wrapUpRun?.reason);
     return { content: images.length ? [{ type: 'text' as const, text }, ...images] : text,
       isError: !['completed', 'running', 'cancelling'].includes(result.status) || result.hadToolErrors,
       metadata: { scriptCellStatus: result.status, scriptReadPaths: result.receipts.flatMap(receipt => {
@@ -168,8 +174,10 @@ export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionCon
         const name = call?.name ?? receipt.name;
         const path = (call?.input ?? receipt.input).path;
         return name === 'read' && !receipt.result.isError && typeof path === 'string' ? [path] : [];
-      }), ...(result.status === 'cancelled' ? { cancelled: true } : {}) },
-      ...(endRun ? { endRun } : {}) };
+      }), ...(result.status === 'cancelled' ? { cancelled: true } : {}),
+      ...(wrapUpRun ? { closedForWrapUp: true } : {}) },
+      ...(endRun ? { endRun } : {}),
+      ...(wrapUpRun ? { wrapUpRun } : {}) };
   }
   const entry: RunnableTool = {
     name: SCRIPT_TOOL_NAME,

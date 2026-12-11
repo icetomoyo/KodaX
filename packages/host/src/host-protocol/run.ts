@@ -127,8 +127,10 @@ export const RunWaiting = z.object({
   kind: z.string(),
   /** UTC milliseconds. */
   since: z.int().optional(),
-  /** Why the Run was paused or requested human takeover. */
+  /** Why the Run was paused, requested human takeover, or blocked on context recovery. */
   reason: z.string().optional(),
+  /** Sanitized diagnostic summary for context recovery waits. */
+  detail: z.string().optional(),
   /** The pending `handoff` interaction id when `kind` is `"handoff"`. */
   interactionId: z.string().optional(),
   requiredTokens: z.int().nonnegative().optional(),

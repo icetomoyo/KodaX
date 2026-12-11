@@ -1036,8 +1036,35 @@ function sessionActivityEvents(
       update({ contextBudget, context: { tokenCount: info.tokensAfter, tokenSource: 'estimate', scope },
         ...(scope === 'parent' ? { parentContextTokens: info.tokensAfter } : {}) });
     },
-    onCompact: (tokens, meta) => { notices.onCompact?.(tokens, meta); update({ compacting: false }); },
-    onCompactEnd: (meta, result) => { notices.onCompactEnd?.(meta, result); update({ compacting: false }); },
+    onCompact: (tokens, meta) => {
+      notices.onCompact?.(tokens, meta);
+      const isRoot = !meta?.childAgentId && meta?.contextKind !== 'child';
+      update({ compacting: false, ...(isRoot ? { compactionFailure: undefined } : {}) });
+    },
+    onCompactEnd: (meta, result) => {
+      notices.onCompactEnd?.(meta, result);
+      const isRoot = !meta?.childAgentId && meta?.contextKind !== 'child';
+      if (!isRoot) {
+        update({ compacting: false });
+        return;
+      }
+      if (result?.outcome === 'failed') {
+        update({
+          compacting: false,
+          compactionFailure: {
+            count: result.consecutiveFailures,
+            circuitOpen: result.circuitBreakerState === 'open',
+            ...(result.reason !== undefined ? { reason: result.reason } : {}),
+          },
+        });
+        return;
+      }
+      if (result?.outcome === 'compacted') {
+        update({ compacting: false, compactionFailure: undefined });
+        return;
+      }
+      update({ compacting: false });
+    },
   };
 }
 

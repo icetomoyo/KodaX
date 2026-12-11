@@ -18,8 +18,7 @@ import type {
 import { withProviderRequestCredential, resolveDefaultSideQueryReasoning } from '@kodax-ai/llm';
 import { emitKodaXDiagnostic } from '../../diagnostics.js';
 import type { CompactionDetails, CompactionRequestMetrics } from './types.js';
-import type { KodaXCompactMemorySeed } from '../../index.js';
-import { serializeConversation } from './utils.js';
+import { serializeConversation, type SerializeConversationOptions } from './utils.js';
 import { countTokens, estimateTokens } from '../../tokenizer.js';
 import { ContextCapacityError, exceedsContextCapacity } from '../../context-capacity.js';
 
@@ -244,6 +243,8 @@ export interface CompactionCacheContext {
   readonly promptCacheKey?: string;
   /** Raw tail already present in the cached prefix but excluded from this summary. */
   readonly protectedTailMessageCount?: number;
+  /** True when `cacheMessages` already includes the active `compaction-checkpoint` message. */
+  readonly hasPreviousSummaryInMessages?: boolean;
   /** Optional diagnostics observer; failures never affect the compaction request. */
   readonly observer?: CompactionProviderObserver;
 }
@@ -276,23 +277,43 @@ export interface CompactionProviderRouting {
   readonly reasoning?: boolean | KodaXReasoningRequest;
   /** Host capacity may be smaller than the selected summary model's window. */
   readonly contextWindow?: number;
+  /**
+   * Observed API-to-local wire token calibration ratio clamped to [1.0, 2.0].
+   * Used only for local chunk planning (`findSummaryChunkEnd` / `countSummaryRequestTokens`),
+   * never to double-penalize already API-calibrated `cacheContext` admission.
+   */
+  readonly wireCalibrationRatio?: number;
+  /** Optional cap on summary output tokens when retrying after a provider overflow. */
+  readonly maxOutputTokensCap?: number;
+  /** Controls historical thinking serialization in non-cached summary prompts. */
+  readonly serializeOptions?: SerializeConversationOptions;
 }
 
+const DEFAULT_SUMMARY_MAX_OUTPUT_TOKENS = 16_384;
+
 /** Summary output is independent of the main turn's response reservation. */
-export function resolveSummaryBudget(provider: KodaXBaseProvider, modelOverride?: string, hostWindow?: number): {
+export function resolveSummaryBudget(
+  provider: KodaXBaseProvider,
+  modelOverride?: string,
+  hostWindow?: number,
+  maxOutputTokensCap?: number,
+): {
   contextWindow: number; reservedResponseTokens: number;
 } {
   const contextWindow = Math.min(hostWindow ?? Infinity, provider.getEffectiveContextWindow(modelOverride));
+  const cap = maxOutputTokensCap ?? DEFAULT_SUMMARY_MAX_OUTPUT_TOKENS;
   // Leave room for at least two summary units, instructions and safety. This is
   // a planning bound; every actual envelope is checked again before dispatch.
   const reservedResponseTokens = provider.getEffectiveMaxOutputTokens(modelOverride,
-    Math.max(1, Math.min(provider.getEffectiveMaxOutputTokens(modelOverride), Math.floor(contextWindow / 5))));
+    Math.max(1, Math.min(provider.getEffectiveMaxOutputTokens(modelOverride), Math.floor(contextWindow / 5), cap)));
   return { contextWindow, reservedResponseTokens };
 }
 
-export function countCompactionRequestTokens(request: Pick<CompactionProviderRequest,
-  'messages' | 'tools' | 'system' | 'ephemeralSuffix'>): number {
-  return estimateTokens(request.messages) + countTokens(request.system)
+export function countCompactionRequestTokens(
+  request: Pick<CompactionProviderRequest, 'messages' | 'tools' | 'system' | 'ephemeralSuffix'>,
+  options?: { readonly includeThinking?: boolean },
+): number {
+  return estimateTokens(request.messages, options) + countTokens(request.system)
     + countTokens(JSON.stringify(request.tools))
     + (request.ephemeralSuffix ? 4 + countTokens(request.ephemeralSuffix.content) : 0);
 }
@@ -300,17 +321,25 @@ export function countCompactionRequestTokens(request: Pick<CompactionProviderReq
 export function buildCompactionCacheInstruction(
   promptSnapshot: KodaXCompactionPromptSnapshot,
   protectedTailMessageCount = 0,
+  hasPreviousSummaryInMessages = false,
 ): string {
   const coverageInstruction = protectedTailMessageCount > 0
     ? `Summarize only the messages before the final ${protectedTailMessageCount} message${
         protectedTailMessageCount === 1 ? '' : 's'
       }; that final raw tail remains verbatim and must not be duplicated in the summary.`
     : 'Summarize the complete conversation prefix above; do not continue or answer it.';
+  const previousSummaryNote = hasPreviousSummaryInMessages
+    ? 'The earlier compaction checkpoint summary is already present in the conversation prefix above; treat that checkpoint message as <previous-summary> and merge all subsequent eligible messages into an updated summary.'
+    : undefined;
   return [
     'CRITICAL COMPACTION MODE: Respond with TEXT ONLY. Do NOT call any tools.',
     coverageInstruction,
+    ...(previousSummaryNote ? [previousSummaryNote] : []),
     renderCompactionPromptSections(
-      promptSnapshot.sections.filter((section) => section.id !== 'conversation'),
+      promptSnapshot.sections.filter((section) =>
+        section.id !== 'conversation'
+        && !(hasPreviousSummaryInMessages && section.id === 'previous-summary'),
+      ),
     ),
   ].join('\n\n');
 }
@@ -355,6 +384,8 @@ export function buildCompactionPromptSnapshot(args: {
    * `CODING_UPDATE_SUMMARY_PROMPT` (from @kodax-ai/coding) here.
    */
   updateSummaryPrompt?: string;
+  /** Controls historical thinking serialization inside the `<conversation>` transcript. */
+  serializeOptions?: SerializeConversationOptions;
 }): KodaXCompactionPromptSnapshot {
   const {
     messages,
@@ -364,6 +395,7 @@ export function buildCompactionPromptSnapshot(args: {
     previousSummary,
     summaryPrompt,
     updateSummaryPrompt,
+    serializeOptions,
   } = args;
   const trimmedCustomInstructions = customInstructions?.trim();
   const trimmedPreviousSummary = previousSummary?.trim();
@@ -378,7 +410,7 @@ export function buildCompactionPromptSnapshot(args: {
       stability: 'dynamic',
       inclusionReason:
         'Always include the bounded conversation transcript so the specialist prompt summarizes concrete state instead of memory.',
-      content: `<conversation>\n${serializeConversation(messages)}\n</conversation>`,
+      content: `<conversation>\n${serializeConversation(messages, serializeOptions)}\n</conversation>`,
     }),
   ];
 
@@ -507,11 +539,13 @@ export async function generateSummary(
     previousSummary,
     summaryPrompt,
     updateSummaryPrompt,
+    serializeOptions: routing?.serializeOptions,
   });
 
   const cacheInstruction = buildCompactionCacheInstruction(
     promptSnapshot,
     cacheContext?.protectedTailMessageCount,
+    cacheContext?.hasPreviousSummaryInMessages === true,
   );
   const promptCacheKey = routing?.promptCacheKey ?? cacheContext?.promptCacheKey;
   const profile = provider.getReasoningProfile?.(modelOverride);
@@ -523,7 +557,11 @@ export async function generateSummary(
     : cacheContext?.reasoning !== undefined
       ? cacheContext.reasoning
       : (defaultReasoning ?? false);
-  const budget = resolveSummaryBudget(provider, modelOverride, routing?.contextWindow);
+  const budget = resolveSummaryBudget(provider, modelOverride, routing?.contextWindow, routing?.maxOutputTokensCap);
+  const includeThinkingOnWire =
+    provider.replaysHistoricalThinking?.(modelOverride)
+    ?? provider.getEffectiveReplayReasoningContent?.(modelOverride)
+    ?? false;
   const request: CompactionProviderRequest = cacheContext
     ? {
         messages,
@@ -549,7 +587,10 @@ export async function generateSummary(
         ...(modelOverride ? { modelOverride } : {}),
         ...(promptCacheKey ? { promptCacheKey } : {}),
       };
-  const capacity = { ...budget, currentTokens: countCompactionRequestTokens(request) };
+  const capacity = {
+    ...budget,
+    currentTokens: countCompactionRequestTokens(request, cacheContext ? { includeThinking: includeThinkingOnWire } : undefined),
+  };
   if (exceedsContextCapacity(capacity)) {
     throw new ContextCapacityError(capacity, 'Compaction summary request');
   }
@@ -673,128 +714,10 @@ function stripAnalysisBlock(text: string): string {
   return cleaned;
 }
 
-function parseListSection(section: string): string[] {
-  return section
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith('- ') || /^\d+\.\s/.test(line))
-    .map((line) => line.replace(/^-\s+/, '').replace(/^\d+\.\s+/, '').trim())
-    .filter((line) => line.length > 0 && line.toLowerCase() !== 'none');
-}
-
-function parseTaggedLines(summary: string, tagName: string): string[] {
-  const match = summary.match(new RegExp(`<${tagName}>\\s*([\\s\\S]*?)\\s*<\\/${tagName}>`, 'i'));
-  if (!match?.[1]) {
-    return [];
-  }
-  return match[1]
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-}
-
-function readSection(summary: string, heading: string, nextHeadings: string[]): string {
-  const headingPattern = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const nextHeadingPattern = nextHeadings
-    .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('|');
-  const regex = new RegExp(
-    `${headingPattern}\\s*([\\s\\S]*?)(?=\\n(?:${nextHeadingPattern})\\b|\\n---|$)`,
-    'i',
-  );
-  return summary.match(regex)?.[1]?.trim() ?? '';
-}
-
-function readSingleParagraph(section: string): string | undefined {
-  const cleaned = section
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join(' ')
-    .trim();
-  return cleaned || undefined;
-}
-
-export const COMPACT_MEMORY_SEED_MAX_ITEMS = 32;
-export const COMPACT_MEMORY_SEED_MAX_ITEM_CHARS = 500;
-export const COMPACT_MEMORY_SEED_MAX_OBJECTIVE_CHARS = 1_000;
-
-function boundSeedText(value: string, maxChars: number): string {
-  return value.length <= maxChars ? value : value.slice(0, maxChars);
-}
-
-function boundSeedList(items: readonly string[]): string[] {
-  return items
-    .slice(0, COMPACT_MEMORY_SEED_MAX_ITEMS)
-    .map((item) => boundSeedText(item, COMPACT_MEMORY_SEED_MAX_ITEM_CHARS));
-}
-
-/** Bound a compact memory seed so RPC responses and event buses stay size-capped. */
-export function boundCompactMemorySeed(
-  seed: KodaXCompactMemorySeed,
-): KodaXCompactMemorySeed {
-  return {
-    ...(seed.objective !== undefined
-      ? { objective: boundSeedText(seed.objective, COMPACT_MEMORY_SEED_MAX_OBJECTIVE_CHARS) }
-      : {}),
-    constraints: boundSeedList(seed.constraints),
-    progress: {
-      completed: boundSeedList(seed.progress.completed),
-      inProgress: boundSeedList(seed.progress.inProgress),
-      blockers: boundSeedList(seed.progress.blockers),
-    },
-    keyDecisions: boundSeedList(seed.keyDecisions),
-    nextSteps: boundSeedList(seed.nextSteps),
-    keyContext: boundSeedList(seed.keyContext),
-    importantTargets: boundSeedList(seed.importantTargets),
-    tombstones: boundSeedList(seed.tombstones),
-  };
-}
-
-export function extractCompactMemorySeed(
-  summary: string,
-  details: CompactionDetails,
-): KodaXCompactMemorySeed {
-  const constraints = parseListSection(
-    readSection(summary, '## Constraints & Preferences', ['## Progress']),
-  );
-  const completed = parseListSection(
-    readSection(summary, '### Completed', ['### In Progress', '### Blockers']),
-  );
-  const inProgress = parseListSection(
-    readSection(summary, '### In Progress', ['### Blockers', '## Key Decisions']),
-  );
-  const blockers = parseListSection(
-    readSection(summary, '### Blockers', ['## Key Decisions']),
-  );
-  const keyDecisions = parseListSection(
-    readSection(summary, '## Key Decisions', ['## Next Steps']),
-  );
-  const nextSteps = parseListSection(
-    readSection(summary, '## Next Steps', ['## Key Context']),
-  );
-  const keyContext = parseListSection(
-    readSection(summary, '## Key Context', ['<read-files>', '<modified-files>']),
-  );
-  const importantTargets = Array.from(new Set([
-    ...parseTaggedLines(summary, 'read-files'),
-    ...parseTaggedLines(summary, 'modified-files'),
-    ...details.readFiles,
-    ...details.modifiedFiles,
-  ]));
-
-  return {
-    objective: readSingleParagraph(readSection(summary, '## Goal', ['## Constraints & Preferences'])),
-    constraints,
-    progress: {
-      completed,
-      inProgress,
-      blockers,
-    },
-    keyDecisions,
-    nextSteps,
-    keyContext,
-    importantTargets,
-    tombstones: blockers.filter((entry) => /skip|avoid|won't|wont|abandon|failed/i.test(entry)),
-  };
-}
+export {
+  COMPACT_MEMORY_SEED_MAX_ITEM_CHARS,
+  COMPACT_MEMORY_SEED_MAX_ITEMS,
+  COMPACT_MEMORY_SEED_MAX_OBJECTIVE_CHARS,
+  boundCompactMemorySeed,
+  extractCompactMemorySeed,
+} from './memory-seed.js';

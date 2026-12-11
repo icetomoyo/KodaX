@@ -86,8 +86,8 @@ export function createStallSidecarToolObserver(
     const intervention = orchestrator.consumePendingIntervention(call);
     if (intervention !== undefined) {
       const message = `${STALL_NUDGE_FRAME}\n${intervention.text}`;
-      return intervention.endRun !== undefined
-        ? { block: message, endRun: intervention.endRun }
+      return intervention.wrapUpRun !== undefined
+        ? { block: message, wrapUpRun: intervention.wrapUpRun }
         : message;
     }
     return true;
@@ -114,6 +114,11 @@ export function createStallSidecarToolObserver(
   const scriptEntryObserver: RunnerToolObserver = {
     beforeTool: beforeToolGate,
     onToolResult: (call, result) => {
+      // Do not double-count cells that closed early due to an inner wrap-up stop
+      // or cells whose only error was a stall-check block inside the cell.
+      if (result.wrapUpRun !== undefined || result.metadata?.closedForWrapUp === true) {
+        return;
+      }
       orchestrator.recordIsolatedToolOutcome(
         { name: call.name, input: call.input },
         result.isError === true,

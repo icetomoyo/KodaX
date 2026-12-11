@@ -1,6 +1,7 @@
 import { withoutPreferredToolConstraints } from './tool-constraints.js';
 import type { KodaXAssistantBlock, KodaXGenerationSource, KodaXMessage, KodaXProviderConfig,
   KodaXProviderStreamOptions, KodaXReasoningProfile, KodaXReasoningRequest, KodaXStreamResult, KodaXTokenUsage, KodaXToolDefinition, KodaXToolCapabilities } from '../types.js';
+import { isCallerCallbackError } from '../errors.js';
 import { KodaXBaseProvider } from './base.js';
 import { KodaXProviderError } from '../errors.js';
 import { createHash } from 'node:crypto';
@@ -117,13 +118,15 @@ export abstract class KodaXNativeProvider extends KodaXBaseProvider {
         logicalModel: model,
         ...(suppress && !retry.suppressReasoningEffort ? { reasoningFallbacks: [{ effort: desired, reason: 'cached-rejection' as const }] } : {}),
         effort: suppress ? undefined : effort, disabled: suppress ? false : disabled,
-        thinkingBudgetCap: this.getEffectiveThinkingBudgetCap(model), options, signal };
+        thinkingBudgetCap: this.getEffectiveThinkingBudgetCap(model),
+        options: this.trackDeliveredCallbacks(options, retry), signal };
       if (suppress) request.profile = undefined;
       try { return await this.invoke(request); }
       catch (error) {
+        if (retry.emittedVisibleDelta || retry.callerCallbackThrew || isCallerCallbackError(error)) throw error;
         const rejection = request.sentReasoningEffort === undefined ? null : classifyReasoningEffortRejection(error, request.sentReasoningEffort);
         if (!rejection) throw error;
-        this.rememberReasoningRejection(model, rejection.parameterRejected ? '*' : rejection.rejectedEffort, options);
+        this.rememberReasoningRejection(model, rejection.parameterRejected ? '*' : rejection.rejectedEffort, request.options);
         if (options?.singleAttempt || signal?.aborted || suppress) throw error;
         return this.invoke({ ...request, profile: undefined, effort: undefined, disabled: false, sentReasoningEffort: undefined,
           reasoningFallbacks: [{ effort: request.sentReasoningEffort, reason: rejection.parameterRejected ? 'unsupported-parameter' : 'unsupported-effort' }] });

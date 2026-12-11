@@ -1,44 +1,11 @@
 /**
  * FEATURE_178 (v0.7.42) — L1 stall detector (anti-loop, rule-based).
  *
- * Pairs with FEATURE_177's read-file-state cache. F177 suppresses the
- * re-read content; this module catches the case where a model keeps
- * emitting the *same tool call with the same input* despite the cache
- * stub or other signal telling it that nothing new has happened.
- *
- * **Two-tier classifier** (this module = L1 only):
- *   - L1 (here): cheap rule. Fires when `(toolName + JSON.stringify(input))`
- *     repeats ≥3 times in the window OR ≥2 times after at least one
- *     cache-hit on that key. Catches the structural pattern with zero
- *     LLM cost. Repeats count only since the last progress boundary made
- *     by a different call (Issue 475): observe -> act -> observe is a
- *     fresh look, while an identical failing action still repeats.
- *   - L2 (FEATURE_178 sidecar, separate module): on an L1 hit, a sidecar
- *     LLM call decides whether the repetition is a real stall or a
- *     legitimate iterative pattern (grep refinement, todo batch re-mark).
- *     The sidecar's value is *precision* on legitimate repeats.
- *
- * **Eval-driven design**: the `signalEnvelope` shape produced by
- * `evaluate()` matches the format the FEATURE_178 sidecar eval validated
- * (`benchmark/datasets/feature-178-stall-sidecar/cases.ts`). The 149/150
- * PASS verdict on canonical 5-alias panel pins this envelope as the
- * sidecar's input contract — production must produce the same string.
- *
- * **Window scope**: last `windowSize` tool-use events for the current
- * managed-task. Kimi-loop signature is across turns, not within a single
- * assistant message — turn-scoped buffers miss the pattern entirely.
- *
- * **Killswitch**: `KODAX_STALL_DETECT=0` makes every operation a no-op
- * (`recordToolUse` always returns `{kind:'no_stall'}`, `reset` is a
- * no-op). Mirrors F177's `KODAX_READ_DEDUP_KILLSWITCH` rollback hatch.
- *
- * Lifetime: per-managed-task. Created in `runner-driven.ts` alongside
- * `readFileStateCache`; cleared by the compaction post-hook because the
- * earlier `tool_result` content the model would be referencing has been
- * summarized away (carrying stale stall history forward would fire on
- * legitimate post-compact re-reads).
- *
- * DI-clean: no I/O. Pure in-memory ring buffer.
+ * Two-tier classifier (L1 here, L2 in stall-sidecar): detects exact repeats,
+ * alternating cycles (period 2-4), consecutive same-tool errors, and semantic
+ * repository-inspection probe loops since the last progress boundary.
+ * Envelope format is pinned by `benchmark/datasets/feature-178-stall-sidecar/cases.ts`.
+ * Killswitch: `KODAX_STALL_DETECT=0` returns a no-op shim. Pure in-memory ring buffer.
  */
 
 import { REPO_EXPLORER_TOOL_NAMES } from '../construction/builtin-agents.js';
@@ -74,6 +41,20 @@ export interface StallDetectorOptions {
    * Any non-probe tool starts a fresh family epoch.
    */
   readonly probeFamilyThreshold?: number;
+
+  /**
+   * Soft threshold for high-diversity unique read-only exploration
+   * (`distinctRatio >= 0.75` and zero cache hits). Defaults to `20` when
+   * `probeFamilyThreshold` is not explicitly overridden.
+   */
+  readonly highDiversityProbeFamilyThreshold?: number;
+
+  /**
+   * Whether the active run has external-mutation write tools available.
+   * Accepts a boolean or lazy predicate; when `false`, `probe_family` envelopes
+   * include `write_tools_available=false` so L2 sidecar has explicit read-only context.
+   */
+  readonly hasWriteTools?: boolean | (() => boolean);
 
   /**
    * Declared side effect of a tool by name. A tool that declares an effect
@@ -151,6 +132,13 @@ export interface StallDetector {
   recordToolResult(callId: string, isError: boolean): StallSignal;
 
   /**
+   * Remove a previously recorded tool_use that was blocked by `beforeTool`
+   * and never executed, preventing self-blocked attempts from inflating
+   * `exact_repeat` or `consecutive_errors` windows.
+   */
+  retractToolUse(callId: string): void;
+
+  /**
    * Record the settled outcome of an isolated entry tool (such as `script_exec`)
    * without adding it to the main ring buffer (avoids double-counting with its
    * leaf tool calls). Tracks consecutive failures only and resets on success.
@@ -186,6 +174,7 @@ interface RecordedEvent {
   readonly probeFamily?: 'repository-inspection';
   boundary: boolean;
   isError: boolean;
+  settled: boolean;
 }
 
 const VOLATILE_INPUT_KEYS = new Set([
@@ -264,12 +253,25 @@ export function buildStallSignalEnvelope(params: {
 
 const DEFAULT_WINDOW_SIZE = 32;
 const DEFAULT_PROBE_FAMILY_THRESHOLD = 8;
+const DEFAULT_HIGH_DIVERSITY_PROBE_FAMILY_THRESHOLD = 20;
+const HIGH_DIVERSITY_DISTINCT_RATIO = 0.75;
+const READONLY_POLL_MIN_INTERVENING_DISTINCT_CALLS = 2;
 const EXACT_REPEAT_BLOCK_THRESHOLD = 5;
 const CYCLE_WARN_ROUNDS = 3;
 const CYCLE_BLOCK_ROUNDS = 5;
 const CONSECUTIVE_ERRORS_WARN_THRESHOLD = 4;
 const CONSECUTIVE_ERRORS_END_RUN_THRESHOLD = 8;
 const REPOSITORY_PROBE_TOOLS = new Set(REPO_EXPLORER_TOOL_NAMES);
+const BUILTIN_READONLY_STATUS_TOOLS = new Set([
+  'todo_list',
+  'todo_get',
+  'get_goal',
+  'list_agents',
+]);
+const TODO_STATE_MUTATION_TOOLS = new Set([
+  'todo_create',
+  'todo_update',
+]);
 const PROGRESS_BOUNDARY_TOOLS = new Set([
   'edit',
   'write',
@@ -292,7 +294,7 @@ const PIPE_WRITE_RE = /\|\s*(?:tee|out-file|set-content|add-content)\b/i;
 const INTERPRETER_OR_MUTATOR_RE =
   /(?:^|[\s|;&(])(?:"[^"]*\b(?:python3?|node|ruby|perl|npm|npx|pnpm|yarn|vitest|jest|pytest|pip|cargo|go|rustc|javac|gcc|clang)(?:\.exe)?"|\b(?:python3?|node|ruby|perl|npm|npx|pnpm|yarn|vitest|jest|pytest|pip|cargo|go|rustc|javac|gcc|clang)(?:\.exe)?)(?:\s|$)/i;
 const READ_ONLY_SEGMENT_HEAD_RE =
-  /^(?:dir|ls|type|cat|head|tail|wc|pwd|where|which|tree|stat|file|rg|grep|findstr|sort|uniq|cut|tr|find|get-childitem|gci|get-content|gc|get-item|gi|select-string|sls|test-path|get-location|gl)(?:\.exe)?(?:\s|$)/i;
+  /^(?:\?|(?:dir|ls|type|cat|head|tail|wc|pwd|where|which|tree|stat|file|rg|grep|findstr|sort|uniq|cut|tr|find|get-childitem|gci|get-content|gc|get-item|gi|select-string|sls|test-path|get-location|gl|select-object|select|where-object|format-table|ft|format-list|fl|measure-object|measure|sort-object|group-object|convertto-json|out-string)(?:\.exe)?)(?:\s|$)/i;
 const READ_ONLY_GIT_SEGMENT_RE =
   /^git(?:\.exe)?\s+(?:grep|log|show|status|diff|ls-files|rev-parse)\b/i;
 
@@ -426,6 +428,7 @@ export function createStallDetector(
     return {
       recordToolUse: () => ({ kind: 'no_stall' }),
       recordToolResult: () => ({ kind: 'no_stall' }),
+      retractToolUse: () => {},
       recordIsolatedToolOutcome: () => ({ kind: 'no_stall' }),
       isProgressBoundary: () => false,
       reset: () => {},
@@ -438,11 +441,23 @@ export function createStallDetector(
     const sideEffect = options.sideEffectOf?.(toolName);
     return sideEffect !== undefined && EXTERNAL_EFFECTS.has(sideEffect);
   };
+  const isReadOnlyPollTool = (toolName: string, input: unknown): boolean => {
+    if (BUILTIN_READONLY_STATUS_TOOLS.has(toolName)) return true;
+    if (options.sideEffectOf?.(toolName) === 'readonly') return true;
+    return repositoryProbeFamily(toolName, input) !== undefined;
+  };
 
   const windowSize = options.windowSize ?? DEFAULT_WINDOW_SIZE;
   const probeFamilyThreshold = Math.max(
     3,
     options.probeFamilyThreshold ?? DEFAULT_PROBE_FAMILY_THRESHOLD,
+  );
+  const highDiversityProbeFamilyThreshold = Math.max(
+    probeFamilyThreshold,
+    options.highDiversityProbeFamilyThreshold
+      ?? (options.probeFamilyThreshold !== undefined
+        ? probeFamilyThreshold
+        : DEFAULT_HIGH_DIVERSITY_PROBE_FAMILY_THRESHOLD),
   );
   const events: RecordedEvent[] = [];
   const isolatedErrorStreaks = new Map<string, number[]>();
@@ -472,7 +487,17 @@ export function createStallDetector(
       const turn = nextTurn++;
       const probeFamily = repositoryProbeFamily(toolName, input);
       const boundary = probeFamily === undefined && isProgressBoundary(toolName, input);
-      events.push({ callId, toolName, inputJson, cacheHit, turn, probeFamily, boundary, isError: false });
+      events.push({
+        callId,
+        toolName,
+        inputJson,
+        cacheHit,
+        turn,
+        probeFamily,
+        boundary,
+        isError: false,
+        settled: callId === undefined,
+      });
       if (events.length > windowSize) {
         events.splice(0, events.length - windowSize);
       }
@@ -505,48 +530,90 @@ export function createStallDetector(
 
       // 2. Exact repeat since last non-error progress boundary by a different call.
       const sameCall = (e: RecordedEvent) => e.toolName === toolName && e.inputJson === inputJson;
+      const isStatusPoll = BUILTIN_READONLY_STATUS_TOOLS.has(toolName);
       let sinceSame = events.length - 1;
-      while (sinceSame >= 0 && !(events[sinceSame]!.boundary && !events[sinceSame]!.isError && !sameCall(events[sinceSame]!))) {
+      while (sinceSame >= 0) {
+        const candidate = events[sinceSame]!;
+        const isRegularBoundary = candidate.boundary && candidate.settled && !candidate.isError && !sameCall(candidate);
+        const isTodoStateBoundary = isStatusPoll
+          && candidate.settled
+          && !candidate.isError
+          && TODO_STATE_MUTATION_TOOLS.has(candidate.toolName);
+        if (isRegularBoundary || isTodoStateBoundary) break;
         sinceSame -= 1;
       }
-      const matches = events.slice(sinceSame + 1).filter(sameCall);
+      const sameWindow = events.slice(sinceSame + 1);
+      const matches = sameWindow.filter(sameCall);
       const cacheHitCount = matches.filter((e) => e.cacheHit).length;
 
       // Also check trailing alternating cycle (period 2-4) since last non-error boundary.
       let sinceBoundary = events.length - 1;
-      while (sinceBoundary >= 0 && !(events[sinceBoundary]!.boundary && !events[sinceBoundary]!.isError)) {
+      while (
+        sinceBoundary >= 0
+        && !(events[sinceBoundary]!.boundary && events[sinceBoundary]!.settled && !events[sinceBoundary]!.isError)
+      ) {
         sinceBoundary -= 1;
       }
       const postBoundary = events.slice(sinceBoundary + 1);
       const cycle = detectAlternatingCycle(postBoundary);
 
+      // Exempt interleaved readonly status polls from single-tool exact_repeat
+      // escalation when >= 2 distinct successful calls occurred between the last
+      // two occurrences — but NEVER bypass alternating_cycle detection above.
+      let interleavedReadOnlyPoll = false;
+      if (isReadOnlyPollTool(toolName, input) && cacheHitCount === 0 && matches.length >= 2) {
+        let currentIdx = -1;
+        let previousIdx = -1;
+        for (let i = sameWindow.length - 1; i >= 0; i -= 1) {
+          if (sameCall(sameWindow[i]!)) {
+            if (currentIdx === -1) currentIdx = i;
+            else { previousIdx = i; break; }
+          }
+        }
+        if (previousIdx >= 0 && currentIdx > previousIdx) {
+          const interveningDistinct = new Set(
+            sameWindow
+              .slice(previousIdx + 1, currentIdx)
+              .filter((e) => e.settled && !e.isError && !sameCall(e))
+              .map((e) => `${e.toolName}:${e.inputJson}`),
+          );
+          if (interveningDistinct.size >= READONLY_POLL_MIN_INTERVENING_DISTINCT_CALLS) {
+            interleavedReadOnlyPoll = true;
+          }
+        }
+      }
+
       const ruleA = matches.length >= 3;
       const ruleB = matches.length >= 2 && cacheHitCount >= 1;
-      if (ruleA || ruleB) {
-        const turns = matches.map((e) => e.turn);
-        const deterministicAction: StallDeterministicAction | undefined =
-          matches.length >= EXACT_REPEAT_BLOCK_THRESHOLD
-          || (cycle !== undefined && cycle.rounds >= CYCLE_BLOCK_ROUNDS)
-            ? 'block'
-            : undefined;
-        const envelope = buildStallSignalEnvelope({
-          toolName,
-          inputJson,
-          occurrenceCount: matches.length,
-          cacheHitCount,
-          turns,
-        });
-        return {
-          kind: 'stall',
-          toolName,
-          inputJson,
-          occurrenceCount: matches.length,
-          cacheHitCount,
-          stallReason: 'exact_repeat',
-          ...(deterministicAction ? { deterministicAction } : {}),
-          turns,
-          envelope,
-        };
+      // When a multi-step cycle is detected alongside an exempted readonly poll,
+      // let the cycle branch handle it so 3-step readonly loops still break.
+      if ((ruleA || ruleB) && !(interleavedReadOnlyPoll && cycle !== undefined)) {
+        if (!interleavedReadOnlyPoll) {
+          const turns = matches.map((e) => e.turn);
+          const deterministicAction: StallDeterministicAction | undefined =
+            matches.length >= EXACT_REPEAT_BLOCK_THRESHOLD
+            || (cycle !== undefined && cycle.rounds >= CYCLE_BLOCK_ROUNDS)
+              ? 'block'
+              : undefined;
+          const envelope = buildStallSignalEnvelope({
+            toolName,
+            inputJson,
+            occurrenceCount: matches.length,
+            cacheHitCount,
+            turns,
+          });
+          return {
+            kind: 'stall',
+            toolName,
+            inputJson,
+            occurrenceCount: matches.length,
+            cacheHitCount,
+            stallReason: 'exact_repeat',
+            ...(deterministicAction ? { deterministicAction } : {}),
+            turns,
+            envelope,
+          };
+        }
       }
 
       if (cycle !== undefined) {
@@ -578,23 +645,34 @@ export function createStallDetector(
         const familyMatches = postBoundary.filter(
           (event) => event.probeFamily === probeFamily,
         );
+        const familyCacheHits = familyMatches.filter((event) => event.cacheHit).length;
+        const distinctCalls = new Set(
+          familyMatches.map((event) => `${event.toolName}:${event.inputJson}`),
+        ).size;
+        const distinctRatio = familyMatches.length > 0
+          ? distinctCalls / familyMatches.length
+          : 1;
+        const effectiveThreshold =
+          distinctRatio >= HIGH_DIVERSITY_DISTINCT_RATIO && familyCacheHits === 0
+            ? highDiversityProbeFamilyThreshold
+            : probeFamilyThreshold;
         if (
-          familyMatches.length >= probeFamilyThreshold
+          familyMatches.length >= effectiveThreshold
           && firedProbeFamilyBoundaryTurn !== boundaryTurn
         ) {
           firedProbeFamilyBoundaryTurn = boundaryTurn;
           const familyTurns = familyMatches.map((event) => event.turn);
-          const familyCacheHits = familyMatches.filter((event) => event.cacheHit).length;
-          const distinctCalls = new Set(
-            familyMatches.map((event) => `${event.toolName}:${event.inputJson}`),
-          ).size;
+          const hasWriteTools = typeof options.hasWriteTools === 'function'
+            ? options.hasWriteTools()
+            : options.hasWriteTools;
+          const readOnlyFlag = hasWriteTools === false ? ' write_tools_available=false' : '';
           const envelope = `${buildStallSignalEnvelope({
             toolName,
             inputJson,
             occurrenceCount: familyMatches.length,
             cacheHitCount: familyCacheHits,
             turns: familyTurns,
-          })} probe_family=${probeFamily} family_occurrence_count=${familyMatches.length} distinct_call_count=${distinctCalls}`;
+          })} probe_family=${probeFamily} family_occurrence_count=${familyMatches.length} distinct_call_count=${distinctCalls}${readOnlyFlag}`;
           return {
             kind: 'stall',
             toolName,
@@ -620,7 +698,9 @@ export function createStallDetector(
           break;
         }
       }
-      if (!target || !isError) return { kind: 'no_stall' };
+      if (!target) return { kind: 'no_stall' };
+      target.settled = true;
+      if (!isError) return { kind: 'no_stall' };
       target.isError = true;
       target.boundary = false;
 
@@ -647,6 +727,16 @@ export function createStallDetector(
         };
       }
       return { kind: 'no_stall' };
+    },
+
+    retractToolUse(callId) {
+      if (!callId) return;
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        if (events[i]!.callId === callId) {
+          events.splice(i, 1);
+          return;
+        }
+      }
     },
 
     recordIsolatedToolOutcome(toolName, input, isError) {

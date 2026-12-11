@@ -31,7 +31,52 @@ import type {
  * @param messages - 消息列表
  * @returns 序列化后的文本
  */
-export function serializeConversation(messages: KodaXMessage[]): string {
+export interface SerializeConversationOptions {
+  /**
+   * Controls whether historical assistant `thinking` blocks are serialized.
+   * - `false` (default for non-replaying models): omit thinking blocks.
+   * - `true`: include all thinking blocks verbatim (backward compatible).
+   * - `{ maxTotalChars }`: include only the most recent thinking blocks up to
+   *   `maxTotalChars` total characters so old chain-of-thought never balloons
+   *   compaction prompts.
+   */
+  readonly includeThinking?: boolean | { readonly maxTotalChars: number };
+}
+
+export function serializeConversation(
+  messages: KodaXMessage[],
+  options?: SerializeConversationOptions,
+): string {
+  const includeThinking = options?.includeThinking ?? true;
+  const maxThinkingChars =
+    typeof includeThinking === 'object'
+      ? Math.max(0, Math.floor(includeThinking.maxTotalChars))
+      : undefined;
+
+  // When a character budget is configured for thinking blocks, allocate it from
+  // the newest messages backwards so recent reasoning is preferred over stale
+  // early scratchpad.
+  const allowedThinkingSlices = new Map<KodaXThinkingBlock, string>();
+  if (maxThinkingChars !== undefined && maxThinkingChars > 0) {
+    let remainingBudget = maxThinkingChars;
+    for (let i = messages.length - 1; i >= 0 && remainingBudget > 0; i -= 1) {
+      const msg = messages[i]!;
+      if (msg.role !== 'assistant' || !Array.isArray(msg.content)) continue;
+      for (let j = msg.content.length - 1; j >= 0 && remainingBudget > 0; j -= 1) {
+        const block = msg.content[j]!;
+        if (block.type !== 'thinking' || block.thinking.length === 0) continue;
+        if (block.thinking.length <= remainingBudget) {
+          allowedThinkingSlices.set(block, block.thinking);
+          remainingBudget -= block.thinking.length;
+        } else {
+          const head = block.thinking.slice(0, remainingBudget);
+          allowedThinkingSlices.set(block, `${head}… [thinking truncated]`);
+          remainingBudget = 0;
+        }
+      }
+    }
+  }
+
   const lines: string[] = [];
 
   for (const msg of messages) {
@@ -54,12 +99,18 @@ export function serializeConversation(messages: KodaXMessage[]): string {
     } else if (msg.role === 'assistant') {
       if (Array.isArray(msg.content)) {
         // Thinking blocks
-        const thinkingBlocks = msg.content.filter(
-          (b): b is KodaXThinkingBlock => b.type === 'thinking'
-        );
-        for (const thinking of thinkingBlocks) {
-          if (thinking.thinking.length > 0) {
-            lines.push(`[Assistant thinking]: ${thinking.thinking}`);
+        if (includeThinking !== false) {
+          const thinkingBlocks = msg.content.filter(
+            (b): b is KodaXThinkingBlock => b.type === 'thinking'
+          );
+          for (const thinking of thinkingBlocks) {
+            if (thinking.thinking.length === 0) continue;
+            const rendered = maxThinkingChars !== undefined
+              ? allowedThinkingSlices.get(thinking)
+              : thinking.thinking;
+            if (rendered) {
+              lines.push(`[Assistant thinking]: ${rendered}`);
+            }
           }
         }
 

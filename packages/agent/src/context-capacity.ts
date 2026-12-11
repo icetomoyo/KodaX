@@ -6,6 +6,13 @@ export class GenerationSuspensionError extends Error {
   constructor() { super('Host requested a durable generation suspension.'); this.name = 'GenerationSuspensionError'; }
 }
 
+export type ContextCapacityWaitReason =
+  | 'capacity_exceeded'
+  | 'provider_overflow'
+  | 'compaction_failed'
+  | 'input_retention_failed'
+  | 'read_tool_unavailable';
+
 export interface ContextCapacityInput {
   readonly contextWindow: number;
   readonly currentTokens: number;
@@ -21,8 +28,13 @@ export class ContextCapacityError extends Error {
   readonly requiredTokens: number;
   readonly availableTokens: number;
   readonly operation: string;
+  readonly reason: ContextCapacityWaitReason;
 
-  constructor(input: ContextCapacityInput, operation = 'LLM request') {
+  constructor(
+    input: ContextCapacityInput,
+    operation = 'LLM request',
+    reason: ContextCapacityWaitReason = 'capacity_exceeded',
+  ) {
     const contextWindow = Math.max(0, Math.floor(input.contextWindow));
     const currentTokens = Math.max(0, Math.floor(input.currentTokens));
     const reservedResponseTokens = Math.max(
@@ -43,6 +55,7 @@ export class ContextCapacityError extends Error {
     this.requiredTokens = currentTokens + reservedResponseTokens + safetyMargin;
     this.availableTokens = contextWindow;
     this.operation = operation;
+    this.reason = reason;
   }
 }
 

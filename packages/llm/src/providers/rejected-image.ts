@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isCallerCallbackError } from '../errors.js';
 
 // Failure-only evidence; never serialized into logs or retained by a global request cache.
 const rejectedImages = new WeakMap<object, string>();
@@ -30,7 +31,7 @@ function imageHash(value: unknown): string | undefined {
 
 /** Resolve only an explicit upstream path against the exact serialized request that failed. */
 export function recordRejectedImage(error: unknown, request: { messages?: unknown; input?: unknown }): void {
-  if (!error || typeof error !== 'object') return;
+  if (!error || typeof error !== 'object' || isCallerCallbackError(error)) return;
   rejectedImages.delete(error);
   const text = details(error);
   if (!/image|图片/i.test(text) || !/decod|invalid|unsupported|format|解析|格式|尺寸/i.test(text)) return;

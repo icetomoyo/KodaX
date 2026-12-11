@@ -158,27 +158,41 @@ describe('FEATURE_178 (v0.7.42): L1 stall detector', () => {
   });
 
   describe('Rule C: repeated repository-probe family without an evidence boundary', () => {
-    it('fires after eight varied read/grep/glob probes even when inputs differ', () => {
-      const d = createStallDetector({ disabled: false });
-      const probes = [
+    it('raises soft threshold to 20 for high-diversity unique probes while keeping 8 for low-diversity probes', () => {
+      const highDiv = createStallDetector({ disabled: false });
+      for (let i = 0; i < 19; i += 1) {
+        expect(highDiv.recordToolUse('read', { path: `src/file_${i}.ts` }).kind).toBe('no_stall');
+      }
+      const highSignal = highDiv.recordToolUse('grep', { pattern: 'final_check', path: 'src' });
+      expect(highSignal.kind).toBe('stall');
+      if (highSignal.kind === 'stall') {
+        expect(highSignal.probeFamily).toBe('repository-inspection');
+        expect(highSignal.occurrenceCount).toBe(20);
+        expect(highSignal.envelope).toContain('probe_family=repository-inspection');
+        expect(highSignal.envelope).toContain('distinct_call_count=20');
+      }
+
+      // Low-diversity probes (distinctRatio < 0.75) still trigger at 8.
+      const lowDiv = createStallDetector({ disabled: false });
+      const lowDivProbes = [
         ['read', { path: 'a.ts' }],
+        ['grep', { pattern: 'creator', path: 'src' }],
+        ['read', { path: 'a.ts' }],
+        ['grep', { pattern: 'worker', path: 'packages' }],
+        ['read', { path: 'b.ts' }],
         ['grep', { pattern: 'creator', path: 'src' }],
         ['glob', { pattern: '**/*.ts' }],
         ['read', { path: 'b.ts' }],
-        ['grep', { pattern: 'worker', path: 'packages' }],
-        ['read', { path: 'c.ts' }],
-        ['glob', { pattern: '**/*runtime*' }],
-        ['grep', { pattern: 'isolation', path: 'src' }],
       ] as const;
-      for (const [name, input] of probes.slice(0, -1)) {
-        expect(d.recordToolUse(name, input).kind).toBe('no_stall');
+      for (const [name, input] of lowDivProbes.slice(0, -1)) {
+        expect(lowDiv.recordToolUse(name, input).kind).toBe('no_stall');
       }
-      const signal = d.recordToolUse(probes[7]![0], probes[7]![1]);
-      expect(signal.kind).toBe('stall');
-      if (signal.kind === 'stall') {
-        expect(signal.probeFamily).toBe('repository-inspection');
-        expect(signal.occurrenceCount).toBe(8);
-        expect(signal.envelope).toContain('probe_family=repository-inspection');
+      const lowSignal = lowDiv.recordToolUse(lowDivProbes[7]![0], lowDivProbes[7]![1]);
+      expect(lowSignal.kind).toBe('stall');
+      if (lowSignal.kind === 'stall') {
+        expect(lowSignal.probeFamily).toBe('repository-inspection');
+        expect(lowSignal.occurrenceCount).toBe(8);
+        expect(lowSignal.envelope).toContain('probe_family=repository-inspection');
       }
     });
 
@@ -598,6 +612,116 @@ describe('FEATURE_178 (v0.7.42): L1 stall detector', () => {
       }
       // Isolated outcomes never pollute the regular ring buffer.
       expect(d.size()).toBe(0);
+    });
+
+    it('classifies Windows PowerShell read-only pipeline cmdlets as read-only probes, not write boundaries', () => {
+      const d = createStallDetector({ disabled: false });
+      const psCommands = [
+        'Get-ChildItem src | Select-Object -First 20',
+        'Get-ChildItem src | Where-Object { $_.Length -gt 0 } | Format-Table Name, Length',
+        'Get-Content README.md | Measure-Object -Line',
+        'Get-ChildItem src | ? { $_.Extension -eq ".ts" } | Sort-Object Name | Format-List',
+      ];
+      for (const command of psCommands) {
+        expect(d.isProgressBoundary('bash', { command })).toBe(false);
+      }
+      // Mutating pipeline (ForEach-Object) stays a progress boundary.
+      expect(d.isProgressBoundary('bash', { command: 'Get-ChildItem src | ForEach-Object { Remove-Item $_ }' })).toBe(true);
+    });
+
+    it('does not false-trigger on pure read-only multi-file exploration with periodic todo_list checks', () => {
+      const d = createStallDetector({
+        disabled: false,
+        hasWriteTools: false,
+        sideEffectOf: () => 'readonly',
+      });
+      for (let round = 0; round < 5; round += 1) {
+        expect(d.recordToolUse('todo_list', {}, false, `todo-${round}`).kind).toBe('no_stall');
+        d.recordToolResult(`todo-${round}`, false);
+        expect(d.recordToolUse('read', { path: `src/mod_${round}.ts` }, false, `r-${round}`).kind).toBe('no_stall');
+        d.recordToolResult(`r-${round}`, false);
+        expect(d.recordToolUse('grep', { pattern: `sym_${round}`, path: 'src' }, false, `g-${round}`).kind).toBe('no_stall');
+        d.recordToolResult(`g-${round}`, false);
+        expect(d.recordToolUse('glob', { pattern: `packages/pkg_${round}/**/*.ts` }, false, `gl-${round}`).kind).toBe('no_stall');
+        d.recordToolResult(`gl-${round}`, false);
+      }
+    });
+
+    it('resets exact_repeat for get_goal when settled todo_update makes progress, and ignores unsettled concurrent calls', () => {
+      const d = createStallDetector({
+        disabled: false,
+        sideEffectOf: (name) => (name === 'todo_update' ? 'mutates-state' : 'readonly'),
+      });
+      for (let i = 1; i <= 6; i += 1) {
+        expect(d.recordToolUse('get_goal', {}, false, `goal-${i}`).kind).toBe('no_stall');
+        d.recordToolResult(`goal-${i}`, false);
+        expect(d.recordToolUse('todo_update', { id: `item-${i}`, status: 'in_progress' }, false, `tu-${i}`).kind).toBe('no_stall');
+        d.recordToolResult(`tu-${i}`, false);
+      }
+
+      // Unsettled calls in the same concurrent batch must NOT count as successful
+      // intervening progress that exempts repeated todo_list calls.
+      const d2 = createStallDetector({
+        disabled: false,
+        sideEffectOf: () => 'readonly',
+      });
+      expect(d2.recordToolUse('todo_list', {}, false, 't1').kind).toBe('no_stall');
+      d2.recordToolResult('t1', false);
+      expect(d2.recordToolUse('todo_list', {}, false, 't2').kind).toBe('no_stall');
+      d2.recordToolResult('t2', false);
+      // Same batch: two reads have not settled yet when the 3rd todo_list is evaluated.
+      d2.recordToolUse('read', { path: 'a.ts' }, false, 'u1');
+      d2.recordToolUse('read', { path: 'b.ts' }, false, 'u2');
+      const third = d2.recordToolUse('todo_list', {}, false, 't3');
+      expect(third.kind).toBe('stall');
+
+      // An unsettled concurrent todo_update(completed) must NOT act as a progress
+      // boundary that suppresses a repeated get_goal call before it actually succeeds.
+      const d3 = createStallDetector({
+        disabled: false,
+        sideEffectOf: (name) => (name === 'todo_update' ? 'mutates-state' : 'readonly'),
+      });
+      expect(d3.recordToolUse('get_goal', {}, false, 'g1').kind).toBe('no_stall');
+      d3.recordToolResult('g1', false);
+      expect(d3.recordToolUse('get_goal', {}, false, 'g2').kind).toBe('no_stall');
+      d3.recordToolResult('g2', false);
+      // Concurrent batch: todo_update(completed) has not settled yet.
+      d3.recordToolUse('todo_update', { id: 'item-1', status: 'completed' }, false, 'tu-pending');
+      const thirdGoal = d3.recordToolUse('get_goal', {}, false, 'g3');
+      expect(thirdGoal.kind).toBe('stall');
+    });
+
+    it('still catches a 3-step readonly alternating cycle despite the readonly polling exemption', () => {
+      const d = createStallDetector({
+        disabled: false,
+        sideEffectOf: () => 'readonly',
+      });
+      let warned = false;
+      let blocked = false;
+      for (let round = 0; round < 5; round += 1) {
+        const s1 = d.recordToolUse('todo_list', {});
+        const s2 = d.recordToolUse('read', { path: 'A.ts' });
+        const s3 = d.recordToolUse('grep', { pattern: 'B' });
+        for (const sig of [s1, s2, s3]) {
+          if (sig.kind === 'stall' && sig.stallReason === 'cycle') {
+            warned = true;
+            if (sig.deterministicAction === 'block') blocked = true;
+          }
+        }
+      }
+      expect(warned).toBe(true);
+      expect(blocked).toBe(true);
+    });
+
+    it('includes write_tools_available=false in probe_family envelope when run is read-only', () => {
+      const d = createStallDetector({ disabled: false, probeFamilyThreshold: 3, hasWriteTools: false });
+      d.recordToolUse('read', { path: 'a.ts' });
+      d.recordToolUse('read', { path: 'b.ts' });
+      const sig = d.recordToolUse('read', { path: 'c.ts' });
+      expect(sig.kind).toBe('stall');
+      if (sig.kind === 'stall') {
+        expect(sig.envelope).toContain('write_tools_available=false');
+      }
     });
   });
 });

@@ -215,6 +215,11 @@ const Activity = z.object({
     fanoutCount: z.number().optional(),
   }).optional(),
   compacting: z.boolean().optional(),
+  compactionFailure: z.object({
+    count: z.int().nonnegative(),
+    circuitOpen: z.boolean(),
+    reason: z.string().optional(),
+  }).optional(),
   iteration: z.object({ current: z.number(), maximum: z.number() }).optional(),
   context: z.object({ tokenCount: z.number(), tokenSource: z.string(), scope: z.string() }).optional(),
   parentContextTokens: z.number().optional(),

@@ -17,6 +17,9 @@ import {
 import { readTransientTextArtifact } from './transient-text-artifacts.js';
 import { TOOL_OUTPUT_DIR_ENV } from './tools/truncate.js';
 import { toolRead } from './tools/read.js';
+import { retainUserInput } from './user-input-memory.js';
+import { waitForContextRecovery } from './context-recovery-wait.js';
+import { rebaseContextTokenSnapshot, resolveContextTokenCount } from './token-accounting.js';
 
 function fakeProvider(base: number): ContextReserveOverrideProvider {
   return { getEffectiveMaxOutputTokens: (_model?: string) => base };
@@ -280,6 +283,184 @@ describe('capacity recovery rungs (FEATURE_296 T5/T6)', () => {
         createUserInputDegradationCache(), { currentTokens: estimateTokens([...[message]]), reservedResponseTokens: 3000, canReadPagedContent: true },
       );
       expect(degraded[0]).toBe(message);
+    });
+
+    it('trusts API-calibrated currentTokens below capacity even when non-replayed historical thinking inflates raw local estimates', async () => {
+      const retainInput = vi.fn(async () => ['keep']);
+      const messages: KodaXMessage[] = [
+        {
+          role: 'user',
+          content: '[对话历史摘要]\n\n' + 'old summary checkpoint '.repeat(12_000),
+          _synthetic: true,
+          _source: 'compaction-checkpoint',
+        },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'internal chain of thought '.repeat(40_000) },
+            { type: 'text', text: 'Done inspecting.' },
+          ],
+        },
+        {
+          role: 'user',
+          content: 'Keep checking the remaining module.',
+        },
+      ];
+      // Raw estimateTokens(messages) exceeds 262,144 because of historical thinking,
+      // but API-calibrated currentTokens is 215,356 (< maxInput at floor reserve).
+      const degraded = await degradeIrreducibleUserInputs(
+        messages,
+        { backups: new Map() },
+        262_144,
+        createUserInputDegradationCache(),
+        {
+          currentTokens: 215_356,
+          reservedResponseTokens: 32_768,
+          includeThinking: false,
+          canReadPagedContent: true,
+          retainInput,
+        },
+      );
+      expect(degraded).toEqual(messages);
+      expect(retainInput).not.toHaveBeenCalled();
+    });
+
+    it('never selects synthetic compaction checkpoints for retainUserInput even when genuinely over capacity', async () => {
+      const retainInput = vi.fn(async () => ['real requirement']);
+      const checkpoint: KodaXMessage = {
+        role: 'user',
+        content: '[对话历史摘要]\n\n' + 'historical checkpoint '.repeat(25_000),
+        _synthetic: true,
+        _source: 'compaction-checkpoint',
+      };
+      const realUser: KodaXMessage = {
+        role: 'user',
+        content: 'real requirement\n' + 'user detail '.repeat(45_000),
+      };
+      const cache = createUserInputDegradationCache();
+      const degraded = await degradeIrreducibleUserInputs(
+        [checkpoint, realUser],
+        { backups: new Map() },
+        100_000,
+        cache,
+        {
+          currentTokens: 150_000,
+          reservedResponseTokens: 3_000,
+          includeThinking: false,
+          canReadPagedContent: true,
+          retainInput,
+        },
+      );
+      expect(degraded[0]).toBe(checkpoint);
+      expect(retainInput).toHaveBeenCalledTimes(1);
+      expect(retainInput).toHaveBeenCalledWith(realUser.content);
+      await cleanupUserInputDegradationCache(cache);
+    });
+
+    it('reports reason="input_retention_failed" with requiredTokens > availableTokens when retention fails under true capacity overflow', async () => {
+      const realUser: KodaXMessage = {
+        role: 'user',
+        content: 'important constraint\n' + 'payload '.repeat(60_000),
+      };
+      const cache = createUserInputDegradationCache();
+      let caught: unknown;
+      try {
+        await degradeIrreducibleUserInputs(
+          [realUser],
+          { backups: new Map() },
+          100_000,
+          cache,
+          {
+            currentTokens: 120_000,
+            reservedResponseTokens: 16_000,
+            includeThinking: false,
+            canReadPagedContent: true,
+            retainInput: async () => { throw new Error('User input memory must be a JSON array.'); },
+          },
+        );
+      } catch (error) {
+        caught = error;
+      } finally {
+        await cleanupUserInputDegradationCache(cache);
+      }
+      expect(caught).toMatchObject({
+        name: 'ContextCapacityError',
+        reason: 'input_retention_failed',
+      });
+      const capError = caught as { requiredTokens: number; availableTokens: number; operation: string };
+      expect(capError.requiredTokens).toBeGreaterThan(capError.availableTokens);
+      expect(capError.operation).not.toContain('invalid JSON');
+
+      const blockedPayloads: Array<Record<string, unknown>> = [];
+      await waitForContextRecovery(caught, [realUser], {
+        onContextCapacityBlocked: async (info) => {
+          blockedPayloads.push(info as Record<string, unknown>);
+        },
+      });
+      expect(blockedPayloads).toHaveLength(1);
+      expect(blockedPayloads[0]).toMatchObject({
+        reason: 'input_retention_failed',
+        detail: 'Unable to safely retain oversized user input within context limits',
+      });
+      expect(String(blockedPayloads[0]?.detail)).not.toContain('invalid JSON');
+    });
+
+    it('projects internal retainUserInput chunk-budget overflow onto the outer request budget so requiredTokens > availableTokens always holds', async () => {
+      const oversized: KodaXMessage = {
+        role: 'user',
+        content: 'Binding requirement line '.repeat(4_000),
+      };
+      const cache = createUserInputDegradationCache();
+      let caught: unknown;
+      try {
+        await degradeIrreducibleUserInputs(
+          [oversized],
+          { backups: new Map() },
+          16_384,
+          cache,
+          {
+            currentTokens: 20_000,
+            reservedResponseTokens: 4_096,
+            canReadPagedContent: true,
+            retainInput: (text) => retainUserInput(text, 16_384, async (chunk) => JSON.stringify([chunk])),
+          },
+        );
+      } catch (err) {
+        caught = err;
+      } finally {
+        await cleanupUserInputDegradationCache(cache);
+      }
+      expect(caught).toMatchObject({
+        name: 'ContextCapacityError',
+        reason: 'input_retention_failed',
+      });
+      const capError = caught as { requiredTokens: number; availableTokens: number };
+      expect(capError.availableTokens).toBe(16_384);
+      expect(capError.requiredTokens).toBeGreaterThan(capError.availableTokens);
+    });
+
+    it('keeps consistent thinking accounting across resolveContextTokenCount and rebaseContextTokenSnapshot', () => {
+      const messages: KodaXMessage[] = [
+        { role: 'user', content: 'Analyze the workspace.' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'long internal chain of thought '.repeat(2_000) },
+            { type: 'text', text: 'Analysis complete.' },
+          ],
+        },
+      ];
+      const snapshot = {
+        currentTokens: 1_530,
+        baselineEstimatedTokens: estimateTokens(messages, { includeThinking: false }),
+        includeThinking: false,
+        source: 'api' as const,
+      };
+      // Callers omitting estimateOptions must NOT count historical thinking as a delta.
+      expect(resolveContextTokenCount(messages, snapshot)).toBe(1_530);
+      const rebased = rebaseContextTokenSnapshot(messages, snapshot);
+      expect(rebased.currentTokens).toBe(1_530);
+      expect(rebased.includeThinking).toBe(false);
     });
   });
 

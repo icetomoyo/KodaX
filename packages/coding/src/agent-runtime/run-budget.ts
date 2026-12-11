@@ -20,6 +20,20 @@ export const WRAP_UP_ON_LAST_ITER_SUFFIX: KodaXEphemeralSuffix = {
 };
 
 /**
+ * Ephemeral instruction injected on the final wrap-up turn after the stall
+ * circuit breaker trips. Preserves tool/system prefixes for KV-cache reuse
+ * while instructing the model to synthesize its answer without further tool calls.
+ */
+export const STALL_CIRCUIT_BREAKER_WRAP_UP_INSTRUCTION =
+  '[Stall circuit breaker reached] Repeated tool calls without progress have triggered the '
+  + 'circuit breaker. Do NOT call any tools on this final wrap-up turn; synthesize your final '
+  + 'answer directly from the evidence already gathered, or clearly explain what is blocked.';
+
+export const STALL_CIRCUIT_BREAKER_WRAP_UP_SUFFIX: KodaXEphemeralSuffix = {
+  content: STALL_CIRCUIT_BREAKER_WRAP_UP_INSTRUCTION,
+};
+
+/**
  * Computes the token cost (`inputTokens + outputTokens`) of one provider call
  * toward `RunBudget.maxTokens`. Non-finite or negative values clamp to 0.
  */

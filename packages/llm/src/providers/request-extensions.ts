@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { KodaXCacheCapabilities, KodaXProviderRequestMetadata, KodaXProviderStreamOptions, KodaXTokenUsage } from '../types.js';
-import { KodaXProviderError } from '../errors.js';
+import { KodaXProviderError, markCallerCallbackError } from '../errors.js';
 import { applyCachePolicy } from './cache-policy.js';
 import { cacheWritePartition } from './cache-usage.js';
 import { getRunScopedConfig, isWireSessionId } from '../run-scoped-config.js';
 
-interface RequestExtensions { environment: Readonly<Record<string, string | undefined>>; options: KodaXProviderStreamOptions; metadata: KodaXProviderRequestMetadata; cache?: KodaXCacheCapabilities; cacheDisabled: boolean; measuredCacheWrites?: Readonly<Record<string, unknown>>; }
+interface RequestExtensions { environment: Readonly<Record<string, string | undefined>>; options: KodaXProviderStreamOptions; liveOptions?: KodaXProviderStreamOptions; metadata: KodaXProviderRequestMetadata; cache?: KodaXCacheCapabilities; cacheDisabled: boolean; measuredCacheWrites?: Readonly<Record<string, unknown>>; }
 const requests = new AsyncLocalStorage<RequestExtensions>();
 const protectedFields = new Set(['model', 'modelId', 'messages', 'input', 'instructions', 'system', 'systemInstruction', 'contents', 'context',
   'tools', 'tool_choice', 'toolChoice', 'toolConfig', 'max_tokens', 'max_completion_tokens', 'max_output_tokens', 'maxTokens', 'maxOutputTokens',
@@ -21,13 +21,16 @@ function invalid(message: string): never {
 function hookFailure(name: string, cause: unknown): never {
   const error = new KodaXProviderError(`Provider ${name} hook failed: ${cause instanceof Error ? cause.message : String(cause)}`,
     requests.getStore()?.metadata.provider ?? 'request', { failureCode: 'response_stream_error', retryable: false });
-  error.cause = cause; throw error;
+  error.cause = cause;
+  markCallerCallbackError(cause);
+  markCallerCallbackError(error);
+  throw error;
 }
 export function withRequestExtensions<T>(provider: string, model: string, options: KodaXProviderStreamOptions | undefined, operation: () => T,
   cache?: KodaXCacheCapabilities, cacheDisabled = false): T {
   const snapshot = { ...options, ...(options?.env ? { env: { ...options.env } } : {}),
     ...(options?.headers ? { headers: { ...options.headers } } : {}), ...(options?.samplingParams ? { samplingParams: structuredClone(options.samplingParams) } : {}) };
-  return requests.run({ environment: { ...(snapshot.env ?? process.env) }, options: snapshot, metadata: { provider, model }, cache, cacheDisabled }, () => {
+  return requests.run({ environment: { ...(snapshot.env ?? process.env) }, options: snapshot, liveOptions: options, metadata: { provider, model }, cache, cacheDisabled }, () => {
     for (const key of Object.keys(snapshot.headers ?? {})) if (reservedHeader.test(key)) invalid(`Request header ${key} is controlled by the connection.`);
     return operation();
   });
@@ -94,7 +97,10 @@ export async function prepareProviderPayload<T extends object>(payload: T, shape
   if (options.temperature !== undefined && (!Number.isFinite(options.temperature) || options.temperature < 0)) invalid('Temperature must be a finite non-negative number.');
   const additions: Record<string, unknown> = { ...extensions(options.samplingParams ?? {}), ...(options.temperature !== undefined ? { temperature: options.temperature } : {}) };
   let patch: Record<string, unknown> | void;
-  try { patch = await options.onPayload?.(structuredClone(payload) as Record<string, unknown>, { ...metadata }); }
+  try {
+    const onPayload = current.liveOptions?.onPayload;
+    patch = await onPayload?.call(current.liveOptions, structuredClone(payload) as Record<string, unknown>, { ...metadata });
+  }
   catch (error) { hookFailure('onPayload', error); }
   if (patch !== undefined) Object.assign(additions, extensions(patch));
   const container = shape === 'google' ? 'generationConfig' : shape === 'bedrock' ? 'inferenceConfig' : shape === 'pi' ? 'options' : undefined;
@@ -108,11 +114,11 @@ export async function prepareProviderPayload<T extends object>(payload: T, shape
 }
 export function observePreparedProviderPayload(prepared: object): void {
   const current = requests.getStore();
-  const onRequestPrepared = current?.options.onRequestPrepared;
+  const onRequestPrepared = current?.liveOptions?.onRequestPrepared;
   if (current && onRequestPrepared) {
     const { options, metadata } = current, wire = prepared as Record<string, unknown>;
     const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex');
-    try { onRequestPrepared({ ...metadata, stage: 'protocol-input', payloadHash: digest(wire),
+    try { onRequestPrepared.call(current.liveOptions, { ...metadata, stage: 'protocol-input', payloadHash: digest(wire),
       systemHash: digest(wire.system ?? wire.systemInstruction ?? wire.instructions), toolsHash: digest(wire.tools ?? wire.toolConfig),
       messagesHash: digest(wire.messages ?? wire.contents ?? wire.input ?? wire.context),
       cachePolicyHash: digest([current.cache, options.cacheRetention, current.cacheDisabled]) }); }
@@ -241,7 +247,10 @@ export function requestExtensionFetch(fallback: typeof globalThis.fetch): typeof
       const tokens = (value: string | null) => value === null ? undefined : /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : NaN;
       current.measuredCacheWrites = { '5m': tokens(short), '1h': tokens(long) };
     }
-    try { await current.options.onResponse?.(response.clone(), { ...current.metadata }); }
+    try {
+      const onResponse = current.liveOptions?.onResponse;
+      await onResponse?.call(current.liveOptions, response.clone(), { ...current.metadata });
+    }
     catch (error) { hookFailure('onResponse', error); }
     init?.signal?.throwIfAborted();
     return response;
@@ -249,6 +258,10 @@ export function requestExtensionFetch(fallback: typeof globalThis.fetch): typeof
 }
 export function providerStreamEvent(event: unknown): void {
   const current = requests.getStore();
-  try { current?.options.onProviderStreamEvent?.(structuredClone(event), { ...current.metadata }); }
+  if (!current) return;
+  try {
+    const onProviderStreamEvent = current.liveOptions?.onProviderStreamEvent;
+    onProviderStreamEvent?.call(current.liveOptions, structuredClone(event), { ...current.metadata });
+  }
   catch (error) { hookFailure('onProviderStreamEvent', error); }
 }

@@ -32,6 +32,7 @@ import type {
 import {
   classifyStopReason,
   KodaXContextOverflowError,
+  createCallerCallbackTracker,
   createCostTracker,
   recordUsage,
   recordRetry,
@@ -1519,13 +1520,11 @@ async function runSubstrateInContext(
         exposedToolDefinitions,
         collectDeferredToolNames(exposedToolDefinitions, runScopedToolDefs),
       );
-      const activeToolDefinitions = isWrapUpTurn
-        ? []
-        : fitToolSchemasToContext(deferredAdjustedToolDefinitions, {
-            contextWindow,
-            systemTokens: countTokens(effectiveSystemPrompt),
-            reservedResponseTokens: streamProvider.getEffectiveMaxOutputTokens(turnState.currentModelOverride),
-          });
+      const activeToolDefinitions = fitToolSchemasToContext(deferredAdjustedToolDefinitions, {
+        contextWindow,
+        systemTokens: countTokens(effectiveSystemPrompt),
+        reservedResponseTokens: streamProvider.getEffectiveMaxOutputTokens(turnState.currentModelOverride),
+      });
       const reservedResponseTokens = streamProvider.getEffectiveMaxOutputTokens(
         turnState.currentModelOverride,
       );
@@ -1693,6 +1692,11 @@ async function runSubstrateInContext(
       // wire-level output reserve shrinks floor-bounded while the assembled
       // request is over capacity, so the provider request is legal; a
       // rejection routes to classification, never a resend.
+      const includeThinkingOnWire =
+        streamProvider.replaysHistoricalThinking?.(turnState.currentModelOverride)
+        ?? streamProvider.getEffectiveReplayReasoningContent?.(turnState.currentModelOverride)
+        ?? false;
+      const wireEstimateOpts = { includeThinking: includeThinkingOnWire };
       const buildCapacityRequestMessages = () => {
         const recoveredMessages = ctx.toolResultRecovery?.project(providerMessages) ?? providerMessages;
         const requestMessages = evictRollingVideos(recoveredMessages, {
@@ -1700,7 +1704,8 @@ async function runSubstrateInContext(
         }).messages;
         return degradeIrreducibleUserInputs(
           requestMessages, ctx, contextWindow, userInputDegradationCache,
-          { currentTokens: resolveContextTokenCount(requestMessages, estimatedRequestTokenSnapshot), reservedResponseTokens,
+          { currentTokens: resolveContextTokenCount(requestMessages, estimatedRequestTokenSnapshot, wireEstimateOpts), reservedResponseTokens,
+            includeThinking: includeThinkingOnWire,
             canReadPagedContent: activeToolDefinitions.some(tool => tool.name === 'read'),
             retainInput: original => {
               const reportUsage = captureDescendantUsage();
@@ -1723,7 +1728,7 @@ async function runSubstrateInContext(
           ? { model: turnState.currentModelOverride }
           : {}),
         contextWindow,
-        currentTokens: resolveContextTokenCount(wireMessages, contextTokenSnapshot),
+        currentTokens: resolveContextTokenCount(wireMessages, contextTokenSnapshot, wireEstimateOpts),
       });
       let capacityRecoveryAttempts = 0;
       let textRecoveryRetry = false;
@@ -1789,6 +1794,7 @@ async function runSubstrateInContext(
           lastToolResultBytes: runtimeSessionState.lastToolResultBytes,
         });
 
+        const callbackTracker = createCallerCallbackTracker();
         try {
           // CAP-067: build the 6-handler callback bag (delta / thinking-end /
           // tool-input / rate-limit / heartbeat). All handlers fan out to
@@ -1835,7 +1841,7 @@ async function runSubstrateInContext(
           });
           reportDescendantCallUsage = captureDescendantUsage();
           const requestWireMessages = appendSyntheticMemorySuffix(wireMessages);
-          result = await withProviderRequestCredential(
+          result = await callbackTracker.run(() => withProviderRequestCredential(
             streamProvider,
             'primary',
             retrySignal,
@@ -1856,12 +1862,13 @@ async function runSubstrateInContext(
                 maxOutputTokensOverride: requestMaxOutputTokens,
                 requestTimeoutMs: API_HARD_TIMEOUT_MS,
                 ephemeralSuffix: nativeEphemeralSuffix,
+                ...(isWrapUpTurn ? { toolChoice: 'none' as const } : {}),
                 signal: credentialSignal,
               },
               credentialSignal,
             ),
             activeProviderRequestId,
-          );
+          ));
           emitPromptCacheDiagnosticResponse(events, cacheDiagnostic, result.usage);
           acceptRequestImages(wireMessages, streamProvider, turnState.currentModelOverride);
           acceptRequestVideos(wireMessages, streamProvider, turnState.currentModelOverride);
@@ -1870,6 +1877,7 @@ async function runSubstrateInContext(
           messages = providerMessages;
           break;
         } catch (rawError) {
+          if (callbackTracker.isCallerError(rawError)) throw rawError;
           let error = rawError instanceof Error ? rawError : new Error(String(rawError));
           if (textRecoveryRetry) {
             const classification = classifyResilienceError(error);
@@ -1966,6 +1974,7 @@ async function runSubstrateInContext(
               modelOverride: turnState.currentModelOverride,
               maxOutputTokensOverride: requestMaxOutputTokens,
               ephemeralSuffix: nativeEphemeralSuffix,
+              ...(isWrapUpTurn ? { toolChoice: 'none' as const } : {}),
               hardTimeoutMs: API_HARD_TIMEOUT_MS,
               boundarySession,
               emitActiveExtensionEvent,
@@ -2121,7 +2130,7 @@ async function runSubstrateInContext(
           }
         }
       }
-      const reportedPreAssistantTokenSnapshot = createContextTokenSnapshot(messages, result.usage);
+      const reportedPreAssistantTokenSnapshot = createContextTokenSnapshot(messages, result.usage, wireEstimateOpts);
       const preAssistantTokenSnapshot = reportedPreAssistantTokenSnapshot.source === 'api'
         ? reportedPreAssistantTokenSnapshot
         : rebaseContextTokenSnapshot(messages, estimatedRequestTokenSnapshot);
@@ -2140,14 +2149,15 @@ async function runSubstrateInContext(
             timestamp: new Date().toISOString(),
           });
         }
-        const reportedStoppedTokenSnapshot = createCompletedTurnTokenSnapshot(messages, result.usage);
+        const reportedStoppedTokenSnapshot = createCompletedTurnTokenSnapshot(messages, result.usage, wireEstimateOpts);
         contextTokenSnapshot = reportedStoppedTokenSnapshot.source === 'api'
           ? reportedStoppedTokenSnapshot
           : rebaseContextTokenSnapshot(messages, preAssistantTokenSnapshot);
         return await finalizeTokenLimitResult({ iteration: iter + 1, hadToolCalls: false });
       }
 
-      // Defensive guard: a wrap-up turn always passes `tools: []`, so strip any
+      // Defensive guard: a wrap-up turn keeps `tools` intact for prompt-cache
+      // prefix reuse and sends `toolChoice: 'none'` + wrap-up suffix; strip any
       // unexpected tool_use blocks emitted by a non-compliant provider/gateway
       // before persisting the assistant turn or considering tool dispatch.
       if (
@@ -2265,6 +2275,7 @@ async function runSubstrateInContext(
       const reportedCompletedTurnTokenSnapshot = createCompletedTurnTokenSnapshot(
         messages,
         result.usage,
+        wireEstimateOpts,
       );
       let completedTurnTokenSnapshot = reportedCompletedTurnTokenSnapshot.source === 'api'
         ? reportedCompletedTurnTokenSnapshot

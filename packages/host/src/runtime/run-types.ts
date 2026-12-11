@@ -287,6 +287,7 @@ export interface RuntimeContextRecoveryWait {
   readonly waitingSince: string;
   readonly suspensionKind?: 'context' | 'paused' | 'handoff';
   readonly reason?: string;
+  readonly detail?: string;
   readonly interactionId?: string;
   readonly activeElapsedMs?: number;
   readonly handoff?: RuntimePersistedHandoff;
@@ -309,6 +310,7 @@ export interface RuntimeRunStatus {
     readonly waitingSince: string;
     readonly suspensionKind?: 'context' | 'paused' | 'handoff';
     readonly reason?: string;
+    readonly detail?: string;
     readonly interactionId?: string;
     readonly activeElapsedMs?: number;
     readonly handoff?: RuntimePersistedHandoff;
@@ -441,6 +443,8 @@ export interface RuntimeSessionCancelReceipt extends RuntimeSessionCancelInput {
 export type RuntimeTerminalCode =
   | "completed"
   | "iteration_limit_wrapped_up"
+  | "stall_wrapped_up"
+  | "stall_circuit_breaker"
   | "run_failed"
   | "blocked"
   | "cancelled"

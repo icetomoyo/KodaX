@@ -50,6 +50,7 @@ import {
   type RunnerToolObserver,
   type RunnerToolResult,
   type RunnerToolResultBatchTransform,
+  type RunnerWrapUpSignal,
 } from './runner-tool-loop.js';
 import {
   collectGuardrails,
@@ -147,7 +148,14 @@ export interface RunOptions {
    */
   readonly wrapUpOnLastIter?: boolean;
   /** Notifies the LLM adapter whether the upcoming generation is a wrap-up turn. */
-  readonly onWrapUpTurn?: (isWrapUp: boolean) => void;
+  readonly onWrapUpTurn?: (
+    isWrapUp: boolean,
+    context?: {
+      readonly kind: 'iteration_limit' | 'tool_wrap_up';
+      readonly reason?: string;
+      readonly instruction?: string;
+    },
+  ) => void;
   /**
    * Per-run override for the tool-loop iteration cap. When omitted, the
    * loop uses `MAX_TOOL_LOOP_ITERATIONS` (20), a safe ceiling for
@@ -463,6 +471,8 @@ export interface RunResult<TData = unknown> {
   readonly tokenLimitReached?: boolean;
   /** Set when the run completed on a `wrapUpOnLastIter` final turn. */
   readonly wrappedUpAtIterationLimit?: boolean;
+  /** Set when a tool/observer requested a final wrap-up turn (e.g. stall circuit breaker). */
+  readonly wrappedUpByTool?: { readonly reason: string };
 }
 
 /** Non-enumerable recovery payload carried across Runner error boundaries. */
@@ -931,6 +941,7 @@ async function genericRun<TData>(
   // loop rather than a runaway tool loop.
   let allIterationsWereReanimates = true;
   let hadPriorToolTurn = false;
+  let pendingToolWrapUp: RunnerWrapUpSignal | undefined;
   const reserveContinuationIteration = (iteration: number): boolean => {
     if (iteration + 1 < iterationLimit) return true;
     if (iterationLimit >= absoluteIterationLimit) return false;
@@ -944,6 +955,7 @@ async function genericRun<TData>(
     readonly agent: Agent;
     readonly iteration: number;
     readonly lastTurnToolNames: readonly string[];
+    readonly reopenInputWindow?: boolean;
   }): Promise<boolean> => {
     const continuation = opts.terminalContinuation;
     if (!continuation) return false;
@@ -961,7 +973,7 @@ async function genericRun<TData>(
       transcript.push(message);
       await commitMessage(opts, message, transcript);
     }
-    if (canAdmitInputDuringNextIteration(ctx.iteration)) {
+    if (ctx.reopenInputWindow !== false && canAdmitInputDuringNextIteration(ctx.iteration)) {
       continuation.reopenInputWindow();
     }
     return true;
@@ -986,11 +998,36 @@ async function genericRun<TData>(
   try {
   for (let iteration = 0; iteration < iterationLimit; iteration += 1) {
     throwIfAborted();
-    if (opts.isTokenBudgetExhausted?.()) return returnTokenLimitReached();
-    const isWrapUpTurn = opts.wrapUpOnLastIter === true
+    if (opts.isTokenBudgetExhausted?.()) {
+      if (pendingToolWrapUp !== undefined) {
+        opts.terminalContinuation?.closeInputWindow();
+        return {
+          output: '',
+          messages: transcript,
+          sessionId: opts.session?.id,
+          tokenLimitReached: true,
+          wrappedUpByTool: { reason: pendingToolWrapUp.reason },
+        };
+      }
+      return returnTokenLimitReached();
+    }
+    const isIterationWrapUp = opts.wrapUpOnLastIter === true
       && hadPriorToolTurn
       && iteration === iterationLimit - 1;
-    opts.onWrapUpTurn?.(isWrapUpTurn);
+    const isToolWrapUp = pendingToolWrapUp !== undefined;
+    const isWrapUpTurn = isToolWrapUp || isIterationWrapUp;
+    opts.onWrapUpTurn?.(
+      isWrapUpTurn,
+      isToolWrapUp
+        ? {
+            kind: 'tool_wrap_up',
+            reason: pendingToolWrapUp!.reason,
+            ...(pendingToolWrapUp!.instruction !== undefined ? { instruction: pendingToolWrapUp!.instruction } : {}),
+          }
+        : isIterationWrapUp
+          ? { kind: 'iteration_limit' }
+          : undefined,
+    );
     // Close before the last absolute generation starts. Waiting until its
     // terminal candidate would admit input that no bounded next turn can
     // consume.
@@ -1070,7 +1107,8 @@ async function genericRun<TData>(
       transcript.push(injectedInputMessage);
       await commitMessage(opts, injectedInputMessage, transcript);
     }
-    if (opts.isTokenBudgetExhausted?.()) {
+    const tokenBudgetExhaustedAfterTurn = opts.isTokenBudgetExhausted?.() === true;
+    if (tokenBudgetExhaustedAfterTurn && !isToolWrapUp) {
       opts.terminalContinuation?.closeInputWindow();
       const textOnlyTurn = stripToolCallsFromLlmResult(turn);
       const hasAssistantText = textOnlyTurn.text.trim().length > 0;
@@ -1138,14 +1176,19 @@ async function genericRun<TData>(
         ...(turn.outputId !== undefined ? { outputId: turn.outputId } : {}),
         timestamp: assistantMessage.timestamp ?? new Date().toISOString(),
       };
-      transcript.push(assistantMessage);
-      await commitMessage(opts, assistantMessage, transcript);
       const finalText =
         typeof assistantMessage.content === 'string'
           ? assistantMessage.content
           : extractLastText(assistantMessage);
+      const skipEmptyCircuitBreakerCommit = isToolWrapUp && finalText.trim().length === 0;
+      if (!skipEmptyCircuitBreakerCommit) {
+        transcript.push(assistantMessage);
+        await commitMessage(opts, assistantMessage, transcript);
+      }
 
       if (isWrapUpTurn) {
+        const activeToolWrapUp = pendingToolWrapUp;
+        pendingToolWrapUp = undefined;
         if (invariantSession) {
           const dispatch = invariantSession.assertTerminal();
           enforceInvariant(dispatch.results);
@@ -1154,7 +1197,10 @@ async function genericRun<TData>(
           output: finalText,
           messages: transcript,
           sessionId: opts.session?.id,
-          wrappedUpAtIterationLimit: true,
+          ...(tokenBudgetExhaustedAfterTurn ? { tokenLimitReached: true } : {}),
+          ...(isToolWrapUp && activeToolWrapUp
+            ? { wrappedUpByTool: { reason: activeToolWrapUp.reason } }
+            : { wrappedUpAtIterationLimit: true }),
         };
       }
 
@@ -1476,10 +1522,12 @@ async function genericRun<TData>(
               ? verdict.block
               : `Tool "${call.name}" was blocked by policy.`;
           const endRun = typeof verdict === 'object' && verdict !== null ? verdict.endRun : undefined;
+          const wrapUpRun = typeof verdict === 'object' && verdict !== null ? verdict.wrapUpRun : undefined;
           const blockedResult: RunnerToolResult = {
             content: blockedMessage,
             isError: true,
             ...(endRun !== undefined ? { endRun } : {}),
+            ...(wrapUpRun !== undefined ? { wrapUpRun } : {}),
           };
           results[index] = blockedResult;
           return;
@@ -1662,6 +1710,44 @@ async function genericRun<TData>(
         sessionId: opts.session?.id,
         endedByTool: endRun,
       };
+    }
+
+    // A runtime circuit breaker requested a single wrap-up synthesis turn
+    // rather than silently ending with empty tool_use output.
+    const wrapUpRun = handoffSignal ? undefined : results.find((result) => result.wrapUpRun)?.wrapUpRun;
+    if (wrapUpRun && opts.holdRunOpen?.() !== true) {
+      opts.terminalContinuation?.closeInputWindow();
+      // Drain any already-accepted input without reopening the window, so no
+      // second input can slip in while preparing the circuit-breaker wrap-up turn.
+      const admittedUserInput = await consumeTerminalContinuation({
+        agent: currentAgent,
+        iteration,
+        lastTurnToolNames: finalCalls.map((call) => call.name),
+        reopenInputWindow: false,
+      });
+      if (opts.isTokenBudgetExhausted?.()) {
+        return {
+          output: '',
+          messages: transcript,
+          sessionId: opts.session?.id,
+          tokenLimitReached: true,
+          wrappedUpByTool: { reason: wrapUpRun.reason },
+        };
+      }
+      if (!admittedUserInput && !reserveContinuationIteration(iteration)) {
+        if (invariantSession) {
+          const dispatch = invariantSession.assertTerminal();
+          enforceInvariant(dispatch.results);
+        }
+        return {
+          output: '',
+          messages: transcript,
+          sessionId: opts.session?.id,
+          wrappedUpByTool: { reason: wrapUpRun.reason },
+        };
+      }
+      pendingToolWrapUp = wrapUpRun;
+      continue;
     }
 
     if (opts.isTokenBudgetExhausted?.()) return returnTokenLimitReached();

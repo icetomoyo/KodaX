@@ -128,8 +128,10 @@ export {
   KodaXNetworkError,
   KodaXReasoningEffortRejectedError,
   KodaXToolCallIdError,
+  createCallerCallbackTracker,
+  isCallerCallbackError,
 } from './errors.js';
-export type { KodaXProviderErrorMetadata, KodaXContextOverflowFacts } from './errors.js';
+export type { KodaXProviderErrorMetadata, KodaXContextOverflowFacts, CallerCallbackTracker } from './errors.js';
 export { isProviderQuotaError } from './retry/provider-quota.js';
 export { serializeProviderCredentialGrant } from './credential-grant.js';
 export type { ProviderCredentialGrant } from './credential-grant.js';

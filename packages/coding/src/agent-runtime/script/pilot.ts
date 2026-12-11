@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { isRunnableTool, type Agent, type RunnerToolObserver } from '@kodax-ai/agent';
+import { isRunnableTool, type Agent, type RunnerToolObserver, type RunnerWrapUpSignal } from '@kodax-ai/agent';
 import type { KodaXToolResultBlock, KodaXToolUseBlock } from '@kodax-ai/llm';
 import type { KodaXManagedWorkBudget, ToolResultProjection } from '../../types.js';
 import type { ToolResult } from '../../tools/types.js';
@@ -124,7 +124,9 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
         const artifacts = new Map<string, string>();
         let projection: ToolResultProjection | undefined;
         let shellExecutionOutcome: { success: boolean } | undefined;
+        let observerBlocked = false;
         let observerEndRun: { readonly reason?: string } | undefined;
+        let observerWrapUpRun: RunnerWrapUpSignal | undefined;
         let admittedParallel = false;
         const canParallel = (call: { name: string; input: Record<string, unknown> }): boolean => {
           const rootTool = (ordinaryRoot ?? dispatch.guardrailContext?.agent)?.tools?.find(tool => tool.name === call.name);
@@ -166,8 +168,10 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
           beforeToolExecute: async (...args) => {
             const verdict = await dispatch.toolObserver?.beforeTool?.(currentCall());
             if (verdict !== undefined && verdict !== true) {
+              observerBlocked = true;
               if (typeof verdict === 'object' && verdict !== null) {
                 if (verdict.endRun !== undefined) observerEndRun = verdict.endRun;
+                if (verdict.wrapUpRun !== undefined) observerWrapUpRun = verdict.wrapUpRun;
                 return verdict.block;
               }
               return verdict;
@@ -225,7 +229,7 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
         const matchedProjection = faithfulProjection(projection, dispatched, result, processed.admittedResults[0]);
         // Display truncation protects the model's context, and cell code is not that context: the cell gets the
         // whole result. Its notice would otherwise send the code to reread a saved file it already holds.
-        const settled = { content: matchedProjection?.content ?? result.content, isError: result.is_error === true
+        const settled = { content: matchedProjection?.content ?? result.content, isError: observerBlocked || result.is_error === true
           || (canonical.name === 'bash' && shellExecutionOutcome?.success !== true),
           ...(matchedProjection?.sourceContent !== undefined ? { sourceContent: matchedProjection.sourceContent } : {}),
           ...(matchedProjection?.data ? { data: matchedProjection.data } : {}),
@@ -248,6 +252,9 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
           ...settled,
           ...control,
           ...(observerEndRun !== undefined && control.endRun === undefined ? { endRun: observerEndRun } : {}),
+          ...(observerWrapUpRun !== undefined && control.endRun === undefined && observerEndRun === undefined
+            ? { wrapUpRun: observerWrapUpRun }
+            : {}),
         };
       },
     }),

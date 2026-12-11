@@ -1,6 +1,18 @@
-import { ContextCapacityError, GenerationSuspensionError } from '@kodax-ai/agent';
+import { ContextCapacityError, GenerationSuspensionError, type ContextCapacityWaitReason } from '@kodax-ai/agent';
 import { KodaXContextOverflowError, type KodaXMessage } from '@kodax-ai/llm';
 import type { KodaXEvents } from './types.js';
+
+const SAFE_CONTEXT_WAIT_DETAIL: Record<ContextCapacityWaitReason, string> = {
+  capacity_exceeded: 'Request exceeds the active model context window',
+  provider_overflow: 'Provider rejected request due to context length limit',
+  compaction_failed: 'Automatic history compaction failed to fit within context limits',
+  input_retention_failed: 'Unable to safely retain oversized user input within context limits',
+  read_tool_unavailable: 'Cannot page oversized user input because the read tool is unavailable',
+};
+
+function safeContextWaitDetail(reason: ContextCapacityWaitReason): string {
+  return SAFE_CONTEXT_WAIT_DETAIL[reason] ?? SAFE_CONTEXT_WAIT_DETAIL.capacity_exceeded;
+}
 
 /** Suspend only at the next-generation boundary, after exact history is durable. */
 export async function waitForContextRecovery(
@@ -17,7 +29,18 @@ export async function waitForContextRecovery(
   await events.onContextCapacityBlocked({
     ...budget,
     ...(error instanceof ContextCapacityError
-      ? { requiredTokens: error.requiredTokens, availableTokens: error.availableTokens } : {}),
+      ? {
+          requiredTokens: error.requiredTokens,
+          availableTokens: error.availableTokens,
+          reason: error.reason,
+          detail: safeContextWaitDetail(error.reason),
+        }
+      : error instanceof KodaXContextOverflowError
+        ? {
+            reason: 'provider_overflow',
+            detail: SAFE_CONTEXT_WAIT_DETAIL.provider_overflow,
+          }
+        : {}),
     ...(configurationRevision !== undefined ? { configurationRevision } : {}),
   }, signal);
   signal?.throwIfAborted();

@@ -52,6 +52,26 @@ describe('paged original user memory', () => {
     const original = 'Binding constraint '.repeat(2000);
     await expect(retainUserInput(original, 4096, async chunk => JSON.stringify([chunk]))).rejects.toThrow('capacity');
   });
+
+  it('tolerates markdown code fences, prose wrappers, and CRLF/whitespace normalization while keeping verbatim substrings', async () => {
+    const original = 'Rule 1:\r\nNever  modify   production.\r\nRule 2: Keep tests green.';
+    const fenced = 'Here are the quotes:\n```json\n["Never modify production.", "Rule 2: Keep tests green."]\n```';
+    const retained = await retainUserInput(original, 8192, async () => fenced);
+    expect(retained).toEqual(['Never  modify   production.', 'Rule 2: Keep tests green.']);
+    expect(retained.every(quote => original.includes(quote))).toBe(true);
+  });
+
+  it('retries once with format feedback when the first retention attempt returns invalid JSON', async () => {
+    let calls = 0;
+    const retained = await retainUserInput('Never deploy without approval.', 8192, async (_chunk, feedback) => {
+      calls += 1;
+      if (calls === 1) return 'not-json';
+      expect(feedback).toContain('JSON array');
+      return '["Never deploy without approval."]';
+    });
+    expect(calls).toBe(2);
+    expect(retained).toEqual(['Never deploy without approval.']);
+  });
 });
 
 it('preserves CLI-owned authentication for user-memory extraction under the explicit external lease', async () => {

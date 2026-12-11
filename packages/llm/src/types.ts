@@ -1197,6 +1197,8 @@ export interface KodaXProviderStreamOptions {
   modelOverride?: string;
   /** Force a single tool call for one-shot judge/sidecar requests. */
   forcedToolName?: string;
+  /** Disable tool calling while keeping declared `tools` intact for prompt-cache stability. */
+  toolChoice?: 'none';
   /** Per-request output budget override for short structured calls. */
   maxOutputTokensOverride?: number;
   /** AbortSignal for cancelling the stream request */

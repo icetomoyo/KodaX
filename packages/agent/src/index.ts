@@ -117,6 +117,7 @@ export {
 export {
   estimateTokens,
   countTokens,
+  type EstimateTokensOptions,
 } from './tokenizer.js';
 export {
   CONTEXT_SAFETY_FLOOR_TOKENS,
@@ -129,6 +130,7 @@ export {
   reclaimReservedResponseTokens,
   RESERVE_SHRINK_FLOOR_TOKENS,
   type ContextCapacityInput,
+  type ContextCapacityWaitReason,
 } from './context-capacity.js';
 
 // ============== Diagnostics ==============
@@ -239,6 +241,7 @@ export type {
   RunnerToolCall,
   RunnerBeforeToolBlock,
   RunnerBeforeToolVerdict,
+  RunnerWrapUpSignal,
   RunnerToolContext,
   RunnerToolObserver,
   RunnerToolResult,

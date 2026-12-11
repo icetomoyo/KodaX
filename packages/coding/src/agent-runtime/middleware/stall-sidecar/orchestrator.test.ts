@@ -468,15 +468,16 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
       handle.observer.onToolCall?.({ ...call, id: 'b7' });
       handle.observer.onToolResult?.({ ...call, id: `b7` }, { content: String(v2), isError: true });
 
-      // 3rd consecutive intervention without progress → escalates to endRun circuit breaker
+      // 3rd consecutive intervention without progress → escalates to wrapUpRun circuit breaker
       const v3 = await handle.observer.beforeTool?.({ ...call, id: 'b8' });
       expect(v3).toEqual(expect.objectContaining({
         block: expect.any(String),
-        endRun: { reason: 'stall_circuit_breaker' },
+        wrapUpRun: expect.objectContaining({ reason: 'stall_circuit_breaker' }),
       }));
+      expect((v3 as { endRun?: unknown }).endRun).toBeUndefined();
     });
 
-    it('trips endRun immediately after 8 consecutive same-tool errors', async () => {
+    it('trips wrapUpRun immediately after 8 consecutive same-tool errors', async () => {
       const handle = createStallSidecarToolObserver({
         detector: createStallDetector({ disabled: false }),
         provider: new CannedSidecarProvider({ isStuck: false }),
@@ -493,8 +494,9 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
       });
       expect(verdict).toEqual(expect.objectContaining({
         block: expect.any(String),
-        endRun: { reason: 'stall_circuit_breaker' },
+        wrapUpRun: expect.objectContaining({ reason: 'stall_circuit_breaker' }),
       }));
+      expect((verdict as { endRun?: unknown }).endRun).toBeUndefined();
     });
 
     it('truncates oversized tool_result entries in sidecar transcripts while preserving short ones', async () => {
@@ -592,7 +594,7 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
       expect(streamCalls).toBe(3);
     });
 
-    it('scriptEntryObserver catches consecutive script_exec failures and escalates to endRun', async () => {
+    it('scriptEntryObserver catches consecutive script_exec failures and escalates to wrapUpRun', async () => {
       const handle = createStallSidecarToolObserver({
         detector: createStallDetector({ disabled: false }),
         provider: new CannedSidecarProvider({ isStuck: false }),
@@ -607,7 +609,7 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
       const v1 = await handle.scriptEntryObserver.beforeTool?.({ id: 'sc5', name: 'script_exec', input: { code: 'bad5()' } });
       expect(typeof v1).toBe('string');
 
-      // One more failure → 2nd intervention; another failure → 3rd intervention escalates to endRun.
+      // One more failure → 2nd intervention; another failure → 3rd intervention escalates to wrapUpRun.
       handle.scriptEntryObserver.onToolResult?.({ id: 'sc6', name: 'script_exec', input: { code: 'bad6()' } }, { content: 'Error', isError: true });
       const v2 = await handle.scriptEntryObserver.beforeTool?.({ id: 'sc7', name: 'script_exec', input: { code: 'bad7()' } });
       expect(typeof v2).toBe('string');
@@ -616,8 +618,64 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
       const v3 = await handle.scriptEntryObserver.beforeTool?.({ id: 'sc9', name: 'script_exec', input: { code: 'bad9()' } });
       expect(v3).toEqual(expect.objectContaining({
         block: expect.any(String),
-        endRun: { reason: 'stall_circuit_breaker' },
+        wrapUpRun: expect.objectContaining({ reason: 'stall_circuit_breaker' }),
       }));
+      expect((v3 as { endRun?: unknown }).endRun).toBeUndefined();
+    });
+
+    it('retracts stall-blocked calls from detector history and counts parallel-batch interventions once per turn', async () => {
+      const detector = createStallDetector({ disabled: false });
+      const handle = createStallSidecarToolObserver({
+        detector,
+        provider: new CannedSidecarProvider({ isStuck: false }),
+      });
+      const call = { name: 'bash', input: { command: 'dir' } };
+      for (let i = 1; i <= 4; i++) {
+        handle.observer.onToolCall?.({ ...call, id: `p${i}` });
+        handle.observer.onToolResult?.({ ...call, id: `p${i}` }, { content: 'ok', isError: false });
+      }
+      expect(detector.size()).toBe(4);
+
+      // Simulate 3 parallel calls in a single turn hitting the 5th-repeat deterministic block.
+      // Runner records all tool calls in the batch first, then settles each call's beforeTool +
+      // onToolResult as it resolves. Even when batch-1's blocked onToolResult fires before
+      // batch-2/batch-3 reach beforeTool, the whole batch must count as 1 turn-level intervention.
+      for (const id of ['batch-1', 'batch-2', 'batch-3']) {
+        handle.observer.onToolCall?.({ ...call, id });
+      }
+      for (const id of ['batch-1', 'batch-2', 'batch-3']) {
+        const verdict = await handle.observer.beforeTool?.({ ...call, id });
+        expect(typeof verdict).toBe('string');
+        handle.observer.onToolResult?.({ ...call, id }, { content: String(verdict), isError: true });
+      }
+      expect(detector.size()).toBe(4);
+      // Next two independent turns that keep ignoring the warning trip wrapUpRun on the 3rd turn.
+      handle.observer.onToolCall?.({ ...call, id: 'turn2' });
+      const t2 = await handle.observer.beforeTool?.({ ...call, id: 'turn2' });
+      expect(typeof t2).toBe('string');
+      handle.observer.onToolResult?.({ ...call, id: 'turn2' }, { content: String(t2), isError: true });
+
+      handle.observer.onToolCall?.({ ...call, id: 'turn3' });
+      const t3 = await handle.observer.beforeTool?.({ ...call, id: 'turn3' });
+      expect(t3).toEqual(expect.objectContaining({
+        block: expect.any(String),
+        wrapUpRun: expect.objectContaining({ reason: 'stall_circuit_breaker' }),
+      }));
+    });
+
+    it('skips isolated error accounting when a script_exec cell closed early for wrapUpRun', async () => {
+      const handle = createStallSidecarToolObserver({
+        detector: createStallDetector({ disabled: false }),
+        provider: new CannedSidecarProvider({ isStuck: false }),
+      });
+      for (let i = 1; i <= 8; i++) {
+        handle.scriptEntryObserver.onToolResult?.(
+          { id: `wrap-${i}`, name: 'script_exec', input: { code: 'x()' } },
+          { content: '{"closedForWrapUp":true}', isError: true, metadata: { closedForWrapUp: true } },
+        );
+      }
+      await expect(handle.scriptEntryObserver.beforeTool?.({ id: 'next', name: 'script_exec', input: { code: 'y()' } }))
+        .resolves.toBe(true);
     });
   });
 });

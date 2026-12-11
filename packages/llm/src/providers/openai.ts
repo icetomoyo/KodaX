@@ -14,7 +14,7 @@ import { observeProviderFetch } from '../provider-request-observation.js';
 
 import type OpenAI from 'openai';
 import { KodaXBaseProvider } from './base.js';
-import { KodaXProviderError } from '../errors.js';
+import { isCallerCallbackError, KodaXProviderError } from '../errors.js';
 import { parseToolInputWithSalvageTracked } from './tool-input-parser.js';
 import { isCleanStop } from '../stop-reason.js';
 import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from '../constants.js';
@@ -961,6 +961,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
       verified: false, fallbacks: [],
     };
     return this.withRateLimit(async (retryState) => {
+      const trackedOptions = this.trackDeliveredCallbacks(streamOptions, retryState);
       // FEATURE_116 (v0.7.37): strip any cache-boundary markers before
       // building the wire payload. OpenAI-compat path has no client-side
       // cache marker to lower; the markers are KodaX-internal only.
@@ -977,6 +978,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
       const openaiTools = openAIChatTools(withoutPreferredToolConstraints(tools, retryState.disablePreferredToolConstraints), this.getToolCapabilities(model), this.name);
       const forcedToolName = streamOptions?.forcedToolName;
       let shouldForceToolChoice = openaiTools.length > 0 && Boolean(forcedToolName);
+      let shouldDisableToolChoice = openaiTools.length > 0 && !forcedToolName && streamOptions?.toolChoice === 'none';
 
       // 检查是否已被取消
       if (signal?.aborted) {
@@ -1018,6 +1020,8 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
           type: 'function',
           function: { name: forcedToolName },
         };
+      } else if (shouldDisableToolChoice) {
+        createParams.tool_choice = 'none';
       }
 
       const client = await this.getClient();
@@ -1055,7 +1059,8 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
               { ...(signal ? { signal } : {}), ...(requestTimeout !== undefined ? { timeout: requestTimeout } : {}), maxRetries: 0 },
             ).catch(error => { recordRejectedImage(error, attemptParams); throw error; });
           } catch (error) {
-            const rejected = this.recordReasoningRejection(error, attemptParams, model, streamOptions, reasoningResolution);
+            if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
+            const rejected = this.recordReasoningRejection(error, attemptParams, model, trackedOptions, reasoningResolution);
             if (streamOptions?.singleAttempt) throw error;
             if (rejected) { lastError = error; break; }
             lastError = error;
@@ -1064,6 +1069,14 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
               delete createParams.tool_choice;
               this.logStreamDiagnostic(
                 `[${this.name}] upstream rejected forced tool_choice; retrying without forced tool choice`,
+              );
+              continue;
+            }
+            if (shouldDisableToolChoice && !streamOptions?.singleAttempt && this.shouldFallbackForToolChoiceNoneError(error)) {
+              shouldDisableToolChoice = false;
+              delete createParams.tool_choice;
+              this.logStreamDiagnostic(
+                `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
               );
               continue;
             }
@@ -1115,7 +1128,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
         prevChunkTime = now;
 
         // Keep idle timers alive on every SSE chunk.
-        streamOptions?.onHeartbeat?.();
+        trackedOptions?.onHeartbeat?.();
 
         usage = withCacheWritePartition(normalizeOpenAIUsage(chunk.usage as OpenAIUsageLike)) ?? usage;
 
@@ -1133,11 +1146,11 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
 
         if (delta?.content) {
           textContent += delta.content;
-          streamOptions?.onTextDelta?.(delta.content);
+          trackedOptions?.onTextDelta?.(delta.content);
         }
         const reasoningDelta = reasoningOutput.append(delta, true);
         if (reasoningDelta) {
-          streamOptions?.onThinkingDelta?.(reasoningDelta);
+          trackedOptions?.onThinkingDelta?.(reasoningDelta);
         }
         if (delta?.tool_calls) {
           for (const tc of delta.tool_calls) {
@@ -1146,7 +1159,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
             if (tc.function?.name) existing.name = tc.function.name;
             if (tc.function?.arguments) {
               existing.arguments += tc.function.arguments;
-              streamOptions?.onToolInputDelta?.(
+              trackedOptions?.onToolInputDelta?.(
                 existing.name,
                 tc.function.arguments,
                 existing.id ? { toolId: existing.id } : undefined,
@@ -1202,7 +1215,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
       const toolBlocks: KodaXToolUseBlock[] = [];
       const thinkingBlocks = reasoningOutput.blocks({ provider: this.name, model: wireModel, baseUrl: this.getBaseUrl(),
         ...(this.getRequestCredentialFingerprint() ? { credentialScope: this.getRequestCredentialFingerprint() } : {}) });
-      if (reasoningOutput.text) streamOptions?.onThinkingEnd?.(reasoningOutput.text);
+      if (reasoningOutput.text) trackedOptions?.onThinkingEnd?.(reasoningOutput.text);
       // `_salvaged` = strict parse failed (kept on a clean stop so a mutating
       // tool's malformed payload is still gated downstream). `_truncated` adds
       // "and the stop was NOT clean" (`length`/ambiguous), which is unsafe for
@@ -1244,7 +1257,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
         && reasoningResolution.fallbacks.length === 0) {
         reasoningResolution.fallbacks.push({ effort: reasoningResolution.requestedEffort, reason: 'profile' });
       }
-      streamOptions?.onReasoningResolved?.(reasoningResolution);
+      trackedOptions?.onReasoningResolved?.(reasoningResolution);
       return { textBlocks, toolBlocks, thinkingBlocks, usage, stopReason: finishReason ?? undefined, reasoningResolution };
     }, signal, streamOptions?.singleAttempt ? 1 : 3, streamOptions?.onRateLimit, streamOptions?.onRetryAfter, { model, tools, sessionId: streamOptions?.sessionId });
   }
@@ -1269,6 +1282,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
       verified: false, fallbacks: [],
     };
     return this.withRateLimit(async (retryState) => {
+      const trackedOptions = this.trackDeliveredCallbacks(streamOptions, retryState);
       // FEATURE_116 (v0.7.37): strip cache-boundary markers (see stream()).
       const cleanMessages = this.stripCacheBoundariesFromMessages(messages);
       const { system: mergedSystem, rest: nonSystemMessages } =
@@ -1281,6 +1295,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
       const openaiTools = openAIChatTools(withoutPreferredToolConstraints(tools, retryState.disablePreferredToolConstraints), this.getToolCapabilities(model), this.name);
       const forcedToolName = streamOptions?.forcedToolName;
       let shouldForceToolChoice = openaiTools.length > 0 && Boolean(forcedToolName);
+      let shouldDisableToolChoice = openaiTools.length > 0 && !forcedToolName && streamOptions?.toolChoice === 'none';
 
       const attempts = this.reasoningAttempts(normalizedReasoning, model);
       const requestMaxOutputTokens = this.getEffectiveMaxOutputTokens(model, streamOptions?.maxOutputTokensOverride);
@@ -1305,6 +1320,8 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
           type: 'function',
           function: { name: forcedToolName },
         };
+      } else if (shouldDisableToolChoice) {
+        createParams.tool_choice = 'none';
       }
 
       let response: OpenAI.Chat.Completions.ChatCompletion | undefined;
@@ -1343,7 +1360,8 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
               { ...(signal ? { signal } : {}), ...(requestTimeout !== undefined ? { timeout: requestTimeout } : {}), maxRetries: 0 },
             ).catch(error => { recordRejectedImage(error, attemptParams); throw error; }) as OpenAI.Chat.Completions.ChatCompletion;
           } catch (error) {
-            const rejected = this.recordReasoningRejection(error, attemptParams, model, streamOptions, reasoningResolution);
+            if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
+            const rejected = this.recordReasoningRejection(error, attemptParams, model, trackedOptions, reasoningResolution);
             if (streamOptions?.singleAttempt) throw error;
             if (rejected) { lastError = error; break; }
             lastError = error;
@@ -1352,6 +1370,14 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
               delete createParams.tool_choice;
               this.logStreamDiagnostic(
                 `[${this.name}] upstream rejected forced tool_choice; retrying without forced tool choice`,
+              );
+              continue;
+            }
+            if (shouldDisableToolChoice && !streamOptions?.singleAttempt && this.shouldFallbackForToolChoiceNoneError(error)) {
+              shouldDisableToolChoice = false;
+              delete createParams.tool_choice;
+              this.logStreamDiagnostic(
+                `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
               );
               continue;
             }
@@ -1394,15 +1420,15 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
         });
 
       if (textContent) {
-        streamOptions?.onTextDelta?.(textContent);
+        trackedOptions?.onTextDelta?.(textContent);
       }
 
       const textBlocks: KodaXTextBlock[] = textContent ? [{ type: 'text', text: textContent }] : [];
       const thinkingBlocks = reasoningOutput.blocks({ provider: this.name, model: wireModel, baseUrl: this.getBaseUrl(),
         ...(this.getRequestCredentialFingerprint() ? { credentialScope: this.getRequestCredentialFingerprint() } : {}) });
       if (reasoningContent) {
-        streamOptions?.onThinkingDelta?.(reasoningContent);
-        streamOptions?.onThinkingEnd?.(reasoningContent);
+        trackedOptions?.onThinkingDelta?.(reasoningContent);
+        trackedOptions?.onThinkingEnd?.(reasoningContent);
       }
 
       if (reasoningResolution.requestedEffort !== 'auto'
@@ -1410,7 +1436,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
         && reasoningResolution.fallbacks.length === 0) {
         reasoningResolution.fallbacks.push({ effort: reasoningResolution.requestedEffort, reason: 'profile' });
       }
-      streamOptions?.onReasoningResolved?.(reasoningResolution);
+      trackedOptions?.onReasoningResolved?.(reasoningResolution);
       return {
         reasoningResolution,
         textBlocks,

@@ -48,7 +48,7 @@ import { CANCELLED_TOOL_RESULT_PREFIX } from '../constants.js';
 
 export function isToolResultErrorContent(content: ToolResult): boolean {
   const text = toolResultText(content);
-  return /^\[(?:Tool Error|Cancelled|Blocked|Error)\]/.test(text)
+  return /^\[(?:Tool Error|Cancelled|Blocked|Error|Stall check)\]/.test(text)
     || structuredJsonErrorCode(text) !== undefined;
 }
 

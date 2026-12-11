@@ -104,13 +104,19 @@ export type RunnerLlmReturn = string | RunnerLlmResult;
  */
 /**
  * Structured block verdict returned from `RunnerToolObserver.beforeTool`.
- * Allows an observer (such as a loop circuit breaker) to both block the
- * tool call with a synthetic error message AND end the current run once
- * the batch settles, without another model call.
+ * Allows an observer to block a tool call with a synthetic error message, and
+ * optionally trigger either an immediate ADR-102 `endRun` or a single-turn
+ * `wrapUpRun` synthesis (used by runtime circuit breakers).
  */
+export interface RunnerWrapUpSignal {
+  readonly reason: string;
+  readonly instruction?: string;
+}
+
 export interface RunnerBeforeToolBlock {
   readonly block: string;
   readonly endRun?: { readonly reason?: string };
+  readonly wrapUpRun?: RunnerWrapUpSignal;
 }
 
 export type RunnerBeforeToolVerdict =
@@ -178,6 +184,11 @@ export interface RunnerToolResult {
    * run completes; `reason` reaches `RunResult.endedByTool`.
    */
   readonly endRun?: { readonly reason?: string };
+  /**
+   * Requests a single final wrap-up turn (no further tools executed) once this
+   * batch settles, keeping gathered evidence instead of discarding the turn.
+   */
+  readonly wrapUpRun?: RunnerWrapUpSignal;
 }
 
 /** Complete settled batch presented once before the tool_result message. */

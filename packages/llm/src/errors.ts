@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 /**
  * KodaX AI Errors
  *
@@ -105,4 +106,73 @@ export class KodaXToolCallIdError extends KodaXError {
     super(message, 'TOOL_CALL_ID_ERROR');
     this.name = 'KodaXToolCallIdError';
   }
+}
+
+interface CallerCallbackFailureScope {
+  failed: boolean;
+  value: unknown;
+}
+
+export interface CallerCallbackTracker {
+  isCallerError(error: unknown): boolean;
+  run<T>(fn: () => T): T;
+}
+
+const CALLER_CALLBACK_ERRORS = new WeakSet<object>();
+const callerCallbackFailureScope = new AsyncLocalStorage<CallerCallbackFailureScope>();
+
+/**
+ * Create a request-scoped tracker that preserves caller-callback error
+ * provenance across Provider → Runner boundaries even for primitive throws
+ * (e.g. `throw 'connection reset'`) that cannot be stored in a `WeakSet`.
+ */
+export function createCallerCallbackTracker(): CallerCallbackTracker {
+  const scope: CallerCallbackFailureScope = { failed: false, value: undefined };
+  return {
+    isCallerError(error: unknown): boolean {
+      return (scope.failed && Object.is(scope.value, error)) || isCallerCallbackError(error);
+    },
+    run<T>(fn: () => T): T {
+      scope.failed = false;
+      scope.value = undefined;
+      return callerCallbackFailureScope.run(scope, fn);
+    },
+  };
+}
+
+/**
+ * Mark an error thrown from a caller-supplied stream observer or hook callback
+ * so provider retries, capability learning, credential recovery, and outer
+ * runner retries never mistake it for an upstream HTTP failure.
+ */
+export function markCallerCallbackError(error: unknown): void {
+  if (typeof error === 'object' && error !== null) {
+    CALLER_CALLBACK_ERRORS.add(error);
+  }
+  const scope = callerCallbackFailureScope.getStore();
+  if (scope) {
+    scope.failed = true;
+    scope.value = error;
+  }
+}
+
+export function isCallerCallbackError(error: unknown): boolean {
+  const scope = callerCallbackFailureScope.getStore();
+  if (scope?.failed && Object.is(scope.value, error)) {
+    return true;
+  }
+  const visited = new Set<object>();
+  const queue: unknown[] = [error];
+  let checked = 0;
+  while (queue.length > 0 && checked < 16) {
+    const current = queue.shift();
+    if (typeof current !== 'object' || current === null || visited.has(current)) continue;
+    visited.add(current);
+    checked += 1;
+    if (CALLER_CALLBACK_ERRORS.has(current)) return true;
+    const record = current as { cause?: unknown; error?: unknown };
+    if (record.cause !== undefined) queue.push(record.cause);
+    if (record.error !== undefined) queue.push(record.error);
+  }
+  return false;
 }

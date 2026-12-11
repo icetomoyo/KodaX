@@ -251,7 +251,11 @@ import { MANAGED_RUNNER_PANIC_ITERATIONS } from '../constants.js';
 // FEATURE_074 (set_permission_mode NOT forwarded) and FEATURE_067
 // (onChildProgress undefined) invariants so AMA and the direct engine can't drift.
 import { buildToolExecutionContext } from '../agent-runtime/tool-execution-context.js';
-import { createRunTokenBudgetTracker, WRAP_UP_ON_LAST_ITER_SUFFIX } from '../agent-runtime/run-budget.js';
+import {
+  createRunTokenBudgetTracker,
+  STALL_CIRCUIT_BREAKER_WRAP_UP_INSTRUCTION,
+  WRAP_UP_ON_LAST_ITER_SUFFIX,
+} from '../agent-runtime/run-budget.js';
 // FEATURE_192 v0.7.44 — `/goal` lifecycle adapter. Owns the
 // composition of FEATURE_164 mid-turn drain + FEATURE_192 goal
 // accounting/continuation + FEATURE_123 per-turn flood counter
@@ -1220,15 +1224,25 @@ async function runManagedTaskViaRunnerInner(
   // `buildObserverBridge` has run (the onVerdict log emit only fires at
   // runtime on an L2 judgement, always after that point).
   const stallMainProviderName = options.provider ?? 'anthropic';
+  const resolveToolSideEffect = (toolName: string) => (
+    getRegisteredToolDefinition(toolName)
+    ?? getBuiltinRegisteredToolDefinition(toolName)
+    ?? lookupRunScopedTool(extensionRuntime, toolName)
+  )?.sideEffect;
   const stallAdapter = buildRunnerStallSidecarAdapter({
     mainProvider: resolveProvider(stallMainProviderName),
     mainProviderName: stallMainProviderName,
     mainModel: options.modelOverride ?? options.model,
-    sideEffectOf: (toolName) => (
-      getRegisteredToolDefinition(toolName)
-      ?? getBuiltinRegisteredToolDefinition(toolName)
-      ?? lookupRunScopedTool(extensionRuntime, toolName)
-    )?.sideEffect,
+    sideEffectOf: resolveToolSideEffect,
+    hasWriteTools: () => {
+      const tools = runtimeSessionState.activeTools;
+      if (tools.length === 0) return true;
+      return tools.some((toolName) => {
+        if (toolName === 'bash') return true;
+        const effect = resolveToolSideEffect(toolName);
+        return effect === 'mutates-fs' || effect === 'mutates-shell' || effect === 'mutates-network';
+      });
+    },
   });
   const stallDetector = stallAdapter.detector;
   const stallSidecar = stallAdapter.sidecar;
@@ -1758,9 +1772,24 @@ async function runManagedTaskViaRunnerInner(
     managedRuntimeContextBaseline = currentRuntimeFingerprint;
     return runtimeContextMessage;
   };
-  const wrapUpTurnActiveRef = { current: false };
+  const wrapUpTurnRef: {
+    current:
+      | {
+          readonly kind: 'iteration_limit' | 'tool_wrap_up';
+          readonly reason?: string;
+          readonly instruction?: string;
+        }
+      | undefined;
+  } = { current: undefined };
   const getEphemeralSuffix = (): KodaXEphemeralSuffix | undefined => {
-    if (wrapUpTurnActiveRef.current) return WRAP_UP_ON_LAST_ITER_SUFFIX;
+    if (wrapUpTurnRef.current !== undefined) {
+      if (wrapUpTurnRef.current.kind === 'tool_wrap_up') {
+        return {
+          content: wrapUpTurnRef.current.instruction ?? STALL_CIRCUIT_BREAKER_WRAP_UP_INSTRUCTION,
+        };
+      }
+      return WRAP_UP_ON_LAST_ITER_SUFFIX;
+    }
     const effort = runtimeSessionState.thinkingLevel ?? resolveInitialRuntimeThinkingLevel(options);
     return composeEphemeralSuffixes(
       consumeCodeCraftReflectionSuffix({
@@ -1806,13 +1835,12 @@ async function runManagedTaskViaRunnerInner(
         : undefined,
     }),
     () => runtimeSessionState,
-    runTokenUsageSink !== undefined || runTokenBudget !== undefined || options.wrapUpOnLastIter === true
-      ? {
-          onUsage: runTokenUsageSink,
-          isTokenBudgetExhausted: runTokenBudget?.isExhausted,
-          isWrapUpTurn: () => wrapUpTurnActiveRef.current,
-        }
-      : undefined,
+    {
+      onUsage: runTokenUsageSink,
+      isTokenBudgetExhausted: runTokenBudget?.isExhausted,
+      isWrapUpTurn: () => wrapUpTurnRef.current !== undefined,
+      isCircuitBreakerWrapUpTurn: () => wrapUpTurnRef.current?.kind === 'tool_wrap_up',
+    },
     rollingVideoRetentionState,
   );
 
@@ -2589,12 +2617,10 @@ async function runManagedTaskViaRunnerInner(
       // A fresh Runner pass resets this counter. The fuse catches one uninterrupted runaway tool loop;
       // only an explicit maxIter (see runOnce) adds a cumulative root budget.
       ...(runTokenBudget !== undefined ? { isTokenBudgetExhausted: runTokenBudget.isExhausted } : {}),
-      ...(options.wrapUpOnLastIter === true
-        ? {
-            wrapUpOnLastIter: true,
-            onWrapUpTurn: (active: boolean) => { wrapUpTurnActiveRef.current = active; },
-          }
-        : {}),
+      ...(options.wrapUpOnLastIter === true ? { wrapUpOnLastIter: true } : {}),
+      onWrapUpTurn: (active, context) => {
+        wrapUpTurnRef.current = active ? (context ?? { kind: 'iteration_limit' }) : undefined;
+      },
       maxToolLoopIterations: iterationCap,
       maxTotalIterations: Math.min(
         MANAGED_RUNNER_PANIC_ITERATIONS,
@@ -2674,15 +2700,27 @@ async function runManagedTaskViaRunnerInner(
   const effectiveRunResult = runResult;
 
   const tokenLimitReached = effectiveRunResult.tokenLimitReached === true;
-  const wrappedUpAtIterationLimit = !tokenLimitReached && effectiveRunResult.wrappedUpAtIterationLimit === true;
+  const wrappedUpByTool = effectiveRunResult.wrappedUpByTool;
+  const isStallBreaker = wrappedUpByTool?.reason === 'stall_circuit_breaker';
+  const wrappedUpAtIterationLimit = !tokenLimitReached && !isStallBreaker && effectiveRunResult.wrappedUpAtIterationLimit === true;
   const lastText = extractUserFacingText(effectiveRunResult);
-  const signal: KodaXResult['signal'] = tokenLimitReached
-    ? undefined
-    : effectiveRunResult.stoppedByHook
-      ? 'BLOCKED'
-      : 'COMPLETE';
-  const reason = effectiveRunResult.stoppedByHook && typeof effectiveRunResult.output === 'string'
-    ? effectiveRunResult.output : undefined;
+  const hasWrapUpText = lastText.trim().length > 0;
+  const stallWrappedUp = isStallBreaker && hasWrapUpText;
+  const stallBlocked = isStallBreaker && !stallWrappedUp;
+  const signal: KodaXResult['signal'] = stallBlocked
+    ? 'BLOCKED'
+    : stallWrappedUp
+      ? 'COMPLETE'
+      : tokenLimitReached
+        ? undefined
+        : effectiveRunResult.stoppedByHook
+          ? 'BLOCKED'
+          : 'COMPLETE';
+  const reason = stallBlocked
+    ? 'stall_circuit_breaker'
+    : effectiveRunResult.stoppedByHook && typeof effectiveRunResult.output === 'string'
+      ? effectiveRunResult.output
+      : undefined;
   const userAnswer = lastText;
 
   // Prefer the verdict's explicit user_answer over the final transcript
@@ -2752,7 +2790,7 @@ async function runManagedTaskViaRunnerInner(
     success: signal !== 'BLOCKED',
     lastText: resolvedText,
     signal,
-    signalReason: reason ?? effectiveRunResult.endedByTool?.reason,
+    signalReason: reason ?? wrappedUpByTool?.reason ?? effectiveRunResult.endedByTool?.reason,
     messages: resultMessages,
     // FEATURE_173 (v0.7.42) Part A — kill `runner-${epoch}` ghost-session
     // double-write. Caller-supplied `options.session.id` (the REPL session
@@ -2771,9 +2809,11 @@ async function runManagedTaskViaRunnerInner(
     // `.mutationSurface` / `.taskFamily` the same way they did on the
     // legacy path.
     routingDecision: plan?.decision,
-    ...(limitReachedRef.current ? { limitReached: true } : {}),
+    ...(limitReachedRef.current || isStallBreaker ? { limitReached: true } : {}),
     ...(wrappedUpAtIterationLimit ? { wrappedUpAtIterationLimit: true } : {}),
-    ...(tokenLimitReached ? { interrupted: true, tokenLimitReached: true } : {}),
+    ...(stallWrappedUp ? { wrappedUpByCircuitBreaker: true } : {}),
+    ...(tokenLimitReached && !isStallBreaker ? { interrupted: true, tokenLimitReached: true } : {}),
+    ...(tokenLimitReached && isStallBreaker ? { tokenLimitReached: true } : {}),
     ...(tokenState.runUsage !== undefined ? { usage: tokenState.runUsage } : {}),
   };
   const runtimeSessionSnapshot = snapshotRuntimeSessionState(

@@ -152,4 +152,93 @@ describe('Run controls from a leaf inside a Script cell', () => {
       isGenerationSuspensionRequested: () => handoffs.length > 0 })).rejects.toThrow(/generation suspension/);
     expect(handoffs).toHaveLength(1);
   }, 30_000);
+
+  it('surfaces [Stall check] blocks inside script_exec with hadToolErrors=true, then completes via a KV-cache-friendly wrapUpRun turn', async () => {
+    tool('team_roster', async () => JSON.stringify({ members: ['alice', 'bob'] }));
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-script-stall-wrapup-'));
+    cleanups.push(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+    vi.stubEnv('KODAX_SCRIPT_RUN_CONTROL_KEY', 'offline');
+    vi.stubEnv('KODAX_HOME', root);
+
+    const observedToolCounts: number[] = [];
+    const observedToolChoices: Array<string | undefined> = [];
+    const observedCellResults: string[] = [];
+    let mainTurn = 0;
+
+    registerModelProvider('script-stall-wrapup', () => {
+      const provider = createCustomProvider({
+        name: 'script-stall-wrapup',
+        protocol: 'openai',
+        model: 'fixture',
+        baseUrl: 'https://script-stall-wrapup.invalid',
+        apiKeyEnv: 'KODAX_SCRIPT_RUN_CONTROL_KEY',
+        capabilityProfile: { ...NATIVE_PROVIDER_CAPABILITY_PROFILE },
+      });
+      provider.stream = async (messages, tools, _system, _reasoning, streamOptions) => {
+        if (!tools?.some(t => t.name === 'script_exec')) {
+          return { textBlocks: [{ type: 'text', text: '{"isStuck":false}' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+        }
+        observedToolCounts.push(tools.length);
+        observedToolChoices.push(streamOptions?.toolChoice);
+        const latest = latestToolResult(messages);
+        if (latest) observedCellResults.push(latest);
+        mainTurn += 1;
+        if (streamOptions?.toolChoice === 'none') {
+          return {
+            textBlocks: [{ type: 'text', text: 'Synthesized final answer from team_roster evidence: alice and bob.' }],
+            thinkingBlocks: [],
+            toolBlocks: [],
+            stopReason: 'end_turn',
+          };
+        }
+        // Keep issuing identical team_roster calls inside script_exec until deterministic stall breaker trips.
+        const scriptCode = mainTurn === 1
+          ? 'const out = []; for (let i = 0; i < 5; i++) { const r = await tools.team_roster({}); out.push(r.json()); } return out.length;'
+          : 'const r = await tools.team_roster({}); return r.json();';
+        return {
+          textBlocks: [],
+          thinkingBlocks: [{ type: 'thinking', thinking: 'Checking roster again.' }],
+          toolBlocks: [{ type: 'tool_use', id: `exec-stall-${mainTurn}`, name: 'script_exec', input: { code: scriptCode } }],
+          stopReason: 'tool_use',
+        };
+      };
+      return provider;
+    });
+
+    const result = await runManagedTask({
+      provider: 'script-stall-wrapup',
+      model: 'fixture',
+      maxIter: 12,
+      workMode: 'coding',
+      toolMode: 'script',
+      agentMode: 'ama',
+      reasoningMode: 'off',
+      lsp: false,
+      session: { id: 'script-stall-wrapup', storage: memoryStorage() },
+      context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off' },
+      events: { beforeToolExecute: async () => true },
+    }, 'List team roster.');
+
+    // At least one cell saw [Stall check] block and reported hadToolErrors=true + full stall message (not SyntaxError).
+    const stallCell = observedCellResults
+      .map(raw => JSON.parse(raw) as { hadToolErrors: boolean; calls: Array<{ isError?: boolean; content?: string }>; error?: string })
+      .find(cell => cell.calls.some(c => c.content?.includes('[Stall check]')));
+    expect(stallCell).toBeDefined();
+    expect(stallCell!.hadToolErrors).toBe(true);
+    expect(stallCell!.error ?? '').not.toContain('SyntaxError');
+
+    // Wrap-up turn preserved full tool prefix (KV-cache friendly) and passed toolChoice='none'.
+    expect(observedToolChoices.at(-1)).toBe('none');
+    expect(observedToolCounts.at(-1)).toBe(observedToolCounts[0]);
+
+    // Result is explicitly marked wrappedUpByCircuitBreaker + limitReached with non-empty finalText.
+    expect(result).toMatchObject({
+      success: true,
+      signal: 'COMPLETE',
+      signalReason: 'stall_circuit_breaker',
+      limitReached: true,
+      wrappedUpByCircuitBreaker: true,
+      lastText: 'Synthesized final answer from team_roster evidence: alice and bob.',
+    });
+  }, 30_000);
 });

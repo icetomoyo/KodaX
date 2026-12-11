@@ -6,8 +6,9 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import type { KodaXBaseProvider, KodaXContentBlock, KodaXMessage } from '@kodax-ai/llm';
+import { KodaXContextOverflowError, type KodaXBaseProvider, type KodaXContentBlock, type KodaXMessage } from '@kodax-ai/llm';
 import type { CompactionAnchor, CompactionConfig, CompactionResult, CompactionRequestMetrics } from './types.js';
+import type { SerializeConversationOptions } from './utils.js';
 import { countTokens, estimateTokens } from '../../tokenizer.js';
 import { extractArtifactLedger, extractFileOps } from './file-tracker.js';
 import {
@@ -37,6 +38,16 @@ import {
   parseUserQueryLedger,
   renderUserQueryLedger,
 } from './query-ledger.js';
+import {
+  advanceMapOverflowRecovery,
+  MAX_MAP_CHUNK_OVERFLOW_RETRIES,
+  OVERFLOW_SHRINK_FACTOR,
+  reduceSummaryGroup,
+  selectMapSummaryChunk,
+  tightenSummaryBudgetFromOverflow,
+  type MapOverflowRecoveryState,
+  type SummaryBudgetState,
+} from './compaction-overflow.js';
 
 const DEFAULT_CONTEXT_WINDOW = 200000;
 
@@ -389,6 +400,14 @@ export async function compact(
     }
     if (remaining === 0) protectedTailMessageCount = tailCount;
   }
+  const hasPreviousSummaryInCacheMessages = previousSummary !== undefined
+    && resolvedCacheMessages.some(
+      (msg) =>
+        (msg?.role === 'system' || msg?.role === 'user')
+        && typeof msg.content === 'string'
+        && msg.content.startsWith(COMPACTION_SUMMARY_PREFIX)
+        && (msg.role === 'system' || msg._source === 'compaction-checkpoint'),
+    );
   const cacheInstructionTokens = countTokens(buildCompactionCacheInstruction(
     buildCompactionPromptSnapshot({
       messages: [],
@@ -400,10 +419,11 @@ export async function compact(
       updateSummaryPrompt,
     }),
     protectedTailMessageCount,
+    hasPreviousSummaryInCacheMessages,
   ));
   const effectiveCacheContext = cacheContext
     && tokensBefore + cacheInstructionTokens <= maxPhysicalInputTokens
-    ? { ...cacheContext, protectedTailMessageCount }
+    ? { ...cacheContext, protectedTailMessageCount, hasPreviousSummaryInMessages: hasPreviousSummaryInCacheMessages }
     : undefined;
   const summaryRequests: CompactionRequestMetrics[] = [];
   const externalObserver = cacheContext?.observer ?? observer;
@@ -519,107 +539,245 @@ function assertUsableSummary(summary: string, previousSummary?: string): void {
   }
 }
 
+const REPLAY_THINKING_COMPACTION_CHAR_BUDGET = 4_000;
+
 async function summarizeCompletePrefix(
   original: CompletePrefixSummaryInput,
 ): Promise<CompletePrefixSummaryResult> {
   const budget = resolveSummaryBudget(original.provider, original.modelOverride, original.contextWindow);
-  const input = { ...original, ...budget,
-    routing: { ...original.routing, contextWindow: budget.contextWindow } };
-  const options = {
-    customInstructions: input.customInstructions, systemPrompt: input.systemPrompt,
-    summaryPrompt: input.summaryPrompt, updateSummaryPrompt: input.updateSummaryPrompt,
+  const replaysThinking =
+    original.provider.replaysHistoricalThinking?.(original.modelOverride)
+    ?? original.provider.getEffectiveReplayReasoningContent?.(original.modelOverride)
+    ?? false;
+  const serializeOptions: SerializeConversationOptions = original.routing?.serializeOptions
+    ?? (replaysThinking
+      ? { includeThinking: { maxTotalChars: REPLAY_THINKING_COMPACTION_CHAR_BUDGET } }
+      : { includeThinking: false });
+  const rawCalibration = original.routing?.wireCalibrationRatio;
+  const wireCalibrationRatio =
+    typeof rawCalibration === 'number' && Number.isFinite(rawCalibration)
+      ? Math.min(2.0, Math.max(1.0, rawCalibration))
+      : 1.0;
+
+  const budgetState: SummaryBudgetState = {
+    contextWindow: budget.contextWindow,
+    reservedOutput: budget.reservedResponseTokens,
   };
-  const fits = (messages: KodaXMessage[], previousSummary?: string): boolean => !exceedsContextCapacity({
-    ...budget, currentTokens: countSummaryRequestTokens(messages, { ...options, previousSummary }),
+  const tightenFromOverflow = (error: KodaXContextOverflowError): void => {
+    tightenSummaryBudgetFromOverflow(budgetState, error, original.provider, original.modelOverride);
+  };
+
+  const baseRouting: CompactionProviderRouting = {
+    ...original.routing,
+    serializeOptions,
+  };
+  const options: SummaryPromptOptions = {
+    customInstructions: original.customInstructions,
+    systemPrompt: original.systemPrompt,
+    summaryPrompt: original.summaryPrompt,
+    updateSummaryPrompt: original.updateSummaryPrompt,
+    serializeOptions,
+    wireCalibrationRatio,
+  };
+  const fits = (
+    messages: KodaXMessage[],
+    previousSummary?: string,
+    windowOverride = budgetState.contextWindow,
+    reservedOverride = budgetState.reservedOutput,
+  ): boolean => !exceedsContextCapacity({
+    contextWindow: windowOverride,
+    reservedResponseTokens: reservedOverride,
+    currentTokens: countSummaryRequestTokens(messages, { ...options, previousSummary }),
   });
-  const summarize = (messages: KodaXMessage[], previousSummary?: string): Promise<string> => generateSummary(
-    messages, input.provider, extractFileOps(messages), input.customInstructions,
-    input.systemPrompt, previousSummary, input.summaryPrompt, input.updateSummaryPrompt,
-    input.modelOverride, undefined, input.observer, input.routing,
+  const summarize = (
+    messages: KodaXMessage[],
+    previousSummary?: string,
+    maxOutputTokensCap?: number,
+  ): Promise<string> => generateSummary(
+    messages,
+    original.provider,
+    extractFileOps(messages),
+    original.customInstructions,
+    original.systemPrompt,
+    previousSummary,
+    original.summaryPrompt,
+    original.updateSummaryPrompt,
+    original.modelOverride,
+    undefined,
+    original.observer,
+    {
+      ...baseRouting,
+      contextWindow: budgetState.contextWindow,
+      ...(maxOutputTokensCap !== undefined ? { maxOutputTokensCap } : {}),
+    },
   );
-  const cacheSnapshot = input.cacheContext && input.cacheMessages
-    ? buildCompactionPromptSnapshot({ ...options, messages: input.cacheMessages,
-        details: extractFileOps(input.messages), previousSummary: input.previousSummary }) : undefined;
-  if (input.cacheContext && input.cacheMessages && cacheSnapshot && !exceedsContextCapacity({
-    ...budget,
-    currentTokens: countCompactionRequestTokens({ messages: input.cacheMessages,
-      tools: input.cacheContext.tools, system: cacheSnapshot.systemPrompt,
-      ephemeralSuffix: { content: buildCompactionCacheInstruction(cacheSnapshot, input.cacheContext.protectedTailMessageCount) },
-    }),
+
+  let skipFullPrefix = false;
+  let sawServerOverflow = false;
+  let initialChunkScale = 1.0;
+
+  const cacheSnapshot = original.cacheContext && original.cacheMessages
+    ? buildCompactionPromptSnapshot({
+        ...options,
+        messages: original.cacheMessages,
+        details: extractFileOps(original.messages),
+        previousSummary: original.previousSummary,
+      })
+    : undefined;
+  if (original.cacheContext && original.cacheMessages && cacheSnapshot && !exceedsContextCapacity({
+    contextWindow: budgetState.contextWindow,
+    reservedResponseTokens: budgetState.reservedOutput,
+    currentTokens: countCompactionRequestTokens({
+      messages: original.cacheMessages,
+      tools: original.cacheContext.tools,
+      system: cacheSnapshot.systemPrompt,
+      ephemeralSuffix: {
+        content: buildCompactionCacheInstruction(
+          cacheSnapshot,
+          original.cacheContext.protectedTailMessageCount,
+          original.cacheContext.hasPreviousSummaryInMessages === true,
+        ),
+      },
+    }, { includeThinking: replaysThinking }),
   })) {
-    const summary = await generateSummary(
-      input.cacheMessages,
-      input.provider,
-      extractFileOps(input.messages),
-      input.customInstructions,
-      input.systemPrompt,
-      input.previousSummary,
-      input.summaryPrompt,
-      input.updateSummaryPrompt,
-      input.modelOverride,
-      input.cacheContext,
-      input.observer,
-      input.routing,
-    );
-    assertUsableSummary(summary, input.previousSummary);
-    return { summary, strategy: 'full_prefix' };
+    try {
+      const summary = await generateSummary(
+        original.cacheMessages,
+        original.provider,
+        extractFileOps(original.messages),
+        original.customInstructions,
+        original.systemPrompt,
+        original.previousSummary,
+        original.summaryPrompt,
+        original.updateSummaryPrompt,
+        original.modelOverride,
+        original.cacheContext,
+        original.observer,
+        { ...baseRouting, contextWindow: budgetState.contextWindow },
+      );
+      assertUsableSummary(summary, original.previousSummary);
+      return { summary, strategy: 'full_prefix' };
+    } catch (error) {
+      if (!(error instanceof KodaXContextOverflowError)) throw error;
+      sawServerOverflow = true;
+      tightenFromOverflow(error);
+      skipFullPrefix = true;
+      initialChunkScale = OVERFLOW_SHRINK_FACTOR;
+    }
   }
 
-  if (fits(input.messages, input.previousSummary)) {
-    const summary = await summarize(input.messages, input.previousSummary);
-    assertUsableSummary(summary, input.previousSummary);
-    return { summary, strategy: 'full_prefix' };
+  if (!skipFullPrefix && fits(original.messages, original.previousSummary)) {
+    try {
+      const summary = await summarize(original.messages, original.previousSummary);
+      assertUsableSummary(summary, original.previousSummary);
+      return { summary, strategy: 'full_prefix' };
+    } catch (error) {
+      if (!(error instanceof KodaXContextOverflowError)) throw error;
+      sawServerOverflow = true;
+      tightenFromOverflow(error);
+      initialChunkScale = OVERFLOW_SHRINK_FACTOR;
+    }
   }
 
   const mappedSummaries: string[] = [];
   // The previous checkpoint is source material too, including its exact query
   // ledger. Never inject an unbudgeted checkpoint at the final reduce step.
-  let remaining: KodaXMessage[] = input.previousSummary
-    ? [{ role: 'user', content: `<previous-summary>\n${input.previousSummary}\n</previous-summary>`,
-        _synthetic: true, _source: 'compaction-previous-summary' }, ...input.messages]
-    : input.messages;
-  while (remaining.length > 0) {
-    let chunkEnd: number;
-    let chunk: KodaXMessage[];
-    try {
-      chunkEnd = findSummaryChunkEnd(
-        remaining,
-        input.customInstructions,
-        input.systemPrompt,
-        '',
-        input.summaryPrompt,
-        input.updateSummaryPrompt,
-        input.contextWindow,
-        input.reservedResponseTokens,
-      );
-      chunk = remaining.slice(0, chunkEnd);
-    } catch (error) {
-      if (!(error instanceof ContextCapacityError)) throw error;
-      const firstBlock = getAtomicBlocks(remaining)[0];
-      if (!firstBlock) throw error;
-      chunkEnd = firstBlock.end + 1;
-      chunk = createCapacitySafeSummaryBlock(remaining.slice(0, chunkEnd));
-      const compactedPromptTokens = countSummaryRequestTokens(chunk, {
-        customInstructions: input.customInstructions,
-        systemPrompt: input.systemPrompt,
-        summaryPrompt: input.summaryPrompt,
-        updateSummaryPrompt: input.updateSummaryPrompt,
+  const mapState: MapOverflowRecoveryState = {
+    remaining: original.previousSummary
+      ? [{ role: 'user', content: `<previous-summary>\n${original.previousSummary}\n</previous-summary>`,
+          _synthetic: true, _source: 'compaction-previous-summary' }, ...original.messages]
+      : original.messages,
+    forcedBlockLimit: undefined,
+    chunkScale: initialChunkScale,
+    useCapacitySafeBlock: false,
+    attemptReservedOutput: budgetState.reservedOutput,
+  };
+  let localSplitCount = 0;
+  while (mapState.remaining.length > 0) {
+    mapState.forcedBlockLimit = undefined;
+    mapState.useCapacitySafeBlock = false;
+    mapState.attemptReservedOutput = budgetState.reservedOutput;
+    let chunkSummary: string | undefined;
+    let consumedCount = 0;
+    let overflowAttempts = 0;
+
+    while (overflowAttempts <= MAX_MAP_CHUNK_OVERFLOW_RETRIES) {
+      mapState.attemptReservedOutput = Math.min(mapState.attemptReservedOutput, budgetState.reservedOutput);
+      const blocks = getAtomicBlocks(mapState.remaining);
+      if (blocks.length === 0) break;
+      const selection = selectMapSummaryChunk({
+        remaining: mapState.remaining,
+        blocks,
+        forcedBlockLimit: mapState.forcedBlockLimit,
+        useCapacitySafeBlock: mapState.useCapacitySafeBlock,
+        chunkScale: mapState.chunkScale,
+        attemptReservedOutput: mapState.attemptReservedOutput,
+        budgetState,
+        localSplitCount,
+        allowCheckpointSplit: sawServerOverflow,
+        summaryPrefix: COMPACTION_SUMMARY_PREFIX,
+        findChunkEnd: (scaledWindow, reservedOutput) => findSummaryChunkEnd(
+          mapState.remaining,
+          original.customInstructions,
+          original.systemPrompt,
+          '',
+          original.summaryPrompt,
+          original.updateSummaryPrompt,
+          scaledWindow,
+          reservedOutput,
+          serializeOptions,
+          wireCalibrationRatio,
+        ),
+        countChunkTokens: (candidate) => countSummaryRequestTokens(candidate, options),
       });
-      if (exceedsContextCapacity({
-        contextWindow: input.contextWindow,
-        currentTokens: compactedPromptTokens,
-        reservedResponseTokens: input.reservedResponseTokens,
-      })) {
-        throw error;
+      if (selection.kind === 'split') {
+        localSplitCount += 1;
+        mapState.remaining = selection.remaining;
+        mapState.useCapacitySafeBlock = false;
+        continue;
+      }
+      const { chunkEnd, chunk } = selection;
+      mapState.useCapacitySafeBlock = selection.useCapacitySafeBlock;
+
+      try {
+        const effectiveCap = Math.min(mapState.attemptReservedOutput, budgetState.reservedOutput);
+        const summary = await summarize(
+          chunk,
+          undefined,
+          effectiveCap < budget.reservedResponseTokens ? effectiveCap : undefined,
+        );
+        assertUsableSummary(summary);
+        chunkSummary = summary;
+        consumedCount = chunkEnd;
+        break;
+      } catch (error) {
+        if (!(error instanceof KodaXContextOverflowError) || overflowAttempts >= MAX_MAP_CHUNK_OVERFLOW_RETRIES) {
+          throw error;
+        }
+        overflowAttempts += 1;
+        sawServerOverflow = true;
+        const recovered = advanceMapOverflowRecovery({
+          state: mapState,
+          budgetState,
+          error,
+          provider: original.provider,
+          modelOverride: original.modelOverride,
+          chunk,
+          chunkEnd,
+          chunkBlockCount: getAtomicBlocks(chunk).length,
+        });
+        if (!recovered) throw error;
       }
     }
-    const summary = await summarize(chunk);
-    assertUsableSummary(summary);
-    mappedSummaries.push(summary);
-    remaining = remaining.slice(chunkEnd);
+
+    if (chunkSummary === undefined || consumedCount <= 0) {
+      throw new Error('Compaction map step failed to produce a usable chunk summary');
+    }
+    mappedSummaries.push(chunkSummary);
+    mapState.remaining = mapState.remaining.slice(consumedCount);
   }
 
-  const asParts = (summaries: string[]): KodaXMessage[] => summaries.map((summary, index) => ({
+  const asParts = (summaries: readonly string[]): KodaXMessage[] => summaries.map((summary, index) => ({
     role: 'user',
     content: `<compaction-part index="${index + 1}">\n${summary}\n</compaction-part>`,
     _synthetic: true,
@@ -635,46 +793,35 @@ async function summarizeCompletePrefix(
       }
       let end = start + 2;
       if (!fits(asParts(units.slice(start, end)))) {
-        throw new ContextCapacityError({ ...budget,
+        throw new ContextCapacityError({
+          contextWindow: budgetState.contextWindow,
+          reservedResponseTokens: budgetState.reservedOutput,
           currentTokens: countSummaryRequestTokens(asParts(units.slice(start, end)), options),
-        }, 'Compaction summary request');
+        }, 'Compaction summary request', 'compaction_failed');
       }
       while (end < units.length && fits(asParts(units.slice(start, end + 1)))) end++;
-      const group = units.slice(start, end);
-      const reduced = await summarize(asParts(group));
-      assertUsableSummary(reduced);
-      if (countTokens(reduced) >= group.reduce((total, unit) => total + countTokens(unit), 0)) {
-        throw new Error('Compaction summary reduction made no token progress');
-      }
-      next.push(reduced);
-      start = end;
+      const reducedGroup = await reduceSummaryGroup({
+        units,
+        start,
+        initialEnd: end,
+        budgetState,
+        initialReservedOutput: budget.reservedResponseTokens,
+        provider: original.provider,
+        modelOverride: original.modelOverride,
+        asParts,
+        summarize,
+        assertUsableSummary,
+      });
+      next.push(reducedGroup.reduced);
+      start = reducedGroup.end;
     }
     // Every successful reduce consumes at least two units; singletons carry
     // forward unchanged. Thus N map units require at most N-1 reducer calls.
     units = next;
   }
   const summary = units[0]!;
-  assertUsableSummary(summary, input.previousSummary);
+  assertUsableSummary(summary, original.previousSummary);
   return { summary, strategy: 'map_reduce' };
-}
-
-function createCapacitySafeSummaryBlock(messages: KodaXMessage[]): KodaXMessage[] {
-  return messages.map((message) => {
-    if (!Array.isArray(message.content)) return message;
-    return {
-      ...message,
-      content: message.content.map((block) => {
-        if (block.type !== 'tool_result') return block;
-        const placeholder = `[Compacted oversized tool result for summary: ${countTokens(
-          typeof block.content === 'string' ? block.content : JSON.stringify(block.content),
-        )} tokens]`;
-        return {
-          ...block,
-          content: preserveToolResultRecovery(block.content, placeholder, block.metadata),
-        };
-      }),
-    };
-  });
 }
 
 function findSummaryChunkEnd(
@@ -686,6 +833,8 @@ function findSummaryChunkEnd(
   updateSummaryPrompt: string | undefined,
   contextWindow: number,
   reservedResponseTokens: number,
+  serializeOptions?: SerializeConversationOptions,
+  wireCalibrationRatio = 1.0,
 ): number {
   let bestEnd = 0;
   const atomicBlocks = getAtomicBlocks(messages);
@@ -695,7 +844,7 @@ function findSummaryChunkEnd(
     const candidate = messages.slice(0, end);
     const promptTokens = countSummaryRequestTokens(candidate, {
       customInstructions, systemPrompt, previousSummary,
-      summaryPrompt, updateSummaryPrompt,
+      summaryPrompt, updateSummaryPrompt, serializeOptions, wireCalibrationRatio,
     });
     if (exceedsContextCapacity({
       contextWindow,
@@ -713,13 +862,13 @@ function findSummaryChunkEnd(
     const firstMessages = messages.slice(0, firstEnd);
     const promptTokens = countSummaryRequestTokens(firstMessages, {
       customInstructions, systemPrompt, previousSummary,
-      summaryPrompt, updateSummaryPrompt,
+      summaryPrompt, updateSummaryPrompt, serializeOptions, wireCalibrationRatio,
     });
     throw new ContextCapacityError({
       contextWindow,
       currentTokens: promptTokens,
       reservedResponseTokens,
-    }, 'Compaction summary request');
+    }, 'Compaction summary request', 'compaction_failed');
   }
 
   return bestEnd;
@@ -731,6 +880,8 @@ interface SummaryPromptOptions {
   readonly previousSummary?: string;
   readonly summaryPrompt?: string;
   readonly updateSummaryPrompt?: string;
+  readonly serializeOptions?: SerializeConversationOptions;
+  readonly wireCalibrationRatio?: number;
 }
 
 function countSummaryRequestTokens(
@@ -745,10 +896,13 @@ function countSummaryRequestTokens(
     previousSummary: options.previousSummary || undefined,
     summaryPrompt: options.summaryPrompt,
     updateSummaryPrompt: options.updateSummaryPrompt,
+    serializeOptions: options.serializeOptions,
   });
-  return countCompactionRequestTokens({
+  const rawTokens = countCompactionRequestTokens({
     messages: [{ role: 'user', content: snapshot.userPrompt }], tools: [], system: snapshot.systemPrompt,
   });
+  const calibration = options.wireCalibrationRatio ?? 1.0;
+  return calibration > 1.0 ? Math.ceil(rawTokens * calibration) : rawTokens;
 }
 
 function buildCompactedMessages(

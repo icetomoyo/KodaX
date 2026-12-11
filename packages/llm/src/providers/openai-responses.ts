@@ -10,7 +10,7 @@ import type {
   KodaXAssistantBlock, KodaXGenerationSource, KodaXMessage, KodaXProviderStreamOptions,
   KodaXReasoningRequest, KodaXStreamResult, KodaXTokenUsage, KodaXToolDefinition, KodaXVerifyCredentialResult,
 } from '../types.js';
-import { KodaXProviderError } from '../errors.js';
+import { isCallerCallbackError, KodaXProviderError } from '../errors.js';
 import { currentProviderRequestPurpose, observeProviderStreamUsage } from '../provider-request-observation.js';
 import { withProviderRequestCredential, getScopedProviderCredential } from '../provider-credential-context.js';
 import { resolvePromptCacheDisabled } from '../run-scoped-config.js';
@@ -116,6 +116,7 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
     const candidates = effort !== undefined && usesReasoningEffortLadder(profile)
       ? buildReasoningEffortLadder(profile, effort) : effort === undefined ? [undefined] : [effort, undefined];
     return this.withRateLimit(async retry => {
+      const trackedOptions = this.trackDeliveredCallbacks(options, retry);
       if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
       const envelope = this.normalizeSystemForWire(system, messages);
       const images = new Map<object, ResponseInputContent[]>();
@@ -144,7 +145,9 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
       const rejected = [...(this.rejectedResponseEfforts.get(learningKey) ?? []),
         ...(options?.resolveRejectedReasoningEfforts?.(learningKey) ?? options?.rejectedReasoningEfforts ?? [])];
       const fallbacks: NonNullable<KodaXStreamResult['reasoningResolution']>['fallbacks'] = [];
-      for (const rawCandidate of candidates) {
+      let omitToolChoiceNone = false;
+      for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
+        const rawCandidate = candidates[candidateIndex];
         const candidate = rawCandidate === 'none' ? (profile?.effortAliases?.none ?? 'none') : rawCandidate;
         const cachedRejection = rejected.includes('*') || rejected.includes('parameter:reasoning')
           || rejected.includes('parameter:effort') || (candidate !== undefined && rejected.includes(candidate));
@@ -154,12 +157,17 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
         }
         const sentEffort = retry.suppressReasoningEffort ? undefined : candidate;
         const toolPlan = responseTools(withoutPreferredToolConstraints(tools, retry.disablePreferredToolConstraints), this.getToolCapabilities(model), this.name);
+        const sentToolChoiceNone = !options?.forcedToolName && options?.toolChoice === 'none' && tools.length > 0 && !omitToolChoiceNone;
         const params = this.prepareResponseRequest({
           model: source.model, input, instructions: envelope.system, store: false,
           include: ['reasoning.encrypted_content'],
           max_output_tokens: Math.min(retry.maxOutputTokensOverride ?? budget, budget),
           ...(tools.length ? { tools: toolPlan.tools } : {}),
-          ...(options?.forcedToolName && tools.length ? { tool_choice: { type: toolPlan.customProperties.has(options.forcedToolName) ? 'custom' as const : 'function' as const, name: options.forcedToolName } } : {}),
+          ...(options?.forcedToolName && tools.length
+            ? { tool_choice: { type: toolPlan.customProperties.has(options.forcedToolName) ? 'custom' as const : 'function' as const, name: options.forcedToolName } }
+            : sentToolChoiceNone
+              ? { tool_choice: 'none' as const }
+              : {}),
           ...(sentEffort ? { reasoning: { effort: sentEffort as NonNullable<ResponseCreateParamsBase['reasoning']>['effort'] } } : {}),
           ...(this.config.promptCacheAffinity && options?.promptCacheKey && !resolvePromptCacheDisabled()
             ? { prompt_cache_key: options.promptCacheKey } : {}),
@@ -179,13 +187,13 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
             for await (const event of events) {
               providerStreamEvent(event);
               if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
-              options?.onHeartbeat?.();
+              trackedOptions?.onHeartbeat?.();
               if ('response' in event) observeProviderStreamUsage(usageFrom(event.response));
               if (event.type === 'response.completed' || event.type === 'response.incomplete' || event.type === 'response.failed') {
                 response = event.response;
                 break;
               }
-              this.emitDelta(event, streaming ? options : undefined, toolInputs, toolPlan.customProperties);
+              this.emitDelta(event, streaming ? trackedOptions : undefined, toolInputs, toolPlan.customProperties);
             }
             if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
             if (!response) throw new KodaXProviderError('Stream incomplete: Responses ended without a terminal response.', this.name,
@@ -195,7 +203,12 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
             response = await client.responses.create(await prepareProviderPayload({ ...params, stream: false as const }), requestOptions);
             observeProviderStreamUsage(usageFrom(response));
           }
+          if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
+          if (response.error) throw this.upstreamError(response.error.message, response.error.code);
         } catch (error) {
+          if (retry.emittedVisibleDelta || retry.callerCallbackThrew || isCallerCallbackError(error)) {
+            throw error;
+          }
           recordRejectedImage(error, params);
           const rejection = sentEffort === undefined ? null : classifyReasoningEffortRejection(error, sentEffort);
           if (rejection) {
@@ -205,13 +218,21 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
             this.rejectedResponseEfforts.set(learningKey, learned);
             rejected.push(value);
             fallbacks.push({ effort: sentEffort, reason: rejection.parameterRejected ? 'unsupported-parameter' : 'unsupported-effort' });
-            options?.onReasoningEffortRejected?.({ provider: this.name, model, effort: value, cacheScope: learningKey });
+            trackedOptions?.onReasoningEffortRejected?.({ provider: this.name, model, effort: value, cacheScope: learningKey });
             if (!options?.singleAttempt && !signal?.aborted) continue;
+          }
+          if (
+            sentToolChoiceNone
+            && !options?.singleAttempt
+            && !signal?.aborted
+            && this.shouldFallbackForToolChoiceNoneError(error)
+          ) {
+            omitToolChoiceNone = true;
+            candidateIndex -= 1;
+            continue;
           }
           throw error;
         }
-        if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
-        if (response.error) throw this.upstreamError(response.error.message, response.error.code);
         if (response.status !== 'completed') {
           const allowedCacheRefreshIncomplete = response.status === 'incomplete'
             && response.incomplete_details?.reason === 'max_output_tokens'
@@ -225,17 +246,17 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
         const thinkingBlocks = contentBlocks.filter(b => b.type === 'thinking');
         const toolBlocks = contentBlocks.filter(b => b.type === 'tool_use');
         if (!streaming) {
-          for (const block of textBlocks) options?.onTextDelta?.(block.text);
-          for (const block of thinkingBlocks) if (block.thinking) options?.onThinkingDelta?.(block.thinking);
+          for (const block of textBlocks) trackedOptions?.onTextDelta?.(block.text);
+          for (const block of thinkingBlocks) if (block.thinking) trackedOptions?.onThinkingDelta?.(block.thinking);
         }
         const thinking = thinkingBlocks.map(b => b.thinking).join('');
-        if (thinking) options?.onThinkingEnd?.(thinking);
+        if (thinking) trackedOptions?.onThinkingEnd?.(thinking);
         const reasoningResolution = { provider: this.name, model,
           requestedEffort: requested,
           sentEffort, verified: false as const,
           fallbacks: fallbacks.length ? fallbacks
             : requested !== 'auto' && requested !== sentEffort ? [{ effort: requested, reason: 'profile' as const }] : [] };
-        options?.onReasoningResolved?.(reasoningResolution);
+        trackedOptions?.onReasoningResolved?.(reasoningResolution);
         return { contentBlocks, textBlocks, thinkingBlocks, toolBlocks, usage: usageFrom(response),
           stopReason: toolBlocks.length ? 'tool_use' : 'end_turn', reasoningResolution };
       }
@@ -244,12 +265,20 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
     { model, effort, tools, sessionId: options?.sessionId });
   }
 
-  private emitDelta(event: ResponseStreamEvent, options: KodaXProviderStreamOptions | undefined,
-    tools: Map<string, { name: string; callId: string; property?: string }>, customProperties: ReadonlyMap<string, string>): void {
+  private emitDelta(
+    event: ResponseStreamEvent,
+    options: KodaXProviderStreamOptions | undefined,
+    tools: Map<string, { name: string; callId: string; property?: string }>,
+    customProperties: ReadonlyMap<string, string>,
+  ): void {
     switch (event.type) {
       case 'error': throw this.upstreamError(event.message, event.code);
-      case 'response.output_text.delta': case 'response.refusal.delta': options?.onTextDelta?.(event.delta); break;
-      case 'response.reasoning_summary_text.delta': options?.onThinkingDelta?.(event.delta); break;
+      case 'response.output_text.delta': case 'response.refusal.delta':
+        options?.onTextDelta?.(event.delta);
+        break;
+      case 'response.reasoning_summary_text.delta':
+        options?.onThinkingDelta?.(event.delta);
+        break;
       case 'response.output_item.added':
         if (event.item.type === 'function_call') tools.set(event.item.id!, { name: event.item.name, callId: event.item.call_id });
         if (event.item.type === 'custom_tool_call') {
