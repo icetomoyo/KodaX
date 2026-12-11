@@ -103,9 +103,9 @@ describe('KodaXTerminalError', () => {
 
   it('should be instance of KodaXError', () => {
     const error = new KodaXTerminalError('Terminal error');
-    // Check inheritance via name property (more reliable across module boundaries)
     expect(error.name).toBe('KodaXTerminalError');
     expect(error.code).toBe('TERMINAL_ERROR');
     expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(KodaXError);
   });
 });

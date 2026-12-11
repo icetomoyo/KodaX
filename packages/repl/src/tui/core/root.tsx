@@ -278,8 +278,11 @@ export function render(
         typeof chunk === "string"
           ? Buffer.byteLength(chunk, "utf8")
           : (chunk?.length ?? 0);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return (origWrite as any)(chunk, ...rest);
+      return Reflect.apply(
+        origWrite as (...args: unknown[]) => boolean,
+        stdout,
+        [chunk, ...rest],
+      );
     }) as NodeJS.WriteStream["write"];
 
     let lastOnRenderTs = 0;

@@ -36,7 +36,7 @@ export function createPseudoAcpServer(executor: CLIExecutor): PseudoAcpServerTra
     const encoder = new TextEncoder();
 
     let buffer = '';
-    let currentSessionId = randomUUID();
+    let currentSessionId: string = randomUUID();
     const abortController = new AbortController();
     const activePrompts = new Map<string, AbortController>();
     const nativeSessionIds = new Map<string, string>();
@@ -69,20 +69,37 @@ export function createPseudoAcpServer(executor: CLIExecutor): PseudoAcpServerTra
         }
     })();
 
+    interface PseudoAcpPromptBlock {
+        type?: string;
+        text?: string;
+    }
+
+    interface PseudoAcpRequest {
+        id?: string | number | null;
+        method?: string;
+        params?: {
+            protocolVersion?: unknown;
+            sessionId?: string;
+            prompt?: PseudoAcpPromptBlock[];
+            model?: unknown;
+            effort?: unknown;
+        };
+    }
+
     // Send a JSON-RPC message back to the client.
-    const sendMsg = async (msg: any) => {
+    const sendMsg = async (msg: Record<string, unknown>) => {
         const payload = JSON.stringify(msg) + '\n';
         await serverWriter.write(encoder.encode(payload));
     };
 
     // Dispatch incoming ACP requests.
-    async function handleRequest(req: any) {
+    async function handleRequest(req: PseudoAcpRequest) {
         if (req.method === 'initialize') {
             await sendMsg({
                 jsonrpc: '2.0',
                 id: req.id,
                 result: {
-                    protocolVersion: req.params.protocolVersion,
+                    protocolVersion: req.params?.protocolVersion,
                     serverInfo: { name: 'pseudo-acp-server', version: '1.0.0' },
                     serverCapabilities: {}
                 }
@@ -96,7 +113,7 @@ export function createPseudoAcpServer(executor: CLIExecutor): PseudoAcpServerTra
             });
         } else if (req.method === 'session/prompt' || req.method === 'chat/prompt') {
             const controller = new AbortController();
-            const sessionId = req.params.sessionId;
+            const sessionId = req.params?.sessionId ?? '';
             activePrompts.set(sessionId, controller);
 
             // Mirror global aborts into the per-prompt controller.
@@ -107,9 +124,9 @@ export function createPseudoAcpServer(executor: CLIExecutor): PseudoAcpServerTra
             // request once the backing turn has actually completed.
             const promptCompletion: PromptCompletion = executePrompt(
                 sessionId,
-                req.params.prompt,
-                typeof req.params.model === 'string' ? req.params.model : undefined,
-                typeof req.params.effort === 'string' ? req.params.effort : undefined,
+                req.params?.prompt ?? [],
+                typeof req.params?.model === 'string' ? req.params.model : undefined,
+                typeof req.params?.effort === 'string' ? req.params.effort : undefined,
                 controller.signal,
             ).finally(() => {
                 activePrompts.delete(sessionId);
@@ -136,7 +153,7 @@ export function createPseudoAcpServer(executor: CLIExecutor): PseudoAcpServerTra
                 });
             }
         } else if (req.method === 'session/cancel' || req.method === 'chat/cancel') {
-            const controller = activePrompts.get(req.params.sessionId);
+            const controller = req.params?.sessionId ? activePrompts.get(req.params.sessionId) : undefined;
             if (controller) {
                 controller.abort();
             }
@@ -159,12 +176,12 @@ export function createPseudoAcpServer(executor: CLIExecutor): PseudoAcpServerTra
     // Translate executor events into ACP notifications.
     const executePrompt = async (
         sessionId: string,
-        promptBlocks: any[],
+        promptBlocks: readonly PseudoAcpPromptBlock[],
         model: string | undefined,
         reasoningEffort: string | undefined,
         signal: AbortSignal,
     ): Promise<{ stopReason: 'end_turn' | 'cancelled'; usage?: Extract<CLIEvent, { type: 'complete' }>['usage'] }> => {
-        const text = promptBlocks.find((b: any) => b.type === 'text')?.text ?? '';
+        const text = promptBlocks.find((b) => b.type === 'text')?.text ?? '';
         let completionUsage: Extract<CLIEvent, { type: 'complete' }>['usage'];
         let sawComplete = false;
 
@@ -221,7 +238,7 @@ export function createPseudoAcpServer(executor: CLIExecutor): PseudoAcpServerTra
         }
     };
 
-    const mapToAcpNotification = (event: CLIEvent): any => {
+    const mapToAcpNotification = (event: CLIEvent): Record<string, unknown> | null => {
         switch (event.type) {
             case 'message':
                 if (event.role === 'assistant' && event.content) {

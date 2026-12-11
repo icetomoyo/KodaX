@@ -185,7 +185,7 @@ export class AcpClient {
             void killChildProcessTree(this.agentProcess);
         }
         this.options.abort?.();
-        try { (this.client as any)?.close?.(); } catch { }
+        try { (this.client as unknown as { close?: () => void })?.close?.(); } catch { }
         this.client = null;
         this.agentProcess = null;
     }

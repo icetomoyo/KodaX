@@ -1283,8 +1283,8 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
           if (process.env.KODAX_DEBUG_TOOL_STREAM && block.type === 'tool_use') {
             console.error('[ToolStream] content_block_start:', {
               type: block.type,
-              id: (block as any).id,
-              name: (block as any).name
+              id: block.id,
+              name: block.name
             });
           }
 
@@ -1299,7 +1299,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             // field). Defaults to '' for forward-compat with future
             // server payloads that omit the field.
             currentBlockType = 'redacted_thinking';
-            currentRedactedData = (block as any).data ?? '';
+            currentRedactedData = block.data ?? '';
           } else if (block.type === 'text') {
             currentText = block.text ?? '';
           } else if (block.type === 'tool_use') {
@@ -1428,7 +1428,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             usage,
           );
           observeProviderStreamUsage(usage);
-          const delta = (event as any).delta;
+          const delta = (event as Anthropic.Messages.RawMessageDeltaEvent).delta;
           if (delta?.stop_reason) {
             stopReason = delta.stop_reason;
             if (process.env.KODAX_DEBUG_STREAM) {
@@ -1909,7 +1909,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             if (this.canReplayReasoning(b, model)) {
               // Lenient: third-party server doesn't decrypt the data
               // field, so passing it through is harmless.
-              content.push({ type: 'redacted_thinking', data: b.data } as any);
+              content.push({ type: 'redacted_thinking', data: b.data } satisfies Anthropic.Messages.RedactedThinkingBlockParam);
             }
             // Strict mode: redacted blocks signed by another provider
             // would fail server-side decryption (data is provider-issued

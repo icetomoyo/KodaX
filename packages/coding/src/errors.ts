@@ -4,21 +4,9 @@
  * 错误类型体系 - 提供结构化的错误处理
  */
 
-/** 基础 KodaX 错误类 */
-export class KodaXError extends Error {
-  constructor(message: string, public readonly code: string = 'KODAX_ERROR') {
-    super(message);
-    this.name = 'KodaXError';
-  }
-}
+import { KodaXError } from '@kodax-ai/llm';
 
-/** Provider 配置错误 */
-export class KodaXProviderError extends KodaXError {
-  constructor(message: string, public readonly provider?: string) {
-    super(message, 'PROVIDER_ERROR');
-    this.name = 'KodaXProviderError';
-  }
-}
+export { KodaXError, KodaXProviderError, KodaXRateLimitError } from '@kodax-ai/llm';
 
 /** 工具执行错误 */
 export class KodaXToolError extends KodaXError {
@@ -29,14 +17,6 @@ export class KodaXToolError extends KodaXError {
   ) {
     super(message, 'TOOL_ERROR');
     this.name = 'KodaXToolError';
-  }
-}
-
-/** API 速率限制错误 */
-export class KodaXRateLimitError extends KodaXError {
-  constructor(message: string, public readonly retryAfter?: number) {
-    super(message, 'RATE_LIMIT_ERROR');
-    this.name = 'KodaXRateLimitError';
   }
 }
 

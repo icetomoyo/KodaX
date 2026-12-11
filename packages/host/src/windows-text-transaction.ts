@@ -18,8 +18,6 @@ import {
 } from './windows-native-artifacts.js';
 
 export const TRUSTED_TEXT_TRANSACTION_PROTOCOL = 5;
-/** @deprecated Use TRUSTED_TEXT_TRANSACTION_PROTOCOL. */
-export const WINDOWS_TEXT_TRANSACTION_PROTOCOL = TRUSTED_TEXT_TRANSACTION_PROTOCOL;
 
 interface NativeTextSnapshot {
   readonly state: 'missing' | 'present';

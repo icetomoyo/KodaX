@@ -1,4 +1,28 @@
 import { createSecretReadlineSurface } from './secret-input.js';
+import {
+  getPrompt,
+  askInput,
+  openExternalEditor,
+  needsContinuation,
+} from './readline-helpers.js';
+import {
+  bindClientPlaneSessionStop,
+  followClientPlaneRun,
+  runClientPlaneRound,
+  mintInkInputId,
+  readLastAssistantReply,
+  viewRunsActive,
+  type InkClientPlane,
+} from '../ui/client-plane.js';
+import { attachClassicPlaneDisplay, createClassicPlaneDisplayDiffer } from './classic-plane-display.js';
+import {
+  ClientObservationUnavailableError,
+  OBSERVATION_UNAVAILABLE,
+  isCommandHelp,
+  withObservedExecution,
+} from '../ui/client-observation.js';
+import { createClassicPlaneDialogSurface } from './classic-plane-interactions.js';
+import { printStartupBanner, printWorkspaceEntryNotice } from './startup-banner.js';
 /**
  * KodaX Interactive REPL Mode - 交互式 REPL 模式
  */
@@ -2854,32 +2878,3 @@ async function runAgentRound(
 function extractTitle(messages: KodaXMessage[]): string {
   return extractSessionTitle(messages);
 }
-
-// Print startup Banner (using theme colors) - 打印启动 Banner (使用主题颜色)
-// FEATURE_200 Phase E: readline/input helpers extracted to ./readline-helpers.ts.
-import {
-  getPrompt,
-  askInput,
-  openExternalEditor,
-  needsContinuation,
-} from './readline-helpers.js';
-import {
-  bindClientPlaneSessionStop,
-  followClientPlaneRun,
-  runClientPlaneRound,
-  mintInkInputId,
-  readLastAssistantReply,
-  viewRunsActive,
-  type InkClientPlane,
-} from '../ui/client-plane.js';
-import { attachClassicPlaneDisplay, createClassicPlaneDisplayDiffer } from './classic-plane-display.js';
-import {
-  ClientObservationUnavailableError,
-  OBSERVATION_UNAVAILABLE,
-  isCommandHelp,
-  withObservedExecution,
-} from '../ui/client-observation.js';
-import { createClassicPlaneDialogSurface } from './classic-plane-interactions.js';
-
-// FEATURE_200 Phase E: startup banner extracted to ./startup-banner.ts.
-import { printStartupBanner, printWorkspaceEntryNotice } from './startup-banner.js';
