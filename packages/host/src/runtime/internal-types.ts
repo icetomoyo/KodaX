@@ -626,6 +626,8 @@ export type RuntimeSessionSettingsListener = (
 ) => void;
 
 export interface RuntimeSessionSettingsOwner {
+  /** Reads the execution directory override without materializing defaults or committing a draft. */
+  executionCwd(sessionId: string): string | undefined;
   persistCurrent(sessionId: string): Promise<void>;
   read(
     sessionId: string,

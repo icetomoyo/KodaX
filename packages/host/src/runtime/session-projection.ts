@@ -8,7 +8,7 @@ import type { RuntimeSessionServiceDeps } from './session-service-deps.js';
 import type { PreparedConversationPage } from './session-service-deps.js';
 
 export function createSessionProjection(deps: Pick<RuntimeSessionServiceDeps,
-  'activeCompactions' | 'activeRunOwner' | 'executionFacts' | 'manager' | 'persistence'
+  'activeCompactions' | 'activeRunOwner' | 'executionFacts' | 'manager' | 'persistence' | 'settingsOwner'
 >) {
   const { activeCompactions, activeRunOwner, executionFacts, manager, persistence } = deps;
 
@@ -37,11 +37,16 @@ export function createSessionProjection(deps: Pick<RuntimeSessionServiceDeps,
       }
     }
   };
+  const withExecutionCwd = <T extends RuntimeSession>(session: T): T => {
+    const override = deps.settingsOwner.executionCwd(session.id);
+    return override ? { ...session, executionCwd: override } : session;
+  };
+
   const toRuntimeSession = (
     id: string,
     data: KodaXSessionData,
     createdAt = manager.storage.knownCreatedAt(id),
-  ): RuntimeSession => ({
+  ): RuntimeSession => withExecutionCwd({
     id,
     ...persistence.sideChats.metadata(id),
     metadataRevision: sessionMetadataRevision(id, data),
@@ -90,6 +95,7 @@ export function createSessionProjection(deps: Pick<RuntimeSessionServiceDeps,
       : {}),
   });
   return {
+    withExecutionCwd,
     toRuntimeSession,
     sessionMutationOwner,
     removeDeletedSessionRuntimeState,

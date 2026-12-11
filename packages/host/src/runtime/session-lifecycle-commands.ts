@@ -46,7 +46,7 @@ export function createSessionLifecycleCommands(deps: Pick<RuntimeSessionServiceD
     withActorSessionFileMutation,
   } = deps;
   const { createRequestedSession, createSession } = owners.creation;
-  const { sessionMutationOwner, toRuntimeSession } = owners.projection;
+  const { sessionMutationOwner, toRuntimeSession, withExecutionCwd } = owners.projection;
   const { invalidateMaterializedSessionCapture } = owners.snapshotLifecycle;
   return {
     cancel,
@@ -148,7 +148,7 @@ export function createSessionLifecycleCommands(deps: Pick<RuntimeSessionServiceD
           && !isSideId(summary.id)
           && (includeTemporary === true || summary.runtimeInfo?.temporary !== true))
         .slice(0, filter?.limit ?? 50)
-        .map(summary => recoveries.attach(attachLastRun(toRuntimeSessionSummary(summary))));
+        .map(summary => recoveries.attach(attachLastRun(withExecutionCwd(toRuntimeSessionSummary(summary)))));
     },
 
     async status(sessionId) {

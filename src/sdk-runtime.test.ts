@@ -2287,11 +2287,13 @@ describe("createKodaXRuntime", () => {
       expect(summary).toMatchObject({
         name: "explicit-runtime-skill",
         userInvocable: true,
+        hideFromCommandMenu: true,
         disableModelInvocation: true,
       });
       expect(description).toMatchObject({
         name: "explicit-runtime-skill",
         userInvocable: true,
+        hideFromCommandMenu: true,
         disableModelInvocation: true,
       });
     } finally {

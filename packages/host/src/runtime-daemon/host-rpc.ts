@@ -213,13 +213,14 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
   }),
   'skill.list': async ({ sessionId, project, projectRoot }, caller) => {
     const root = sessionId && !project && !projectRoot ? undefined : await catalogProject(caller, project, projectRoot);
-    return { items: await caller.engine('skill.list', ({ runtime }) => runtime.catalog.skills(defined({ sessionId, projectRoot: root }))) };
+    const skills = await caller.engine('skill.list', ({ runtime }) => runtime.catalog.skills(defined({ sessionId, projectRoot: root })));
+    return { items: skills.map(toHostSkill) };
   },
   'skill.get': async ({ sessionId, name, project, projectRoot }, caller) => {
     const root = sessionId && !project && !projectRoot ? undefined : await catalogProject(caller, project, projectRoot);
     const skill = await caller.engine('skill.describe', ({ runtime }) => runtime.catalog.describeSkill(
       defined({ name, sessionId, projectRoot: root })));
-    return { skill: skill ?? undefined };
+    return { skill: skill ? toHostSkill(skill) : undefined };
   },
   'tool.list': async ({ sessionId }, { engine }) => ({
     items: await engine('tool.catalog', ({ runtime }) => {
@@ -2206,6 +2207,11 @@ function askClient(request: HostLeaseRequest, send: (frame: string) => void, pro
 function cancelClientLeaseCall(cancel: HostLeaseCancel, send: (frame: string) => void, protocol: HostRpcProtocol): void {
   const params = protocol.LEASE_NOTIFICATIONS['lease.cancel'].params.parse(cancel);
   send(JSON.stringify(hostRpcNotification('lease.cancel', params)));
+}
+
+/** The wire flag describes command menu visibility. The embedded catalog also allows explicit invocation by name. */
+function toHostSkill<T extends { userInvocable: boolean; hideFromCommandMenu?: true }>(skill: T) {
+  return { ...skill, userInvocable: skill.userInvocable && !skill.hideFromCommandMenu };
 }
 
 /** A v1 Session in v2 terms. Host paths stay in; the contract of the caller's role decides whether they are sent. */

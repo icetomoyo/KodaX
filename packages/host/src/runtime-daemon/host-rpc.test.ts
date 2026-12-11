@@ -1857,13 +1857,19 @@ describe('v2 Session settings served by the Host', () => {
   });
 
   it.each(['owner', 'user'] as const)('sends a %s no Host path the Session was given', async (role) => {
-    const { host, runtime, sessionId, read, watch } = await sessionWithSettings(role);
+    const { host, runtime, sessionId, client, read, watch } = await sessionWithSettings(role);
     await runtime.sessions.updateSettings(sessionId, { executionCwd: path.join(host.workspaceRoot, 'app'), effort: 'high' });
 
     const sent = [(await read()).settings, await watch()];
     expect(sent).toEqual([expect.objectContaining({ effort: 'high' }), expect.objectContaining({ effort: 'high' })]);
     expect(JSON.stringify(sent).toLowerCase()).not.toContain(path.basename(host.homeDir).toLowerCase());
     expect(JSON.stringify(sent)).not.toContain('executionCwd');
+    const { session } = await client.request('session.get', { sessionId }) as SessionAnswer;
+    const { items } = await client.request('session.list', {}) as SessionPage;
+    for (const resource of [session, items.find(item => item.id === sessionId)]) {
+      if (role === 'owner') expect(resource).toMatchObject({ executionCwd: path.join(host.workspaceRoot, 'app') });
+      else expect(resource).not.toHaveProperty('executionCwd');
+    }
   });
 
   it('shows in the Session view what is in effect, and sends a change to those subscribed', async () => {
@@ -2638,6 +2644,8 @@ describe('v2 Session policy served by the Host', () => {
     const { session: peer } = await owner.request('session.create', { requestId: 'other', project: 'app' }) as SessionAnswer;
     const { items } = await owner.request('skill.list', { sessionId: session.id }) as { items: Array<{ name: string; userInvocable: boolean }> };
     expect(items.map(item => [item.name, item.userInvocable]).sort()).toEqual([['background-method', false], ['private-method', true]]);
+    expect(await owner.request('skill.get', { sessionId: session.id, name: 'background-method' }))
+      .toMatchObject({ skill: { name: 'background-method', userInvocable: false } });
     expect(await owner.request('skill.get', { sessionId: session.id, name: 'private-method' })).toMatchObject({ skill: { content: 'PRIVATE-SKILL-BODY' } });
     for (const query of [{ sessionId: peer.id }, { project: 'app' }]) {
       expect(await owner.request('skill.get', { ...query, name: 'private-method' })).toEqual({});

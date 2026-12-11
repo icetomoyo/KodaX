@@ -107,8 +107,10 @@ export interface RuntimeSkillFileSummary {
 export interface RuntimeSkillSummary {
   readonly name: string;
   readonly description: string;
-  /** Whether to offer the Skill in a client command menu. */
+  /** Whether a caller may invoke the Skill explicitly. */
   readonly userInvocable: boolean;
+  /** A Skill may opt out of command menus while remaining explicitly invocable. */
+  readonly hideFromCommandMenu?: true;
   readonly argumentHint?: string;
   readonly path: string;
   readonly source: SkillMetadata["source"];

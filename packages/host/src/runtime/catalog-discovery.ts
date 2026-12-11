@@ -107,7 +107,8 @@ export function toRuntimeSkillSummary(skill: SkillMetadata): RuntimeSkillSummary
   return {
     name: skill.name,
     description: skill.description,
-    userInvocable: skill.hideFromCommandMenu !== true,
+    userInvocable: skill.userInvocable,
+    ...(skill.hideFromCommandMenu ? { hideFromCommandMenu: true } : {}),
     ...(skill.argumentHint !== undefined
       ? { argumentHint: skill.argumentHint }
       : {}),

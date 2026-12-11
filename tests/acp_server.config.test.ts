@@ -18,8 +18,12 @@ afterEach(async () => {
 
 async function connect(appendSystemPrompt?: string, fixed = false) {
   const host = await replHost('answer');
+  return connectToHost(host, appendSystemPrompt, fixed ? host.homeDir : undefined);
+}
+
+async function connectToHost(host: Awaited<ReturnType<typeof replHost>>, appendSystemPrompt?: string, cwd?: string) {
   launcher.ensure.mockResolvedValue(host.client);
-  const server = new KodaXAcpServer({ homeDir: host.homeDir, logLevel: 'off', appendSystemPrompt, ...(fixed ? { cwd: host.homeDir } : {}) });
+  const server = new KodaXAcpServer({ homeDir: host.homeDir, logLevel: 'off', appendSystemPrompt, cwd });
   const requests = new TransformStream<Uint8Array, Uint8Array>();
   const responses = new TransformStream<Uint8Array, Uint8Array>();
   server.attach(requests.readable, responses.writable);
@@ -123,7 +127,8 @@ it('keeps the effective provider’s default model and includes the active model
 });
 
 it('lists Host sessions by cwd and resumes the next page using its opaque cursor', async () => {
-  const { client, server, homeDir, sessionId, acp } = await connect();
+  const shared = await connect();
+  const { client, server, homeDir, sessionId, acp } = shared;
   try {
     const secondProject = path.join(homeDir, 'project');
     await mkdir(secondProject);
@@ -147,6 +152,16 @@ it('lists Host sessions by cwd and resumes the next page using its opaque cursor
     expect((await acp.unstable_listSessions({ cwd: secondProject })).sessions).toMatchObject([
       { sessionId: other, cwd: secondProject, title: 'Other project' },
     ]);
+    const fixed = await connectToHost(shared, undefined, secondProject);
+    try {
+      // Fifty newer sessions belong elsewhere. Filtering keeps the Host cursor even for an empty page.
+      const hidden = await fixed.acp.unstable_listSessions({});
+      expect(hidden.sessions).toEqual([]);
+      expect(hidden.nextCursor).toEqual(expect.any(String));
+      const visible = await fixed.acp.unstable_listSessions({ cursor: hidden.nextCursor });
+      expect(visible.sessions).toMatchObject([{ sessionId: other, cwd: secondProject }]);
+      expect(visible.nextCursor).toBeUndefined();
+    } finally { await fixed.server.dispose(); }
     await expect(acp.unstable_listSessions({ cwd: 'relative' })).rejects.toMatchObject({ code: -32602 });
   } finally { await server.dispose(); }
 }, 60_000);
@@ -171,8 +186,35 @@ it('scopes list, load and resume to the fixed working directory before replay or
     try {
       const { session: aliased } = await client.call('session.create', { projectRoot: alias, requestId: createRequestId() });
       await expect(acp.unstable_resumeSession({ sessionId: aliased.id, cwd: alias })).resolves.toHaveProperty('modes');
+      expect((await acp.unstable_listSessions({})).sessions).toContainEqual(expect.objectContaining({ sessionId: aliased.id }));
     } finally { await unlink(alias); }
   } finally { await server.dispose(); }
+});
+
+it('uses the effective SDK working directory to list persisted sessions and reopen persisted or draft sessions', async () => {
+  const root = await connect('Wrong scope', true);
+  const directory = path.join(root.homeDir, 'module');
+  await mkdir(directory);
+  const subdir = await connectToHost(root, 'Module rule', directory);
+  try {
+    const { sessionId: draftId } = await root.acp.newSession({ cwd: root.homeDir, mcpServers: [] });
+    for (const sessionId of [root.sessionId, draftId]) {
+      await root.runtime.sessions.updateSettings(sessionId, { executionCwd: directory });
+      const before = await root.client.call('session.policy.get', { sessionId });
+      const params = { sessionId, cwd: directory, mcpServers: [] };
+      await expect(root.acp.loadSession(params)).rejects.toMatchObject({ code: -32002 });
+      await expect(root.acp.unstable_resumeSession(params)).rejects.toMatchObject({ code: -32002 });
+      expect(await root.client.call('session.policy.get', { sessionId })).toEqual(before);
+      await expect(subdir.acp.unstable_resumeSession(params)).resolves.toHaveProperty('modes');
+    }
+    expect((await root.acp.unstable_listSessions({})).sessions).toEqual([]);
+    expect((await subdir.acp.unstable_listSessions({})).sessions).toContainEqual(
+      expect.objectContaining({ sessionId: root.sessionId, cwd: directory }));
+    // The ordinary Host project filter still groups by the workspace.
+    expect((await root.client.call('session.list', { projectRoot: root.homeDir })).items)
+      .toContainEqual(expect.objectContaining({ id: root.sessionId, executionCwd: directory, workspaceRoot: root.homeDir }));
+    expect((await root.client.call('session.list', { projectRoot: directory })).items).toEqual([]);
+  } finally { await subdir.server.dispose(); await root.server.dispose(); }
 });
 
 it('preserves a concurrent policy edit while refreshing ACP instructions', async () => {

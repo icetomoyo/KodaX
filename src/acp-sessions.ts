@@ -96,8 +96,10 @@ export async function listAcpSessions(client: KodaXHostClient<'local'>, { cwd, c
   if (cwd != null && !path.isAbsolute(cwd)) {
     throw RequestError.invalidParams({ details: 'Session list cwd must be an absolute path.' });
   }
+  // The Host's project filter groups by repository. A fixed ACP directory can be a subdirectory
+  // or an alias of a Session's effective working directory, so filter one Host page locally.
   const { items, nextCursor } = await client.call('session.list', {
-    projectRoot: fixed ? defaultCwd : cwd ?? undefined, cursor: cursor ?? undefined,
+    projectRoot: fixed ? undefined : cwd ?? undefined, cursor: cursor ?? undefined,
   });
   const sessions: ListSessionsResponse['sessions'] = [];
   for (const item of items) {

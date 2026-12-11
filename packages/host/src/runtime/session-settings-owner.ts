@@ -78,6 +78,11 @@ export function createRuntimeSessionSettingsOwner(
     );
   };
 
+  // Until the first input commits both records, the draft's settings live in this Host.
+  const savedOrDraft = (sessionId: string) => pendingDraftSettings.has(sessionId) || isDraft(sessionId)
+    ? current.get(sessionId) ?? { revision: 0, value: {} }
+    : persistence.loadSessionSettingsVersioned(sessionId);
+
   return {
     persistCurrent(sessionId) {
       return enqueue(sessionId, () => {
@@ -90,11 +95,13 @@ export function createRuntimeSessionSettingsOwner(
     read(sessionId) {
       return enqueue(sessionId, () => {
         if (isDraft(sessionId)) pendingDraftSettings.add(sessionId);
-        const loaded = initialize(sessionId, pendingDraftSettings.has(sessionId) ? current.get(sessionId) ?? { revision: 0, value: {} }
-          : persistence.loadSessionSettingsVersioned(sessionId));
+        const loaded = initialize(sessionId, savedOrDraft(sessionId));
         current.set(sessionId, loaded);
         return loaded;
       });
+    },
+    executionCwd(sessionId) {
+      return savedOrDraft(sessionId).value.executionCwd;
     },
     peek(sessionId) {
       return current.get(sessionId);
@@ -102,8 +109,7 @@ export function createRuntimeSessionSettingsOwner(
     update(sessionId, patch, expectedRevision, validate) {
       return enqueue(sessionId, async () => {
         if (isDraft(sessionId)) pendingDraftSettings.add(sessionId);
-        const loaded = initialize(sessionId, pendingDraftSettings.has(sessionId) ? current.get(sessionId) ?? { revision: 0, value: {} }
-          : persistence.loadSessionSettingsVersioned(sessionId));
+        const loaded = initialize(sessionId, savedOrDraft(sessionId));
         const settings = applySessionSettingsPatch(loaded.value, patch);
         if (
           expectedRevision !== undefined &&

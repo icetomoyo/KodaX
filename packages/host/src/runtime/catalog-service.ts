@@ -120,7 +120,8 @@ export function createRuntimeCatalogService(
       const { registry, allowed } = await catalog(input.sessionId, input.projectRoot);
       const metadata = registry.get(input.name);
       if (!metadata || (allowed && !allowed.includes(input.name))) return null;
-      return { ...toRuntimeSkillDescription(await registry.loadFull(input.name)), userInvocable: metadata.hideFromCommandMenu !== true };
+      return { ...toRuntimeSkillDescription(await registry.loadFull(input.name)),
+        ...(metadata.hideFromCommandMenu ? { hideFromCommandMenu: true } : {}) };
     },
 
     async agents() {
