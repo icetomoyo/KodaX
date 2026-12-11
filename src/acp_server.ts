@@ -7,6 +7,7 @@ import {
   type Agent,
   type ContentBlock,
   type InitializeRequest,
+  type ImageContent,
   type InitializeResponse,
   type ListSessionsRequest,
   type ListSessionsResponse,
@@ -95,6 +96,7 @@ import {
 import { mapLegacyReasoningModeToEffortIntent } from '@kodax-ai/llm';
 import { buildModeState, normalizeAcpPermissionMode, readAcpConfig } from './acp-config.js';
 import { readAcpHistory } from './acp-history.js';
+import { uploadAcpImages } from './acp-images.js';
 import { observeAcpClientPrompt } from './acp-client-view.js';
 import { toolResultFileChange } from '@kodax-ai/host/internal/client-canonical-tools';
 import { HostProtocolError } from '@kodax-ai/host/host-protocol';
@@ -829,7 +831,7 @@ export class KodaXAcpServer implements Agent {
         _meta: { kodax: { systemPrompt: { append: true } } },
         promptCapabilities: {
           embeddedContext: true,
-          image: false,
+          image: !!this.hostReady,
           audio: false,
         },
         ...(this.hostReady
@@ -955,7 +957,18 @@ export class KodaXAcpServer implements Agent {
 
   private async sessionConfiguration(session: KodaXAcpSessionState): Promise<LoadSessionResponse> {
     if (!this.hostReady) return { modes: buildModeState(session.permissionMode) };
-    const { state } = await readAcpConfig((await this.hostReady).client, session.sessionId, this.defaultPermissionMode);
+    const { client } = await this.hostReady;
+    const { sessionId } = session;
+    const [{ state }, { items: skills }] = await Promise.all([
+      readAcpConfig(client, sessionId, this.defaultPermissionMode), client.call('skill.list', { sessionId }),
+    ]);
+    await this.sendSessionUpdate({ sessionId, update: { sessionUpdate: 'available_commands_update', availableCommands: [
+      { name: 'compact', description: 'Summarize the session context.', input: { hint: 'Optional focus instructions for compaction' } },
+      ...skills.filter(skill => skill.userInvocable !== false).map(skill => ({
+        name: `skill:${skill.name}`, description: skill.description, _meta: { kind: 'skill', scope: skill.source, path: skill.path },
+        ...(skill.argumentHint ? { input: { hint: skill.argumentHint } } : {}),
+      })),
+    ] } });
     session.permissionMode = state.modes.currentModeId;
     session.sentConfigOptions = JSON.stringify(state.configOptions);
     session.observedConfig = undefined;
@@ -1039,7 +1052,10 @@ export class KodaXAcpServer implements Agent {
 
   async prompt(params: PromptRequest): Promise<PromptResponse> {
     const session = this.requireSession(params.sessionId);
-    const promptText = extractPromptText(params.prompt);
+    const images = this.hostReady ? params.prompt.filter(block => block.type === 'image') : [];
+    const promptText = extractPromptText(params.prompt) || (images.length ? '[Attached image]' : '');
+    const compact = this.hostReady && params.prompt.every(block => block.type === 'text')
+      ? /^\/compact(?:\s+([\s\S]+))?$/.exec(promptText) : null;
     const promptEffortOverride = resolvePromptEffortOverride(params);
     if (!promptText) {
       throw acpSdk().RequestError.invalidParams(
@@ -1069,11 +1085,21 @@ export class KodaXAcpServer implements Agent {
       let handle: RuntimeRunHandle | undefined;
       let permissionBridge: AcpRuntimePermissionBridge | undefined;
       try {
+        if (compact && this.hostReady) {
+          const { compacted, tokensBefore, tokensAfter } = await (await this.hostReady).client.call('session.compact', {
+            requestId: params.messageId ?? createRequestId(), sessionId: session.sessionId, instructions: compact[1],
+          });
+          const status = compacted ? 'Compacted context' : 'No compaction needed';
+          await this.sendTextChunk(session.sessionId, `${status} (${tokensBefore} → ${tokensAfter} tokens).`);
+          this.events.emit({ type: 'prompt_finished', sessionId: session.sessionId, stopReason: 'end_turn',
+            interrupted: false, durationMs: Date.now() - promptStartedAt });
+          return { stopReason: 'end_turn', userMessageId: params.messageId ?? undefined };
+        }
         // Ensure MCP is initialized before the first prompt.
         if (this.extensionRuntimeReady) {
           await this.extensionRuntimeReady;
         }
-        if (!this.runtimeReady) return await this.promptThroughHost(session, params, promptText, promptEffortOverride, promptStartedAt, cancellationGeneration);
+        if (!this.runtimeReady) return await this.promptThroughHost(session, params, promptText, images, promptEffortOverride, promptStartedAt, cancellationGeneration);
         await this.ensureRuntimeSession(session, promptText);
         const runtime = await this.runtimeReady;
         permissionBridge = this.createRuntimePermissionBridge(runtime, session);
@@ -1139,7 +1165,8 @@ export class KodaXAcpServer implements Agent {
       }
     };
 
-    if (this.runtimeReady) return task();
+    // A native compaction must see the current Host occupancy, including an active ACP prompt.
+    if (this.runtimeReady || compact) return task();
     const response = (session.promptTail ?? Promise.resolve()).then(() =>
       cancellationGeneration === session.cancellationGeneration ? task() : {
         stopReason: 'cancelled' as const, userMessageId: params.messageId ?? undefined,
@@ -1153,6 +1180,7 @@ export class KodaXAcpServer implements Agent {
     session: KodaXAcpSessionState,
     params: PromptRequest,
     text: string,
+    images: ImageContent[],
     effortOverride: AcpPromptEffortOverride,
     startedAt: number,
     cancellationGeneration: number,
@@ -1164,6 +1192,8 @@ export class KodaXAcpServer implements Agent {
     if (effortOverride.kind === 'value') {
       await this.updateSessionSettings(session.sessionId, { effort: effortOverride.value ?? null });
     }
+    if (session.cancellationGeneration !== cancellationGeneration) return cancelledResponse;
+    const attachments = images.length ? await uploadAcpImages(client, session.sessionId, images) : undefined;
     if (session.cancellationGeneration !== cancellationGeneration) return cancelledResponse;
     const projection = await observeAcpClientPrompt(plane, session.sessionId,
       notification => this.sendSessionUpdate(notification),
@@ -1177,7 +1207,7 @@ export class KodaXAcpServer implements Agent {
     try {
       if (session.cancellationGeneration !== cancellationGeneration) return cancelledResponse;
       const { input } = await client.call('input.submit', { requestId: params.messageId ?? randomUUID(),
-        sessionId: session.sessionId, text, delivery: 'immediate' });
+        sessionId: session.sessionId, text, delivery: 'immediate', attachments });
       runId = input.runId;
       if (!runId) throw new Error(`ACP input was ${input.state} without an executable Run.`);
       session.activeRunIds.add(runId);

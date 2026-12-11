@@ -29,7 +29,7 @@ export const LONG_REPLY = `${'a long reply '.repeat(1_200)}END`;
  * `background`: starts a shell command in the background that runs until it is stopped.
  * `stall`: like `suggest`, but title and suggestion requests wait until released or aborted.
  */
-type ModelMode = 'answer' | 'ask' | 'hold' | 'reject' | 'background' | 'suggest' | 'stall';
+type ModelMode = 'answer' | 'brief' | 'ask' | 'hold' | 'reject' | 'background' | 'suggest' | 'stall';
 
 const cleanup: Array<() => Promise<void> | void> = [];
 
@@ -59,6 +59,10 @@ function scriptedModel(mode: ModelMode): ScriptedModel {
     protected readonly config: KodaXProviderConfig = { apiKeyEnv: 'KODAX_REPL_V2_KEY', model: MODEL, supportsThinking: false };
     async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
       const [messages, tools, system, , , signal] = args;
+      if (mode === 'brief' && JSON.stringify(messages).includes('Keep the decisions.')) {
+        return { textBlocks: [{ type: 'text', text: 'The user is preparing a release. Keep the release decisions and their supporting evidence.' }],
+          thinkingBlocks: [], toolBlocks: [] };
+      }
       if (tools.length === 0 && system === SESSION_TITLE_SYSTEM_PROMPT) {
         const prompt = typeof messages[0]?.content === 'string' ? messages[0].content : '';
         const conversation = prompt.includes('<conversation>');
@@ -93,7 +97,7 @@ function scriptedModel(mode: ModelMode): ScriptedModel {
         }] };
       }
       return {
-        textBlocks: [{ type: 'text', text: LONG_REPLY }],
+        textBlocks: [{ type: 'text', text: mode === 'brief' ? 'Answered.' : LONG_REPLY }],
         toolBlocks: [],
         thinkingBlocks: [],
         ...(mode === 'suggest' || mode === 'stall'
@@ -146,7 +150,7 @@ export async function replHost(mode: ModelMode) {
   const endpoint: RuntimeDaemonEndpoint = process.platform === 'win32'
     ? { kind: 'pipe', path: `\\\\.\\pipe\\kodax-repl-v2-${randomUUID()}` }
     : { kind: 'unix', path: path.join(homeDir, 'host.sock') };
-  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
+  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint, sessionsDir: path.join(homeDir, '.kodax', 'sessions') });
   cleanup.push(() => host.close());
   const client = await connectTestHost(host, paths);
   cleanup.push(() => client.close());
