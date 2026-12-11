@@ -84,7 +84,19 @@ it('delivers complete plan approval and preserves Host mode and effort across AC
     const session = await acp.newSession({ cwd: homeDir, mcpServers: [] });
     expect((await other.call('session.get', { sessionId: session.sessionId })).session.id).toBe(session.sessionId);
     const reopened = { sessionId: session.sessionId, cwd: homeDir, mcpServers: [] };
-    expect(await acp.loadSession(reopened)).toMatchObject({ modes: { currentModeId: 'plan' } });
+    for (const state of [session, await acp.loadSession(reopened), await acp.unstable_resumeSession(reopened)]) {
+      expect(state).toMatchObject({
+        modes: { currentModeId: 'plan' },
+        models: { currentModelId: 'acp-contract/fixture', availableModels: expect.arrayContaining([
+          { modelId: 'acp-contract/fixture', name: expect.any(String) },
+        ]) },
+        configOptions: [
+          { id: 'mode', type: 'select', category: 'mode', currentValue: 'plan' },
+          { id: 'model', category: 'model', currentValue: 'acp-contract/fixture' },
+          { id: 'thought_level', category: 'thought_level', currentValue: 'auto' },
+        ],
+      });
+    }
     expect(updates.some(({ update }) => update.sessionUpdate.endsWith('_chunk'))).toBe(false);
     await expect(acp.unstable_resumeSession({ ...reopened, sessionId: 'missing' })).rejects.toMatchObject({ code: -32002 });
     await acp.prompt({ sessionId: session.sessionId, prompt: [{ type: 'text', text: 'Prepare plan.' }] });
@@ -110,6 +122,9 @@ it('delivers complete plan approval and preserves Host mode and effort across AC
     await updateHostSettings({ permissionMode: 'full-access', effort: 'none' });
     await acp.prompt({ sessionId: session.sessionId, prompt: [{ type: 'text', text: 'Continue with shared settings.' }] });
     expect(await hostSettings()).toMatchObject({ permissionMode: 'full-access', effort: 'none' });
+    expect(updates.filter(({ update }) => update.sessionUpdate === 'config_option_update').at(-1)?.update).toMatchObject({
+      configOptions: [{ currentValue: 'full-access' }, { currentValue: 'acp-contract/fixture' }, { currentValue: 'off' }],
+    });
     expect(updates).toContainEqual({ sessionId: session.sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: 'full-access' } });
   } finally {
     await server.dispose(); await other.close(); await host.close(); await runtime.close();

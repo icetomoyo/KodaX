@@ -8,6 +8,8 @@ import {
   type ContentBlock,
   type InitializeRequest,
   type InitializeResponse,
+  type ListSessionsRequest,
+  type ListSessionsResponse,
   type LoadSessionRequest,
   type LoadSessionResponse,
   type ResumeSessionRequest,
@@ -19,9 +21,11 @@ import {
   type PromptRequest,
   type PromptResponse,
   type RequestPermissionResponse,
-  type SessionMode,
-  type SessionModeState,
   type SessionNotification,
+  type SetSessionConfigOptionRequest,
+  type SetSessionConfigOptionResponse,
+  type SetSessionModelRequest,
+  type SetSessionModelResponse,
   type SetSessionModeRequest,
   type SetSessionModeResponse,
   type ToolCallUpdate,
@@ -88,6 +92,7 @@ import {
   type RuntimeRunHandle,
 } from './sdk-runtime.js';
 import { mapLegacyReasoningModeToEffortIntent } from '@kodax-ai/llm';
+import { buildModeState, normalizeAcpPermissionMode, readAcpConfig } from './acp-config.js';
 import { readAcpHistory } from './acp-history.js';
 import { observeAcpClientPrompt } from './acp-client-view.js';
 import { toolResultFileChange } from '@kodax-ai/host/internal/client-canonical-tools';
@@ -121,29 +126,6 @@ const ACP_TOOL_KIND_MAP: Record<string, ToolKind> = {
   think: 'think',
   fetch: 'fetch',
 };
-
-const ACP_PERMISSION_MODE_DEFINITIONS: SessionMode[] = [
-  {
-    id: 'plan',
-    name: 'Plan',
-    description: 'Read-only planning mode. File modifications are blocked except the plan-mode whitelist.',
-  },
-  {
-    id: 'accept-edits',
-    name: 'Edits',
-    description: 'Uses the sandbox first and asks only at a real host boundary.',
-  },
-  {
-    id: 'auto',
-    name: 'Auto[LLM]',
-    description: 'Uses the sandbox first and reviews only a real host-boundary operation.',
-  },
-  {
-    id: 'full-access',
-    name: 'Full Access',
-    description: 'Executes directly on the host without sandbox; asks only before deleting an important folder.',
-  },
-];
 
 export interface KodaXAcpServerOptions {
   /** Provider name forwarded to the coding runtime. */
@@ -189,6 +171,9 @@ interface KodaXAcpSessionState {
   stopRequest?: { expectedRunId: string; requestId: string };
   /** The injected Runtime creates its provisional session on the first valid prompt. */
   runtimeSessionReady?: Promise<void>;
+  /** Last observed effective settings and last configuration sent to this ACP client. */
+  observedConfig?: string;
+  sentConfigOptions?: string;
   contextTokenSnapshot?: KodaXContextTokenSnapshot;
   /** Runtime view used for prompts when client provides per-session MCP servers. */
   extensionRuntime?: AcpPromptExtensionRuntime;
@@ -375,20 +360,6 @@ function watchRuntimePermissionSettlement(
   return { settled, close: () => closeSubscription?.() };
 }
 
-function normalizeAcpPermissionMode(
-  mode: string | undefined,
-  fallback: AcpPermissionMode = 'accept-edits',
-): AcpPermissionMode {
-  if (mode === 'auto-in-project') {
-    return 'auto';
-  }
-  if (mode && ACP_PERMISSION_MODE_IDS.includes(mode as AcpPermissionMode)) {
-    return mode as AcpPermissionMode;
-  }
-
-  return fallback;
-}
-
 function parseSessionMode(mode: string | undefined): AcpPermissionMode {
   if (mode === 'auto-in-project') {
     return 'auto';
@@ -401,13 +372,6 @@ function parseSessionMode(mode: string | undefined): AcpPermissionMode {
     { modeId: mode },
     'Invalid session mode. Expected one of: plan, accept-edits, auto, full-access.',
   );
-}
-
-function buildModeState(currentModeId: AcpPermissionMode): SessionModeState {
-  return {
-    availableModes: ACP_PERMISSION_MODE_DEFINITIONS,
-    currentModeId,
-  };
 }
 
 function parsePermissionInputPreview(value: string | undefined): Record<string, unknown> {
@@ -865,6 +829,7 @@ export class KodaXAcpServer implements Agent {
         : rt;
     }
 
+    const configuration = await acpRequest(this.sessionConfiguration(session), sessionId);
     this.sessions.set(sessionId, session);
     this.events.emit({
       type: 'session_created',
@@ -874,10 +839,23 @@ export class KodaXAcpServer implements Agent {
       mcpServers: clientMcpServers.length,
     });
 
-    return {
-      sessionId,
-      modes: buildModeState(session.permissionMode),
-    };
+    return { sessionId, ...configuration };
+  }
+
+  async unstable_listSessions({ cwd, cursor }: ListSessionsRequest): Promise<ListSessionsResponse> {
+    if (!this.hostReady) throw acpSdk().RequestError.methodNotFound('session/list');
+    if (cwd != null && !path.isAbsolute(cwd)) {
+      throw acpSdk().RequestError.invalidParams({ details: 'Session list cwd must be an absolute path.' });
+    }
+    const { client } = await acpRequest(this.hostReady);
+    const { items, nextCursor } = await acpRequest(client.call('session.list', {
+      projectRoot: cwd ?? undefined, cursor: cursor ?? undefined,
+    }));
+    return { nextCursor, sessions: items.map(item => {
+      const updated = item.lastMessageAt ?? item.createdAt;
+      return { sessionId: item.id, cwd: path.resolve(item.executionCwd ?? item.workspaceRoot ?? item.gitRoot ?? this.defaultCwd),
+        title: item.title, updatedAt: updated === undefined ? undefined : new Date(updated).toISOString() };
+    }) };
   }
 
   async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
@@ -906,13 +884,62 @@ export class KodaXAcpServer implements Agent {
         await this.connection.sessionUpdate({ sessionId, update });
       }
     }
-    const { settings } = await client.call('session.settings.get', { sessionId });
-    const permissionMode = normalizeAcpPermissionMode(settings.permissionMode, this.defaultPermissionMode);
     const session = this.sessions.get(sessionId) ?? { sessionId, cwd, activeRunIds: new Set<string>(),
-      cancellationGeneration: 0, permissionMode };
-    session.permissionMode = permissionMode;
+      cancellationGeneration: 0, permissionMode: this.defaultPermissionMode };
+    const configuration = await this.sessionConfiguration(session);
     this.sessions.set(sessionId, session);
-    return { modes: buildModeState(permissionMode) };
+    return configuration;
+  }
+
+  private async sessionConfiguration(session: KodaXAcpSessionState): Promise<LoadSessionResponse> {
+    if (!this.hostReady) return { modes: buildModeState(session.permissionMode) };
+    const { state } = await readAcpConfig((await this.hostReady).client, session.sessionId, this.defaultPermissionMode);
+    session.permissionMode = state.modes.currentModeId;
+    session.sentConfigOptions = JSON.stringify(state.configOptions);
+    session.observedConfig = undefined;
+    return state;
+  }
+
+  async setSessionConfigOption(params: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse> {
+    return acpRequest(this.changeConfigOption(params), params.sessionId);
+  }
+
+  async unstable_setSessionModel(params: SetSessionModelRequest): Promise<SetSessionModelResponse> {
+    if (!this.hostReady) throw acpSdk().RequestError.methodNotFound('session/set_model');
+    await this.setSessionConfigOption({ sessionId: params.sessionId, configId: 'model', value: params.modelId });
+    return {};
+  }
+
+  private async changeConfigOption({ sessionId, configId, value }: SetSessionConfigOptionRequest) {
+    if (!this.hostReady) throw acpSdk().RequestError.methodNotFound('session/set_config_option');
+    const session = this.requireSession(sessionId);
+    const { client } = await this.hostReady;
+    const { state, settings, revision } = await readAcpConfig(client, sessionId, this.defaultPermissionMode);
+    const option = state.configOptions.find(item => item.id === configId);
+    if (!option?.options.some(choice => 'value' in choice && choice.value === value)) {
+      throw acpSdk().RequestError.invalidParams({ details: `Unknown session configuration option or value: ${configId}=${value}` });
+    }
+
+    let patch: HostSettingsPatch;
+    if (configId === 'model') {
+      const slash = value.indexOf('/');
+      const provider = value.slice(0, slash);
+      const model = value.slice(slash + 1);
+      const { items } = await client.call('provider.reasoning.efforts', { provider, model });
+      const effort = settings.effort === 'none' ? 'off' : settings.effort;
+      patch = { provider, model, ...(effort && !items.includes(effort) ? { effort: null } : {}) };
+    } else if (configId === 'thought_level') {
+      patch = { effort: value === 'auto' ? null : value === 'off' ? 'none' : value };
+    } else {
+      patch = { permissionMode: parseSessionMode(value) };
+    }
+    await client.call('session.settings.update', { sessionId, requestId: createRequestId(), ifRevision: revision, patch });
+    const { state: updated } = await readAcpConfig(client, sessionId, this.defaultPermissionMode);
+    await this.publishMode(session, updated.modes.currentModeId);
+    await this.sendSessionUpdate({ sessionId, update: { sessionUpdate: 'config_option_update', configOptions: updated.configOptions } });
+    session.sentConfigOptions = JSON.stringify(updated.configOptions);
+    session.observedConfig = undefined;
+    return { configOptions: updated.configOptions };
   }
 
   async authenticate(): Promise<void> {
@@ -921,9 +948,13 @@ export class KodaXAcpServer implements Agent {
 
   async setSessionMode(params: SetSessionModeRequest): Promise<SetSessionModeResponse> {
     const session = this.requireSession(params.sessionId);
-    const previousMode = session.permissionMode;
     const nextMode = parseSessionMode(params.modeId);
-    if (this.hostReady || session.runtimeSessionReady) {
+    if (this.hostReady) {
+      await this.setSessionConfigOption({ sessionId: params.sessionId, configId: 'mode', value: nextMode });
+      return {};
+    }
+    const previousMode = session.permissionMode;
+    if (session.runtimeSessionReady) {
       await session.runtimeSessionReady;
       await acpRequest(this.updateSessionSettings(session.sessionId, { permissionMode: nextMode }), session.sessionId);
     }
@@ -1194,8 +1225,21 @@ export class KodaXAcpServer implements Agent {
   }
 
   private async applyHostSettings(session: KodaXAcpSessionState, settings: ClientSessionSettings): Promise<void> {
-    const mode = settings.permissionMode;
-    if (mode === undefined || mode === session.permissionMode) return;
+    const observed = JSON.stringify([settings.permissionMode, settings.provider, settings.model, settings.effort]);
+    if (observed === session.observedConfig) return;
+    const { state } = await readAcpConfig((await this.hostReady!).client, session.sessionId, this.defaultPermissionMode);
+    await this.publishMode(session, state.modes.currentModeId);
+    const options = JSON.stringify(state.configOptions);
+    if (options !== session.sentConfigOptions) {
+      await this.sendSessionUpdate({ sessionId: session.sessionId,
+        update: { sessionUpdate: 'config_option_update', configOptions: state.configOptions } });
+      session.sentConfigOptions = options;
+    }
+    session.observedConfig = observed;
+  }
+
+  private async publishMode(session: KodaXAcpSessionState, mode: AcpPermissionMode): Promise<void> {
+    if (mode === session.permissionMode) return;
     const previousMode = session.permissionMode;
     session.permissionMode = mode;
     this.events.emit({ type: 'session_mode_changed', sessionId: session.sessionId, from: previousMode, to: mode });
