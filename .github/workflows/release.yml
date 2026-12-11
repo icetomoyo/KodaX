@@ -1,9 +1,10 @@
 name: Release
 
 # Both trigger paths run full CI alongside the build matrix; publishing waits for both:
-#   1. Push a `v*` tag         → CI + build + auto-create GitHub Release with binaries
+#   1. Push a `v*` tag         → CI + build + GitHub Release + automatic OIDC npm publish
 #   2. workflow_dispatch (UI)  → CI + build, artifacts available for manual download;
-#      with `release_tag`, the green run also creates that tag and the GitHub Release
+#      with `release_tag`, the green run also creates that tag, the GitHub Release,
+#      and automatically publishes the verified universal tarball to npm via OIDC
 #
 # No code signing; binaries are distributed as tar.gz (Linux/macOS) and zip (Windows)
 # with a sidecar `builtin/` directory next to the executable.
@@ -33,7 +34,7 @@ on:
         type: string
 
 permissions:
-  contents: write   # Needed for softprops/action-gh-release on tag push
+  contents: read
 
 jobs:
   ci:
@@ -113,7 +114,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.filter.outputs.skip == 'false'
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Install Linux sandbox dependencies
         if: steps.filter.outputs.skip == 'false' && runner.os == 'Linux'
@@ -363,7 +364,7 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - uses: actions/download-artifact@v7
         with:
@@ -441,6 +442,8 @@ jobs:
       || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write   # Needed for softprops/action-gh-release on tag push / release_tag dispatch
     env:
       # A publishing dispatch tags the exact commit this run already verified,
       # so a release needs one full matrix instead of a pre-flight plus a tag run.
@@ -529,3 +532,98 @@ jobs:
           body: ${{ steps.notes.outputs.body }}
           draft: false
           prerelease: ${{ contains(env.RELEASE_TAG, '-rc') || contains(env.RELEASE_TAG, '-beta') || contains(env.RELEASE_TAG, '-alpha') }}
+
+  publish-npm:
+    name: Publish npm package (OIDC)
+    needs: [release]
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+      || (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || github.event.inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v6
+
+      # Deliberately omit `registry-url`: actions/setup-node writes a
+      # `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}` line when set,
+      # which can interfere with OIDC Trusted Publishing. Every npm command
+      # below passes `--registry=https://registry.npmjs.org` explicitly.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Verify npm CLI supports OIDC Trusted Publishing (>= 11.5.1)
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm_ver="$(npm --version)"
+          echo "Using npm ${npm_ver}"
+          node -e "
+            const [maj, min, pat] = process.argv[1].split('.').map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            if (!ok) {
+              console.error('npm >= 11.5.1 is required for OIDC Trusted Publishing, got ' + process.argv[1]);
+              process.exit(1);
+            }
+          " "$npm_ver"
+
+      - name: Download audited universal npm package artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: kodax-npm-package
+          path: ${{ runner.temp }}/npm-package
+
+      - name: Publish verified universal tarball via OIDC Trusted Publishing
+        shell: bash
+        run: >-
+          node scripts/release.mjs
+          --tarball-dir="${{ runner.temp }}/npm-package"
+          --expected-tag="${{ env.RELEASE_TAG }}"
+          --provenance
+
+      - name: Verify published registry version, provenance, and consumer install
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          [ "v${version}" = "${RELEASE_TAG}" ] || { echo "Tag ${RELEASE_TAG} != v${version}" >&2; exit 1; }
+
+          meta=""
+          for attempt in 1 2 3 4 5 6; do
+            if meta="$(npm view "@kodax-ai/kodax@${version}" --json --registry=https://registry.npmjs.org 2>/dev/null)" && [ -n "$meta" ]; then
+              break
+            fi
+            echo "Waiting for @kodax-ai/kodax@${version} on registry.npmjs.org (attempt ${attempt}/6)..."
+            sleep 15
+          done
+          [ -n "$meta" ] || { echo "Timed out waiting for @kodax-ai/kodax@${version} on registry.npmjs.org" >&2; exit 1; }
+
+          node -e "
+            const meta = JSON.parse(process.argv[1]);
+            const expected = process.argv[2];
+            if (meta.version !== expected) throw new Error('Version mismatch: ' + meta.version);
+            if (!meta.dist?.attestations?.url || !meta.dist?.attestations?.provenance?.predicateType) {
+              throw new Error('Missing npm provenance attestation metadata: ' + JSON.stringify(meta.dist?.attestations));
+            }
+            console.log('Verified registry version ' + meta.version + ' with provenance ' + meta.dist.attestations.provenance.predicateType);
+          " "$meta" "$version"
+
+          verify_dir="$(mktemp -d "${RUNNER_TEMP}/kodax-npm-verify-XXXXXX")"
+          cd "$verify_dir"
+          npm init -y >/dev/null
+          npm install --ignore-scripts --registry=https://registry.npmjs.org "@kodax-ai/kodax@${version}"
+          npm audit signatures --registry=https://registry.npmjs.org
+          cli_ver="$(./node_modules/.bin/kodax --version | tr -d '\r\n')"
+          [ "$cli_ver" = "$version" ] || { echo "CLI version mismatch: ${cli_ver} != ${version}" >&2; exit 1; }
+          node --input-type=module -e "
+            import { ensureKodaXHostClient } from '@kodax-ai/kodax/client';
+            import { createKodaXRuntime } from '@kodax-ai/kodax/runtime';
+            if (typeof ensureKodaXHostClient !== 'function' || typeof createKodaXRuntime !== 'function') {
+              throw new Error('Missing expected public SDK exports from published tarball');
+            }
+          "

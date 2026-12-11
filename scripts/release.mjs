@@ -15,16 +15,28 @@
 // five platform runners → npm-package job) and attached to the GitHub
 // Release; this script fetches those exact audited bytes for publishing.
 //
+// FEATURE_262 (v0.8.0): GitHub Actions OIDC Trusted Publishing (`publish-npm`
+// job in `.github/workflows/release.yml`) is the primary npm publish path.
+// It runs automatically right after the GitHub Release job succeeds, passing
+// `--tarball-dir=<artifact-dir> --expected-tag=v<version> --provenance` with
+// job-scoped `id-token: write` and no `NPM_TOKEN` or `--otp`.
+// Local execution (`node scripts/release.mjs [--otp=<code>]`) remains as an
+// interactive 2FA break-glass fallback only.
+//
 // Usage:
-//   node scripts/release.mjs              # real publish (irreversible):
+//   node scripts/release.mjs              # manual break-glass publish (irreversible):
 //                                          # download the CI-built universal tarball
 //                                          # from the GitHub Release for v<version>,
 //                                          # verify sha256 + sidecar audit, then
 //                                          # npm publish those exact bytes. Requires
 //                                          # tag v<version> pushed and the Release
 //                                          # workflow green.
-//   node scripts/release.mjs --dry-run    # same download + verification, publish --dry-run
-//   node scripts/release.mjs --otp=123456 # pass OTP for npm 2FA
+//   node scripts/release.mjs --tarball-dir=<dir> --expected-tag=v<v> --provenance
+//                                         # primary CI OIDC publish path (used by
+//                                         # release.yml `publish-npm` job; idempotent
+//                                         # if v<v> is already on npm).
+//   node scripts/release.mjs --dry-run    # same verification, publish --dry-run
+//   node scripts/release.mjs --otp=123456 # manual 2FA break-glass OTP (never CI)
 //   node scripts/release.mjs --pack-only  # local `npm install <path>` SDK consumer
 //                                          # testing tarball at repo root (no publish).
 //                                          # All five authorities present (CI): the
@@ -76,8 +88,8 @@ const rootPkgPath = path.join(repoRoot, 'package.json');
 // `npm run release --dry-run` (without `--`) does not pass the flag on: npm keeps
 // it and exports npm_config_dry_run=true instead. Reading both makes
 // `npm run release <args>` behave like `node scripts/release.mjs <args>`.
-const FLAGS = ['dry-run', 'skip-build', 'pack-only', 'artifacts'];
-const OPTIONS = ['otp'];
+const FLAGS = ['dry-run', 'skip-build', 'pack-only', 'artifacts', 'provenance'];
+const OPTIONS = ['otp', 'tarball-dir', 'expected-tag'];
 const envKey = (name) => `npm_config_${name.replace(/-/g, '_')}`;
 const argv = process.argv.slice(2);
 // A typo such as `--dryrun` must not fall through to a real publish.
@@ -87,11 +99,19 @@ if (unknownArgs.length > 0) {
   process.exit(1);
 }
 const flag = (name) => argv.includes(`--${name}`) || process.env[envKey(name)] === 'true';
-const option = (name) => argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? (process.env[envKey(name)] || null);
+const option = (name) => {
+  const prefix = `--${name}=`;
+  const arg = argv.find((a) => a.startsWith(prefix));
+  if (arg !== undefined) return arg.slice(prefix.length);
+  return process.env[envKey(name)] || null;
+};
 const isDryRun = flag('dry-run');
 const skipBuild = flag('skip-build');
 const packOnly = flag('pack-only');
+const useProvenance = flag('provenance');
 const otp = option('otp');
+const tarballDir = option('tarball-dir');
+const expectedTag = option('expected-tag');
 // The npm commands this script runs must not inherit those variables:
 // npm_config_dry_run would silently turn `npm pack` / `npm publish` into dry runs.
 const childEnv = Object.fromEntries(
@@ -441,6 +461,9 @@ async function main() {
   if (flag('artifacts')) {
     throw new Error('Artifact SDK ships inside @kodax-ai/kodax. Use the root release command without --artifacts.');
   }
+  if (useProvenance && otp) {
+    throw new Error('--provenance uses GitHub Actions OIDC trusted publishing and must not be combined with --otp.');
+  }
   // Sanity: git clean (uncommitted changes risk shipping unexpected dist).
   // Hard fail for real publish; warn-only for dry-run / pack-only (so
   // operators can still produce a local tarball or validate the pipeline
@@ -456,6 +479,9 @@ async function main() {
 
   const pkg = JSON.parse(readFileSync(rootPkgPath, 'utf8'));
   const version = pkg.version;
+  if (expectedTag !== null && expectedTag !== `v${version}`) {
+    throw new Error(`Expected tag ${expectedTag} does not match root package.json version v${version} — refuse to publish.`);
+  }
 
   log(`Version: ${version}`);
   if (packOnly) {
@@ -543,29 +569,95 @@ function packLocalTarball(version) {
   log(`Consumer install: npm install ${path.join(repoRoot, `kodax-ai-kodax-${version}.tgz`)}`);
 }
 
-async function publishCiTarball(pkg, version) {
-  const slug = githubRepositorySlug(pkg);
-  const tarballName = `kodax-ai-kodax-${version}.tgz`;
-  const tarballPath = path.join(repoRoot, tarballName);
+function resolveNpmDistTag(version) {
+  const match = /^\d+\.\d+\.\d+(?:-([a-z]+)\.\d+)?$/.exec(version);
+  if (!match) {
+    throw new Error(`Unsupported version format for npm dist-tag resolution: ${version}`);
+  }
+  const channel = match[1];
+  if (channel === undefined) return 'latest';
+  if (channel === 'alpha' || channel === 'beta' || channel === 'rc') return channel;
+  throw new Error(`Unsupported prerelease channel "${channel}" in version ${version}; allowed: alpha, beta, rc`);
+}
 
-  log(`-- downloading ${tarballName} + checksum from GitHub Release v${version} (${slug})`);
-  const checksumResponse = await downloadReleaseAsset(slug, version, 'kodax-ai-kodax-npm.sha256');
-  const checksumText = await checksumResponse.text();
+function isVersionAlreadyPublished(version) {
+  const result = spawnSync(
+    'npm',
+    ['view', `@kodax-ai/kodax@${version}`, 'version', '--registry=https://registry.npmjs.org/'],
+    {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      env: childEnv,
+      shell: process.platform === 'win32',
+    },
+  );
+  if (result.status === 0 && result.stdout.trim() === version) {
+    return true;
+  }
+  const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  if (result.status !== 0 && /\bE404\b|\b404\b/i.test(combined)) {
+    return false;
+  }
+  throw new Error(
+    `Unable to check whether @kodax-ai/kodax@${version} is already published (exit ${result.status}): ${combined.trim()}`,
+  );
+}
+
+async function publishCiTarball(pkg, version) {
+  const distTag = resolveNpmDistTag(version);
+  const tarballName = `kodax-ai-kodax-${version}.tgz`;
+  let tarballPath = path.join(repoRoot, tarballName);
+  let checksumText;
+  let bytes;
+
+  if (tarballDir !== null) {
+    const resolvedDir = path.resolve(tarballDir);
+    const checksumPath = path.join(resolvedDir, 'kodax-ai-kodax-npm.sha256');
+    tarballPath = path.join(resolvedDir, tarballName);
+    log(`-- loading ${tarballName} + checksum from ${resolvedDir}`);
+    if (!existsSync(checksumPath)) {
+      throw new Error(`Missing checksum file in --tarball-dir: ${checksumPath}`);
+    }
+    if (!existsSync(tarballPath)) {
+      throw new Error(`Missing universal tarball in --tarball-dir: ${tarballPath}`);
+    }
+    checksumText = readFileSync(checksumPath, 'utf8');
+    bytes = readFileSync(tarballPath);
+  } else {
+    const slug = githubRepositorySlug(pkg);
+    log(`-- downloading ${tarballName} + checksum from GitHub Release v${version} (${slug})`);
+    const checksumResponse = await downloadReleaseAsset(slug, version, 'kodax-ai-kodax-npm.sha256');
+    checksumText = await checksumResponse.text();
+    const tarballResponse = await downloadReleaseAsset(slug, version, tarballName);
+    bytes = Buffer.from(await tarballResponse.arrayBuffer());
+  }
+
   const checksum = /^([0-9a-f]{64})\s+\*?([^\s]+)$/m.exec(checksumText.trim());
   if (checksum === null || checksum[2] !== tarballName) {
     throw new Error(`kodax-ai-kodax-npm.sha256 does not anchor ${tarballName}`);
   }
-  const tarballResponse = await downloadReleaseAsset(slug, version, tarballName);
-  const bytes = Buffer.from(await tarballResponse.arrayBuffer());
   const actual = createHash('sha256').update(bytes).digest('hex');
   if (actual !== checksum[1]) {
     throw new Error(`sha256 checksum mismatch for ${tarballName}: expected ${checksum[1]}, got ${actual}`);
   }
-  writeFileSync(tarballPath, bytes);
-  auditRuntimeTarball(tarballPath, {
+  if (tarballDir === null) {
+    writeFileSync(tarballPath, bytes);
+  }
+  const audit = auditRuntimeTarball(tarballPath, {
     requiredEntries: REQUIRED_NATIVE_TARBALL_ENTRIES,
   });
-  log('-- ✓ sha256 + sidecar audit of the CI-built universal tarball passed');
+  if (audit.version !== version) {
+    throw new Error(`Tarball package.json version ${JSON.stringify(audit.version)} does not match expected ${version}`);
+  }
+  if (audit.private) {
+    throw new Error(`Tarball ${tarballName} still has private:true and cannot be published`);
+  }
+  log('-- ✓ sha256 + manifest + sidecar audit of the CI-built universal tarball passed');
+
+  if (!isDryRun && isVersionAlreadyPublished(version)) {
+    log(`-- ✓ @kodax-ai/kodax@${version} is already published on registry.npmjs.org; skipping duplicate publish (idempotent rerun)`);
+    return;
+  }
 
   // Force official npm registry — repo .npmrc pins npmmirror for fast
   // dev installs, but publish must always go to registry.npmjs.org.
@@ -575,8 +667,10 @@ async function publishCiTarball(pkg, version) {
     'publish',
     tarballPath,
     '--registry=https://registry.npmjs.org/',
+    '--access=public',
+    `--tag=${distTag}`,
   ];
-  args.push(`--tag=${version.split('-')[1]?.split('.')[0] ?? 'latest'}`);
+  if (useProvenance) args.push('--provenance');
   if (isDryRun) args.push('--dry-run');
   if (otp) args.push(`--otp=${otp}`);
   log(`-- npm ${args.join(' ')}`);
@@ -587,7 +681,7 @@ async function publishCiTarball(pkg, version) {
   if (isDryRun) {
     log('Dry run complete. Nothing was actually published.');
   } else {
-    log(`Published @kodax-ai/kodax@${version}.`);
+    log(`Published @kodax-ai/kodax@${version} (dist-tag: ${distTag}).`);
     log(`Verify: npm view @kodax-ai/kodax@${version} version --registry=https://registry.npmjs.org/`);
     log('(Registry propagation can take 30-120s.)');
   }

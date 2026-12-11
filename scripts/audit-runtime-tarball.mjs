@@ -65,7 +65,12 @@ export function auditRuntimeTarball(tarballPath, options = {}) {
       if (source.includes(retired)) throw new Error(`${entry}: retired runtime remains: ${retired}`);
     }
   }
-  return { tarball: absoluteTarball, bundleEntries: entries.length };
+  return {
+    tarball: absoluteTarball,
+    bundleEntries: entries.length,
+    version: pkg.version,
+    private: pkg.private === true,
+  };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

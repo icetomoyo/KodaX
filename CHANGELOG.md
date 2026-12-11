@@ -6,6 +6,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security & Release
+
+- **FEATURE_262 (npm 12 install-time security & automatic GitHub Actions OIDC npm publishing)**:
+  - Recorded root `package.json#allowScripts` deny policy (`esbuild: false`,
+    `fsevents: false`) and switched every `npm ci` in `.github/workflows/ci.yml`
+    and `.github/workflows/release.yml` to `npm ci --ignore-scripts`.
+  - Added deterministic supply-chain gate `tests/supply-chain-security.test.mjs`
+    and a Node 24 + `npm@12` compatibility and clean no-script consumer gate
+    (`npm-12-compat`) in CI.
+  - Added automatic job-scoped OIDC `publish-npm` (`id-token: write`, no
+    `NPM_TOKEN` / `--otp`) right after GitHub Release in `release.yml`,
+    reusing `scripts/release.mjs --tarball-dir=... --expected-tag=... --provenance`
+    with idempotent already-published checks, SLSA provenance readback,
+    `npm audit signatures`, and clean consumer smoke; local `npm run release`
+    remains as manual 2FA break-glass fallback.
+
 ### Breaking
 
 - FEATURE_322 narrows the `@kodax-ai/kodax/client` and `/runtime` exports.

@@ -47,7 +47,7 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Install Linux sandbox dependencies
         run: sudo apt-get update && sudo apt-get install -y bubblewrap socat ripgrep
@@ -60,10 +60,10 @@ jobs:
           test "$(sysctl -n kernel.unprivileged_userns_clone)" = 1
           bwrap --ro-bind / / --unshare-net --unshare-pid --proc /proc true
 
-      - name: Check Host isolation and workspace dependency cycles
+      - name: Check Host isolation, supply-chain security, and workspace dependency cycles
         if: matrix.gates
         run: |
-          node --test tests/workspace-cycles.test.mjs
+          node --test tests/workspace-cycles.test.mjs tests/supply-chain-security.test.mjs
           npm run check:cycles
 
       - name: Build packages
@@ -303,7 +303,7 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Install Linux sandbox dependencies
         run: sudo apt-get update && sudo apt-get install -y bubblewrap socat ripgrep
@@ -347,7 +347,7 @@ jobs:
           node-version: '22'
           cache: 'npm'
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
       - name: Build platform test inputs
         run: npm run build
       - name: Windows recovery, credentials and permission contracts
@@ -389,7 +389,7 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Cache packaged Electron smoke toolchain
         id: electron-smoke-cache
@@ -510,7 +510,7 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Install Linux sandbox dependencies
         if: runner.os == 'Linux'
@@ -564,7 +564,7 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Build packages and Runtime Worker
         run: |
@@ -600,3 +600,66 @@ jobs:
           src/sdk-runtime.test.ts
           --testNamePattern "persists session settings and applies them as run defaults"
           --reporter=dot
+
+  npm-12-compat:
+    name: npm 12 security & consumer gate (node 24)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install npm 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install -g npm@12 --registry=https://registry.npmjs.org
+          npm_ver="$(npm --version)"
+          echo "Using npm ${npm_ver}"
+          case "$npm_ver" in
+            12.*) ;;
+            *) echo "Expected npm 12.x, got ${npm_ver}" >&2; exit 1 ;;
+          esac
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Verify supply-chain security policy and pending install scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/supply-chain-security.test.mjs
+          pending="$(npm approve-scripts --allow-scripts-pending)"
+          printf '%s\n' "$pending"
+          if printf '%s\n' "$pending" | grep -qi 'not yet covered'; then
+            echo "Unexpected unreviewed install scripts under package.json#allowScripts" >&2
+            exit 1
+          fi
+
+      - name: Build with npm 12
+        run: npm run build
+
+      - name: Pack tarball and verify clean no-script consumer install
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/release.mjs --skip-build --pack-only
+          version="$(node -p "require('./package.json').version")"
+          tarball="${GITHUB_WORKSPACE}/kodax-ai-kodax-${version}.tgz"
+          consumer_dir="$(mktemp -d "${RUNNER_TEMP}/kodax-npm12-consumer-XXXXXX")"
+          cd "$consumer_dir"
+          npm init -y >/dev/null
+          npm install --ignore-scripts --registry=https://registry.npmjs.org "$tarball"
+          cli_ver="$(./node_modules/.bin/kodax --version | tr -d '\r\n')"
+          [ "$cli_ver" = "$version" ] || { echo "CLI version mismatch: ${cli_ver} != ${version}" >&2; exit 1; }
+          node --input-type=module -e "
+            import { ensureKodaXHostClient } from '@kodax-ai/kodax/client';
+            import { createKodaXRuntime } from '@kodax-ai/kodax/runtime';
+            if (typeof ensureKodaXHostClient !== 'function' || typeof createKodaXRuntime !== 'function') {
+              throw new Error('Missing expected public SDK exports from packed tarball');
+            }
+          "

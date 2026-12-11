@@ -47,14 +47,27 @@ on one commit.
   or a partial target in its first minutes.
 - The same run publishes once CI, all five archive checks and the npm
   package checks are green: it creates the lightweight tag at the dispatched
-  commit and the GitHub Release from that run's own artifacts. It refuses to
-  move a tag that already exists. A tag created by the workflow token does
-  not start a second run.
-- A tag without a prerelease label (`v0.7.97`, not `v0.7.97-rc.11`) makes
+  commit and the GitHub Release from that run's own artifacts, then
+  automatically runs the `publish-npm` job (`permissions: { contents: read,
+  id-token: write }`) to publish that exact audited universal tarball to
+  `https://registry.npmjs.org/` through GitHub Actions OIDC Trusted Publishing
+  (`--provenance`, no `NPM_TOKEN`, no `--otp`). It refuses to move a tag that
+  already exists, and skips duplicate npm publication idempotently if that
+  exact version is already on npm. A tag created by the workflow token does not
+  start a second run.
+- A tag without a prerelease label (`v0.8.0`, not `v0.8.0-alpha.1`) makes
   the same run publish a full GitHub release instead of a pre-release, and
-  `npm run release` then publishes the CI-built tarball with `--tag=latest`.
-  The dist-tag is the label after the first dash of the package version, or
-  `latest` when there is none.
+  `publish-npm` publishes the CI-built tarball with `--tag=latest`.
+  Prerelease versions automatically resolve to `--tag=alpha`, `--tag=beta`, or
+  `--tag=rc`; unknown prerelease labels fail closed. After publication,
+  `publish-npm` waits for registry readback, verifies SLSA provenance metadata
+  and `npm audit signatures`, and runs a clean `--ignore-scripts` consumer CLI
+  and SDK smoke test.
+- One-time external prerequisite before the first OIDC release: configure
+  `@kodax-ai/kodax` on `npmjs.com` (`Settings → Trusted Publisher → GitHub
+  Actions`) for `icetomoyo/KodaX` and workflow filename `release.yml` (no
+  environment). After the first verified OIDC release, retire any old
+  long-lived npm publish tokens or bypass-2FA GATs.
 - If a job fails, re-run failed jobs on the same run; the publish job runs
   when they pass. A source or workflow fix needs a new commit and dispatch.
 - Dispatch without `release_tag` for a candidate-only run. Pushing a `v*` tag
@@ -82,10 +95,14 @@ on one commit.
   to a whole KiB (5 MiB + 9 KiB from rc.4; ADR-086). When it fails, attribute
   the growth per module and fix an unexpected block. Reset it only under the
   DD "CLI bundle budget" rules.
-- The maintainer publishes the CI-built tarball with `npm run release`, the
-  same command as `node scripts/release.mjs`: it downloads the release asset,
-  checks its sha256 and audits the sidecars. The tree must be clean, untracked
-  files included, and unknown arguments are refused.
+- **Manual break-glass fallback only**: if GitHub Actions OIDC publication is
+  unavailable, a maintainer can publish the CI-built GitHub Release tarball
+  locally with `npm run release` (or `node scripts/release.mjs --otp=<code>`):
+  it downloads the release asset, checks its sha256, verifies the manifest and
+  sidecars, and skips duplicate publish if the version is already on npm. The
+  tree must be clean, untracked files included, and unknown arguments are
+  refused. All CI and Release `npm ci` steps run with `--ignore-scripts` and
+  root `package.json#allowScripts` explicitly denies `esbuild` and `fsevents`.
 
 ## v0.7.97 release preparation
 

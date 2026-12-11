@@ -293,5 +293,9 @@
       "@azure/logger": "1.3.0",
       "@typespec/ts-http-runtime": "0.3.1"
     }
+  },
+  "allowScripts": {
+    "esbuild": false,
+    "fsevents": false
   }
 }

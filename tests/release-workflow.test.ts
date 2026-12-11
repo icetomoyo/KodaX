@@ -525,7 +525,7 @@ describe('GitHub release workflow', () => {
 describe('release command line', () => {
   // Flags npm itself would read must not leak in from the shell running the tests.
   const baseEnv = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !/^npm_config_(dry_run|skip_build|pack_only|artifacts|otp)$/i.test(key)),
+    Object.entries(process.env).filter(([key]) => !/^npm_config_(dry_run|skip_build|pack_only|artifacts|provenance|otp|tarball_dir|expected_tag)$/i.test(key)),
   );
   const release = (args: readonly string[], env: NodeJS.ProcessEnv = {}) =>
     spawnSync(process.execPath, [resolve('scripts/release.mjs'), ...args], {
@@ -541,6 +541,18 @@ describe('release command line', () => {
       expect(result.stderr).toMatch(/unknown argument/);
       expect(result.stdout).not.toContain('Version:');
     }
+  });
+
+  it('refuses combining OIDC --provenance with manual --otp', () => {
+    const result = release(['--dry-run', '--provenance', '--otp=123456']);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/--provenance.*--otp/);
+  });
+
+  it('refuses publishing when --expected-tag disagrees with package.json version', () => {
+    const result = release(['--dry-run', '--expected-tag=v0.0.0-mismatch']);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/Expected tag v0\.0\.0-mismatch does not match/);
   });
 
   it('reads the flags npm keeps for itself when `npm run release` is called without --', () => {
