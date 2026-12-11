@@ -10,6 +10,7 @@ import { staticText } from './prompts/static-text.js';
  */
 
 import { buildLocalExecutionFailure, childExecutionFailure } from './execution-failure.js';
+import { createSessionControl } from './session-control.js';
 import { execFileSync } from 'child_process';
 import { assertNoGitInstallPromptSync } from '@kodax-ai/agent';
 import { randomUUID } from 'node:crypto';
@@ -1447,7 +1448,7 @@ async function runReadChildBody(
   scope: ChildIsolationScope,
   options: ChildExecutorOptions,
 ): Promise<KodaXChildAgentResult> {
-  const recoveryControl = (await import('./running-session.js')).createSessionControl();
+  const recoveryControl = createSessionControl();
   let iteration: KodaXChildAgentResult['iteration'];
   const childEvents = buildChildEvents(
     bundle.id,
@@ -1754,7 +1755,7 @@ async function runWriteChildBody(
   scope: ChildIsolationScope,
   options: ChildExecutorOptions,
 ): Promise<KodaXChildAgentResult> {
-  const recoveryControl = (await import('./running-session.js')).createSessionControl();
+  const recoveryControl = createSessionControl();
   const childCtx = scope.ctx;
   let iteration: KodaXChildAgentResult['iteration'];
   const childEvents = buildChildEvents(

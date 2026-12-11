@@ -86,13 +86,15 @@ import {
   MANAGED_RUNNER_PANIC_ITERATIONS,
 } from '../../../constants.js';
 import {
-  bucketProviderPayloadSize,
   cleanupIncompleteToolCalls,
-  describeTransientProviderRetry,
-  emitResilienceDebug,
-  estimateProviderPayloadBytes,
   validateAndFixToolHistory,
-} from '../../../agent.js';
+} from '@kodax-ai/agent';
+import {
+  bucketProviderPayloadSize,
+  estimateProviderPayloadBytes,
+} from '../../../agent-runtime/provider-payload.js';
+import { describeTransientProviderRetry } from '../../../agent-runtime/provider-retry-policy.js';
+import { emitResilienceDebug } from '../../../agent-runtime/resilience-debug.js';
 import {
   ProviderRecoveryCoordinator,
   StableBoundaryTracker,

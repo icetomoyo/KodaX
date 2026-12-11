@@ -60,12 +60,12 @@ import {
 import { buildCapabilityContextSections, workerStableCapabilityContent } from '../prompts/capability-sections.js';
 import { omitsKodaXGuidance, renderApplicationContextSections, type ApplicationContextSection } from '../prompts/prompt-spec.js';
 import { getSessionScratchDir } from '../session-scratch.js';
+import { buildAutoRepoIntelligenceContext } from '../agent-runtime/middleware/repo-intelligence.js';
+import { emitResilienceDebug } from '../agent-runtime/resilience-debug.js';
 import {
-  buildAutoRepoIntelligenceContext,
-  emitResilienceDebug,
   saveRequiredSessionSnapshot,
   saveSessionSnapshot,
-} from '../agent.js';
+} from '../agent-runtime/middleware/session-snapshot.js';
 import type { KodaXWrittenFile } from '../types.js';
 import {
   attachFailureResult,
