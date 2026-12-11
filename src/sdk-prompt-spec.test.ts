@@ -16,7 +16,7 @@ import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-a
 
 const directories: string[] = [];
 const spec: KodaXPromptSpec = { kodaxGuidance: 'omit', context: [
-  { key: 'house-style', kind: 'rule', text: 'APP_RULE_SENTINEL' },
+  { key: 'house-style', kind: 'rule', text: 'x'.repeat(32_000 - 'APP_RULE_SENTINELAPP_REFERENCE_SENTINEL'.length) + 'APP_RULE_SENTINEL' },
   { key: 'faq', kind: 'reference', text: 'APP_REFERENCE_SENTINEL' },
 ] };
 
@@ -75,6 +75,7 @@ it('applies a Session persona and prompt to the Run envelope a v2 client starts'
     expect(systemText).not.toContain('Assigned native agent identity');
     expect(systemText).not.toContain('APP_RULE_SENTINEL');
     expect(conversation).toContain('## Application rule: house-style');
+    expect(conversation).toContain('## Session Environment');
     expect(conversation).toContain('APP_RULE_SENTINEL');
     expect(conversation).toContain('APP_REFERENCE_SENTINEL');
   } finally {

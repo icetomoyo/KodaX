@@ -177,6 +177,7 @@ export interface SessionSummary {
   // so an embedder can filter a Partner session from a Coder session without a
   // full loadSession(). provider/model/etc. stay on the full-load runtimeInfo.
   readonly runtimeInfo?: {
+    executionCwd?: string;
     workspaceRoot?: string;
     gitRoot?: string;
     surface?: string;
@@ -642,11 +643,12 @@ async function listSessionsImpl(
 
 function extractRuntimeInfoSummary(
   ri: KodaXSessionRuntimeInfo,
-): { workspaceRoot?: string; gitRoot?: string; surface?: string; profileId?: string; titleSource?: 'first_input' | 'generated' | 'custom'; temporary?: boolean } | undefined {
+): SessionSummary['runtimeInfo'] {
   // FEATURE_247 (R5): include surface + profileId so a Partner session is
   // identifiable from the list without a full load, even when it has no
   // workspace root.
   const out = {
+    ...(ri.executionCwd ? { executionCwd: ri.executionCwd } : {}),
     ...(ri.workspaceRoot ? { workspaceRoot: ri.workspaceRoot } : {}),
     ...(ri.canonicalRepoRoot ? { gitRoot: ri.canonicalRepoRoot } : {}),
     ...(ri.surface ? { surface: ri.surface } : {}),

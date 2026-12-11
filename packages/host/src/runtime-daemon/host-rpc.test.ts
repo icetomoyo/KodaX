@@ -5941,7 +5941,7 @@ describe('v2 Host Tool leases served by the reverse bridge', () => {
     }
 
     it('serves the tools a service bound to a Session to a Run a person submits there, within the policy', async () => {
-      const { host, backend, user } = await threeParties();
+      const { host, backend, user, runtime, reverseBridgeHub } = await threeParties();
       await backend.request('lease.register', { requestId: 'tools-1', kind: 'host_tool', tools: [LOOKUP] });
       const calls = serve(backend, () => ({ result: { content: 'Order A1 ships on Friday.' } }));
       const policy = { tools: ['lookup_order'], leases: { hostTools: 'tools-1' } };
@@ -5949,6 +5949,14 @@ describe('v2 Host Tool leases served by the reverse bridge', () => {
       await backend.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
       // Everyone reads which leases are bound; nobody reads which client instance holds them.
       expect(await user.request('session.policy.get', { sessionId: session.id })).toEqual({ policy: { ...policy, interactions: 'reject' } });
+
+      const owner = await connect('owner', runtime, host.workspace, { reverseBridgeHub });
+      await owner.request('session.policy.update', { requestId: 'prompt', sessionId: session.id, ifPrompt: null,
+        policy: { prompt: { context: [{ key: 'editor', kind: 'rule', text: 'Answer briefly.' }] } } });
+      await expect(owner.request('session.policy.update', { requestId: 'stale', sessionId: session.id, ifPrompt: null,
+        policy: {} })).rejects.toMatchObject({ kodaxCode: 'conflict' });
+      await expect(owner.request('session.policy.update', { requestId: 'mixed', sessionId: session.id, ifPrompt: null,
+        policy: { skills: [] } })).rejects.toMatchObject({ kodaxCode: 'invalid_params' });
 
       const { input } = await user.request('input.submit', { requestId: 'input-1', sessionId: session.id, text: 'When does A1 ship?' }) as InputAnswer;
       const { run } = await user.request('run.wait', { runId: input.runId }) as RunAnswer;

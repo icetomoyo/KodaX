@@ -12,7 +12,7 @@ vi.mock('@kodax-ai/agent', async (importOriginal) => ({
   isCurrentProcessWindowsJobContained: () => true,
 }));
 
-function connectAcp(server: import('./acp_server.js').KodaXAcpServer,
+function connectAcp(server: import('../src/acp_server.js').KodaXAcpServer,
   requestPermission: Client['requestPermission'] = async () => ({ outcome: { outcome: 'cancelled' } })) {
   const request = new TransformStream<Uint8Array, Uint8Array>();
   const response = new TransformStream<Uint8Array, Uint8Array>();
@@ -71,12 +71,12 @@ it('shares ACP sessions across editors, detaches cleanly and reopens persisted s
     }
   }
   llm.registerModelProvider('acp-local', () => new Provider());
-  const { createKodaXRuntime } = await import("../tests/runtime-fixture.js");
+  const { createKodaXRuntime } = await import("./runtime-fixture.js");
   const { startRuntimeDaemonHost } = await import('@kodax-ai/host/internal/runtime-daemon/host');
   const { prepareRuntimeDaemonOwner, readRuntimeOwnerProcessStartIdentity,
     resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } = await import('@kodax-ai/host/internal/runtime-daemon/state');
   const { defaultRuntimeDaemonEndpoint } = await import('@kodax-ai/host/internal/runtime-daemon/transport');
-  const { KodaXAcpServer } = await import('./acp_server.js');
+  const { KodaXAcpServer } = await import('../src/acp_server.js');
   const probePath = path.join(homeDir, 'probe.txt');
   await writeFile(probePath, 'ACP tool output');
   const paths = resolveRuntimeDaemonPaths(homeDir);

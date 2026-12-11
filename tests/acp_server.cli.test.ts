@@ -5,15 +5,15 @@ import { ClientSideConnection, PROTOCOL_VERSION, ndJsonStream } from '@agentclie
 import type { KodaXHostClient } from '@kodax-ai/host/host-client';
 import { Command } from 'commander';
 import { afterEach, expect, it, vi } from 'vitest';
-import { disposeReplHosts, replHost } from '../tests/repl-v2-host.js';
-import { KodaXAcpServer, type KodaXAcpServerOptions } from './acp_server.js';
-import { configureKodaXAcpCommand } from './cli/acp.js';
+import { disposeReplHosts, replHost } from './repl-v2-host.js';
+import { KodaXAcpServer, type KodaXAcpServerOptions } from '../src/acp_server.js';
+import { configureKodaXAcpCommand } from '../src/cli/acp.js';
 
 const launcher = vi.hoisted(() => ({ ensure: vi.fn<() => Promise<KodaXHostClient<'local'>>>() }));
 vi.mock('@kodax-ai/host/internal/local-host-client', () => ({ ensureKodaXHostClient: launcher.ensure }));
 const servers: KodaXAcpServer[] = [];
 const clients: ClientSideConnection[] = [];
-vi.mock('./cli-lazy-components.js', () => ({
+vi.mock('../src/cli-lazy-components.js', () => ({
   loadAcpServer: async () => ({
     runAcpServer: async (options: KodaXAcpServerOptions) => {
       const server = new KodaXAcpServer(options);

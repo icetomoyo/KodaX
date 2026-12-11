@@ -1,11 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
 import type { KodaXHostClient } from '@kodax-ai/host/host-client';
-import { disposeReplHosts, MODEL, replHost } from '../tests/repl-v2-host.js';
+import { disposeReplHosts, MODEL, replHost } from './repl-v2-host.js';
 
 const launcher = vi.hoisted(() => ({ ensure: vi.fn<() => Promise<KodaXHostClient<'local'>>>() }));
 vi.mock('@kodax-ai/host/internal/local-host-client', () => ({ ensureKodaXHostClient: launcher.ensure }));
-import { KodaXAcpServer } from './acp_server.js';
+import { KodaXAcpServer } from '../src/acp_server.js';
 
 afterEach(async () => {
   vi.restoreAllMocks();

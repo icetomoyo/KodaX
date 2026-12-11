@@ -4,7 +4,9 @@ export const MANAGED_RUN_CONTEXT_SOURCE = 'managed-run-context';
 export const MANAGED_RUNTIME_CONTEXT_SOURCE = 'managed-runtime-context';
 
 const MANAGED_RUNTIME_CONTEXT_MAX_CHARS = 4_000;
-const MANAGED_RUN_CONTEXT_MAX_CHARS = 32_000;
+// Application entries have their own admission budget. Preserve the ordinary context budget alongside them.
+export const MANAGED_RUN_CONTEXT_MAX_CHARS = 32_000;
+const END_MARKER = '=== End Managed Run Context ===';
 
 function boundManagedContext(
   content: string,
@@ -24,14 +26,16 @@ export function isManagedRunContextMessage(message: KodaXMessage): boolean {
 export function createManagedRunContextMessage(
   content: string,
   metadata: Pick<KodaXMessage, 'turnId' | 'timestamp'> = {},
+  applicationSections: readonly { readonly content: string }[] = [],
 ): KodaXMessage {
+  const bounded = boundManagedContext(content, MANAGED_RUN_CONTEXT_MAX_CHARS, 'Managed run context truncated');
+  // Insert admitted entries inside the envelope after bounding potentially large repository evidence.
+  const body = bounded.endsWith(END_MARKER) ? bounded.slice(0, -END_MARKER.length).trimEnd() : bounded;
   return {
     role: 'user',
-    content: boundManagedContext(
-      content,
-      MANAGED_RUN_CONTEXT_MAX_CHARS,
-      'Managed run context truncated',
-    ),
+    content: applicationSections.length
+      ? [body, ...applicationSections.map(section => section.content), END_MARKER].join('\n\n')
+      : bounded,
     _synthetic: true,
     _source: MANAGED_RUN_CONTEXT_SOURCE,
     ...metadata,

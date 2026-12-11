@@ -261,11 +261,12 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
   'session.mcpServers.update': async ({ sessionId, mcpServers }, { engine }) =>
     engine('session.mcpServers.update', ({ runtime }) => runtime.sessions.updateMcpServers(sessionId, mcpServers)),
   'session.policy.get': async ({ sessionId }, caller) => ({ policy: toPolicy((await loadSession(caller, sessionId)).policy) }),
-  'session.policy.update': async ({ sessionId, policy }, caller) => {
-    const wanted = caller.service ? { interactions: 'reject', ...policy } : policy;
+  'session.policy.update': async ({ sessionId, policy, ifPrompt }, caller) => {
+    const wanted = caller.service && ifPrompt === undefined ? { interactions: 'reject', ...policy } : policy;
     const session = await caller.engine('session.policy.update', async ({ runtime }, { reverseBridge, leaseHolder }) => {
       await admittedSide(runtime, sessionId);
-      return runtime.sessions.updatePolicy({ sessionId, policy: bindSessionLeases(wanted, reverseBridge, leaseHolder) as ClientSessionPolicy });
+      return runtime.sessions.updatePolicy({ sessionId, ifPrompt,
+        policy: (ifPrompt === undefined ? bindSessionLeases(wanted, reverseBridge, leaseHolder) : wanted) as ClientSessionPolicy });
     });
     return { policy: toPolicy(session.policy) };
   },

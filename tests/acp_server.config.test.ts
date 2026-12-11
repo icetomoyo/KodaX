@@ -1,25 +1,25 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, symlink, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { TransformStream } from 'node:stream/web';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ClientSideConnection, PROTOCOL_VERSION, ndJsonStream, type SessionNotification } from '@agentclientprotocol/sdk';
 import { KodaXBaseProvider, registerModelProvider } from '@kodax-ai/llm';
 import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
-import { disposeReplHosts, MODEL, replHost } from '../tests/repl-v2-host.js';
+import { disposeReplHosts, MODEL, replHost } from './repl-v2-host.js';
 
 const launcher = vi.hoisted(() => ({ ensure: vi.fn<() => Promise<KodaXHostClient<'local'>>>() }));
 vi.mock('@kodax-ai/host/internal/local-host-client', () => ({ ensureKodaXHostClient: launcher.ensure }));
-import { KodaXAcpServer } from './acp_server.js';
+import { KodaXAcpServer } from '../src/acp_server.js';
 
 afterEach(async () => {
   launcher.ensure.mockReset();
   await disposeReplHosts();
 });
 
-async function connect(appendSystemPrompt?: string) {
+async function connect(appendSystemPrompt?: string, fixed = false) {
   const host = await replHost('answer');
   launcher.ensure.mockResolvedValue(host.client);
-  const server = new KodaXAcpServer({ homeDir: host.homeDir, logLevel: 'off', appendSystemPrompt });
+  const server = new KodaXAcpServer({ homeDir: host.homeDir, logLevel: 'off', appendSystemPrompt, ...(fixed ? { cwd: host.homeDir } : {}) });
   const requests = new TransformStream<Uint8Array, Uint8Array>();
   const responses = new TransformStream<Uint8Array, Uint8Array>();
   server.attach(requests.readable, responses.writable);
@@ -150,3 +150,49 @@ it('lists Host sessions by cwd and resumes the next page using its opaque cursor
     await expect(acp.unstable_listSessions({ cwd: 'relative' })).rejects.toMatchObject({ code: -32602 });
   } finally { await server.dispose(); }
 }, 60_000);
+
+it('scopes list, load and resume to the fixed working directory before replay or changes', async () => {
+  const { client, server, homeDir, sessionId, acp, updates } = await connect('Fixed rule', true);
+  try {
+    const sibling = path.join(homeDir, 'other');
+    await mkdir(sibling);
+    const { session } = await client.call('session.create', { projectRoot: sibling, title: 'Other project', requestId: createRequestId() });
+    const elsewhere = { cwd: homeDir, sessionId: session.id, mcpServers: [] };
+    await expect(acp.loadSession(elsewhere)).rejects.toMatchObject({ code: -32002 });
+    await expect(acp.unstable_resumeSession(elsewhere)).rejects.toMatchObject({ code: -32002 });
+    expect(updates).toEqual([]);
+    expect((await client.call('session.policy.get', { sessionId: session.id })).policy).toEqual({});
+    for (const cwd of [undefined, sibling]) {
+      expect((await acp.unstable_listSessions({ cwd })).sessions).toMatchObject([{ sessionId }]);
+    }
+    await expect(acp.unstable_resumeSession({ sessionId, cwd: sibling })).resolves.toHaveProperty('modes');
+    const alias = homeDir + '-alias';
+    await symlink(homeDir, alias, 'junction');
+    try {
+      const { session: aliased } = await client.call('session.create', { projectRoot: alias, requestId: createRequestId() });
+      await expect(acp.unstable_resumeSession({ sessionId: aliased.id, cwd: alias })).resolves.toHaveProperty('modes');
+    } finally { await unlink(alias); }
+  } finally { await server.dispose(); }
+});
+
+it('preserves a concurrent policy edit while refreshing ACP instructions', async () => {
+  const { client, server, sessionId, homeDir, acp } = await connect('Standing rule');
+  const call = client.call.bind(client);
+  const other = { key: 'collaborator', kind: 'reference' as const, text: 'Concurrent reference' };
+  let inserted = false;
+  const spy = vi.spyOn(client, 'call').mockImplementation((async (method: string, params: Record<string, unknown>) => {
+    const result = await (call as (method: string, params: Record<string, unknown>) => Promise<unknown>)(method, params);
+    if (!inserted && method === 'session.policy.get') {
+      inserted = true;
+      await call('session.policy.update', { requestId: createRequestId(), sessionId, policy: { skills: [], prompt: { context: [other] } } });
+    }
+    return result;
+  }) as typeof client.call);
+  try {
+    await acp.unstable_resumeSession({ sessionId, cwd: homeDir });
+    expect(inserted).toBe(true);
+    expect((await call('session.policy.get', { sessionId })).policy).toEqual({ skills: [], prompt: { context: [
+      other, { key: 'acp-cli-instructions', kind: 'rule', text: 'Standing rule' },
+    ] } });
+  } finally { spy.mockRestore(); await server.dispose(); }
+});

@@ -435,7 +435,12 @@ export const SESSION_METHODS = {
     primitive: 'command',
     resend: 'auto',
     plane: 'trusted',
-    params: hostCommandParams({ sessionId: SessionRef, policy: SessionPolicy }),
+    params: hostCommandParams({
+      sessionId: SessionRef,
+      policy: SessionPolicy,
+      /** With this precondition, only policy.prompt is accepted and replaced. Use null for an absent prompt. */
+      ifPrompt: PromptSpec.nullable().optional(),
+    }),
     result: hostResult({ policy: SessionPolicy }),
   },
   // Each of these names a state, so sending one again changes nothing.

@@ -889,6 +889,9 @@ Kind: command · Resend: auto · Who: owner, service
 | `policy.defaultSkill` | object | no | The Skill each input of the Session runs through, with the text of the input as its arguments. An input that names another Skill runs through that one instead. It is read when a Run starts, so an input waiting in the queue takes the one its Session has then. When the project of the Session has no Skill of that name, the input is refused with `not_found` and the reason `default_skill_unavailable`, or, if it waited, stays queued saying so. |
 | `policy.leases` | object | no | Leases of the creator that every Run of the Session uses, whoever submits it. Their requests go to the client instance that bound them, which must hold them and connect with an `instanceSecret`. A Run there brings no leases of its own. While that instance is away, a Run that needs the key is refused with `unavailable`, and a tool call waits for it to come back. After a Host restart it registers again under the same `requestId`. |
 | `policy.verification` | object | no | What every Run is checked against before it counts as done. A Run that is continued after a restart keeps the one it started with. Anyone who can reach the Session reads it through `session.policy.get`. |
+| `ifPrompt` | object or null | no | With this precondition, only policy.prompt is accepted and replaced. Use null for an absent prompt. |
+| `ifPrompt.kodaxGuidance` | "keep" or "omit" | no | `omit` leaves out the Host's own working guidance. |
+| `ifPrompt.context` | object[] | no | Each key names one entry. All the text together stays within 32,000 characters. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |

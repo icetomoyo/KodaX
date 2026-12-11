@@ -41,10 +41,8 @@ function acpSdk(): AcpSdk {
 }
 import {
   KODAX_DEFAULT_PROVIDER,
-  assertKodaXPromptSpec,
   type KodaXContextTokenSnapshot,
   type KodaXOptions,
-  type KodaXMcpServerConfig,
   type KodaXReasoningMode,
   type KodaXWireReasoningEffort,
   normalizeReasoningEffortValue,
@@ -75,7 +73,6 @@ import {
   type AcpLogLevel,
 } from './acp_logger.js';
 import {
-  ACP_PERMISSION_MODE_IDS,
   AcpEventEmitter,
   type AcpEventSink,
   type AcpPermissionMode,
@@ -94,7 +91,9 @@ import {
   type RuntimeRunHandle,
 } from './sdk-runtime.js';
 import { mapLegacyReasoningModeToEffortIntent } from '@kodax-ai/llm';
-import { buildModeState, normalizeAcpPermissionMode, readAcpConfig } from './acp-config.js';
+import { buildModeState, normalizeAcpPermissionMode, parseSessionMode, readAcpConfig, updateAcpConfig } from './acp-config.js';
+import { convertAcpMcpServers, mergeInstructions, sessionInstructions, reopenAcpSession, listAcpSessions,
+  type AcpInstructions } from './acp-sessions.js';
 import { readAcpHistory } from './acp-history.js';
 import { uploadAcpImages } from './acp-images.js';
 import { observeAcpClientPrompt } from './acp-client-view.js';
@@ -112,47 +111,6 @@ import type {
 } from '@kodax-ai/coding/client-contract';
 
 type HostSettingsPatch = HostCallParams<'session.settings.update'>['patch'];
-type AcpInstructions = NonNullable<HostCallParams<'session.policy.update'>['policy']['prompt']>;
-
-function sessionInstructions(meta: NewSessionRequest['_meta']): string | undefined {
-  const kodax = meta?.kodax;
-  if (!kodax || typeof kodax !== 'object' || !('systemPrompt' in kodax)) return undefined;
-  const spec = kodax.systemPrompt;
-  if (!spec || typeof spec !== 'object' || !('append' in spec)) return undefined;
-  if (typeof spec.append !== 'string') {
-    throw acpSdk().RequestError.invalidParams({ details: '_meta.kodax.systemPrompt.append must be a string.' });
-  }
-  return spec.append;
-}
-
-function mergeInstructions(previous: AcpInstructions | undefined, cli: string | undefined, session: string | undefined) {
-  const context = [...(previous?.context ?? [])];
-  let changed = false;
-  for (const [key, text] of [['acp-cli-instructions', cli ?? ''], ['acp-session-instructions', session]] as const) {
-    if (text === undefined) continue;
-    const index = context.findIndex(entry => entry.key === key);
-    if (text === '') {
-      if (index < 0) continue;
-      context.splice(index, 1);
-    } else {
-      if (context[index]?.text === text && context[index].kind === 'rule') continue;
-      const entry = { key, kind: 'rule' as const, text };
-      if (index < 0) context.push(entry);
-      else context[index] = entry;
-    }
-    changed = true;
-  }
-  if (!changed) return previous;
-  const prompt = { ...previous, context };
-  try {
-    assertKodaXPromptSpec(prompt);
-  } catch (error) {
-    const details = error instanceof Error ? error.message : String(error);
-    throw acpSdk().RequestError.invalidParams({ details }, details);
-  }
-  return prompt;
-}
-
 /** The shared Host ACP runs on, and the view plane the REPL reads it through. */
 interface AcpHost {
   readonly client: KodaXHostClient<'local'>;
@@ -273,27 +231,6 @@ function resolvePromptEffortOverride(params: PromptRequest): AcpPromptEffortOver
   }
 }
 
-/** The Host runs in a separate process, so its stdio children need the session cwd. */
-function convertAcpMcpServers(servers: McpServer[], hostCwd?: string) {
-  const result: Record<string, KodaXMcpServerConfig & Record<string, unknown>> = Object.create(null);
-  for (const server of servers) {
-    if ('command' in server) {
-      result[server.name] = {
-        type: 'stdio', command: server.command, args: server.args ?? [],
-        ...(hostCwd ? { cwd: hostCwd } : {}),
-        env: server.env?.length ? Object.fromEntries(server.env.map(({ name, value }) => [name, value])) : undefined,
-      };
-    } else {
-      result[server.name] = {
-        type: hostCwd && server.type === 'http' ? 'streamable-http' : server.type,
-        url: server.url,
-        headers: server.headers?.length ? Object.fromEntries(server.headers.map(({ name, value }) => [name, value])) : undefined,
-      };
-    }
-  }
-  return result;
-}
-
 function dedupeExtensionPaths(paths: string[]): string[] {
   const result: string[] = [];
   for (const value of paths) {
@@ -407,20 +344,6 @@ function watchRuntimePermissionSettlement(
     closeSubscription = () => subscription.close();
   });
   return { settled, close: () => closeSubscription?.() };
-}
-
-function parseSessionMode(mode: string | undefined): AcpPermissionMode {
-  if (mode === 'auto-in-project') {
-    return 'auto';
-  }
-  if (mode && ACP_PERMISSION_MODE_IDS.includes(mode as AcpPermissionMode)) {
-    return mode as AcpPermissionMode;
-  }
-
-  throw acpSdk().RequestError.invalidParams(
-    { modeId: mode },
-    'Invalid session mode. Expected one of: plan, accept-edits, auto, full-access.',
-  );
 }
 
 function parsePermissionInputPreview(value: string | undefined): Record<string, unknown> {
@@ -900,18 +823,8 @@ export class KodaXAcpServer implements Agent {
 
   async unstable_listSessions({ cwd, cursor }: ListSessionsRequest): Promise<ListSessionsResponse> {
     if (!this.hostReady) throw acpSdk().RequestError.methodNotFound('session/list');
-    if (cwd != null && !path.isAbsolute(cwd)) {
-      throw acpSdk().RequestError.invalidParams({ details: 'Session list cwd must be an absolute path.' });
-    }
     const { client } = await acpRequest(this.hostReady);
-    const { items, nextCursor } = await acpRequest(client.call('session.list', {
-      projectRoot: cwd ?? undefined, cursor: cursor ?? undefined,
-    }));
-    return { nextCursor, sessions: items.map(item => {
-      const updated = item.lastMessageAt ?? item.createdAt;
-      return { sessionId: item.id, cwd: path.resolve(item.executionCwd ?? item.workspaceRoot ?? item.gitRoot ?? this.defaultCwd),
-        title: item.title, updatedAt: updated === undefined ? undefined : new Date(updated).toISOString() };
-    }) };
+    return acpRequest(listAcpSessions(client, { cwd, cursor }, this.defaultCwd, this.hasFixedCwd));
   }
 
   async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
@@ -927,17 +840,7 @@ export class KodaXAcpServer implements Agent {
     const { client } = await this.hostReady;
     const { sessionId } = params;
     const requested = this.sessionCwd(params.cwd);
-    const { session: saved } = await client.call('session.get', { sessionId });
-    const cwd = saved.executionCwd ?? saved.workspaceRoot ?? requested;
-    const { policy } = await client.call('session.policy.get', { sessionId });
-    const prompt = mergeInstructions(policy.prompt, this.appendSystemPrompt, sessionInstructions(params._meta));
-    if (params.mcpServers !== undefined) {
-      await client.call('session.mcpServers.update', { requestId: createRequestId(), sessionId,
-        mcpServers: convertAcpMcpServers(params.mcpServers, cwd) });
-    }
-    if (prompt !== policy.prompt) {
-      await client.call('session.policy.update', { requestId: createRequestId(), sessionId, policy: { ...policy, prompt } });
-    }
+    const cwd = await reopenAcpSession(client, params, requested, this.hasFixedCwd, this.appendSystemPrompt);
     if (this.initialHostSettings.skillDirs) {
       await this.updateSessionSettings(sessionId, { skillDirs: this.initialHostSettings.skillDirs });
     }
@@ -989,27 +892,7 @@ export class KodaXAcpServer implements Agent {
     if (!this.hostReady) throw acpSdk().RequestError.methodNotFound('session/set_config_option');
     const session = this.requireSession(sessionId);
     const { client } = await this.hostReady;
-    const { state, settings, revision } = await readAcpConfig(client, sessionId, this.defaultPermissionMode);
-    const option = state.configOptions.find(item => item.id === configId);
-    if (!option?.options.some(choice => 'value' in choice && choice.value === value)) {
-      throw acpSdk().RequestError.invalidParams({ details: `Unknown session configuration option or value: ${configId}=${value}` });
-    }
-
-    let patch: HostSettingsPatch;
-    if (configId === 'model') {
-      const slash = value.indexOf('/');
-      const provider = value.slice(0, slash);
-      const model = value.slice(slash + 1);
-      const { items } = await client.call('provider.reasoning.efforts', { provider, model });
-      const effort = settings.effort === 'none' ? 'off' : settings.effort;
-      patch = { provider, model, ...(effort && !items.includes(effort) ? { effort: null } : {}) };
-    } else if (configId === 'thought_level') {
-      patch = { effort: value === 'auto' ? null : value === 'off' ? 'none' : value };
-    } else {
-      patch = { permissionMode: parseSessionMode(value) };
-    }
-    await client.call('session.settings.update', { sessionId, requestId: createRequestId(), ifRevision: revision, patch });
-    const { state: updated } = await readAcpConfig(client, sessionId, this.defaultPermissionMode);
+    const updated = await updateAcpConfig(client, { sessionId, configId, value }, this.defaultPermissionMode);
     await this.publishMode(session, updated.modes.currentModeId);
     await this.sendSessionUpdate({ sessionId, update: { sessionUpdate: 'config_option_update', configOptions: updated.configOptions } });
     session.sentConfigOptions = JSON.stringify(updated.configOptions);

@@ -3984,6 +3984,57 @@
           },
           "additionalProperties": false
         },
+        "ifPrompt": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kodaxGuidance": {
+                  "type": "string",
+                  "enum": [
+                    "keep",
+                    "omit"
+                  ]
+                },
+                "context": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "rule",
+                          "reference"
+                        ]
+                      },
+                      "text": {
+                        "type": "string",
+                        "maxLength": 32000,
+                        "pattern": "\\S"
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "kind",
+                      "text"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "_meta": {
           "type": "object",
           "propertyNames": {

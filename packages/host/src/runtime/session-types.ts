@@ -305,8 +305,9 @@ export interface RuntimeSessionSettings {
   readonly permissionMode?: RuntimePermissionMode;
   readonly executionCwd?: string;
   readonly shellExecution?: KodaXShellExecutionContract;
-  /** Directories outside the project this Session writes to as if they were in it. */
+  /** Additional Skill discovery directories for this Session. */
   readonly skillDirs?: readonly string[];
+  /** Directories outside the project this Session writes to as if they were in it. */
   readonly writableRoots?: readonly string[];
   /** Directories mounted read-only for this Session. */
   readonly readOnlyRoots?: readonly string[];
@@ -557,9 +558,14 @@ export interface RuntimeSessionService {
   create(input?: RuntimeCreateSessionInput): Promise<RuntimeSession>;
   rename(input: { readonly sessionId: string; readonly title?: string }): Promise<RuntimeSession>;
   promote(input: RuntimePromoteSessionInput): Promise<RuntimeSessionPromotionResult>;
-  /** Replaces the whole policy, for the Runs that start from then on. Absent fields are gone afterwards. */
+  /** Replaces the private MCP servers of an idle Session. */
   updateMcpServers(sessionId: string, servers: Readonly<Record<string, unknown>>): Promise<{ updated: boolean; servers: string[] }>;
-  updatePolicy(input: { readonly sessionId: string; readonly policy: ClientSessionPolicy }): Promise<RuntimeSession>;
+  /** Replaces the policy for future Runs. With ifPrompt, updates only the matching prompt. */
+  updatePolicy(input: {
+    readonly sessionId: string;
+    readonly policy: ClientSessionPolicy;
+    readonly ifPrompt?: ClientSessionPolicy['prompt'] | null;
+  }): Promise<RuntimeSession>;
   readPromotion(sessionId: string, requestId: string): Promise<RuntimeSessionPromotionResult | null>;
   load(
     sessionId: string,

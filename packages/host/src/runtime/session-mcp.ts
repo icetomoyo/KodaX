@@ -220,7 +220,7 @@ export async function initializeSessionMcp({
   setActiveUserInteraction(sharedElicitSurface);
   if (fs.existsSync(sessionMcpDir)) {
     reportStartupProgress({ stage: 'initializing', phase: 'sessions' });
-    const summaries = await sessionManager.listSessions({ includeArchived: true });
+    const summaries = await sessionManager.listSessions({ scope: "all", includeArchived: true, limit: Number.MAX_SAFE_INTEGER });
     const knownSessions = new Set(summaries.map((summary) => summary.id));
     const archivedSessions = new Set(
       summaries

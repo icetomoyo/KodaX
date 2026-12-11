@@ -3,7 +3,7 @@ import { isSideId } from '../side-chat.js';
 import { createSessionArchivedError } from './errors.js';
 import { authoritativeSessionRun } from './run-state.js';
 import { awaitRuntimeReadOperation, createRuntimeReadBudget, sessionReadOptionsFromBudget } from './session-admission.js';
-import { assertSessionMutationAllowed } from './session-settings.js';
+import { assertSessionMutationAllowed, canonicalJson } from './session-settings.js';
 import { toRuntimeSessionSummary } from './session-summary.js';
 import { promoteSessionMetadata } from '@kodax-ai/agent';
 import { cancelPromptCacheWarming } from '@kodax-ai/coding';
@@ -92,6 +92,10 @@ export function createSessionLifecycleCommands(deps: Pick<RuntimeSessionServiceD
     },
 
     async updatePolicy(input) {
+      const { ifPrompt } = input;
+      if (ifPrompt !== undefined && Object.keys(input.policy).some(key => key !== 'prompt')) {
+        throw Object.assign(new Error('A conditional prompt update may change only policy.prompt.'), { code: 'invalid_params' });
+      }
       const policy = parseSessionPolicy(input.policy);
       const mutate = manager.storage.mutateRuntimeInfo;
       if (mutate === undefined) throw new Error('Session storage cannot replace the Session policy.');
@@ -99,9 +103,16 @@ export function createSessionLifecycleCommands(deps: Pick<RuntimeSessionServiceD
         ensureOpen();
         await admission.loadRequired(input.sessionId);
         // A Run already working keeps the policy it was admitted with; the next one reads this.
-        const found = await mutate.call(manager.storage, input.sessionId, ({ policy: _replaced, ...rest } = {}) => (
-          policy === undefined ? rest : { ...rest, policy: { ...policy } }
-        ));
+        const found = await mutate.call(manager.storage, input.sessionId, ({ policy: current, ...rest } = {}) => {
+          let next = policy;
+          if (ifPrompt !== undefined) {
+            if (canonicalJson(ifPrompt) !== canonicalJson(current?.prompt ?? null)) {
+              throw Object.assign(new Error('Session prompt changed before the update.'), { code: 'conflict' });
+            }
+            next = parseSessionPolicy({ ...current, prompt: policy?.prompt });
+          }
+          return next === undefined ? rest : { ...rest, policy: { ...next } };
+        });
         if (!found) throw new Error(`Session not found while replacing its policy: ${input.sessionId}`);
       });
       sessionViews.changed(input.sessionId, true);

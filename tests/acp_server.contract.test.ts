@@ -8,15 +8,15 @@ import { ClientSideConnection, PROTOCOL_VERSION, ndJsonStream, type RequestPermi
 import { KodaXBaseProvider, KodaXProviderError, OAuthCredentialError, registerModelProvider, clearRuntimeModelProviders, type KodaXMessage, type KodaXStreamResult,
   type KodaXToolDefinition, type KodaXReasoningRequest } from '@kodax-ai/llm';
 import { FileSessionStorage } from '@kodax-ai/host/headless';
-import { createKodaXRuntime } from "../tests/runtime-fixture.js";
-import { connectTestHost } from '../tests/repl-v2-host.js';
+import { createKodaXRuntime } from "./runtime-fixture.js";
+import { connectTestHost } from './repl-v2-host.js';
 import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
 import { startRuntimeDaemonHost } from '@kodax-ai/host/internal/runtime-daemon/host';
 import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-ai/host/internal/runtime-daemon/state';
 
 const launcher = vi.hoisted(() => ({ ensure: vi.fn<() => Promise<KodaXHostClient<'local'>>>() }));
 vi.mock('@kodax-ai/host/internal/local-host-client', () => ({ ensureKodaXHostClient: launcher.ensure }));
-import { KodaXAcpServer } from './acp_server.js';
+import { KodaXAcpServer } from '../src/acp_server.js';
 
 async function serveRuntime(runtime: Awaited<ReturnType<typeof createKodaXRuntime>>, homeDir: string) {
   const paths = resolveRuntimeDaemonPaths(homeDir);

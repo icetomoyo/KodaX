@@ -45,6 +45,7 @@ export function toRuntimeSessionSummary(
     ...(summary.runtimeInfo?.gitRoot
       ? { gitRoot: summary.runtimeInfo.gitRoot }
       : {}),
+    ...(summary.runtimeInfo?.executionCwd ? { executionCwd: summary.runtimeInfo.executionCwd } : {}),
     ...(summary.runtimeInfo?.workspaceRoot
       ? { workspaceRoot: summary.runtimeInfo.workspaceRoot }
       : {}),

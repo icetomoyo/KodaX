@@ -5,11 +5,11 @@ import { TransformStream } from 'node:stream/web';
 import { ClientSideConnection, ndJsonStream, PROTOCOL_VERSION, type SessionNotification } from '@agentclientprotocol/sdk';
 import type { KodaXHostClient } from '@kodax-ai/host/host-client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { disposeReplHosts, LONG_REPLY, MODEL, replHost } from '../tests/repl-v2-host.js';
+import { disposeReplHosts, LONG_REPLY, MODEL, replHost } from './repl-v2-host.js';
 
 const launcher = vi.hoisted(() => ({ ensure: vi.fn<() => Promise<KodaXHostClient<'local'>>>() }));
 vi.mock('@kodax-ai/host/internal/local-host-client', () => ({ ensureKodaXHostClient: launcher.ensure }));
-import { KodaXAcpServer } from './acp_server.js';
+import { KodaXAcpServer } from '../src/acp_server.js';
 
 let server: KodaXAcpServer | undefined;
 afterEach(async () => {

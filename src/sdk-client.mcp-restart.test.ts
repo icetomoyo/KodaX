@@ -67,6 +67,8 @@ it('rebuilds per-Session MCP resources across a Host restart and drops removed s
     };
     await invoke(survivor.id, 'before-restart');
     await first.sessions.delete(removed.id);
+    // A rebuild needs all saved identities, including ones older than the default list page.
+    for (let i = 0; i < 51; i++) await first.sessions.create({ projectPath: homeDir });
   } finally {
     await first.close();
   }

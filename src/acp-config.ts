@@ -1,7 +1,9 @@
-import type { SessionConfigOption, SessionMode } from '@agentclientprotocol/sdk';
+import type { SessionConfigOption, SessionMode, SetSessionConfigOptionRequest } from '@agentclientprotocol/sdk';
 import { KODAX_DEFAULT_PROVIDER } from '@kodax-ai/coding';
-import type { KodaXHostClient } from '@kodax-ai/host/host-client';
+import { createRequestId, type HostCallParams, type KodaXHostClient } from '@kodax-ai/host/host-client';
 import { ACP_PERMISSION_MODE_IDS, type AcpPermissionMode } from './acp_events.js';
+
+const { RequestError } = await import('@agentclientprotocol/sdk');
 
 const ACP_PERMISSION_MODE_DEFINITIONS: SessionMode[] = [
   {
@@ -82,4 +84,43 @@ export async function readAcpConfig(client: KodaXHostClient<'local'>, sessionId:
       options: Array.from(new Set([...efforts, currentEffort]), value => ({ value, name: value })) },
   ];
   return { state: { modes, models: { currentModelId, availableModels }, configOptions }, settings, revision };
+}
+
+export function parseSessionMode(mode: string | undefined): AcpPermissionMode {
+  if (mode === 'auto-in-project') {
+    return 'auto';
+  }
+  if (mode && ACP_PERMISSION_MODE_IDS.includes(mode as AcpPermissionMode)) {
+    return mode as AcpPermissionMode;
+  }
+
+  throw RequestError.invalidParams(
+    { modeId: mode },
+    'Invalid session mode. Expected one of: plan, accept-edits, auto, full-access.',
+  );
+}
+
+export async function updateAcpConfig(client: KodaXHostClient<'local'>,
+  { sessionId, configId, value }: SetSessionConfigOptionRequest, defaultMode: AcpPermissionMode) {
+  const { state, settings, revision } = await readAcpConfig(client, sessionId, defaultMode);
+  const option = state.configOptions.find(item => item.id === configId);
+  if (!option?.options.some(choice => 'value' in choice && choice.value === value)) {
+    throw RequestError.invalidParams({ details: `Unknown session configuration option or value: ${configId}=${value}` });
+  }
+
+  let patch: HostCallParams<'session.settings.update'>['patch'];
+  if (configId === 'model') {
+    const slash = value.indexOf('/');
+    const provider = value.slice(0, slash);
+    const model = value.slice(slash + 1);
+    const { items } = await client.call('provider.reasoning.efforts', { provider, model });
+    const effort = settings.effort === 'none' ? 'off' : settings.effort;
+    patch = { provider, model, ...(effort && !items.includes(effort) ? { effort: null } : {}) };
+  } else if (configId === 'thought_level') {
+    patch = { effort: value === 'auto' ? null : value === 'off' ? 'none' : value };
+  } else {
+    patch = { permissionMode: parseSessionMode(value) };
+  }
+  await client.call('session.settings.update', { sessionId, requestId: createRequestId(), ifRevision: revision, patch });
+  return (await readAcpConfig(client, sessionId, defaultMode)).state;
 }

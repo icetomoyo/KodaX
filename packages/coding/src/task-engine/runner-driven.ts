@@ -58,7 +58,7 @@ import {
   createUserInputDegradationCache,
 } from '../capacity-recovery.js';
 import { buildCapabilityContextSections, workerStableCapabilityContent } from '../prompts/capability-sections.js';
-import { omitsKodaXGuidance, renderApplicationContextSections, type ApplicationContextSection } from '../prompts/prompt-spec.js';
+import { omitsKodaXGuidance, renderApplicationContextSections } from '../prompts/prompt-spec.js';
 import { getSessionScratchDir } from '../session-scratch.js';
 import { buildAutoRepoIntelligenceContext } from '../agent-runtime/middleware/repo-intelligence.js';
 import { emitResilienceDebug } from '../agent-runtime/resilience-debug.js';
@@ -310,6 +310,7 @@ import {
 } from './_internal/managed-task/role-prompts.js';
 import {
   createManagedRunContextMessage,
+  MANAGED_RUN_CONTEXT_MAX_CHARS,
   createManagedRuntimeContextMessage,
   stripManagedRunContextMessages,
 } from './_internal/managed-task/managed-run-context.js';
@@ -1568,13 +1569,6 @@ async function runManagedTaskViaRunnerInner(
     || Boolean(options.context?.systemPromptOverride?.trim());
   const neutralIdentity = !omitKodaxGuidance && Boolean(options.context?.agentProfile?.instructions?.trim());
   const applicationSections = renderApplicationContextSections(options.context?.prompt);
-  const applicationContext = (sections: readonly ApplicationContextSection[]) => {
-    const join = (kind: ApplicationContextSection['kind']): string | undefined => sections
-      .filter((section) => section.kind === kind).map((section) => section.content).join('\n\n') || undefined;
-    const applicationRules = join('rule');
-    const applicationReferences = join('reference');
-    return { ...(applicationRules ? { applicationRules } : {}), ...(applicationReferences ? { applicationReferences } : {}) };
-  };
   let workerAvailableToolNames: readonly string[] | undefined;
   const rolePromptContextFactory: RolePromptContextFactory = (role) => {
     let teamModeBlock: string | undefined;
@@ -1630,7 +1624,6 @@ async function runManagedTaskViaRunnerInner(
       promptOverlay: promptOverlay,
       ...(omitKodaxGuidance ? { omitKodaxGuidance } : {}),
       ...(neutralIdentity ? { neutralIdentity } : {}),
-      ...applicationContext(applicationSections),
     };
     // v0.7.26 C4 parity — surface the caller's skill invocation + the
     // on-disk artefact paths so role prompts can quote a stable filesystem
@@ -1748,11 +1741,8 @@ async function runManagedTaskViaRunnerInner(
   // Session sections the model has seen in full in this Run's transcript.
   let effectiveSessionSections: readonly RetainedContextSection[] = currentSessionSections;
   let pendingCompactedSessionSections: readonly RetainedContextSection[] | undefined;
-  const fullySeenSections = (
-    message: KodaXMessage,
-    content: string,
-    sections: readonly RetainedContextSection[],
-  ): readonly RetainedContextSection[] => (message.content === content ? sections : []);
+  const fullySeenSections = (content: string): readonly RetainedContextSection[] =>
+    content.length <= MANAGED_RUN_CONTEXT_MAX_CHARS ? currentSessionSections : applicationSections;
   const buildManagedRuntimeContextDelta = (): KodaXMessage | undefined => {
     const currentContext = rolePromptContextFactory('worker');
     const currentRuntimeContext = resolveRoleRuntimeStateContext(currentContext);
@@ -2006,17 +1996,14 @@ async function runManagedTaskViaRunnerInner(
         .filter((section) => !isRetainedSessionSection(section.id) || restatedIds.has(section.id))
         .map((section) => section.content)
         .join('\n\n') || undefined,
-      // Unchanged entries stay in the retained envelopes; restate only new or changed ones.
-      applicationRules: undefined,
-      applicationReferences: undefined,
-      ...applicationContext(applicationSections.filter((section) => restatedIds.has(section.id))),
     }, sessionDiff.retiredLabels);
     const updateContent = withInterruptedRunRecovery(updateBody) ?? updateBody;
-    const update = createManagedRunContextMessage(updateContent, contextMetadata);
+    const update = createManagedRunContextMessage(updateContent, contextMetadata,
+      applicationSections.filter(section => restatedIds.has(section.id)));
     // A truncated update may omit a replacement or retirement while the old
     // envelope still declares it available. Rebuild from current facts instead
     // of retaining an authority the model never saw revoked.
-    if (update.content === updateContent) {
+    if (updateContent.length <= MANAGED_RUN_CONTEXT_MAX_CHARS) {
       effectiveSessionSections = sessionDiff.effective;
       managedContextPrefix = [...retainedContext.messages, ...(runtimeRefresh ? [runtimeRefresh] : []), update];
     }
@@ -2024,9 +2011,9 @@ async function runManagedTaskViaRunnerInner(
   if (managedContextPrefix === undefined) {
     managedRuntimeContextBaseline = initialManagedContext.runtimeFingerprint;
     const content = withInterruptedRunRecovery(initialManagedContext.full);
-    const canonical = content === undefined ? undefined : createManagedRunContextMessage(content, contextMetadata);
+    const canonical = content === undefined ? undefined : createManagedRunContextMessage(content, contextMetadata, applicationSections);
     effectiveSessionSections = canonical && content && chainPromptContext
-      ? fullySeenSections(canonical, content, currentSessionSections)
+      ? fullySeenSections(content)
       : [];
     managedContextPrefix = [...initialMessages.slice(0, currentUserIndex), ...(canonical ? [canonical] : [])];
   }
@@ -2111,10 +2098,10 @@ async function runManagedTaskViaRunnerInner(
         ? createManagedRunContextMessage(content, {
             turnId: liveTurnController.currentTurnId(),
             timestamp: new Date().toISOString(),
-          })
+          }, applicationSections)
         : undefined;
       pendingCompactedSessionSections = canonical && content && chainPromptContext
-        ? fullySeenSections(canonical, content, currentSessionSections)
+        ? fullySeenSections(content)
         : [];
       return canonical;
     },
