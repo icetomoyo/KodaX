@@ -14,7 +14,11 @@ export function createSecretReadlineSurface(output: Writable) {
     if (Reflect.get(rl, 'closed') === true) return undefined;
     if (hidden) throw new Error('A hidden input is already active.');
     output.write(`${prompt} (q to cancel): `); hidden = true;
-    const historySize: unknown = Reflect.get(rl, 'historySize'); Reflect.set(rl, 'historySize', 0);
+    const historySize: unknown = Reflect.get(rl, 'historySize');
+    const priorHistory = Array.isArray(Reflect.get(rl, 'history'))
+      ? [...(Reflect.get(rl, 'history') as unknown[])]
+      : undefined;
+    Reflect.set(rl, 'historySize', 0);
     const cancellation = new AbortController();
     try {
       return await new Promise<string | undefined>((resolve, reject) => {
@@ -24,6 +28,16 @@ export function createSecretReadlineSurface(output: Writable) {
         try { rl.question('', { signal: cancellation.signal }, answer => finish(answer)); }
         catch (error) { rl.removeListener('close', onCancel); rl.removeListener('SIGINT', onCancel); reject(error); }
       });
-    } finally { hidden = false; Reflect.set(rl, 'historySize', historySize); output.write('\n'); }
+    } finally {
+      hidden = false;
+      Reflect.set(rl, 'historySize', historySize);
+      if (priorHistory !== undefined) {
+        const currentHistory: unknown = Reflect.get(rl, 'history');
+        if (Array.isArray(currentHistory)) {
+          currentHistory.splice(0, currentHistory.length, ...priorHistory);
+        }
+      }
+      output.write('\n');
+    }
   } };
 }
