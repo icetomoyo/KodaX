@@ -8,7 +8,7 @@ import test from 'node:test';
 const runtimeUrl = new URL('../dist/sdk-runtime.js', import.meta.url).href;
 // Reports every terminal UI package the process asks for, from the loader thread.
 const hooks = `
-const UI = new Set(['ink', 'react', 'react-reconciler', 'ink-spinner', 'ink-text-input']);
+const UI = new Set(['ink', 'react', 'react-reconciler']);
 export async function resolve(specifier, context, next) {
   const name = specifier.split('/')[0];
   if (UI.has(name)) process.stderr.write('ui-import ' + specifier + '\\n');

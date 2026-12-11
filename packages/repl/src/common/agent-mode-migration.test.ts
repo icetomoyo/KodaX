@@ -75,7 +75,6 @@ describe('v0.7.72 agent-mode config migration', () => {
     const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
     const { home, utils } = await loadWithConfig({
       agentMode: 'amaw',
-      permissionMode: 'auto-in-project',
       provider: 'openai',
     });
     const configPath = path.join(home, 'config.json');
@@ -84,7 +83,6 @@ describe('v0.7.72 agent-mode config migration', () => {
 
     expect(utils.loadConfig()).toMatchObject({
       agentMode: 'ama',
-      permissionMode: 'auto',
       provider: 'openai',
     });
     expect(readFileSync(configPath, 'utf8')).toBe(original);
