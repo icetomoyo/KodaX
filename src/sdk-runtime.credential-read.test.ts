@@ -42,7 +42,7 @@ it.each(['accept-edits', 'plan', 'full-access'] as const)('reads KodaX credentia
   const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'credential-read-fixture', defaultModel: 'fixture' });
   try {
     const session = await runtime.sessions.create({ projectPath: homeDir });
-    await runtime.sessions.updateSettings(session.id, { agentMode: 'ama', workMode: 'coding', permissionMode: mode });
+    await runtime.sessions.updateSettings(session.id, { agentMode: 'ama', workMode: 'coding', toolMode: 'direct', permissionMode: mode });
     const run = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'read', text: 'Read the credentials.' });
     expect((await runtime.runs.await(run.runId!)).phase).toBe('completed');
     const [read = '', grep = ''] = results;

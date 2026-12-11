@@ -84,7 +84,7 @@ it.each<{ restart: boolean; toolRead: boolean; batch: boolean; delivery: 'after_
     await runtime.catalog.upsertCustomProvider({ name: 'queued-visual', protocol: 'openai', model: 'fixture', imageInput: true,
       baseUrl: 'https://queued-visual.invalid', apiKeyEnv: 'KODAX_QUEUED_VISUAL_TEST' });
     const session = await runtime.sessions.create({ projectPath: homeDir });
-    await runtime.sessions.updateSettings(session.id, { provider: 'queued-visual', model: 'fixture', permissionMode: 'full-access', workMode: 'coding' });
+    await runtime.sessions.updateSettings(session.id, { provider: 'queued-visual', model: 'fixture', permissionMode: 'full-access', workMode: 'coding', toolMode: 'direct' });
     const active = await accept({ sessionId: session.id, inputId: 'active', text: 'Wait for the next input.' });
     await started;
     const input = { sessionId: session.id, inputId: 'queued-image', delivery, text: 'Remember the queued green image.',

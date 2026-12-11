@@ -80,8 +80,10 @@ it('renders current Host activity and accepts follow-ups when attaching Ink to a
   const stdout = new TerminalOutput();
   // The composer's lines sit between the box's side borders.
   const promptText = () => stripVTControlCharacters(stdout.frame).split('\n')
-    .map(line => line.replace(/^│\s?/, '').replace(/\s*│\s*$/, ''))
-    .filter(line => line.startsWith('>')).join('').replace(/\s/g, '');
+    .map(line => line.trimEnd())
+    .filter(line => line.startsWith('│') && line.endsWith('│'))
+    .map(line => line.replace(/^│\s?/, '').replace(/\s*│$/, ''))
+    .filter(line => line.startsWith('❯')).join('').replace(/\s/g, '');
   const ttyDescriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
   const rawDescriptor = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');
   Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
@@ -183,8 +185,9 @@ it('renders current Host activity and accepts follow-ups when attaching Ink to a
     await expect.poll(() => received.at(-1)?.activity?.iteration).toEqual({ current: 17, maximum: 500 });
     events!.onIterationStart?.(1, 500);
     await expect.poll(() => received.at(-1)?.activity?.iteration).toEqual({ current: 1, maximum: 500 });
+    // FEATURE_333 inline mode renders todos as a single summary row instead of an expanded strip.
     await expect.poll(() => stripVTControlCharacters(stdout.text).replace(/\s/g, ''), { timeout: 10_000 })
-      .toContain('VerifytheHostactivityboundary');
+      .toContain('◆Tasks0/1·/tasks');
     await expect.poll(() => stripVTControlCharacters(stdout.text).replace(/\s/g, '')).toContain('HOST_BOUNDARY.md');
     const childMeta = { childAgentId: 'child', childAgentName: 'Host child', contextKind: 'child' as const };
     events!.onToolProgress?.({ id: 'child-call', message: 'HOST_CHILD_PROGRESS' }, childMeta);
@@ -210,7 +213,7 @@ it('renders current Host activity and accepts follow-ups when attaching Ink to a
     // v2's view activity carries no inline workflow snapshot, so only the saved digest reaches the attached REPL.
     await expect.poll(() => stripVTControlCharacters(stdout.text).replace(/\s/g, '')).toContain('VerifiedthecompleteHostsource.');
     stdin.emit('data', Buffer.from('queued from attached Ink'));
-    await expect.poll(promptText).toBe('>queuedfromattachedInk');
+    await expect.poll(promptText).toBe('❯queuedfromattachedInk');
     await new Promise<void>(resolve => setImmediate(resolve));
     stdin.emit('data', Buffer.from('\r'));
     const observed: HostSessionView<'local'>[] = [];
@@ -229,7 +232,7 @@ it('renders current Host activity and accepts follow-ups when attaching Ink to a
     await run.result;
     await expect.poll(() => stripVTControlCharacters(stdout.text).replace(/\s/g, '')).toContain('Typeamessage');
     stdin.emit('data', Buffer.from('/cost'));
-    await expect.poll(promptText).toBe('>/cost');
+    await expect.poll(promptText).toBe('❯/cost');
     await new Promise<void>(resolve => setImmediate(resolve));
     stdin.emit('data', Buffer.from('\r'));
     await expect.poll(() => stripVTControlCharacters(stdout.text).replace(/\s/g, '')).toContain('Totalcost:$0.012');
@@ -296,11 +299,11 @@ it('renders current Host activity and accepts follow-ups when attaching Ink to a
       expect(await settingsOf(received.at(-1)!.session.id)).toEqual(settings);
     }
     for await (const command of sessionCommands('ink')) {
-      await expect.poll(promptText).toContain('>Typeamessage');
+      await expect.poll(promptText).toContain('❯Typeamessage');
       await new Promise<void>(resolve => setImmediate(resolve));
       stdout.text = '';
       stdin.emit('data', Buffer.from(command));
-      await expect.poll(promptText).toBe(`>${command.replace(/\s/g, '')}`);
+      await expect.poll(promptText).toBe(`❯${command.replace(/\s/g, '')}`);
       // Painting precedes the passive effect that replaces the keypress handler.
       await new Promise<void>(resolve => setImmediate(resolve));
       stdout.text = '';
@@ -311,7 +314,7 @@ it('renders current Host activity and accepts follow-ups when attaching Ink to a
         await new Promise(resolve => setTimeout(resolve, 150));
         stdin.emit('data', Buffer.from('y'));
       }
-      await expect.poll(promptText, { timeout: 5_000, message: `Prompt after ${command}` }).toContain('>Typeamessage');
+      await expect.poll(promptText, { timeout: 5_000, message: `Prompt after ${command}` }).toContain('❯Typeamessage');
     }
     mounted?.unmount();
     mounted?.cleanup();

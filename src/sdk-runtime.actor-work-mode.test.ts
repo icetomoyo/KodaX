@@ -94,7 +94,7 @@ for (const outcome of ['completed', 'failed'] as const) {
     onTestFailed(() => { process.stderr.write(`Actor work mode settlement evidence: ${lastEvidence}\n`); });
     try {
       const session = await runtime.sessions.create({ title: `Locked root and ${outcome} Actor`, projectPath: homeDir });
-      await runtime.sessions.updateSettings(session.id, { workMode: 'agent', permissionMode: 'full-access' });
+      await runtime.sessions.updateSettings(session.id, { workMode: 'agent', toolMode: 'direct', permissionMode: 'full-access' });
       const root = await runtime.runs.start({ sessionId: session.id, mode: 'managed_task', prompt: 'Keep the root active while its independent Actor settles.',
         options: { lsp: false, reasoningMode: 'off', context: { repoIntelligenceMode: 'off' } } });
       let rootSettled = false;
@@ -160,7 +160,7 @@ it('preserves the first root mode lock when an independent Actor checkpoint ends
   onTestFailed(() => { process.stderr.write(`Actor work mode checkpoint evidence: ${lastEvidence}\n`); });
   try {
     const session = await first.sessions.create({ title: 'Locked root and independent recovery', projectPath: homeDir });
-    await first.sessions.updateSettings(session.id, { workMode: 'agent', permissionMode: 'full-access' });
+    await first.sessions.updateSettings(session.id, { workMode: 'agent', toolMode: 'direct', permissionMode: 'full-access' });
     const root = await first.runs.start({ sessionId: session.id, mode: 'managed_task', prompt: 'Complete the first root and permanently select Agent mode.',
       options: { lsp: false, reasoningMode: 'off', context: { repoIntelligenceMode: 'off' } } });
     await expect(root.result).resolves.toMatchObject({ phase: 'completed' });

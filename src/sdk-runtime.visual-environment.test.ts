@@ -87,7 +87,7 @@ async function fixture() {
   const options = { homeDir, sharedDaemonHost: true, defaultProvider: 'visual-env-fixture', defaultModel: 'fixture' };
   let runtime = await createKodaXRuntime(options);
   const session = await runtime.sessions.create({ projectPath: homeDir });
-  await runtime.sessions.updateSettings(session.id, { workMode: 'coding', permissionMode: 'full-access' });
+  await runtime.sessions.updateSettings(session.id, { workMode: 'coding', toolMode: 'direct', permissionMode: 'full-access' });
   const storage = createSessionManager({ sessionsDir: path.join(homeDir, '.kodax', 'sessions'), configHome: path.join(homeDir, '.kodax') });
   let input = 0;
   return {
@@ -171,7 +171,7 @@ it('rejects a real spawned Actor without a media owner instead of granting the p
     const input = { source: 'cards', expectedObservationId: basis.observationId, expectedSourceVersion: basis.sourceVersion, action: 'reveal' };
     f.team(input);
     await f.call('spawn_agent', { task_name: 'card-child', objective: 'ENV-CHILD-ACTION: reveal using the supplied committed observation.' }, [{ name: 'visual_act', input }]);
-    expect(f.actorCalls.some(caller => caller.includes('card-child')), JSON.stringify(f.actorCalls)).toBe(true);
+    await expect.poll(() => f.actorCalls.some(caller => caller.includes('card-child')), { timeout: 10_000 }).toBe(true);
     expect(new Set(f.actorCalls).size).toBe(2);
     expect(f.effects).toBe(1);
     expect(f.actorResults.some(result => result.includes('requires an admitted Runtime owner')), JSON.stringify(f.actorResults)).toBe(true);

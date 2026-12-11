@@ -38,7 +38,7 @@ it.each([false, true])(
   const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'serial-fixture', defaultModel: 'fixture' });
   try {
     const session = await runtime.sessions.create({ projectPath: homeDir });
-    await runtime.sessions.updateSettings(session.id, { agentMode: 'ama', workMode: 'coding', permissionMode: 'full-access' });
+    await runtime.sessions.updateSettings(session.id, { agentMode: 'ama', workMode: 'coding', toolMode: 'direct', permissionMode: 'full-access' });
     const first = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'serial', text: 'Run the two controlled serial operations.' });
     expect((await runtime.runs.await(first.runId!)).phase).toBe('completed');
     expect(calls).toEqual(['first:start', 'first:end', 'second:start', 'second:end']);

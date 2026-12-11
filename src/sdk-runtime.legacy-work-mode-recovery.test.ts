@@ -58,11 +58,12 @@ it(scenarios[scenario], async ({ onTestFailed, signal }) => {
     async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[]): Promise<KodaXStreamResult> {
       calls++;
       received = messages;
-      // A `script` Run resumes as the coding surface reached only through cells, so its leaves
-      // are callable in code and withdrawn from the native inventory.
-      expect(tools.some(tool => tool.name === 'read')).toBe(!legacyScript);
+      // Under FEATURE_330, script is the default toolMode unless the caller brings its own
+      // surface (agentProfile / toolVisibilityPolicy), so leaves are withdrawn into script_exec.
+      const expectsScript = scenario !== 'profile-effective' && scenario !== 'callback-effective';
+      expect(tools.some(tool => tool.name === 'read')).toBe(!expectsScript);
       expect(tools.some(tool => tool.name === 'relationship_scan')).toBe(false);
-      expect(tools.some(tool => tool.name === 'script_exec')).toBe(legacyScript);
+      expect(tools.some(tool => tool.name === 'script_exec')).toBe(expectsScript);
       if (scenario === 'checkpoint-repeat' && calls <= 2) {
         throw new ContextCapacityError({ contextWindow: 64_000, currentTokens: 128_000 }, 'Offline repeated checkpoint');
       }

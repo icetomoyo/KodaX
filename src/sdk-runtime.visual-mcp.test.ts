@@ -61,7 +61,7 @@ it.each(cells)('admits MCP typed bytes with exact call ordinals, permission and 
   let runtime = await createKodaXRuntime(options);
   try {
     const session = await runtime.sessions.create({ projectPath: homeDir });
-    await runtime.sessions.updateSettings(session.id, { workMode: 'coding', permissionMode: 'full-access' });
+    await runtime.sessions.updateSettings(session.id, { workMode: 'coding', toolMode: 'direct', permissionMode: 'full-access' });
     const input = { sessionId: session.id, inputId: 'mcp-frames', text: 'Read the two MCP frame calls and inspect the original images.' };
     const run = await runtime.runs.acceptInput(input); expect((await runtime.runs.await(run.runId!)).phase).toBe('completed');
     expect(ids).toHaveLength(4);
@@ -108,7 +108,7 @@ it.each(cells)('admits MCP typed bytes with exact call ordinals, permission and 
     }
     if (protocol === 'openai' && !bridge) {
       const failingSession = await runtime.sessions.create({ projectPath: homeDir });
-      await runtime.sessions.updateSettings(failingSession.id, { permissionMode: 'full-access', workMode: 'coding' });
+      await runtime.sessions.updateSettings(failingSession.id, { permissionMode: 'full-access', workMode: 'coding', toolMode: 'direct' });
       await writeFile(source, png); resourceMode = false; fallbackMode = false; restored = false; turn = 0;
       const save = FileSessionStorage.prototype.save;
       const failure = vi.spyOn(FileSessionStorage.prototype, 'save').mockImplementation(function (this: FileSessionStorage, id, data) {
@@ -172,7 +172,7 @@ it('names the same-named MCP tool after a failed read without calling it, and ne
   }, { source: { kind: 'runtime', id: 'final-read-guard', label: 'final-read-guard' } });
   try {
     const session = await runtime.sessions.create({ projectPath: homeDir });
-    await runtime.sessions.updateSettings(session.id, { workMode: 'coding', permissionMode: 'full-access' });
+    await runtime.sessions.updateSettings(session.id, { workMode: 'coding', toolMode: 'direct', permissionMode: 'full-access' });
     for (policy of ['allow', 'block', 'ask'] as const) {
       turn = 0; toolResults.length = 0;
       const runId = (await runtime.runs.acceptInput({ sessionId: session.id, inputId: policy, text: 'Read the controlled image.' })).runId!;

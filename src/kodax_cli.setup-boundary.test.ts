@@ -214,6 +214,7 @@ describe('setup CLI process boundary', () => {
       { prompt: 'API Base URL', answer: 'https://relay.example.test/v1' },
       { prompt: 'Environment-variable name only', answer: 'RELAY_API_KEY' },
       { prompt: 'Model identifier', answer: 'relay-model' },
+      { prompt: 'Native video input', answer: '1' },
       { prompt: 'Credential source', answer: '2' },
       { prompt: 'config.json stores public metadata.', answer: 'y' },
     ]);

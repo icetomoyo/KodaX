@@ -69,7 +69,7 @@ it.each([
   try {
     const session = await runtime.sessions.create({ title: 'Live settings', projectPath: homeDir });
     if (compact) {
-      await runtime.sessions.updateSettings(session.id, { provider: 'live-settings-first', permissionMode: 'full-access' });
+      await runtime.sessions.updateSettings(session.id, { provider: 'live-settings-first', toolMode: 'direct', permissionMode: 'full-access' });
       const previous = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'history', text: 'Describe the prior work context.' });
       if (previous.runId === undefined) throw new Error('Expected a prior history Run.');
       await runtime.runs.await(previous.runId);
@@ -78,7 +78,7 @@ it.each([
     }
     await runtime.sessions.updateSettings(session.id, {
       provider: 'live-settings-first', model: 'initial-model', effort: 'high',
-      permissionMode: 'full-access',
+      toolMode: 'direct', permissionMode: 'full-access',
       ...(compact ? { compactionTriggerTokens: 120_000 } : {}),
     });
     let compactionStartedCount = 0;
