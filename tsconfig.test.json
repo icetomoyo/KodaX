@@ -54,6 +54,9 @@
       "@kodax-ai/agent": [
         "./packages/agent/src/index.ts"
       ],
+      "@kodax-ai/llm/process-tree-core": [
+        "./packages/llm/src/process-tree-core.ts"
+      ],
       "@kodax-ai/llm": [
         "./packages/llm/src/index.ts"
       ],

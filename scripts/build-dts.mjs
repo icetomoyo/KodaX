@@ -101,6 +101,9 @@ const internalSubpathDtsResolver = {
       // Host entry points ship paired JS and declarations, including private leaf subpaths.
       return fileURLToPath(import.meta.resolve(id)).replace(/\.js$/, '.d.ts');
     }
+    if (id === '@kodax-ai/llm/process-tree-core') {
+      return path.join(repoRoot, 'packages/llm/dist/process-tree-core.d.ts');
+    }
     if (id === '@kodax-ai/repl/headless') {
       return path.join(repoRoot, 'packages/repl/src/headless.ts');
     }

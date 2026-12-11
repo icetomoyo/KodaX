@@ -4,6 +4,9 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "paths": {
+      "@kodax-ai/llm/process-tree-core": [
+        "../llm/src/process-tree-core.ts"
+      ],
       "@kodax-ai/llm": [
         "../llm/src/index.ts"
       ]
