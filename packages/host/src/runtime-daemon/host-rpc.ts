@@ -211,14 +211,14 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     prompt: await engine('invocations.readCommandPrompt', ({ runtime }) => runtime.invocations.readCommandPrompt(
       { sessionId, name, ...(args !== undefined ? { args } : {}) })) ?? undefined,
   }),
-  'skill.list': async ({ project, projectRoot }, caller) => {
-    const root = await catalogProject(caller, project, projectRoot);
-    return { items: await caller.engine('skill.list', ({ runtime }) => runtime.catalog.skills(root !== undefined ? { projectRoot: root } : {})) };
+  'skill.list': async ({ sessionId, project, projectRoot }, caller) => {
+    const root = sessionId && !project && !projectRoot ? undefined : await catalogProject(caller, project, projectRoot);
+    return { items: await caller.engine('skill.list', ({ runtime }) => runtime.catalog.skills(defined({ sessionId, projectRoot: root }))) };
   },
-  'skill.get': async ({ name, project, projectRoot }, caller) => {
-    const root = await catalogProject(caller, project, projectRoot);
+  'skill.get': async ({ sessionId, name, project, projectRoot }, caller) => {
+    const root = sessionId && !project && !projectRoot ? undefined : await catalogProject(caller, project, projectRoot);
     const skill = await caller.engine('skill.describe', ({ runtime }) => runtime.catalog.describeSkill(
-      { name, ...(root !== undefined ? { projectRoot: root } : {}) }));
+      defined({ name, sessionId, projectRoot: root })));
     return { skill: skill ?? undefined };
   },
   'tool.list': async ({ sessionId }, { engine }) => ({
@@ -258,6 +258,8 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     }) as RuntimeCreateSessionInput));
     return { session: await toSession(session, caller) };
   },
+  'session.mcpServers.update': async ({ sessionId, mcpServers }, { engine }) =>
+    engine('session.mcpServers.update', ({ runtime }) => runtime.sessions.updateMcpServers(sessionId, mcpServers)),
   'session.policy.get': async ({ sessionId }, caller) => ({ policy: toPolicy((await loadSession(caller, sessionId)).policy) }),
   'session.policy.update': async ({ sessionId, policy }, caller) => {
     const wanted = caller.service ? { interactions: 'reject', ...policy } : policy;

@@ -40,6 +40,7 @@ const DRAINING_SENSITIVE_OPERATIONS: ReadonlySet<string> = new Set([
   'session.goal.charge',
   'session.create',
   'session.policy.update',
+  'session.mcpServers.update',
   'session.promote',
   'session.side.open',
   'session.fork',

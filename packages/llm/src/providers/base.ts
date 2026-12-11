@@ -871,9 +871,9 @@ export abstract class KodaXBaseProvider {
     const envKey = this.config.apiKeyEnv ? requestEnvironment(this.config.apiKeyEnv) : undefined;
     const key = resolveProviderCredential(this.name, this.config.credentialSource === 'broker' ? undefined : this.ambientApiKey(envKey));
     if (!key) {
-      throw new Error(this.config.apiKeyEnv
+      throw Object.assign(new Error(this.config.apiKeyEnv
         ? `${this.config.apiKeyEnv} not set`
-        : `No API key configured for provider "${this.name}"`);
+        : `No API key configured for provider "${this.name}"`), { code: 'credential_unavailable' });
     }
     return key;
   }

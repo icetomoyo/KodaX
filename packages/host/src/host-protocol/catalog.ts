@@ -59,6 +59,8 @@ const Skill = z.object({
   description: z.string(),
   source: z.string(),
   argumentHint: z.string().optional(),
+  /** Whether clients should offer this Skill in their command menus. */
+  userInvocable: z.boolean().optional(),
   /** True when the Skill is hidden from the model and only a person can start it. */
   disableModelInvocation: z.boolean(),
 });
@@ -152,7 +154,7 @@ export const CATALOG_METHODS = {
   'skill.list': {
     primitive: 'query',
     plane: 'data',
-    params: hostParams(ProjectScope),
+    params: hostParams({ ...ProjectScope, sessionId: SessionRef.optional() }),
     restricted: PROJECT_SCOPE_RESTRICTED,
     result: hostList(Skill),
     localResult: hostList(Skill.extend({ path: z.string() })),
@@ -161,7 +163,7 @@ export const CATALOG_METHODS = {
   'skill.get': {
     primitive: 'query',
     plane: 'data',
-    params: hostParams({ name: z.string().min(1).max(256), ...ProjectScope }),
+    params: hostParams({ sessionId: SessionRef.optional(), name: z.string().min(1).max(256), ...ProjectScope }),
     restricted: PROJECT_SCOPE_RESTRICTED,
     result: hostResult({ skill: skillText(SkillFile).optional() }),
     localResult: hostResult({

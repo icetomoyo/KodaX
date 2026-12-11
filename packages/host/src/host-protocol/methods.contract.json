@@ -913,6 +913,11 @@
           "minLength": 1,
           "maxLength": 4096
         },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
         "_meta": {
           "type": "object",
           "propertyNames": {
@@ -946,6 +951,9 @@
               },
               "argumentHint": {
                 "type": "string"
+              },
+              "userInvocable": {
+                "type": "boolean"
               },
               "disableModelInvocation": {
                 "type": "boolean"
@@ -997,6 +1005,9 @@
               "argumentHint": {
                 "type": "string"
               },
+              "userInvocable": {
+                "type": "boolean"
+              },
               "disableModelInvocation": {
                 "type": "boolean"
               },
@@ -1038,6 +1049,11 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
         "name": {
           "type": "string",
           "minLength": 1,
@@ -1088,6 +1104,9 @@
             },
             "argumentHint": {
               "type": "string"
+            },
+            "userInvocable": {
+              "type": "boolean"
             },
             "disableModelInvocation": {
               "type": "boolean"
@@ -1228,6 +1247,9 @@
             },
             "argumentHint": {
               "type": "string"
+            },
+            "userInvocable": {
+              "type": "boolean"
             },
             "disableModelInvocation": {
               "type": "boolean"
@@ -2264,6 +2286,86 @@
       "additionalProperties": false
     }
   },
+  "session.mcpServers.update": {
+    "primitive": "command",
+    "resend": "auto",
+    "plane": "data",
+    "params": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "mcpServers": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "_meta": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "requestId",
+        "sessionId",
+        "mcpServers"
+      ],
+      "additionalProperties": false
+    },
+    "restricted": {
+      "mcpServers": "local"
+    },
+    "result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "updated": {
+          "type": "boolean"
+        },
+        "servers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "_meta": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "updated",
+        "servers"
+      ],
+      "additionalProperties": false
+    }
+  },
   "session.create": {
     "primitive": "command",
     "resend": "auto",
@@ -2443,7 +2545,7 @@
                       },
                       "text": {
                         "type": "string",
-                        "maxLength": 8000,
+                        "maxLength": 32000,
                         "pattern": "\\S"
                       }
                     },
@@ -3222,7 +3324,7 @@
                       },
                       "text": {
                         "type": "string",
-                        "maxLength": 8000,
+                        "maxLength": 32000,
                         "pattern": "\\S"
                       }
                     },
@@ -3636,7 +3738,7 @@
                       },
                       "text": {
                         "type": "string",
-                        "maxLength": 8000,
+                        "maxLength": 32000,
                         "pattern": "\\S"
                       }
                     },
@@ -4038,7 +4140,7 @@
                       },
                       "text": {
                         "type": "string",
-                        "maxLength": 8000,
+                        "maxLength": 32000,
                         "pattern": "\\S"
                       }
                     },
@@ -8590,6 +8692,15 @@
               },
               "additionalProperties": {}
             },
+            "skillDirs": {
+              "maxItems": 16,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              }
+            },
             "writableRoots": {
               "maxItems": 16,
               "type": "array",
@@ -8877,6 +8988,22 @@
                 }
               ]
             },
+            "skillDirs": {
+              "anyOf": [
+                {
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "readOnlyRoots": {
               "anyOf": [
                 {
@@ -8919,7 +9046,8 @@
     "restricted": {
       "patch.shellExecution": "local",
       "patch.writableRoots": "local",
-      "patch.readOnlyRoots": "local"
+      "patch.readOnlyRoots": "local",
+      "patch.skillDirs": "local"
     },
     "result": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -9121,6 +9249,15 @@
                 "type": "string"
               },
               "additionalProperties": {}
+            },
+            "skillDirs": {
+              "maxItems": 16,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              }
             },
             "writableRoots": {
               "maxItems": 16,
@@ -15820,7 +15957,7 @@
                   },
                   "text": {
                     "type": "string",
-                    "maxLength": 8000,
+                    "maxLength": 32000,
                     "pattern": "\\S"
                   }
                 },

@@ -1,4 +1,4 @@
-import { assertSessionRootsCompatible, normalizeReadOnlyRoots, normalizeWritableRoots } from '../session-writable-roots.js';
+import { assertSessionRootsCompatible, normalizeReadOnlyRoots, normalizeSkillDirs, normalizeWritableRoots } from '../session-writable-roots.js';
 import { createRuntimeInvalidInputError, RuntimeAutoModeConfigurationError } from './errors.js';
 import type { RuntimeAdmittedSessionContext, RuntimeStringSettingKey } from './internal-types.js';
 import type { RuntimeCompactionReasoning, RuntimeSessionSettings, RuntimeSessionSettingsPatch } from './types.js';
@@ -72,6 +72,8 @@ export function applySessionSettingsPatch(
   applyNullableStringPatch(next, "permissionMode", patch.permissionMode);
   applyNullableStringPatch(next, "executionCwd", patch.executionCwd, true);
   applyNullableShellExecutionPatch(next, patch.shellExecution);
+  if (patch.skillDirs === null) deleteMutableSetting(next, "skillDirs");
+  else if (patch.skillDirs !== undefined) setMutableSetting(next, "skillDirs", normalizeSkillDirs(patch.skillDirs));
   if (patch.writableRoots === null) deleteMutableSetting(next, "writableRoots");
   else if (patch.writableRoots !== undefined) setMutableSetting(next, "writableRoots", normalizeWritableRoots(patch.writableRoots));
   if (patch.readOnlyRoots === null) deleteMutableSetting(next, "readOnlyRoots");
@@ -366,6 +368,7 @@ export function resolveEffectiveRuntimeSessionSettings(config: unknown, override
   const {
     workMode: _profileWorkMode,
     toolMode: _profileToolMode,
+    skillDirs: _profileSkillDirs,
     writableRoots: _profileWritableRoots,
     readOnlyRoots: _profileReadOnlyRoots,
     ...profileSettings
@@ -439,6 +442,9 @@ export function parseRuntimeSessionSettings(value: unknown): RuntimeSessionSetti
       "shellExecution",
       normalizeShellExecutionContract(value.shellExecution),
     );
+  }
+  if (Array.isArray(value.skillDirs) && value.skillDirs.every(root => typeof root === "string")) {
+    setMutableSetting(settings, "skillDirs", [...value.skillDirs]);
   }
   if (Array.isArray(value.writableRoots) && value.writableRoots.every(root => typeof root === "string")) {
     setMutableSetting(settings, "writableRoots", [...value.writableRoots]);
@@ -531,6 +537,7 @@ export function serializeSessionSettings(
       normalizeShellExecutionContract(settings.shellExecution),
     );
   }
+  if (settings.skillDirs !== undefined) setMutableSetting(result, "skillDirs", [...settings.skillDirs]);
   if (settings.writableRoots !== undefined)
     setMutableSetting(result, "writableRoots", [...settings.writableRoots]);
   if (settings.readOnlyRoots !== undefined)

@@ -304,6 +304,7 @@ export function buildRunOptions(input: {
     events,
     context: {
       ...ownerSafeContext,
+      ...(record.start?.skillRegistry ? { skillRegistry: record.start.skillRegistry } : {}),
       visualObservationOwner: isForkInvocation ? undefined : createSessionVisualObservationOwner(sessionManager.storage,
         record.sessionId, sessionVisualMediaDirectory(sessionManager.storage.getSessionsDir(), record.sessionId)),
       ...(!isForkInvocation && record.goalRuntime ? { goalRuntime: record.goalRuntime } : {}),

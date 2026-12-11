@@ -23,10 +23,10 @@ interface LifecycleDependencies {
 export function createSessionLifecycleCommands(deps: Pick<RuntimeSessionServiceDeps,
   'admission' | 'attachLastRun' | 'cancel' | 'chargeGoal' | 'ensureOpen' | 'identity'
   | 'listRuns' | 'manager' | 'recoveries' | 'schedules' | 'sessionListChanged' | 'sessionOperations'
-  | 'sessionViews' | 'stopBackground' | 'withActorSessionFileMutation'
+  | 'sessionViews' | 'sessionMcpStore' | 'stopBackground' | 'withActorSessionFileMutation'
 >, owners: LifecycleDependencies): Pick<RuntimeSessionOperations,
   'cancel' | 'stopBackground' | 'chargeGoal' | 'schedules' | 'create' | 'promote' | 'updatePolicy'
-  | 'readPromotion' | 'load' | 'list' | 'status'
+  | 'updateMcpServers' | 'readPromotion' | 'load' | 'list' | 'status'
 > {
   const {
     admission,
@@ -79,6 +79,16 @@ export function createSessionLifecycleCommands(deps: Pick<RuntimeSessionServiceD
       sessionViews.changed(request.sessionId, true);
       sessionListChanged();
       return { requestId: request.requestId, session: await owners.service.load(request.sessionId) };
+    },
+
+    updateMcpServers(sessionId, servers) {
+      return sessionOperations.run(sessionId, async () => {
+        ensureOpen();
+        const session = await admission.loadExecutable(sessionId);
+        assertSessionMutationAllowed(sessionId, sessionMutationOwner);
+        const workspace = session.runtimeInfo?.workspaceRoot ?? session.gitRoot ?? process.cwd();
+        return deps.sessionMcpStore.update(sessionId, workspace, servers, manager.storage.isDraft(sessionId));
+      });
     },
 
     async updatePolicy(input) {

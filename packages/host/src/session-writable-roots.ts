@@ -80,7 +80,7 @@ function agentHomeAllows(target: string, home: string): boolean {
   return isAutoWritableAgentHomePath(target, home) && !isGovernedMemoryMutationTarget(target, target, home, true);
 }
 
-function normalizeSessionRoots(value: unknown, field: 'writableRoots' | 'readOnlyRoots', maxRoots: number): string[] {
+function normalizeSessionRoots(value: unknown, field: 'writableRoots' | 'readOnlyRoots' | 'skillDirs', maxRoots: number): string[] {
   if (!Array.isArray(value) || !value.every((entry): entry is string => typeof entry === 'string')) {
     throw invalidParams(`${field} must be a list of absolute directory paths.`);
   }
@@ -98,6 +98,11 @@ function normalizeSessionRoots(value: unknown, field: 'writableRoots' | 'readOnl
 /** Checks a requested writable root list; a list the client got wrong fails with `invalid_params`. */
 export function normalizeWritableRoots(value: unknown): string[] {
   return normalizeSessionRoots(value, 'writableRoots', MAX_WRITABLE_ROOTS);
+}
+
+/** Validate discovery roots without granting the Session a writable sandbox mount. */
+export function normalizeSkillDirs(value: unknown): string[] {
+  return normalizeSessionRoots(value, 'skillDirs', 16);
 }
 
 /** Checks a requested read-only root list; a list the client got wrong fails with `invalid_params`. */

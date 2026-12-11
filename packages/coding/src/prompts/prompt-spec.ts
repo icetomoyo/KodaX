@@ -7,7 +7,7 @@ import type { KodaXPromptContextEntry, KodaXPromptSpec } from '../execution-prof
 import { staticText } from './static-text.js';
 
 /** Total entry text a spec may carry; the Managed Run Context itself is capped at 32,000. */
-export const PROMPT_SPEC_TEXT_LIMIT = 8_000;
+export const PROMPT_SPEC_TEXT_LIMIT = 32_000;
 const KEY_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 // Envelope trust is positional, but a forged marker inside an entry would still read as a boundary.
 // Spacing and '=' count vary because models read near-miss markers as the real one.

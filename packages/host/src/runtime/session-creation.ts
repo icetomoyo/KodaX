@@ -138,10 +138,11 @@ export function createSessionCreation(deps: Pick<RuntimeSessionServiceDeps,
         input.mcpServers !== undefined
         && Object.keys(input.mcpServers).length > 0
       ) {
-        sessionMcpStore.persist(
+        sessionMcpStore.create(
           sessionId,
           sessionWorkspaceRoot,
           input.mcpServers,
+          input.draft === true,
         );
         ownsSessionMcpConfig = true;
       }

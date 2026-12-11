@@ -22,6 +22,7 @@ import {
 } from '@kodax-ai/coding';
 import {
   getProviderCredentialEnvironmentNames,
+  OAuthCredentialError,
   KodaXContextOverflowError,
   type KodaXContextOverflowFacts,
 } from '@kodax-ai/llm';
@@ -285,6 +286,9 @@ function classifyRuntimeFailureDetail(
   ) {
     return runtimeFailure("context_capacity", "runtime_control", "context_capacity_exceeded");
   }
+  if (error instanceof OAuthCredentialError && (error.code === 'reauthentication_required' || error.code === 'invalid_session')) {
+    return runtimeFailure("auth", "credential", "credential_unavailable");
+  }
   // Executor-owned provenance takes precedence over overloaded Node error codes.
   // A plain provider TypeError or matching message is not local execution evidence.
   if (readStringErrorField(error, "source") === "local"
@@ -346,9 +350,9 @@ function classifyRuntimeKnownFailure(
   if (errorClass === "user_abort") {
     return runtimeFailure("provider_aborted", "transport", "cancelled");
   }
+  if (status === 403) return runtimeFailure("upstream", "transport", "upstream_client_error");
   if (
     status === 401 ||
-    status === 403 ||
     name === "AuthenticationError" ||
     name === "PermissionDeniedError" ||
     code === "unauthorized" ||

@@ -7,6 +7,7 @@
  * enforce-at-runtime policy is minted Host-side so prepared permission
  * strings are re-derived by the executor regardless of transport.
  */
+import { normalizeSkillDirs } from "./session-writable-roots.js";
 import { basename, dirname, join } from "node:path";
 
 import {
@@ -103,6 +104,7 @@ export function createRuntimeInvocationService(deps: {
   /** FEATURE_298 T37 slice 3 — /review and /agents lean preparation. */
   readonly reviewPreparation: RuntimeReviewPreparationService;
   /** Supplies the admitted Session context and its Host-mediated executor. */
+  readonly sessionSkillDirs?: (sessionId: string) => Promise<readonly string[] | undefined>;
   readonly resolveSkillContext?: (
     input: Parameters<RuntimeInvocationService['prepareSkill']>[0],
     options?: { readonly signal?: AbortSignal },
@@ -158,7 +160,8 @@ export function createRuntimeInvocationService(deps: {
     prepareAgentsLean: deps.reviewPreparation.prepareAgentsLean,
     async prepareSkill(input, options) {
       options?.signal?.throwIfAborted();
-      const skill = await loadRuntimeSkill(input.projectRoot, input.name, deps.configHome);
+      const dirs = input.sessionId === undefined ? undefined : await deps.sessionSkillDirs?.(input.sessionId);
+      const skill = await loadRuntimeSkill(input.projectRoot, input.name, deps.configHome, dirs);
       if (!skill) return { kind: 'unknown' };
       const result = await expandRuntimeSkill(skill, input, await skillContext(input, options));
       options?.signal?.throwIfAborted();
@@ -167,12 +170,18 @@ export function createRuntimeInvocationService(deps: {
   };
 }
 
+/** A Host-owned catalog, isolated from the process-wide registry. */
+export async function discoverSessionSkills(projectRoot: string, configHome: string, skillDirs: readonly string[] = []): Promise<SkillRegistry> {
+  const sharedPaths = getDefaultSkillPaths(projectRoot).userPaths.filter(skillPath => basename(dirname(skillPath)) === '.agents');
+  const registry = new SkillRegistry(projectRoot, { userPaths: [...normalizeSkillDirs(skillDirs), join(configHome, 'skills'), ...sharedPaths] });
+  await registry.discover();
+  return registry;
+}
+
 /** Pure registry read. Dynamic commands are deferred until the Run owns execution. */
-export async function loadRuntimeSkill(projectRoot: string, name: string, configHome?: string): Promise<Skill | undefined> {
+export async function loadRuntimeSkill(projectRoot: string, name: string, configHome?: string, skillDirs?: readonly string[]): Promise<Skill | undefined> {
   if (configHome !== undefined) {
-    const sharedUserPaths = getDefaultSkillPaths(projectRoot).userPaths.filter(skillPath => basename(dirname(skillPath)) === '.agents');
-    const registry = new SkillRegistry(projectRoot, { userPaths: [join(configHome, 'skills'), ...sharedUserPaths] });
-    await registry.discover();
+    const registry = await discoverSessionSkills(projectRoot, configHome, skillDirs);
     return registry.has(name) ? registry.loadFull(name) : undefined;
   }
   let registry = getSkillRegistry(projectRoot);

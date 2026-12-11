@@ -55,11 +55,14 @@ export interface RuntimeSessionServiceDeps {
   readonly sessionViews: SessionViewOwner;
   readonly integrations: Awaited<ReturnType<typeof createHostIntegrations>>;
   readonly sessionMcpStore: {
-    persist(
+    create(
       sessionId: string,
       workspaceRoot: string,
       servers: Readonly<Record<string, McpServerConfig>>,
+      draft: boolean,
     ): void;
+    update(sessionId: string, workspaceRoot: string, servers: Readonly<Record<string, unknown>>, draft: boolean):
+      ReturnType<RuntimeSessionService['updateMcpServers']>;
     remove(sessionId: string): void;
     rebuild(sessionId: string): Promise<void>;
   };

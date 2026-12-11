@@ -86,12 +86,14 @@ export interface RuntimeCommandInfo {
 }
 
 export interface RuntimeSkillListFilter {
+  readonly sessionId?: string;
   readonly projectRoot?: string;
   /** @deprecated Every enabled Skill is explicitly user-invocable. */
   readonly userInvocableOnly?: boolean;
 }
 
 export interface RuntimeSkillDescribeInput {
+  readonly sessionId?: string;
   readonly name: string;
   readonly projectRoot?: string;
 }
@@ -105,7 +107,7 @@ export interface RuntimeSkillFileSummary {
 export interface RuntimeSkillSummary {
   readonly name: string;
   readonly description: string;
-  /** Always true for enabled Skills; retained for wire compatibility. */
+  /** Whether to offer the Skill in a client command menu. */
   readonly userInvocable: boolean;
   readonly argumentHint?: string;
   readonly path: string;

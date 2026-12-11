@@ -464,6 +464,8 @@ export interface RuntimeRunServiceInternal extends RuntimeRunService {
 }
 
 interface PendingRunStart {
+  /** Rebuilt from Session settings on recovery; never a client-supplied binding. */
+  readonly skillRegistry?: NonNullable<KodaXOptions['context']>['skillRegistry'];
   readonly commandInput?: ClientCommandInput;
   readonly prepare?: RuntimeTrustedStartRunInput['prepare'];
   readonly workflow?: RuntimeTrustedStartRunInput['workflow'];

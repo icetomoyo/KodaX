@@ -1,3 +1,4 @@
+import { discoverSessionSkills } from '../runtime-invocations.js';
 import { toClientConfig } from '../client-settings.js';
 import { resolveExecutionConfig } from '../execution-config.js';
 import { assertExecutionWorkMode, createExecutionToolPolicy } from '../execution-profile.js';
@@ -92,7 +93,7 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
   | 'defaultModel' | 'defaultProvider' | 'ensureOpen' | 'execPolicy' | 'extensionRuntime'
   | 'hostToolCeiling' | 'isClosed' | 'onFirstUserInputAccepted' | 'permissions' | 'persistence'
   | 'runs' | 'sessionAdmission' | 'sessionManager' | 'sessionOperations' | 'sessionRecoveries'
-  | 'sessionViews' | 'settingsOwner' | 'userInputs' | 'waitForActorHealthResolution'
+  | 'sessionViews' | 'persistDraftMcp' | 'settingsOwner' | 'userInputs' | 'waitForActorHealthResolution'
 >, owners: AdmissionDependencies) {
   const { clearSessionSuggestion } = owners.suggestions;
   const { assertContinuationTarget, assertRunRecordAccess, findAcceptedInput, immediateInputRunId } = owners.access;
@@ -594,6 +595,9 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
       interruptInputOpen: false,
       result,
       start: {
+        ...(settings.skillDirs?.length && !options.context?.skillRegistry ? {
+          skillRegistry: await discoverSessionSkills(runWorkspaceRoot ?? process.cwd(), deps.defaultConfigHome, settings.skillDirs),
+        } : {}),
         ...(trustedInput.commandInput !== undefined ? { commandInput: trustedInput.commandInput } : {}),
         ...(trustedInput.prepare ? { prepare: trustedInput.prepare } : {}),
         ...(trustedInput.workflow !== undefined ? { workflow: trustedInput.workflow } : {}),
@@ -646,6 +650,7 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
     // Promotion can fail after saving the input. Complete its settings write
     // before dispatch, including a later low-level Run on that durable Session.
     if (!deps.sessionManager.storage.isDraft(input.sessionId)) {
+      deps.persistDraftMcp(input.sessionId);
       await deps.settingsOwner.persistCurrent(input.sessionId);
     }
     if (record.mode === 'managed_task' || record.mode === 'coding') {

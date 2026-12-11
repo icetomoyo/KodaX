@@ -74,5 +74,6 @@ export interface RuntimeRunServiceDeps {
   readonly sessionManager: SessionManager;
   readonly sessionAdmission: RuntimeSessionAdmission;
   readonly sessionOperations: RuntimeSessionOperationGate;
+  readonly persistDraftMcp: (sessionId: string) => void;
   readonly settingsOwner: RuntimeSessionSettingsOwner;
 }

@@ -254,6 +254,7 @@ export async function loadSkillMetadata(
       name: frontmatter.name,
       description: frontmatter.description,
       userInvocable: true,
+      ...(frontmatter.userInvocable === false ? { hideFromCommandMenu: true as const } : {}),
       argumentHint: frontmatter.argumentHint,
       path: skillDir,
       source,

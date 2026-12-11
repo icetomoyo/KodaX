@@ -100,6 +100,7 @@ const ReadOnlyRoots = z.array(z.string().min(1).max(4096)).max(16);
 /** What the owner on the Host's own machine is sent: the settings, plus the shell, writable roots and read-only roots it chose. */
 const LocalSettings = Settings.extend({
   shellExecution: ShellExecution.optional(),
+  skillDirs: WritableRoots.optional(),
   writableRoots: WritableRoots.optional(),
   readOnlyRoots: ReadOnlyRoots.optional(),
 });
@@ -128,6 +129,8 @@ const SettingsPatch = z.strictObject({
   shellExecution: ShellExecution.nullable(),
   /** Directories outside the project the Session may write to. Owner only: they are paths on the Host. */
   writableRoots: WritableRoots.nullable(),
+  /** Additional directories to discover Skills in for this Session. */
+  skillDirs: WritableRoots.nullable(),
   /** Directories mounted read-only for this Session. Owner only: they are paths on the Host. */
   readOnlyRoots: ReadOnlyRoots.nullable(),
 }).partial();
@@ -163,7 +166,7 @@ export const SETTINGS_METHODS = {
       patch: SettingsPatch,
       ifRevision: z.string().min(1).max(64).optional(),
     }),
-    restricted: { 'patch.shellExecution': 'local', 'patch.writableRoots': 'local', 'patch.readOnlyRoots': 'local' },
+    restricted: { 'patch.shellExecution': 'local', 'patch.writableRoots': 'local', 'patch.readOnlyRoots': 'local', 'patch.skillDirs': 'local' },
     result: hostResult(SettingsState),
     localResult: hostResult({ ...SettingsState, settings: LocalSettings }),
   },

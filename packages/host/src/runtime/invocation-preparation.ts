@@ -41,6 +41,10 @@ export function prepareHostInvocations({
   const invocationService = createRuntimeInvocationService({
     configHome,
     listCommands: listRuntimeCommands,
+    sessionSkillDirs: async sessionId => {
+      await sessionAdmission.loadExecutable(sessionId);
+      return (await settingsOwner.read(sessionId)).value.skillDirs;
+    },
     resolveSkillContext: async (input, preparationOptions) => {
       ensureOpen();
       if (input.sessionId === undefined) return { workingDirectory: input.projectRoot, disableDynamicContext: true };

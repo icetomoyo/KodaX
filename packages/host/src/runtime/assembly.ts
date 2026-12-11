@@ -327,6 +327,7 @@ async function createKodaXRuntimeInternal(
       ensureOpen, sessionAdmission, settingsOwner, activeCompactions, configHome, sessionOperations,
     });
     const runService = await createRuntimeRunService({
+      persistDraftMcp: sessionMcpStore.persistCurrent,
       invocations,
       repoIntelEngine,
       activeCompactions,

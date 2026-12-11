@@ -14,7 +14,7 @@ import {
 } from '@kodax-ai/agent';
 import { awaitNoteWork, getActiveExtensionRuntime, getTool, registerTool, type KodaXShellExecutionContract } from '@kodax-ai/coding';
 import {
-  KodaXBaseProvider, KodaXProviderError, createCloudProviderConfig, createCustomProvider, createOAuthProviderConfig, isKnownProvider, openOAuthSession,
+  KodaXBaseProvider, KodaXProviderError, OAuthCredentialError, createCloudProviderConfig, createCustomProvider, createOAuthProviderConfig, isKnownProvider, openOAuthSession,
   registerModelProvider, runWithProviderCredential,
   type KodaXCustomProviderConfig, type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult, type OAuthSessionRecord, type OAuthSessionStore,
 } from '@kodax-ai/llm';
@@ -205,7 +205,7 @@ describe('v2 catalogs served by the Host', () => {
     });
     expect(await owner.request('skill.list')).toEqual({
       items: [{
-        name: 'deploy', description: 'Deploy everything', source: 'user',
+        name: 'deploy', description: 'Deploy everything', source: 'user', userInvocable: true,
         path: `${HOME}/skills/deploy`, disableModelInvocation: false,
       }],
     });
@@ -229,7 +229,7 @@ describe('v2 catalogs served by the Host', () => {
       }],
     });
     expect(await client.request('skill.list')).toEqual({
-      items: [{ name: 'deploy', description: 'Deploy everything', source: 'user', disableModelInvocation: false }],
+      items: [{ name: 'deploy', description: 'Deploy everything', source: 'user', userInvocable: true, disableModelInvocation: false }],
     });
     await expect(client.request('command.list', { projectRoot: '/work/app' })).rejects.toMatchObject({
       kodaxCode: 'forbidden', reason: 'param_not_allowed',
@@ -336,6 +336,72 @@ describe('v2 Sessions served by the Host', () => {
     const configHome = path.join(host.homeDir, '.kodax');
     expect(await new FileSessionStorage({ sessionsDir: path.join(configHome, 'sessions'), configHome }).load(session.id))
       .toBeNull();
+  });
+
+  it('persists private MCP servers only when a draft receives its first input', async () => {
+    const host = await makeModelHost();
+    const owner = await connect('owner', await host.start(), host.workspace);
+    const servers = { example: { type: 'stdio', command: 'node', connect: 'disabled' } };
+    const { session } = await owner.request('session.create', {
+      requestId: 'draft-mcp', draft: true, mcpServers: servers,
+    }) as SessionAnswer;
+    const file = path.join(host.homeDir, '.kodax', 'runtime', 'profiles', 'default', 'session-mcp', session.id + '.json');
+    expect(existsSync(file)).toBe(false);
+    const { input } = await owner.request('input.submit', { sessionId: session.id, requestId: 'run', text: 'hello' }) as InputAnswer;
+    await owner.request('run.wait', { runId: input.runId });
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ servers });
+  });
+
+  it('accepts up to 32,000 characters of standing instructions across prompt entries', async () => {
+    const host = await makeHost();
+    const owner = await connect('owner', await host.start(), host.workspace);
+    const rule = { key: 'app', kind: 'rule', text: 'x'.repeat(32_000) };
+    const { session } = await owner.request('session.create', { requestId: 'prompt', policy: { prompt: { context: [rule] } } }) as SessionAnswer;
+    expect(await owner.request('session.policy.get', { sessionId: session.id })).toMatchObject({ policy: { prompt: { context: [rule] } } });
+    await expect(owner.request('session.policy.update', {
+      requestId: 'over', sessionId: session.id, policy: { prompt: { context: [rule, { ...rule, key: 'extra', text: 'x' }] } },
+    })).rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+  });
+
+  it('replaces, keeps or clears a Session MCP configuration while idle', async () => {
+    const host = await makeModelHost();
+    const runtime = await host.start();
+    const owner = await connect('owner', runtime, host.workspace);
+    const user = await connect('user', runtime, host.workspace);
+    const { session } = await owner.request('session.create', { requestId: 'mcp', draft: true }) as SessionAnswer;
+    const target = { requestId: 'update', sessionId: session.id };
+    const fixture = await createMcpTestServerFixture(host.homeDir);
+    const starts = path.join(host.homeDir, 'mcp-starts.txt');
+    await writeFile(fixture.scriptPath,
+      `require('node:fs').appendFileSync(${JSON.stringify(starts)}, 'x');\n${await readFile(fixture.scriptPath, 'utf8')}`);
+    const server = fixture.servers[fixture.serverId]!;
+    const update = { ...target, mcpServers: { example: server } };
+    await expect(user.request('session.mcpServers.update', update)).rejects.toMatchObject({ kodaxCode: 'forbidden' });
+    expect(await owner.request('session.mcpServers.update', update)).toEqual({ updated: true, servers: ['example'] });
+    expect(await owner.request('session.mcpServers.update', update)).toEqual({ updated: false, servers: ['example'] });
+    expect(await owner.request('session.mcpServers.update', {
+      ...target, requestId: 'reordered', mcpServers: { example: Object.fromEntries(Object.entries(server).reverse()) },
+    })).toEqual({ updated: false, servers: ['example'] });
+    expect(await readFile(starts, 'utf8')).toBe('x');
+    await expect(owner.request('session.mcpServers.update', { ...target, requestId: 'bad', mcpServers: { invalid: { type: 'stdio' } } }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    const hold = host.hold();
+    const { input } = await owner.request('input.submit', { sessionId: session.id, requestId: 'run', text: 'hello' }) as InputAnswer;
+    const clear = { ...target, requestId: 'clear', mcpServers: {} };
+    try {
+      await hold.called;
+      await expect(owner.request('session.mcpServers.update', clear)).rejects.toMatchObject({ kodaxCode: 'conflict' });
+    } finally { hold.release(); }
+    await owner.request('run.wait', { runId: input.runId });
+    const file = path.join(host.homeDir, '.kodax', 'runtime', 'profiles', 'default', 'session-mcp', session.id + '.json');
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ servers: { example: server } });
+    expect(await owner.request('session.mcpServers.update', {
+      ...target, requestId: 'replace', mcpServers: { other: server },
+    })).toEqual({ updated: true, servers: ['other'] });
+    expect(await readFile(starts, 'utf8')).toBe('xx');
+    expect(JSON.parse(await readFile(file, 'utf8')).servers).toEqual({ other: server });
+    expect(await owner.request('session.mcpServers.update', clear)).toEqual({ updated: true, servers: [] });
+    expect(existsSync(file)).toBe(false);
   });
 
   it.each(['user', 'service'] as const)('lets a %s name a project inside the workspace and sends it no Host path', async (role) => {
@@ -968,6 +1034,23 @@ describe('v2 inputs and Runs served by the Host', () => {
       status: 'failed', failure: { httpStatus: 400, providerRequestId: 'req_7f3a9c' },
     });
   }, 60_000);
+
+  it.each(['missing key', 'reauthentication_required', 'invalid_session', '403'] as const)(
+    'reports the actionable failure for %s', async reason => {
+      const host = await makeModelHost(() => {
+        if (reason === '403') throw new KodaXProviderError('Forbidden', MODEL, { httpStatus: 403 });
+        if (reason !== 'missing key') throw new OAuthCredentialError(reason);
+        return undefined;
+      });
+      if (reason === 'missing key') vi.stubEnv('KODAX_HOST_RPC_TEST_KEY', '');
+      const user = await connect('user', await host.start(), host.workspace);
+      const { session } = await user.request('session.create', { requestId: 'auth' }) as SessionAnswer;
+      const { input } = await user.request('input.submit', { requestId: 'run', sessionId: session.id, text: 'hello' }) as InputAnswer;
+      const { run } = await user.request('run.wait', { runId: input.runId }) as RunAnswer;
+      expect(run.outcome).toMatchObject({ status: 'failed', failure: reason === '403'
+        ? { code: 'upstream_client_error', httpStatus: 403 } : { code: 'credential_unavailable' } });
+    },
+  );
 
   it('pages through the Runs of a Session, the newest first', async () => {
     const host = await makeModelHost();
@@ -1696,6 +1779,24 @@ describe('v2 Session settings served by the Host', () => {
       .rejects.toMatchObject({ kodaxCode: 'forbidden', reason: 'param_not_allowed' });
     await user.runtime.sessions.updateSettings(user.sessionId, { shellExecution: shell as KodaXShellExecutionContract });
     expect(JSON.stringify([(await user.read()).settings, await user.watch()])).not.toContain('shellExecution');
+  });
+
+  it('keeps Skill directories local to the Session and independent of writable roots', async () => {
+    const owner = await sessionWithSettings('owner');
+    const user = await connect('user', owner.runtime, owner.host.workspace);
+    const dir = path.join(owner.host.homeDir, 'external-skills');
+    await mkdir(dir);
+    const chosen = await owner.change('skills', { skillDirs: [dir] });
+    expect(chosen.settings).toMatchObject({ skillDirs: [dir] });
+    expect(chosen.settings).not.toHaveProperty('writableRoots');
+    expect((await owner.read()).settings).toMatchObject({ skillDirs: [dir] });
+    expect(await user.request('session.settings.get', { sessionId: owner.sessionId })).not.toHaveProperty('settings.skillDirs');
+    await expect(user.request('session.settings.update', { requestId: 'forbidden', sessionId: owner.sessionId, patch: { skillDirs: [dir] } }))
+      .rejects.toMatchObject({ kodaxCode: 'forbidden' });
+    for (const dirs of [['relative'], [path.parse(dir).root], [path.join(dir, 'gone')], [path.join(owner.host.homeDir, '.kodax')], Array(17).fill(dir)]) {
+      await expect(owner.change('bad', { skillDirs: dirs })).rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    }
+    expect((await owner.change('clear-skills', { skillDirs: null })).settings).not.toHaveProperty('skillDirs');
   });
 
   it('lets only the owner choose writable roots, and sends them back only to it', async () => {
@@ -2519,6 +2620,56 @@ describe('v2 Session policy served by the Host', () => {
     const recovered = await user.request('session.recover', { requestId: 'recover-1', sessionId: session.id }) as SessionAnswer;
     expect(await user.request('session.policy.get', { sessionId: recovered.session.id })).toEqual({ policy: POLICY });
   }, 60_000);
+
+  it('discovers private Skills only in the owning Session and applies its skill allowlist', async () => {
+    const host = await makeHost();
+    const owner = await connect('owner', await host.start(), host.workspace);
+    const dir = path.join(host.homeDir, 'private-skills');
+    for (const name of ['private-method', 'background-method', 'excluded-method']) {
+      await mkdir(path.join(dir, name), { recursive: true });
+      await writeFile(path.join(dir, name, 'SKILL.md'), [
+        '---', 'name: ' + name, 'description: Session method.', 'user-invocable: ' + (name !== 'background-method'), '---', 'PRIVATE-SKILL-BODY',
+      ].join('\n'));
+    }
+    const { session } = await owner.request('session.create', {
+      requestId: 'mine', project: 'app', policy: { skills: ['private-method', 'background-method'] },
+    }) as SessionAnswer;
+    await owner.request('session.settings.update', { requestId: 'dirs', sessionId: session.id, patch: { skillDirs: [dir] } });
+    const { session: peer } = await owner.request('session.create', { requestId: 'other', project: 'app' }) as SessionAnswer;
+    const { items } = await owner.request('skill.list', { sessionId: session.id }) as { items: Array<{ name: string; userInvocable: boolean }> };
+    expect(items.map(item => [item.name, item.userInvocable]).sort()).toEqual([['background-method', false], ['private-method', true]]);
+    expect(await owner.request('skill.get', { sessionId: session.id, name: 'private-method' })).toMatchObject({ skill: { content: 'PRIVATE-SKILL-BODY' } });
+    for (const query of [{ sessionId: peer.id }, { project: 'app' }]) {
+      expect(await owner.request('skill.get', { ...query, name: 'private-method' })).toEqual({});
+    }
+    expect(await owner.request('skill.get', { sessionId: session.id, name: 'excluded-method' })).toEqual({});
+  });
+
+  it('uses the same private Skill for the Run catalog, explicit invocation and the skill tool', async () => {
+    const host = await makeModelHost();
+    const owner = await connect('owner', await host.start(), host.workspace);
+    const dir = path.join(host.homeDir, 'external-skills');
+    const name = 'private-release';
+    await mkdir(path.join(dir, name), { recursive: true });
+    await writeFile(path.join(dir, name, 'SKILL.md'), [
+      '---', 'name: ' + name, 'description: Private release checklist.', '---', 'PRIVATE-RELEASE-METHOD $ARGUMENTS',
+    ].join('\n'));
+    const { session } = await owner.request('session.create', { requestId: 'mine', project: 'app' }) as SessionAnswer;
+    const sessionId = session.id;
+    await owner.request('session.settings.update', { requestId: 'dirs', sessionId, patch: { skillDirs: [dir], toolMode: 'direct' } });
+    const ask = async (requestId: string, text: string) => {
+      const { input } = await owner.request('input.submit', { requestId, sessionId, text }) as InputAnswer;
+      expect((await owner.request('run.wait', { runId: input.runId }) as RunAnswer).run.outcome).toMatchObject({ status: 'completed' });
+      return host.lastRunRequest().text;
+    };
+    expect(await ask('catalog', 'What skills are available?')).toContain('Private release checklist.');
+    const { run } = await owner.request('run.startTool', {
+      requestId: 'tool', sessionId, tool: 'skill', input: { skill: name }, text: 'Read private release instructions',
+    }) as RunAnswer;
+    expect((await owner.request('run.wait', { runId: run.id }) as RunAnswer).run.outcome).toMatchObject({ status: 'completed' });
+    expect(JSON.stringify(await owner.request('history.read', { sessionId }))).toContain('PRIVATE-RELEASE-METHOD');
+    expect(await ask('explicit', '/skill:private-release project')).toContain('PRIVATE-RELEASE-METHOD project');
+  });
 
   it('runs each input of a Session through its default Skill, unless the input names another', async () => {
     const host = await makeModelHost();
@@ -3540,7 +3691,7 @@ describe('v2 read-only catalogs and statistics served by the Host', () => {
     const owner = await connect('owner');
     expect(await owner.request('skill.get', { name: 'deploy', projectRoot: '/work/app' })).toEqual({
       skill: {
-        name: 'deploy', description: 'Deploy /work/app', source: 'user', disableModelInvocation: false,
+        name: 'deploy', description: 'Deploy /work/app', source: 'user', userInvocable: true, disableModelInvocation: false,
         content: 'Ship it.', path: `${HOME}/skills/deploy`, skillFilePath: `${HOME}/skills/deploy/SKILL.md`,
         scripts: [{ name: 'run.sh', relativePath: 'run.sh', path: `${HOME}/skills/deploy/scripts/run.sh` }],
       },
@@ -3550,7 +3701,7 @@ describe('v2 read-only catalogs and statistics served by the Host', () => {
     const read = await user.request('skill.get', { name: 'deploy' });
     expect(read).toEqual({
       skill: {
-        name: 'deploy', description: 'Deploy everything', source: 'user', disableModelInvocation: false,
+        name: 'deploy', description: 'Deploy everything', source: 'user', userInvocable: true, disableModelInvocation: false,
         content: 'Ship it.', scripts: [{ name: 'run.sh', relativePath: 'run.sh' }],
       },
     });

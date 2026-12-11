@@ -3,7 +3,7 @@
  * history and its Runs have their own methods; these create, find and retire it.
  */
 import { z } from 'zod/v4';
-import { KODAX_MAX_BASH_TIMEOUT_SECONDS } from '@kodax-ai/coding';
+import { KODAX_MAX_BASH_TIMEOUT_SECONDS, PROMPT_SPEC_TEXT_LIMIT } from '@kodax-ai/coding';
 
 import {
   HostId, HostPath, WorkspacePath, hostCommandParams, hostList, hostParams, hostResult, type HostMethodRegistry,
@@ -91,12 +91,12 @@ export const PROJECT_CHOICE_RESTRICTED = { projectRoot: 'local' } as const;
 export const PromptSpec = z.strictObject({
   /** `omit` leaves out the Host's own working guidance. */
   kodaxGuidance: z.enum(['keep', 'omit']).optional(),
-  /** Each key names one entry. All the text together stays within 8,000 characters. */
+  /** Each key names one entry. All the text together stays within 32,000 characters. */
   context: z.array(z.strictObject({
     key: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
     /** A `rule` is to be followed; a `reference` is material to draw on. */
     kind: z.enum(['rule', 'reference']),
-    text: z.string().regex(/\S/).max(8_000),
+    text: z.string().regex(/\S/).max(PROMPT_SPEC_TEXT_LIMIT),
   })).max(64).optional(),
 });
 
@@ -359,6 +359,13 @@ export const SESSION_METHODS = {
     params: hostParams({ sessionId: SessionRef }),
     result: hostResult({ session: Session, phase: z.string(), runId: z.string().optional() }),
     localResult: hostResult({ session: LocalSession, phase: z.string(), runId: z.string().optional() }),
+  },
+  /** Replaces this Session's private MCP servers while idle. An empty map releases them. */
+  'session.mcpServers.update': {
+    primitive: 'command', resend: 'auto', plane: 'data',
+    params: hostCommandParams({ sessionId: SessionRef, mcpServers: z.record(McpServerName, McpServerConfig) }),
+    restricted: { mcpServers: 'local' },
+    result: hostResult({ updated: z.boolean(), servers: z.array(McpServerName) }),
   },
   /** Creates a Session. Its `policy` binds every Run, and only `session.policy.update` changes it. */
   'session.create': {

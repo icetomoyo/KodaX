@@ -306,6 +306,7 @@ export interface RuntimeSessionSettings {
   readonly executionCwd?: string;
   readonly shellExecution?: KodaXShellExecutionContract;
   /** Directories outside the project this Session writes to as if they were in it. */
+  readonly skillDirs?: readonly string[];
   readonly writableRoots?: readonly string[];
   /** Directories mounted read-only for this Session. */
   readonly readOnlyRoots?: readonly string[];
@@ -335,6 +336,7 @@ export interface RuntimeSessionSettingsPatch {
   readonly permissionMode?: RuntimePermissionModeInput | null;
   readonly executionCwd?: string | null;
   readonly shellExecution?: KodaXShellExecutionContract | null;
+  readonly skillDirs?: readonly string[] | null;
   readonly writableRoots?: readonly string[] | null;
   readonly readOnlyRoots?: readonly string[] | null;
   readonly agentMode?: KodaXOptions["agentMode"] | null;
@@ -556,6 +558,7 @@ export interface RuntimeSessionService {
   rename(input: { readonly sessionId: string; readonly title?: string }): Promise<RuntimeSession>;
   promote(input: RuntimePromoteSessionInput): Promise<RuntimeSessionPromotionResult>;
   /** Replaces the whole policy, for the Runs that start from then on. Absent fields are gone afterwards. */
+  updateMcpServers(sessionId: string, servers: Readonly<Record<string, unknown>>): Promise<{ updated: boolean; servers: string[] }>;
   updatePolicy(input: { readonly sessionId: string; readonly policy: ClientSessionPolicy }): Promise<RuntimeSession>;
   readPromotion(sessionId: string, requestId: string): Promise<RuntimeSessionPromotionResult | null>;
   load(

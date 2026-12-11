@@ -1,3 +1,4 @@
+import { discoverSessionSkills } from '../runtime-invocations.js';
 import { toClientConfig } from '../client-settings.js';
 import { listInstalledAgents } from '../session-agent.js';
 import { listRuntimeCommands, listRuntimeModels, toRuntimeSkillDescription, toRuntimeSkillSummary } from './catalog-discovery.js';
@@ -28,7 +29,16 @@ export function createRuntimeCatalogService(
   configFile: string | undefined,
   configHome: string,
   runtime: KodaXExtensionRuntime,
+  sessionSkills: (id: string) => Promise<{ root: string; dirs?: readonly string[]; allowed?: readonly string[] }>,
 ): RuntimeCatalogService {
+  const catalog = async (sessionId?: string, projectRoot?: string) => {
+    if (!sessionId) return { registry: await initializeSkillRegistry(projectRoot), allowed: undefined };
+    const { root, dirs, allowed } = await sessionSkills(sessionId);
+    if (projectRoot !== undefined && path.resolve(projectRoot) !== path.resolve(root)) {
+      throw Object.assign(new Error('Skill project must match the Session workspace.'), { code: 'invalid_params' });
+    }
+    return { registry: await discoverSessionSkills(root, configHome, dirs), allowed };
+  };
   return {
     async reasoningEfforts(input) {
       ensureOpen();
@@ -97,19 +107,20 @@ export function createRuntimeCatalogService(
 
     async skills(filter) {
       ensureOpen();
-      const registry = await initializeSkillRegistry(filter?.projectRoot);
+      const { registry, allowed } = await catalog(filter?.sessionId, filter?.projectRoot);
       const skills =
         filter?.userInvocableOnly === true
           ? registry.listUserInvocable()
           : registry.list();
-      return skills.map(toRuntimeSkillSummary);
+      return skills.filter(skill => allowed === undefined || allowed.includes(skill.name)).map(toRuntimeSkillSummary);
     },
 
     async describeSkill(input) {
       ensureOpen();
-      const registry = await initializeSkillRegistry(input.projectRoot);
-      if (!registry.has(input.name)) return null;
-      return toRuntimeSkillDescription(await registry.loadFull(input.name));
+      const { registry, allowed } = await catalog(input.sessionId, input.projectRoot);
+      const metadata = registry.get(input.name);
+      if (!metadata || (allowed && !allowed.includes(input.name))) return null;
+      return { ...toRuntimeSkillDescription(await registry.loadFull(input.name)), userInvocable: metadata.hideFromCommandMenu !== true };
     },
 
     async agents() {

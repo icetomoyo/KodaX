@@ -67,6 +67,8 @@ export interface SkillMetadata {
   description: string;
   /** @deprecated Enabled skills always report true and support explicit invocation. */
   userInvocable: boolean;
+  /** Frontmatter opts out of user-facing command menus. Explicit invocation still works. */
+  hideFromCommandMenu?: true;
   argumentHint?: string;
   path: string;
   source: ResolvedSkillSource;

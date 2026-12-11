@@ -456,6 +456,7 @@ function makeRuntime(
     },
     sessions: {
       async promote(input) { return { requestId: input.requestId, session: { id: input.sessionId, title: 'Promoted', tag: input.tag } }; },
+      async updateMcpServers(_sessionId, servers) { return { updated: true, servers: Object.keys(servers) }; },
       async updatePolicy(input) { return { id: input.sessionId, title: 'Policy', policy: input.policy }; },
       async rename(input) { return { id: input.sessionId, title: input.title ?? 'Renamed', titleSource: 'custom' }; },
       async readPromotion() { return null; },

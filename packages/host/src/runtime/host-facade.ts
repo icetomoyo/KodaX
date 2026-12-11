@@ -177,7 +177,11 @@ export function createHostFacade({
       onChanged: () => sessionViews.configurationChanged(),
     }),
     catalog: {
-      ...createRuntimeCatalogService(ensureOpen, configFile, configHome, integrations.global),
+      ...createRuntimeCatalogService(ensureOpen, configFile, configHome, integrations.global, async sessionId => {
+        const session = await sessionAdmission.loadRequired(sessionId);
+        const settings = (await settingsOwner.read(sessionId)).value;
+        return { root: resolveSessionPreparationRoot(session, settings), dirs: settings.skillDirs, allowed: parseSessionPolicy(session.runtimeInfo?.policy)?.skills };
+      }),
       inspectRepoIntelligence: sessionId => inspectProject(sessionId, false),
       prewarmRepoIntelligence: sessionId => inspectProject(sessionId, true),
       async executionTools(sessionId) {

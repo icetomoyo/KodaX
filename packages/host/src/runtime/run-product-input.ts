@@ -76,7 +76,7 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
           { code: 'permission_denied' as const },
         );
       }
-      const skill = await loadRuntimeSkill(projectRoot, reference.name, deps.defaultConfigHome);
+      const skill = await loadRuntimeSkill(projectRoot, reference.name, deps.defaultConfigHome, settings.skillDirs);
       if (skill) {
         if (allowedSkills !== undefined && !allowedSkills.includes(skill.name)) {
           throw Object.assign(
@@ -101,7 +101,7 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
           { code: 'permission_denied' as const },
         );
       }
-      const skill = await loadRuntimeSkill(projectRoot, name, deps.defaultConfigHome);
+      const skill = await loadRuntimeSkill(projectRoot, name, deps.defaultConfigHome, settings.skillDirs);
       if (!skill) throw Object.assign(new Error(`Default Skill is unavailable: ${name}`), { code: 'default_skill_unavailable' });
       known.push({ skill, argumentsText: text });
     }
