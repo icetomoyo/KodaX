@@ -52,7 +52,7 @@ Node client uses `spawnKodaXHostClient` from `@kodax-ai/kodax/client` instead.
 - **skill**: [`skill.list`](#skilllist), [`skill.get`](#skillget)
 - **tool**: [`tool.list`](#toollist)
 - **agent**: [`agent.list`](#agentlist), [`agent.reviewLean`](#agentreviewlean), [`agent.registration.list`](#agentregistrationlist), [`agent.registration.upsert`](#agentregistrationupsert), [`agent.registration.setEnabled`](#agentregistrationsetenabled), [`agent.registration.remove`](#agentregistrationremove)
-- **session**: [`session.list`](#sessionlist), [`session.get`](#sessionget), [`session.create`](#sessioncreate), [`session.policy.get`](#sessionpolicyget), [`session.policy.update`](#sessionpolicyupdate), [`session.archive`](#sessionarchive), [`session.unarchive`](#sessionunarchive), [`session.rename`](#sessionrename), [`session.delete`](#sessiondelete), [`session.promote`](#sessionpromote), [`session.promotion.get`](#sessionpromotionget), [`session.compact`](#sessioncompact), [`session.lineage.get`](#sessionlineageget), [`session.lineage.label`](#sessionlineagelabel), [`session.branch.select`](#sessionbranchselect), [`session.notice.append`](#sessionnoticeappend), [`session.goal.get`](#sessiongoalget), [`session.goal.create`](#sessiongoalcreate), [`session.goal.update`](#sessiongoalupdate), [`session.goal.pause`](#sessiongoalpause), [`session.goal.resume`](#sessiongoalresume), [`session.goal.clear`](#sessiongoalclear), [`session.goal.charge`](#sessiongoalcharge), [`session.fork`](#sessionfork), [`session.recover`](#sessionrecover), [`session.rewind`](#sessionrewind), [`session.side.open`](#sessionsideopen), [`session.settings.get`](#sessionsettingsget), [`session.settings.update`](#sessionsettingsupdate), [`session.cancel`](#sessioncancel), [`session.background.stop`](#sessionbackgroundstop), [`session.diagnostics`](#sessiondiagnostics)
+- **session**: [`session.list`](#sessionlist), [`session.get`](#sessionget), [`session.mcpServers.update`](#sessionmcpserversupdate), [`session.create`](#sessioncreate), [`session.policy.get`](#sessionpolicyget), [`session.policy.update`](#sessionpolicyupdate), [`session.archive`](#sessionarchive), [`session.unarchive`](#sessionunarchive), [`session.rename`](#sessionrename), [`session.delete`](#sessiondelete), [`session.promote`](#sessionpromote), [`session.promotion.get`](#sessionpromotionget), [`session.compact`](#sessioncompact), [`session.lineage.get`](#sessionlineageget), [`session.lineage.label`](#sessionlineagelabel), [`session.branch.select`](#sessionbranchselect), [`session.notice.append`](#sessionnoticeappend), [`session.goal.get`](#sessiongoalget), [`session.goal.create`](#sessiongoalcreate), [`session.goal.update`](#sessiongoalupdate), [`session.goal.pause`](#sessiongoalpause), [`session.goal.resume`](#sessiongoalresume), [`session.goal.clear`](#sessiongoalclear), [`session.goal.charge`](#sessiongoalcharge), [`session.fork`](#sessionfork), [`session.recover`](#sessionrecover), [`session.rewind`](#sessionrewind), [`session.side.open`](#sessionsideopen), [`session.settings.get`](#sessionsettingsget), [`session.settings.update`](#sessionsettingsupdate), [`session.cancel`](#sessioncancel), [`session.background.stop`](#sessionbackgroundstop), [`session.diagnostics`](#sessiondiagnostics)
 - **view**: [`view.subscribe`](#viewsubscribe), [`view.unsubscribe`](#viewunsubscribe)
 - **item**: [`item.read`](#itemread)
 - **history**: [`history.read`](#historyread), [`history.search`](#historysearch), [`history.resolveTurn`](#historyresolveturn)
@@ -461,6 +461,7 @@ Kind: query · Who: owner, user, service
 | --- | --- | --- | --- |
 | `project` | string | no |  |
 | `projectRoot` | string | no | Only owner may send it. |
+| `sessionId` | string | no |  |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
@@ -469,6 +470,7 @@ Kind: query · Who: owner, user, service
 | `items[].description` | string | yes |  |
 | `items[].source` | string | yes |  |
 | `items[].argumentHint` | string | no |  |
+| `items[].userInvocable` | boolean | no |  |
 | `items[].disableModelInvocation` | boolean | yes |  |
 | `nextCursor` | string | no |  |
 
@@ -482,6 +484,7 @@ Kind: query · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
+| `sessionId` | string | no |  |
 | `name` | string | yes |  |
 | `project` | string | no |  |
 | `projectRoot` | string | no | Only owner may send it. |
@@ -493,6 +496,7 @@ Kind: query · Who: owner, user, service
 | `skill.description` | string | yes |  |
 | `skill.source` | string | yes |  |
 | `skill.argumentHint` | string | no |  |
+| `skill.userInvocable` | boolean | no |  |
 | `skill.disableModelInvocation` | boolean | yes |  |
 | `skill.content` | string | yes |  |
 | `skill.scripts` | object[] | no |  |
@@ -756,6 +760,23 @@ Kind: query · Who: owner, user, service
 | `runId` | string | no |  |
 
 The owner on the Host's own machine also receives paths on that machine.
+
+### `session.mcpServers.update`
+
+Replaces this Session's private MCP servers while idle. An empty map releases them.
+
+Kind: command · Resend: auto · Who: owner, user, service
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `sessionId` | string | yes |  |
+| `mcpServers` | object | yes | Only owner may send it. |
+
+| Result field | Type | Always | Notes |
+| --- | --- | --- | --- |
+| `updated` | boolean | yes |  |
+| `servers` | string[] | yes |  |
 
 ### `session.create`
 
@@ -1515,6 +1536,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `patch.compactionReasoning` | boolean or object or null | no |  |
 | `patch.shellExecution` | object or null | no | Only owner may send it. |
 | `patch.writableRoots` | string[] or null | no | Only owner may send it. |
+| `patch.skillDirs` | string[] or null | no | Only owner may send it. |
 | `patch.readOnlyRoots` | string[] or null | no | Only owner may send it. |
 | `ifRevision` | string | no |  |
 
@@ -1765,7 +1787,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `budget.wrapUpOnLastIter` | boolean | no | When `true`, if a Run that already executed at least one tool turn reaches its final allowed turn (`maxIter`), that final turn keeps tool schemas intact for prompt-cache reuse while setting `toolChoice: 'none'` and prompting the model to output its final synthesis instead of stopping empty; its outcome has status `completed` and code `iteration_limit_wrapped_up`. Once set to `true` on the Session policy, a Run cannot disable it. |
 | `prompt` | object | no | Read by the model after the entries of the Session. An entry may not reuse a key of the Session. They hold for this Run: the next Run of the Session tells the model that they are no longer available. Only owner and service may send it. |
 | `prompt.kodaxGuidance` | "keep" or "omit" | no | `omit` leaves out the Host's own working guidance. |
-| `prompt.context` | object[] | no | Each key names one entry. All the text together stays within 8,000 characters. |
+| `prompt.context` | object[] | no | Each key names one entry. All the text together stays within 32,000 characters. |
 | `leases` | object | no | Only owner and service may send it. |
 | `leases.credential` | string | no | The model calls of the Run get their provider keys from this lease. |
 | `leases.hostTools` | string | no | The Run may call the tools of this lease. |

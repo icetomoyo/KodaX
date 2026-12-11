@@ -127,9 +127,11 @@ export async function observeAcpClientPrompt(
     failed,
     async flush() {
       const closeFinal = await plane.observe(sessionId, receive);
-      closeFinal();
-      await chain;
-      if (failure !== undefined) throw failure;
+      // Paged reads queued by the final view still need its observed text version.
+      try {
+        await chain;
+        if (failure !== undefined) throw failure;
+      } finally { closeFinal(); }
     },
     close() { closed = true; closeObservation(); },
   };

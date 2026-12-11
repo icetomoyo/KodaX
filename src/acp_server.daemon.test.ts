@@ -1,18 +1,30 @@
-import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { TransformStream } from 'node:stream/web';
 import { expect, it, vi } from 'vitest';
 import type { KodaXMessage, KodaXToolDefinition, KodaXReasoningRequest, KodaXProviderStreamOptions, KodaXStreamResult } from '@kodax-ai/llm';
 import { FileSessionStorage } from '@kodax-ai/repl';
-import { ClientSideConnection, PROTOCOL_VERSION, ndJsonStream, type SessionNotification } from '@agentclientprotocol/sdk';
+import { ClientSideConnection, PROTOCOL_VERSION, ndJsonStream, type Client, type SessionNotification } from '@agentclientprotocol/sdk';
 
 vi.mock('@kodax-ai/agent', async (importOriginal) => ({
   ...await importOriginal<typeof import('@kodax-ai/agent')>(),
   isCurrentProcessWindowsJobContained: () => true,
 }));
 
-it('runs default ACP prompts in the existing shared Host and only detaches on disposal', async () => {
+function connectAcp(server: import('./acp_server.js').KodaXAcpServer,
+  requestPermission: Client['requestPermission'] = async () => ({ outcome: { outcome: 'cancelled' } })) {
+  const request = new TransformStream<Uint8Array, Uint8Array>();
+  const response = new TransformStream<Uint8Array, Uint8Array>();
+  const notifications: SessionNotification[] = [];
+  const serverConnection = server.attach(request.readable, response.writable);
+  const client = new ClientSideConnection(() => ({
+    sessionUpdate: async notification => { notifications.push(notification); }, requestPermission,
+  }), ndJsonStream(request.writable, response.readable));
+  return { client, serverConnection, notifications };
+}
+
+it('shares ACP sessions across editors, detaches cleanly and reopens persisted sessions after a Host restart', async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-acp-shared-'));
   vi.stubEnv('HOME', homeDir);
   vi.stubEnv('USERPROFILE', homeDir);
@@ -23,6 +35,7 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
   let providerStarted = false;
   let markHeldProviderEntered = () => {};
   const heldProviderEntered = new Promise<void>(resolve => { markHeldProviderEntered = resolve; });
+  let greeting = 'Hel'.repeat(5_000);
   let callTool = false;
   let callMcp = false;
   const { createMcpTestServerFixture } = await import('@kodax-ai/agent');
@@ -51,10 +64,10 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
         callTool = false;
         return { textBlocks: [], thinkingBlocks: [], toolBlocks: [{ type: 'tool_use', id: 'read-probe', name: 'read', input: { path: probePath } }], stopReason: 'tool_use' };
       }
-      options?.onTextDelta?.('Hel');
+      options?.onTextDelta?.(greeting);
       await new Promise(resolve => setTimeout(resolve, 150));
       options?.onTextDelta?.('lo from shared Host.');
-      return { textBlocks: [{ type: 'text', text: 'Hello from shared Host.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+      return { textBlocks: [{ type: 'text', text: greeting + 'lo from shared Host.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
     }
   }
   llm.registerModelProvider('acp-local', () => new Provider());
@@ -65,43 +78,50 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
   const { defaultRuntimeDaemonEndpoint } = await import('@kodax-ai/host/internal/runtime-daemon/transport');
   const { KodaXAcpServer } = await import('./acp_server.js');
   const probePath = path.join(homeDir, 'probe.txt');
-  await (await import('node:fs/promises')).writeFile(probePath, 'ACP tool output');
+  await writeFile(probePath, 'ACP tool output');
   const paths = resolveRuntimeDaemonPaths(homeDir);
-  prepareRuntimeDaemonOwner(paths, path.join(homeDir, '.kodax', 'sessions'));
-  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'acp-local' });
+  const sessionsDir = path.join(homeDir, '.kodax', 'sessions');
+  async function startHost() {
+    prepareRuntimeDaemonOwner(paths, sessionsDir);
+    const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'acp-local' });
+    const lock = tryAcquireRuntimeDaemonLock(paths, {
+      runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
+      processStartIdentity: readRuntimeOwnerProcessStartIdentity(process.pid),
+    });
+    if (!lock) throw new Error('Isolated ACP Host lock unavailable.');
+    const host = await startRuntimeDaemonHost({ runtime, paths, lock, sessionsDir,
+      ownsA2AConfigReconciler: true, endpoint: defaultRuntimeDaemonEndpoint('default', homeDir) });
+    return { runtime, host };
+  }
+  let { runtime, host } = await startHost();
   let releaseWriter = () => {};
   let restoreWriterProbe = () => {};
   let restoreReadProbe = () => {};
   let writer: Promise<void> | undefined;
   let writerTimer: ReturnType<typeof setTimeout> | undefined;
-  const lock = tryAcquireRuntimeDaemonLock(paths, {
-    runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt,
-    processStartIdentity: readRuntimeOwnerProcessStartIdentity(process.pid),
-  });
-  if (!lock) throw new Error('Isolated ACP Host lock unavailable.');
-  const host = await startRuntimeDaemonHost({ runtime, paths, lock, ownsA2AConfigReconciler: true, endpoint: defaultRuntimeDaemonEndpoint('default', homeDir) });
+  const skillRoot = path.join(homeDir, 'editor-skills');
+  const skillPath = path.join(skillRoot, 'editor-private');
+  await mkdir(skillPath, { recursive: true });
+  await writeFile(path.join(skillPath, 'SKILL.md'),
+    '---\nname: editor-private\ndescription: Private editor action.\n---\nRun the editor action.');
   // ACP flags belong to the calling process; an already running Host has its own environment.
   vi.stubEnv('KODAX_REPO_INTELLIGENCE', 'light');
   vi.stubEnv('KODAX_REPO_INTELLIGENCE_TRACE', '1');
-  const server = new KodaXAcpServer({ homeDir, provider: 'acp-local', permissionMode: 'full-access', logLevel: 'off' });
+  const server = new KodaXAcpServer({ homeDir, skillDirs: [skillRoot], provider: 'acp-local', permissionMode: 'full-access', logLevel: 'off' });
   vi.stubEnv('KODAX_REPO_INTELLIGENCE', 'off');
   vi.stubEnv('KODAX_REPO_INTELLIGENCE_TRACE', '0');
-  const request = new TransformStream<Uint8Array, Uint8Array>();
-  const response = new TransformStream<Uint8Array, Uint8Array>();
-  const notifications: SessionNotification[] = [];
   let permissionRequests = 0;
   let holdDialog = false;
-  const serverConnection = server.attach(request.readable, response.writable);
-  const client = new ClientSideConnection(() => ({
-    sessionUpdate: async (notification) => { notifications.push(notification); },
-    requestPermission: async () => {
-      permissionRequests++;
-      if (holdDialog) return new Promise(() => {});
-      return { outcome: { outcome: 'selected', optionId: 'allow_once' } };
-    },
-  }), ndJsonStream(request.writable, response.readable));
+  const { client, notifications, serverConnection } = connectAcp(server, async () => {
+    permissionRequests++;
+    if (holdDialog) return new Promise(() => {});
+    return { outcome: { outcome: 'selected', optionId: 'allow_once' } };
+  });
+  const initialize = { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} };
+  const menus = (frames: SessionNotification[], sessionId: string) => frames.flatMap(({ sessionId: id, update }) =>
+    id === sessionId && update.sessionUpdate === 'available_commands_update' ? update.availableCommands.map(command => command.name) : []);
   try {
-    await client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    await client.initialize(initialize);
     const session = await client.newSession({ cwd: homeDir, mcpServers: [] });
     const result = await client.prompt({ sessionId: session.sessionId, prompt: [{ type: 'text', text: 'Say hello.' }] });
     expect(result.stopReason).toBe('end_turn');
@@ -114,7 +134,8 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
     expect((await runtime.runs.list({ sessionId: hostId })).map(run => run.phase)).toEqual(['completed']);
     const text = notifications.flatMap(({ update }) => update.sessionUpdate === 'agent_message_chunk'
       && update.content.type === 'text' ? [update.content.text] : []).join('');
-    expect(text).toBe('Hello from shared Host.');
+    expect(text).toBe('Hel'.repeat(5_000) + 'lo from shared Host.');
+    greeting = 'Hel';
     notifications.length = 0;
     const fs = (await import('node:fs/promises')).default;
     const rename = fs.rename.bind(fs);
@@ -171,6 +192,16 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
     const stdio = { name: fixture.serverId, command: process.execPath, args: [path.basename(fixture.scriptPath)],
       env: [{ name: 'ACP_INSTANCE', value: 'first' }] };
     const mcpSession = await client.newSession({ cwd: homeDir, mcpServers: [stdio] });
+    expect(menus(notifications, mcpSession.sessionId)).toContain('skill:editor-private');
+    const other = new KodaXAcpServer({ homeDir, logLevel: 'off' });
+    let draftId: string;
+    try {
+      const peer = connectAcp(other);
+      await peer.client.initialize(initialize);
+      draftId = (await peer.client.newSession({ cwd: homeDir, mcpServers: [] })).sessionId;
+      expect(menus(peer.notifications, draftId)).toContain('compact');
+      expect(menus(peer.notifications, draftId)).not.toContain('skill:editor-private');
+    } finally { await other.dispose(); }
     const reopened = { sessionId: mcpSession.sessionId, cwd: homeDir };
     const useMcp = async () => {
       notifications.length = 0;
@@ -203,6 +234,14 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
     expect(await runtime.sessions.updateMcpServers(mcpSession.sessionId, {})).toMatchObject({ updated: false });
     expect(await runtime.mcp.listServers()).not.toHaveProperty(fixture.serverId);
     expect(await runtime.sessions.load(mcpSession.sessionId)).toBeTruthy();
+    const png = { type: 'image' as const, mimeType: 'image/png',
+      data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' };
+    await expect(client.prompt({ sessionId: mcpSession.sessionId, prompt: [png] })).resolves.toMatchObject({ stopReason: 'end_turn' });
+    await runtime.sessions.updateSettings(mcpSession.sessionId, { model: 'custom/previous', effort: 'xhigh' });
+    const { configOptions } = await client.setSessionConfigOption({
+      sessionId: mcpSession.sessionId, configId: 'model', value: 'acp-local/acp-local',
+    });
+    expect(configOptions).toContainEqual(expect.objectContaining({ id: 'thought_level', currentValue: 'auto' }));
     hold = true;
     providerStarted = false;
     const heldPrompt = client.prompt({ sessionId: session.sessionId, prompt: [{ type: 'text', text: 'Wait for approval.' }] });
@@ -239,6 +278,28 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
     }) }));
     await server.dispose();
     expect(await runtime.sessions.load(hostId)).toBeTruthy();
+    await host.close();
+    await runtime.close();
+    ({ runtime, host } = await startHost());
+    const restarted = new KodaXAcpServer({ homeDir, provider: 'acp-local', logLevel: 'off' });
+    try {
+      const peer = connectAcp(restarted);
+      await peer.client.initialize(initialize);
+      await expect(peer.client.unstable_resumeSession({ sessionId: draftId, cwd: homeDir })).rejects.toMatchObject({ code: -32002 });
+      await peer.client.unstable_resumeSession(reopened);
+      expect(peer.notifications.some(({ update }) => update.sessionUpdate.endsWith('_chunk'))).toBe(false);
+      expect(menus(peer.notifications, mcpSession.sessionId)).toContain('skill:editor-private');
+      await peer.client.loadSession({ ...reopened, mcpServers: [] });
+      expect(peer.notifications).toContainEqual(expect.objectContaining({ update: {
+        sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '[Attached image]' },
+      } }));
+      const before = (await runtime.runs.list({ sessionId: mcpSession.sessionId })).length;
+      await expect(peer.client.prompt({ sessionId: mcpSession.sessionId, prompt: [{ type: 'text', text: '/compact' }] }))
+        .resolves.toMatchObject({ stopReason: 'end_turn' });
+      expect(peer.notifications.at(-1)?.update).toMatchObject({ sessionUpdate: 'agent_message_chunk',
+        content: { text: expect.stringMatching(/compaction needed|Compacted context/) } });
+      expect(await runtime.runs.list({ sessionId: mcpSession.sessionId })).toHaveLength(before);
+    } finally { await restarted.dispose(); }
   } finally {
     clearTimeout(writerTimer);
     releaseWriter();

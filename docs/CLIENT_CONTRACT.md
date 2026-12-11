@@ -777,6 +777,14 @@ CLI 的 Ink、classic、单次输入使用 Host v2 Client（`ensureKodaXHostClie
 
 `/load` 和 `/sessions` 的消息数、工作区及变化提示来自 Host 会话元数据。客户端只展示这些信息，不据此检查会话文件、决定执行目录或覆盖目标设置；缺省消息数显示为不可用。
 
+### ACP 会话生命周期（Host v2 修订 7）
+
+`session/new` 直接返回 Host draft 的 ID，首次提交后持久化。新连接可用 `session/list` 按绝对 cwd 和游标发现会话。`session/load` 在响应前按顺序发送历史中的 user、thinking、assistant 和工具开始/结束通知；每条文本最多 64 KiB，保留最近的完整条目，最多 4 MiB / 4,000 帧。`session/resume` 只恢复当前设置和命令菜单。已失效的空 draft 返回 `-32002`。load 的 MCP 列表是权威配置，resume 省略列表会保留配置，显式空列表清空配置。活动 Run 期间更新 MCP 返回冲突。
+
+新建、加载、续接均返回 `modes`、兼容旧客户端的 `models` 和完整的 `configOptions`。切换 `provider/model` 会重新校验 `thought_level`；`auto` 清除覆盖，`off` 对应 Host `none`。认证失败返回 `-32000`，无效参数返回 `-32602`，403、限流、超时和其他运行失败返回 `-32603`，客户端从 `error.data.details` 读取说明。正常完成、取消、轮次上限和 token 上限分别映射为 `end_turn`、`cancelled`、`max_turn_requests`、`max_tokens`。
+
+Host 会话接受纯图片或图文输入，经 `blob.begin/write/commit` 上传后随 `input.submit` 交付。纯文本 `/compact [instructions]` 调用 `session.compact`。命令菜单由 `compact` 和当前会话的可调用技能组成。`options.runtime` 的嵌入式 ACP 路径继续使用原有能力声明。外部宿主接入步骤见 [ACP 指南](../public_docs/sdk/host-platform.zh-CN.md#acp)。
+
 ## 显式工具执行与 Session Stop（FEATURE_299 合入）
 
 `runs.startTool({sessionId, inputId, name, input, rawInput})` 将用户明确指定的工具交给同一 Host。CLI 的 `!command` 使用这个入口；执行仍经过工具可见性、权限、Shell 边界、记录及取消规则，不直接启动客户端进程。相同 inputId 和意图返回同一 Run；同一身份换工具或参数拒绝。取得 Run 身份后通过 `runs.await` 和 Session 视图消费结果，开始执行不代表成功。

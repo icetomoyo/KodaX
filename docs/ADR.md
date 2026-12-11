@@ -11343,3 +11343,13 @@ Long MCP calls already renewed their idle timeout with a progress token. Callers
 - Keep the source text and structured data available to Script cells even when the display result is truncated. When both renderings contain equivalent JSON, show one copy to the model. Preserve distinct summaries. Decode textual resource blobs as UTF-8 up to 1 MiB and use MIME type, byte count and URI to identify binary or oversized resources.
 
 A separate progress event log would replay stale UI state. A filesystem projection would add a platform-specific access path alongside the existing capability permissions and cancellation. Neither is needed for these operations. Client behavior and repeatable checks are in the [client contract](CLIENT_CONTRACT.md) and [release test guide](test-guides/v0.8.0_TEST_GUIDE.md#feature_319-mcp-progress-and-resource-reads).
+
+## ADR-111: The shared Host owns ACP sessions
+
+Accepted for v0.8.0 on 2026-12-12 (FEATURE_340, unreleased Host v2 revision 7).
+
+Editors may reclaim their stdio agent process while a shared Host serves other clients. ACP returns the Host draft ID at creation. The first accepted input persists the session, including its private MCP configuration. Loading replays a bounded window of saved items before the response. Resuming restores controls and commands directly. An ACP-local ID map or transcript log would require a second persistence and synchronization mechanism.
+
+A local caller can replace session-private MCP servers while idle. An identical normalized configuration preserves the running server. Local skill directories extend discovery for one session under its existing skill policy and write boundaries. CLI and request-supplied instructions have separate keys within the shared 32,000-character prompt-context budget. These choices let several editors customize the same daemon independently.
+
+The adapter projects the Host’s provider catalog, reasoning options, outcomes, compaction and attachment upload onto ACP. Structured failures let an editor distinguish authentication, invalid input, missing sessions and upstream failures. See the [client contract](CLIENT_CONTRACT.md) and [integration checks](test-guides/v0.8.0_TEST_GUIDE.md#feature_340-acp-session-persistence-and-editor-integration).

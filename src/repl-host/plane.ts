@@ -252,7 +252,6 @@ export function createReplClientPlane(client: KodaXHostClient<'local'>, leases: 
     },
     async observe(sessionId, onView, options) {
       const map = createClientViewMapper();
-      mappers.set(sessionId, map);
       let interrupted = false;
       const stopWatching = client.onConnectionChange((state) => {
         if (state.state !== 'reconnecting' || interrupted) return;
@@ -262,7 +261,10 @@ export function createReplClientPlane(client: KodaXHostClient<'local'>, leases: 
       const showView = followWorkflow(client, sessionId, onView);
       const observation = await client.observeSession(sessionId, {
         onView: (view) => {
-          showView(view, map(view));
+          const mapped = map(view);
+          // Keep the last populated mapper until the next observation has a view.
+          mappers.set(sessionId, map);
+          showView(view, mapped);
           if (!interrupted) return;
           interrupted = false;
           options?.onStatus?.({ state: 'live' });

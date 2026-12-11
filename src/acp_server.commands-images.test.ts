@@ -5,7 +5,7 @@ import { TransformStream } from 'node:stream/web';
 import { ClientSideConnection, ndJsonStream, PROTOCOL_VERSION, type SessionNotification } from '@agentclientprotocol/sdk';
 import type { KodaXHostClient } from '@kodax-ai/host/host-client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { disposeReplHosts, MODEL, replHost } from '../tests/repl-v2-host.js';
+import { disposeReplHosts, LONG_REPLY, MODEL, replHost } from '../tests/repl-v2-host.js';
 
 const launcher = vi.hoisted(() => ({ ensure: vi.fn<() => Promise<KodaXHostClient<'local'>>>() }));
 vi.mock('@kodax-ai/host/internal/local-host-client', () => ({ ensureKodaXHostClient: launcher.ensure }));
@@ -19,7 +19,7 @@ afterEach(async () => {
   await disposeReplHosts();
 });
 
-async function connect(mode: 'hold' | 'brief' = 'brief') {
+async function connect(mode: 'answer' | 'hold' | 'brief' = 'brief') {
   const host = await replHost(mode);
   launcher.ensure.mockResolvedValue(host.client);
   server = new KodaXAcpServer({ homeDir: host.homeDir, provider: MODEL, permissionMode: 'full-access', logLevel: 'off' });
@@ -32,6 +32,16 @@ async function connect(mode: 'hold' | 'brief' = 'brief') {
   const { agentCapabilities } = await acp.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
   return { ...host, acp, agentCapabilities, updates };
 }
+
+it('streams a long assistant response once across live and committed Host views', async () => {
+  const { acp, homeDir, updates } = await connect('answer');
+  const { sessionId } = await acp.newSession({ cwd: homeDir, mcpServers: [] });
+  const result = await acp.prompt({ sessionId, prompt: [{ type: 'text', text: 'Give a long reply.' }] });
+  expect(result.stopReason).toBe('end_turn');
+  const chunks = updates.flatMap(update => update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text'
+    ? [update.content.text] : []);
+  expect(chunks.join('')).toBe(LONG_REPLY);
+});
 
 const png = { type: 'image' as const, mimeType: 'image/png',
   data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' };

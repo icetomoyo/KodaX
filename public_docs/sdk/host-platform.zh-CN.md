@@ -102,7 +102,7 @@ prompt: {
 
 - `rule` 是要遵守的。`reference` 是可以引用的资料。规则带着你的权威，所以来自用户的文本要放进 `reference`。
 - `key` 由小写字母、数字、`.`、`_` 和 `-` 组成，最多 64 个字符。
-- 最多 64 条。所有文本加起来不超过 8,000 个字符。
+- 最多 64 条。所有文本加起来不超过 32,000 个字符。
 - 模型先读 Session 的条目，再读 Run 的。Run 的条目不能重用 Session 的 key。
 - Run 的条目只对这个 Run 有效。下一个 Run 会告诉模型它们已经不可用。
 - `kodaxGuidance: 'omit'` 去掉 Host 自己的工作指引。
@@ -367,6 +367,14 @@ KodaX 双向支持 [A2A](https://a2a-protocol.org)，都用 `kodax a2a` 命令�
 ## ACP
 
 `kodax acp serve` 在 stdio 上提供 Agent Client Protocol，给编辑器用。它运行在这台机器共用的 Host 上。选项有 `--cwd`、`--provider`、`--model`、`--effort`、`--thinking`、`--reasoning`、`--repo-intelligence`、`--repo-intelligence-trace` 和 `--permission-mode`（默认 `accept-edits`）。它默认以 `info` 级别把日志写到 stderr；`KODAX_ACP_LOG` 设置级别：`off`、`error`、`info` 或 `debug`。
+
+保存 `session/new` 返回的 `sessionId`。首次输入会将草稿持久化到 Host。编辑器重连时，用 `session/load` 按时间顺序接收历史消息和工具调用，或用 `session/resume` 直接续聊。空草稿在 Host 重启后消失，收到 `-32002` 时可新建会话。`session/list` 支持按绝对 `cwd` 筛选和使用返回的游标翻页。加载时提供完整的 `mcpServers` 列表。续聊时省略该字段将保留配置，传入 `[]` 会清空。支持 stdio、HTTP 和 SSE。
+
+从 `configOptions` 读取 `mode`、`model` 和 `thought_level`。通过 `session/set_config_option` 选择 `provider/model` 后，按返回值刷新档位列表。旧档位不适用时会变为 `auto`。登录或凭据失效返回 `-32000`，无效参数返回 `-32602`，403、429 和服务端错误返回 `-32603`。错误详情见 `error.data.details`。
+
+`--append-system-prompt-file <path>` 在启动时读取 UTF-8 指令，并在创建或重新打开会话时应用。可以在这些请求的 `_meta` 中传入 `{"kodax":{"systemPrompt":{"append":"使用项目术语表。"}}}`。重新打开时省略该值会保留原有会话指令，传入空串会清除它。所有 prompt context 文本合计最多 32,000 个 UTF-16 代码单元。重复传入 `--skill-dir <绝对目录>` 可为当前会话发现技能，写入权限仍由原策略决定。
+
+菜单中的 `/skill:<name>` 调用会话可见的用户技能。`/compact [指令]` 直接返回原生压缩结果。发送图片时使用 JPEG、PNG、GIF 或 WebP 的 MIME 类型和 base64 数据，每次最多 32 张，可同时附上文字。
 
 ## 外部 Agent
 

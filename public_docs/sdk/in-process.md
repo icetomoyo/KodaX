@@ -276,7 +276,7 @@ The prompt spec has these rules:
 - A `rule` is followed like a project rule and reaches child agents that
   write. A `reference` is evidence for the root agent only.
 - Keys match `^[a-z0-9][a-z0-9._-]{0,63}$` and are unique. Text is not empty.
-  All entries' text together is at most 8,000 characters. Unknown fields fail.
+  All entries' text together is at most 32,000 characters. Unknown fields fail.
 - Each run's entries replace the last run's. An entry you leave out is
   retired.
 - A bad spec throws an error with `code: 'invalid_params'`.

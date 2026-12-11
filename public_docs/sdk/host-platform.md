@@ -154,7 +154,7 @@ prompt: {
 - A `rule` is to be followed. A `reference` is material to draw on. A rule carries your
   authority, so put text from your users in a `reference`.
 - `key` is lowercase letters, digits, `.`, `_` and `-`, up to 64 characters.
-- At most 64 entries. All the text together stays within 8,000 characters.
+- At most 64 entries. All the text together stays within 32,000 characters.
 - The model reads the Session's entries first, then the Run's. A Run entry may not reuse
   a key of the Session.
 - A Run's entries hold for that Run. The next Run tells the model they are no longer
@@ -551,6 +551,14 @@ Markdown Agent from `~/.kodax/agents`. `--auth` chooses how callers prove who th
 shared Host of this machine. `kodax acp serve --help` lists its options;
 `--permission-mode` defaults to `accept-edits`. `KODAX_ACP_LOG` sets its stderr log level:
 `off`, `error`, `info` (the default) or `debug`.
+
+Keep the `sessionId` from `session/new`. The first input makes the draft durable in the Host. After reconnecting, use `session/load` to receive messages and tool calls in chronological order, or `session/resume` to continue immediately. An unused draft expires on Host restart. Create a new session if the Host returns `-32002`. Use `session/list` with an absolute `cwd` to filter sessions and its returned cursor to fetch the next page. Supply the full `mcpServers` list on load. On resume, omit it to preserve the session’s servers or pass `[]` to clear them. Stdio, HTTP and SSE are supported.
+
+Read `mode`, `model` and `thought_level` from `configOptions`. After selecting a `provider/model` with `session/set_config_option`, refresh the effort selector from the response. An incompatible effort resets to `auto`. A login or credential failure returns `-32000`, invalid parameters return `-32602`, and 403, 429 and server errors return `-32603`. Display the diagnostic from `error.data.details`.
+
+Use `--append-system-prompt-file <path>` to read UTF-8 instructions at startup and apply them when creating or reopening a session. These requests also accept `{"kodax":{"systemPrompt":{"append":"Use the project glossary."}}}` in `_meta`. On reopen, omitting the value preserves the session instructions and an empty string clears them. All prompt context text shares a limit of 32,000 UTF-16 code units. Repeat `--skill-dir <absolute-directory>` to discover skills for the session. Existing write permissions still apply.
+
+The command menu lists invocable skills as `/skill:<name>`. Send `/compact [instructions]` to get the native compaction result. Image prompts take up to 32 base64-encoded JPEG, PNG, GIF or WebP blocks with the matching MIME type. Text is optional.
 
 ## External Agents
 
