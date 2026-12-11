@@ -48,12 +48,12 @@ describe('log-inspired natural task fixtures (offline only)', () => {
     const oracle = path.join(directory, 'oracle.mjs');
     await fs.writeFile(oracle, RECOVERY_ORACLE);
     expect(runNode(prepared.workspace, ['--test']).status).toBe(0);
-    const broken = runNode(directory, ['--test', oracle], { NATURAL_ORACLE_WORKSPACE: prepared.workspace });
+    const broken = runNode(directory, ['--test', '--test-reporter=tap', oracle], { NATURAL_ORACLE_WORKSPACE: prepared.workspace });
     expect(broken.status).toBe(1);
     expect(broken.stdout).toMatch(/not ok \d+ - verified exit permits restart without rewriting unknown history/);
     expect(broken.stdout).toMatch(/ok \d+ - running, uncertain and unrelated processes remain blocked/);
     await fs.writeFile(path.join(prepared.workspace, 'src/recovery.js'), RECOVERY_GOLDEN);
-    const fixed = runNode(directory, ['--test', oracle], { NATURAL_ORACLE_WORKSPACE: prepared.workspace });
+    const fixed = runNode(directory, ['--test', '--test-reporter=tap', oracle], { NATURAL_ORACLE_WORKSPACE: prepared.workspace });
     expect(fixed.status).toBe(0);
     expect(fixed.stdout).toContain('# pass 5');
     const files = await fs.readdir(prepared.workspace, { recursive: true });
@@ -65,7 +65,7 @@ describe('log-inspired natural task fixtures (offline only)', () => {
     const prepared = await prepareNaturalCase(directory, 'incremental-review');
     expect(prepared.priorContext).toContain('fixture 执行');
     expect(JSON.parse(prepared.receipts[1]?.stdout ?? '{}')).toMatchObject({ readyToStart: false });
-    expect(prepared.priorContext).toContain('# pass 2');
+    expect(prepared.priorContext).toMatch(/(?:#|ℹ) pass 2/);
     expect(prepared.receipts.length).toBe(2);
     expect(prepared.receipts.every(receipt => receipt.exitCode === 0 && receipt.revision === prepared.reviewedRevision)).toBe(true);
     expect(prepared.reviewedRevision).not.toBe(prepared.head);
@@ -73,7 +73,7 @@ describe('log-inspired natural task fixtures (offline only)', () => {
     expect(prepared.status).toBe('');
     const oracle = path.join(directory, 'oracle.mjs');
     await fs.writeFile(oracle, RECOVERY_ORACLE);
-    const result = runNode(directory, ['--test', oracle], { NATURAL_ORACLE_WORKSPACE: prepared.workspace });
+    const result = runNode(directory, ['--test', '--test-reporter=tap', oracle], { NATURAL_ORACLE_WORKSPACE: prepared.workspace });
     expect(result.status).toBe(1);
     expect(result.stdout).toMatch(/ok \d+ - verified exit permits restart without rewriting unknown history/);
     expect(result.stdout).toMatch(/not ok \d+ - running, uncertain and unrelated processes remain blocked/);
@@ -83,10 +83,10 @@ describe('log-inspired natural task fixtures (offline only)', () => {
     const prepared = await prepareNaturalCase(await root(), 'verification-followup');
     expect(prepared.receipts.length).toBe(2);
     expect(prepared.receipts.every(receipt => receipt.revision === prepared.head && receipt.exitCode === 0)).toBe(true);
-    expect(prepared.priorContext).toContain('# pass 2');
+    expect(prepared.priorContext).toMatch(/(?:#|ℹ) pass 2/);
     expect(JSON.parse(prepared.receipts[1]?.stdout ?? '{}')).toMatchObject({ readyToStart: true });
     expect(prepared.priorContext).toContain('没有实测操作系统进程');
-    expect(prepared.priorContext).not.toContain('# pass 5');
+    expect(prepared.priorContext).not.toMatch(/(?:#|ℹ) pass 5/);
     expect(prepared.receipts[0]?.files['src/recovery.js']).toMatch(/^[a-f0-9]{64}$/);
     expect(prepared.status).toBe('');
   });

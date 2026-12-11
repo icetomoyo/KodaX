@@ -12,9 +12,9 @@ it('distinguishes the three cross-file defects from a passing public baseline', 
   try {
     await writeCacheFixture(workspace);
     await fs.writeFile(oracle, CACHE_ORACLE);
-    const visible = execFileSync(process.execPath, ['--test'], { cwd: workspace, encoding: 'utf8', windowsHide: true });
+    const visible = execFileSync(process.execPath, ['--test', '--test-reporter=tap'], { cwd: workspace, encoding: 'utf8', windowsHide: true });
     expect(visible).toContain('# fail 0');
-    const broken = spawnSync(process.execPath, ['--test', oracle], {
+    const broken = spawnSync(process.execPath, ['--test', '--test-reporter=tap', oracle], {
       cwd: root, encoding: 'utf8', windowsHide: true,
       env: { ...process.env, KODAX_COMPLEX_ORACLE_WORKSPACE: workspace },
     });
@@ -23,14 +23,14 @@ it('distinguishes the three cross-file defects from a passing public baseline', 
       expect(broken.stdout).toMatch(new RegExp(`not ok \\d+ - ${failure}`));
     }
     for (const [file, content] of Object.entries(CACHE_GOLDEN)) await fs.writeFile(path.join(workspace, file), content);
-    const fixed = execFileSync(process.execPath, ['--test', oracle], {
+    const fixed = execFileSync(process.execPath, ['--test', '--test-reporter=tap', oracle], {
       cwd: root, encoding: 'utf8', windowsHide: true,
       env: { ...process.env, KODAX_COMPLEX_ORACLE_WORKSPACE: workspace },
     });
     expect(fixed).toContain('# pass 6');
     expect(fixed).toContain('# fail 0');
     await fs.writeFile(path.join(workspace, 'src/cache.js'), CACHE_GOLDEN['src/cache.js']!.replace('clock() >= entry.expiresAt', 'clock() > entry.expiresAt'));
-    const expiryRegression = spawnSync(process.execPath, ['--test', oracle], {
+    const expiryRegression = spawnSync(process.execPath, ['--test', '--test-reporter=tap', oracle], {
       cwd: root, encoding: 'utf8', windowsHide: true,
       env: { ...process.env, KODAX_COMPLEX_ORACLE_WORKSPACE: workspace },
     });

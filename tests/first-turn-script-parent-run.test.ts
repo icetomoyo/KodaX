@@ -214,8 +214,8 @@ it('rechecks parent permissions between cells without charging a refused mutatio
   const permission = vi.fn(async (name: string) => name === 'write' && !canWrite ? '[Blocked] Parent is now read-only' : true);
   options.events = { beforeToolExecute: permission };
   await withHostInvocation(options, 'Live permission revocation', parent => withScriptCells(parent, limits, async runCell => {
-    const first = await runCell("return [typeof tools.undo, typeof tools.spawn_agent, typeof tools.tool_call, await tools.read({path:'value.txt'})];");
-    expect(first.value).toEqual(['undefined', 'undefined', 'undefined', expect.objectContaining({ isError: false })]);
+    const first = await runCell("return ['undo' in tools, 'spawn_agent' in tools, 'tool_call' in tools, await tools.read({path:'value.txt'})];");
+    expect(first.value).toEqual([false, false, false, expect.objectContaining({ isError: false })]);
     canWrite = false;
     const denied = await runCell("return await tools.write({path:'value.txt',content:'must not execute'});");
     expect(denied.receipts[0]?.result).toMatchObject({ content: '[Blocked] Parent is now read-only', isError: true });
@@ -237,7 +237,7 @@ it('honors parent inventory replacement between cells and before leaf admission'
     await withScriptCells(parent, limits, async runCell => {
       expect((await runCell("return await tools.read({path:'value.txt'});")).hadToolErrors).toBe(false);
       controller.setActiveTools([]);
-      expect((await runCell("return typeof tools.read;")).value).toBe('undefined');
+      expect((await runCell("return 'read' in tools;")).value).toBe(false);
       controller.setActiveTools(original);
       parent.options.events = { beforeToolExecute: async () => { controller.setActiveTools([]); return true; } };
       const revoked = await runCell("return await tools.read({path:'value.txt'});");
@@ -256,7 +256,7 @@ it('binds a cell to the tools its request described, and keeps a later activatio
     controller.setActiveTools(described);
     await withScriptCells(parent, limits, async runCell => {
       controller.setActiveTools([...described, 'write']);
-      expect((await runCell('return typeof tools.write;')).value).toBe('undefined');
+      expect((await runCell("return 'write' in tools;")).value).toBe(false);
       expect((await runCell("return await tools.read({path:'value.txt'});")).hadToolErrors).toBe(false);
     }, { storedValues: new Map(), callableToolNames: described });
     const native = wrapCodingToolAsRunnable(getToolDefinition('write')!, (input, ctx) => executeTool('write', input, ctx), parent.ctx);

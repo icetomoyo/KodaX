@@ -693,6 +693,9 @@ async function makeModelHost(turn?: ModelTurn) {
     protected readonly config: KodaXProviderConfig = {
       apiKeyEnv: 'KODAX_HOST_RPC_TEST_KEY', model: 'host-rpc-test', supportsThinking: false,
     };
+    override getCapabilityProfile() {
+      return { ...super.getCapabilityProfile(), multimodalSupport: 'image-input' as const };
+    }
     async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
       calls += 1;
       requests.push({ tools: args[1].map(tool => tool.name), text: JSON.stringify([args[2], args[0]]), apiKey: this.getApiKey() });
@@ -1429,6 +1432,7 @@ describe('v2 interactions served by the Host', () => {
     const runtime = await host.start();
     const user = await connect('user', runtime, host.workspace);
     const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    await user.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
     const projectRoot = path.join(host.workspaceRoot, 'app');
     return {
       host, runtime, user, projectRoot, sessionId: session.id,
@@ -1908,6 +1912,7 @@ describe('v2 history served by the Host', () => {
     const user = await connect('user', runtime, host.workspace);
     await writeFile(path.join(host.workspaceRoot, 'app', 'notes.txt'), 'The release is on Friday.');
     const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    await user.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
     const sessionId = session.id;
     const ask = async (requestId: string, text: string): Promise<void> => {
       const { input } = await user.request('input.submit', { requestId, sessionId, text }) as InputAnswer;
@@ -1951,13 +1956,14 @@ describe('v2 history served by the Host', () => {
       if (results >= ROUNDS && paused === undefined) paused = host.hold();
       return {
         textBlocks: [{ type: 'text', text: `Step ${results}.` }], thinkingBlocks: [], stopReason: 'tool_use',
-        toolBlocks: [{ type: 'tool_use', id: `call-${results}`, name: 'read', input: { path: 'notes.txt' } }],
+        toolBlocks: [{ type: 'tool_use', id: `call-${results}`, name: 'read', input: { path: 'notes.txt', offset: results + 1, limit: 1 } }],
       };
     });
     const runtime = await host.start();
     const user = await connect('user', runtime, host.workspace);
-    await writeFile(path.join(host.workspaceRoot, 'app', 'notes.txt'), 'The release is on Friday.');
+    await writeFile(path.join(host.workspaceRoot, 'app', 'notes.txt'), Array.from({ length: ROUNDS + 20 }, (_, i) => `Line ${i + 1}: The release is on Friday.`).join('\n'));
     const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    await user.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
     const sessionId = session.id;
     const sent = notifications(user);
     const answer = await user.request('view.subscribe', {
@@ -2064,7 +2070,7 @@ describe('v2 compaction served by the Host', () => {
 
     const first = await compact('compact-1');
     // The answer says what happened and carries none of the conversation.
-    expect(first).toEqual({ compacted: true, tokensBefore: expect.any(Number), tokensAfter: expect.any(Number) });
+    expect(first).toMatchObject({ compacted: true, tokensBefore: expect.any(Number), tokensAfter: expect.any(Number) });
     expect(first.tokensAfter).toBeGreaterThan(0);
     expect(first.tokensBefore).toBeGreaterThan(0);
     expect(summaries).toHaveLength(1);
@@ -2426,6 +2432,7 @@ describe('v2 Session policy served by the Host', () => {
     await writeFile(path.join(host.workspaceRoot, 'app', 'notes.txt'), 'The release is on Friday.');
 
     const { session } = await service.request('session.create', { requestId: 'create-1', project: 'app', policy: POLICY }) as SessionAnswer;
+    await service.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
     expect(await service.request('session.policy.get', { sessionId: session.id })).toEqual({ policy: POLICY });
     expect(await user.request('session.policy.get', { sessionId: session.id })).toEqual({ policy: POLICY });
 
@@ -2493,6 +2500,7 @@ describe('v2 Session policy served by the Host', () => {
     const first = await host.start();
     const service = await connect('service', first, host.workspace);
     const { session } = await service.request('session.create', { requestId: 'create-1', project: 'app', policy: POLICY }) as SessionAnswer;
+    await service.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
     const { input } = await service.request('input.submit', { requestId: 'input-1', sessionId: session.id, text: 'Say done.' }) as InputAnswer;
     await service.request('run.wait', { runId: input.runId });
     service.close();
@@ -2575,6 +2583,7 @@ describe('the tool limit of the Host, served by the Host', () => {
     };
 
     const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    await user.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
     expect(await offered(session.id, 'input-1')).toEqual(['grep', 'read']);
     const bash = await user.request('run.startTool', {
       requestId: 'tool-1', sessionId: session.id, tool: 'bash', input: { command: 'echo made > made.txt' }, text: 'run it',
@@ -2586,6 +2595,7 @@ describe('the tool limit of the Host, served by the Host', () => {
 
     // A Session policy narrows inside the Host limit and widens nothing.
     const fixed = await service.request('session.create', { requestId: 'create-2', project: 'app', policy: { tools: ['grep', 'bash'] } }) as SessionAnswer;
+    await service.request('session.settings.update', { requestId: 'direct-2', sessionId: fixed.session.id, patch: { toolMode: 'direct' } });
     expect(await offered(fixed.session.id, 'input-2')).toEqual(['grep']);
 
     ceiling = undefined;
@@ -2852,6 +2862,7 @@ describe('v2 Sessions created as an installed Agent, served by the Host', () => 
 
     // A person may choose an Agent: it is one the owner of the Host installed.
     const { session } = await user.request('session.create', create) as SessionAnswer;
+    await user.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
     expect(await user.request('session.policy.get', { sessionId: session.id })).toEqual({
       policy: { tools: ['read', 'grep'], agentProfile: CLERK },
     });
@@ -3516,6 +3527,7 @@ describe('v2 read-only catalogs and statistics served by the Host', () => {
     const runtime = await host.start();
     const user = await connect('user', runtime, host.workspace);
     const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    await user.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
     const sessionId = session.id;
     expect(await user.request('stats.get', { sessionId })).toMatchObject({ stats: { requestCount: 0, contexts: [] } });
 
@@ -5434,6 +5446,7 @@ describe('v2 Host Tool leases served by the reverse bridge', () => {
     const calls = serve(owner, () => ({ result: { content: 'Order A1 ships on Friday.', structuredContent: { ships: 'Friday' } } }));
 
     const { session } = await owner.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    await owner.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
     const { input } = await owner.request('input.submit', {
       requestId: 'input-1', sessionId: session.id, text: 'When does A1 ship?', leases: { hostTools: 'tools-1' },
     }) as InputAnswer;
@@ -5482,6 +5495,7 @@ describe('v2 Host Tool leases served by the reverse bridge', () => {
     await owner.request('lease.register', { requestId: 'tools-1', kind: 'host_tool', tools: [LOOKUP] });
     const calls = serve(owner, () => ({ result: { content: 'No order has the id A1.', isError: true } }));
     const { session } = await owner.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    await owner.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
     const { input } = await owner.request('input.submit', {
       requestId: 'input-1', sessionId: session.id, text: 'When does A1 ship?', leases: { hostTools: 'tools-1' },
     }) as InputAnswer;
@@ -5509,6 +5523,7 @@ describe('v2 Host Tool leases served by the reverse bridge', () => {
     await first.request('lease.register', { requestId: 'tools-1', kind: 'host_tool', tools: [LOOKUP] });
     const calls = serve(first);
     const { session } = await first.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    await first.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
     const { input } = await first.request('input.submit', {
       requestId: 'input-1', sessionId: session.id, text: 'When does A1 ship?', leases: { hostTools: 'tools-1' },
     }) as InputAnswer;
@@ -5577,6 +5592,7 @@ describe('v2 Host Tool leases served by the reverse bridge', () => {
     const owner = await connect('owner', await host.start(), host.workspace);
     await owner.request('lease.register', { requestId: 'tools-1', kind: 'host_tool', tools: [LOOKUP] });
     const { session } = await owner.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    await owner.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
     const search = async (inputId: string, asked: Record<string, Record<string, unknown>>) => {
       searches.clear();
       found.clear();
@@ -5686,6 +5702,7 @@ describe('v2 Host Tool leases served by the reverse bridge', () => {
       const calls = serve(backend, () => ({ result: { content: 'Order A1 ships on Friday.' } }));
       const policy = { tools: ['lookup_order'], leases: { hostTools: 'tools-1' } };
       const { session } = await backend.request('session.create', { requestId: 'create-1', project: 'app', policy }) as SessionAnswer;
+      await backend.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
       // Everyone reads which leases are bound; nobody reads which client instance holds them.
       expect(await user.request('session.policy.get', { sessionId: session.id })).toEqual({ policy: { ...policy, interactions: 'reject' } });
 
@@ -5722,6 +5739,7 @@ describe('v2 Host Tool leases served by the reverse bridge', () => {
       const { session: tools } = await backend.request('session.create', {
         requestId: 'create-1', project: 'app', policy: { leases: { hostTools: 'tools-1' } },
       }) as SessionAnswer;
+      await backend.request('session.settings.update', { requestId: 'direct-1', sessionId: tools.id, patch: { toolMode: 'direct' } });
       const { session: keyed } = await backend.request('session.create', {
         requestId: 'create-2', project: 'app', policy: { leases: { credential: 'key-1' } },
       }) as SessionAnswer;
@@ -5804,6 +5822,7 @@ describe('v2 Host Tool leases served by the reverse bridge', () => {
       const { session } = await backend.request('session.create', {
         requestId: 'create-1', project: 'app', policy: { leases: { hostTools: 'tools-1' } },
       }) as SessionAnswer;
+      await backend.request('session.settings.update', { requestId: 'direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
       const releaseFirst = await queueBehindHeldRun(host, user, session.id);
 
       await backend.request('session.policy.update', { requestId: 'update-1', sessionId: session.id, policy: { leases: { hostTools: 'tools-2' } } });

@@ -73,6 +73,9 @@ function registerScriptedModel() {
     protected readonly config: KodaXProviderConfig = {
       apiKeyEnv: 'KODAX_HOST_ACCEPTANCE_KEY', model: 'host-acceptance', supportsThinking: false,
     };
+    override getCapabilityProfile() {
+      return { ...super.getCapabilityProfile(), multimodalSupport: 'image-input' as const };
+    }
     async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
       const tools = args[1].map(tool => tool.name);
       requests.push({ tools, text: JSON.stringify([args[2], args[0]]) });
@@ -333,6 +336,7 @@ describe('a Host reached through a reverse proxy with the SDK', () => {
     expect(person.handshake).toMatchObject({ role: 'user', subject: 'person' });
     expect(host.proxy.upgrades()).toBe(1);
     const { session } = await person.call('session.create', { requestId: 'create-1', project: 'app' });
+    await person.call('session.settings.update', { requestId: 'settings-direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
 
     // Submit.
     const first = await submit(person, session.id, 'input-1', 'Say done.');
@@ -405,6 +409,7 @@ describe('a Host reached through a reverse proxy with the SDK', () => {
     expect(person.handshake).toMatchObject({ role: 'user', subject: 'person' });
     expect(host.proxy.upgrades()).toBe(1);
     const { session } = await person.call('session.create', { requestId: 'create-1', project: 'app' });
+    await person.call('session.settings.update', { requestId: 'settings-direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
 
     // The view arrives over the event stream while a question waits, and the answer goes up in a POST.
     const views: Array<{ readonly items: readonly unknown[] }> = [];
@@ -437,6 +442,7 @@ describe('a Host reached through a reverse proxy with the SDK', () => {
     const host: Host = await startProxiedHost();
     const person = await host.connect('person-1');
     const { session } = await person.call('session.create', { requestId: 'create-1', project: 'app' });
+    await person.call('session.settings.update', { requestId: 'settings-direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
 
     // One connection of the SDK whose token lasts two seconds and is not renewed.
     let issued = 0;
@@ -536,6 +542,7 @@ describe('a Host reached through a reverse proxy with the SDK', () => {
     host.model.script((messages) => (JSON.stringify(messages).includes('tool_result') ? undefined
       : { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [{ type: 'tool_use', id: 'call-1', name: 'lookup_order', input: { id: 'A1' } }] }));
     const { session } = await backend.call('session.create', { requestId: 'create-1', project: 'app', policy: { tools: ['lookup_order'] } });
+    await backend.call('session.settings.update', { requestId: 'settings-direct-1', sessionId: session.id, patch: { toolMode: 'direct' } });
 
     const runId = await submit(backend, session.id, 'input-1', 'When does A1 ship?', { leases: { hostTools: 'tools-1' } });
     expect((await backend.call('run.wait', { runId })).run.outcome).toMatchObject({ status: 'completed' });

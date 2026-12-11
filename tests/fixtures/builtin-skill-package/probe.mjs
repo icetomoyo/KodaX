@@ -19,8 +19,8 @@ for (const file of await readdir(scripts)) {
 const registry = new SkillRegistry(process.cwd(), { projectPaths: [], userPaths: [], pluginPaths: [],
   builtinPath: path.join(packageRoot, 'dist/builtin') });
 await registry.discover();
-assert.equal(registry.size, 5);
-for (const name of ['git-workflow', 'tdd', 'code-review', 'skill-creator', 'visual-review']) {
+assert.equal(registry.size, 6);
+for (const name of ['git-workflow', 'tdd', 'code-review', 'skill-creator', 'visual-craft', 'visual-review']) {
   assert.equal((await registry.loadFull(name)).name, name);
 }
 assert.match(registry.getSystemPromptSnippet(), /git-workflow/);
@@ -33,7 +33,7 @@ const removeArtifact = registerArtifactTools({ registerTool: () => () => undefin
 const optionalRegistry = new SkillRegistry(process.cwd(), { projectPaths: [], userPaths: [], pluginPaths: artifactPaths,
   builtinPath: path.join(packageRoot, 'dist/builtin') });
 await optionalRegistry.discover();
-assert.equal(optionalRegistry.size, 6);
+assert.equal(optionalRegistry.size, 7);
 assert.equal((await optionalRegistry.loadFull('artifact-review')).name, 'artifact-review');
 removeArtifact();
 

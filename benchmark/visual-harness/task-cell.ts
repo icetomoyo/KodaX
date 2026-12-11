@@ -96,7 +96,7 @@ export async function runTaskCell(input: TaskCellInput) {
       contextWindow: 128_000, imageInput: true, reasoning: 'none', maxOutputTokens: 2048, maxOutputTokensField: 'max_tokens' });
     const session = await runtime.sessions.create({ title: 'Visual task value', surface: 'repl', projectPath: input.workspace });
     await runtime.sessions.updateSettings(session.id, { provider: 'visual-task', model: 'kimi-for-coding', agentMode: 'ama',
-      workMode: 'coding', executionCwd: input.workspace, permissionMode: 'full-access', reasoningMode: 'off', maxIter: limits.mainResponses });
+      workMode: 'coding', toolMode: 'direct', executionCwd: input.workspace, permissionMode: 'full-access', reasoningMode: 'off', maxIter: limits.mainResponses });
     let compaction: Awaited<ReturnType<typeof runtime.sessions.compact>> | undefined;
     if (input.history) {
       // Controlled history import uses each revision's real admission/storage, not

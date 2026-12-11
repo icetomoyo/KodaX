@@ -9,12 +9,12 @@ it('requires repairs behind public re-exports while retaining unrelated same-nam
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-search-complex-'));
   const workspace = path.join(root, 'workspace');
   const oracle = path.join(root, 'oracle.mjs');
-  const runOracle = () => spawnSync(process.execPath, ['--test', oracle], { cwd: root, encoding: 'utf8', windowsHide: true,
+  const runOracle = () => spawnSync(process.execPath, ['--test', '--test-reporter=tap', oracle], { cwd: root, encoding: 'utf8', windowsHide: true,
     env: { ...process.env, KODAX_COMPLEX_ORACLE_WORKSPACE: workspace } });
   try {
     await writeCacheFixture(workspace);
     await fs.writeFile(oracle, CACHE_ORACLE);
-    expect(execFileSync(process.execPath, ['--test'], { cwd: workspace, encoding: 'utf8', windowsHide: true })).toContain('# pass 1');
+    expect(execFileSync(process.execPath, ['--test', '--test-reporter=tap'], { cwd: workspace, encoding: 'utf8', windowsHide: true })).toContain('# pass 1');
     const broken = runOracle();
     expect(broken.status).toBe(1);
     for (const name of ['opaque tenant keys', 'expiry equality and zero TTL', 'concurrent tenant isolation']) expect(broken.stdout).toMatch(new RegExp(`not ok \\d+ - ${name}`));
