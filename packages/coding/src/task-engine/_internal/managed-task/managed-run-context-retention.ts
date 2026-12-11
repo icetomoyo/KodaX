@@ -3,32 +3,18 @@ import { createHash } from 'node:crypto';
 import type { KodaXMessage } from '../../../types.js';
 import { applicationContextLabel } from '../../../prompts/prompt-spec.js';
 import { isManagedRunContextMessage } from './managed-run-context.js';
+import type {
+  ManagedRunContextEffectiveState,
+  ManagedRunContextRetentionRecord,
+  RetainedContextSection,
+  RetainedPlacement,
+} from './managed-run-context-retention-types.js';
 
-/** One session-scoped part of the Managed Run Context, keyed by capability section id. */
-export interface RetainedContextSection {
-  readonly id: string;
-  readonly content: string;
-}
-
-/** Runtime facts the model has already seen in retained envelopes. */
-export interface ManagedRunContextEffectiveState {
-  readonly runtimeFingerprint: string | undefined;
-  readonly sessionSections: readonly RetainedContextSection[];
-}
-
-interface RetainedPlacement {
-  /** Number of ordinary messages that precede the managed message. */
-  readonly beforeOrdinaryIndex: number;
-  readonly message: KodaXMessage;
-}
-
-/** What a finished Run leaves behind so the next Run can keep the same wire prefix. */
-export interface ManagedRunContextRetentionRecord {
-  readonly ordinaryCount: number;
-  readonly ordinaryDigest: string;
-  readonly placements: readonly RetainedPlacement[];
-  readonly effective: ManagedRunContextEffectiveState;
-}
+export type {
+  ManagedRunContextEffectiveState,
+  ManagedRunContextRetentionRecord,
+  RetainedContextSection,
+};
 
 /**
  * Facts stay true until the Runtime replaces them, so a missing one must be

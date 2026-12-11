@@ -11,8 +11,12 @@ import {
   truncateMiddle,
   truncateTail,
 } from './truncate.js';
-import type { ToolResultCapacity } from './tool-result-budget.js';
 import { assertReadableFilePath } from './readable-path-guard.js';
+
+/** Minimal capacity contract used by the request-level batch admission owner. */
+export interface ToolResultCapacity {
+  readonly aggregateInlineTokens: number;
+}
 
 export interface ToolResultPolicy {
   maxLines: number;

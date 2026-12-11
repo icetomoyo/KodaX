@@ -1,7 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import { resolve } from 'node:path';
 import type { KodaXMessage, KodaXToolResultBlock } from '@kodax-ai/llm';
+import type { ToolResultRecovery } from './types.js';
 import { resolveToolBridgeTarget } from './tools/tool-bridge.js';
+
+export type { ToolResultRecovery };
 
 type Content = KodaXToolResultBlock['content'];
 
@@ -10,7 +13,7 @@ const copyContent = (content: Content): Content => typeof content === 'string' ?
   : content.map(item => item.type === 'image' || item.type === 'video' ? item : { ...item });
 
 /** Run-owned snapshots of authorized results, never a filesystem read capability. */
-export function createToolResultRecovery(cwd: string) {
+export function createToolResultRecovery(cwd: string): ToolResultRecovery {
   const originals = new Map<string, { original: Content; previews: Content[] }>();
   const unreadable = new Set<string>();
   const key = (candidate: string) => {
@@ -66,5 +69,3 @@ export function createToolResultRecovery(cwd: string) {
     clear(): void { originals.clear(); unreadable.clear(); },
   };
 }
-
-export type ToolResultRecovery = ReturnType<typeof createToolResultRecovery>;

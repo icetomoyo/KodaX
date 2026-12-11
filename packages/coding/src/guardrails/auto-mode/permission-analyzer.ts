@@ -9,7 +9,7 @@ import type {
   AutoModePermissionReview,
   AutoModePermissionTarget,
   AutoModeRulesContext,
-} from './guardrail.js';
+} from './types.js';
 import {
   collectDeterministicBashWriteTargets,
   extractPathsFromCommand,

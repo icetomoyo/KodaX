@@ -49,6 +49,19 @@ import { workerAgent } from '../agents/task-engine-agents.js';
 import { getRegisteredToolDefinition } from '../tools/registry-state.js';
 
 import type { AgentArtifact, AgentContent, AgentHandoffRef, ToolRef } from './types.js';
+import type {
+  ConstructedAgentEntry,
+  ConstructedAgentSource,
+  ConstructedAgentToolPolicy,
+  KodaXAgentScope,
+} from './agent-scope-types.js';
+
+export type {
+  ConstructedAgentEntry,
+  ConstructedAgentSource,
+  ConstructedAgentToolPolicy,
+  KodaXAgentScope,
+};
 
 /**
  * FEATURE_101 v0.7.31.1 — builtin agent registry.
@@ -114,40 +127,6 @@ interface RegisteredConstructedAgent {
   readonly toolPolicy?: ConstructedAgentToolPolicy;
 }
 
-export interface ConstructedAgentToolPolicy {
-  readonly declaredTools: boolean;
-  readonly effectiveToolNames: readonly string[];
-}
-
-export interface KodaXAgentScope {
-  readonly kind: 'constructed-agent-scope';
-  readonly id: string;
-  readonly disposed: boolean;
-  resolve(name: string): ConstructedAgentEntry | undefined;
-  list(): readonly ConstructedAgentEntry[];
-  dispose(): void;
-}
-
-/**
- * FEATURE_191 — registration source enum. Used in-memory to disambiguate
- * which loader registered an agent so REPL `/agents list` can group by
- * origin and same-name precedence is enforced via load order rather
- * than a precedence stack. Not persisted to `AgentArtifact` (the
- * artifact schema stays untouched to avoid migration).
- *
- * Load-order convention (boot path registers in this order; subsequent
- * registrations overwrite earlier ones via last-write-wins):
- *   built-in < extension < markdown:user < markdown:project <
- *   constructed:cli < constructed:llm
- */
-export type ConstructedAgentSource =
-  | 'built-in'
-  | 'extension'
-  | 'markdown:user'
-  | 'markdown:project'
-  | 'constructed:cli'
-  | 'constructed:llm';
-
 /**
  * Look up an activated constructed agent by name. Returns the
  * resolved `Agent` (with tools / handoffs lifted from refs). Returns
@@ -188,12 +167,6 @@ export function listConstructedAgents(scope?: KodaXAgentScope): readonly Agent[]
  * `listConstructedAgents()` (which is byte-identical post-F191).
  * Promoted to public when the REPL `/agents list` consumer ships.
  */
-export interface ConstructedAgentEntry {
-  readonly agent: Agent;
-  readonly source: ConstructedAgentSource | undefined;
-  readonly toolPolicy?: ConstructedAgentToolPolicy;
-}
-
 /**
  * Explicit specialist tool ceiling. `undefined` means no declared policy;
  * an empty array is an intentional deny-all ceiling.

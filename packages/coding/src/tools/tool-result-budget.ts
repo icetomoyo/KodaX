@@ -4,18 +4,15 @@ import type {
   RuntimeContextBudgetSnapshot,
   RuntimeContextPressure,
 } from '../agent-runtime/context-budget.js';
-import type { ToolResultPolicy } from './tool-result-policy.js';
+import type { ToolResultCapacity, ToolResultPolicy } from './tool-result-policy.js';
+
+export type { ToolResultCapacity };
 
 export type ToolResultBudgetReason =
   | 'large_window'
   | 'normal_pressure'
   | 'small_window_pressure'
   | 'critical_pressure';
-
-/** Minimal capacity contract used by the request-level batch admission owner. */
-export interface ToolResultCapacity {
-  readonly aggregateInlineTokens: number;
-}
 
 /**
  * Public budget shape. Byte fields remain for source compatibility with SDK

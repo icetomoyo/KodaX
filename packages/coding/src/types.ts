@@ -11,11 +11,10 @@
 import type { KodaXManualTopicId, KodaXManualTopicInput } from './self-knowledge/types.js';
 import type { CacheWarmingMode, KodaXReasoningResolution } from '@kodax-ai/llm';
 import type { KodaXTimeoutConfig } from './timeouts.js';
-import type { ToolResultRecovery } from './tool-result-recovery.js';
 import type { ExtensionExecutionScope, ExtensionToolResult } from './extensions/execution-contract.js';
 import type { RuntimeContextBudgetSnapshot } from './agent-runtime/context-budget.js';
-import type { RuntimeToolExposurePlan } from './agent-runtime/tool-exposure-planner.js';
-import type { ManagedRunContextRetentionRecord } from './task-engine/_internal/managed-task/managed-run-context-retention.js';
+import type { RuntimeToolExposurePlan } from './agent-runtime/tool-exposure-types.js';
+import type { ManagedRunContextRetentionRecord } from './task-engine/_internal/managed-task/managed-run-context-retention-types.js';
 import type { KodaXOutputSegmentStarted } from './output-segments.js';
 import type {
   CompactionSkipReason,
@@ -145,7 +144,16 @@ import type {
 // `KodaXToolExecutionContext` back from here.
 import type { KodaXEffectiveTaskConfig, KodaXAgentProfile, KodaXPromptSpec, KodaXTaskVerificationContract, KodaXToolVisibilityPolicy } from './execution-profile-contract.js';
 export type { KodaXEffectiveTaskConfig, KodaXAgentProfile, KodaXPromptSpec, KodaXPromptContextEntry, KodaXTaskCapabilityHint, KodaXTaskVerificationCriterion, KodaXRuntimeVerificationContract, KodaXTaskVerificationContract, KodaXToolVisibilityMeta, KodaXToolVisibilityPolicy } from './execution-profile-contract.js';
-import type { KodaXAgentScope } from './construction/agent-resolver.js';
+import type { KodaXAgentScope } from './construction/agent-scope-types.js';
+
+export interface ToolResultRecovery {
+  capture(path: string, original: KodaXToolResultBlock['content'], preview: KodaXToolResultBlock['content']): void;
+  denyRead(name: string, input: Record<string, unknown>): void;
+  observeResult(call: { id: string; name: string; input?: Record<string, unknown> }, failed: boolean): void;
+  project(messages: readonly KodaXMessage[]): KodaXMessage[];
+  available(): boolean;
+  clear(): void;
+}
 
 // Re-export all types from @kodax-ai/agent
 export type {
