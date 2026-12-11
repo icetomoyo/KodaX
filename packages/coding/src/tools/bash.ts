@@ -25,6 +25,7 @@ import type {
 } from '../types.js';
 import type { StructuredToolResult } from './types.js';
 import { resolveExecutionCwd } from '../runtime-paths.js';
+import { getGovernedMemoryShellWriteDenial } from '../permissions/permission.js';
 import { getManagedProcessInvocation } from '../extensions/managed-process.js';
 import {
   BASH_CAPTURE_COMPLETE_MARKER,
@@ -761,7 +762,6 @@ async function toolBashInHome(
         isError: true, exitCode: null, interrupted: true, hasStderr: false,
       });
     }
-    const { getGovernedMemoryShellWriteDenial } = await import('../permissions/permission.js');
     const memoryDenial = getGovernedMemoryShellWriteDenial(command, cwd, ctx.configHome);
     if (memoryDenial) {
       return bashResult(memoryDenial, {

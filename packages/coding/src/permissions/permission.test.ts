@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setAgentConfigHome } from '@kodax-ai/agent';
 import {
   getDirectShellBypassBlockReason,
-  getPlanModeBlockReason,
   isAlwaysConfirmPath,
   isBashReadCommand,
   isBashReadCommandAutoAllowed,
@@ -16,6 +15,7 @@ import {
   isPlanModeAllowedPath,
   isToolCallAllowed,
 } from './permission.js';
+import { getPlanModeBlockReason } from './plan-mode-gate.js';
 import type { RunScopedToolDefinition } from '../extensions/runtime-contract.js';
 import type {
   BashPrefixExtractor,

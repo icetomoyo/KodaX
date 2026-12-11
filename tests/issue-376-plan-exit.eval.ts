@@ -16,7 +16,7 @@ import { availableAliases, resolveAlias } from '../benchmark/harness/aliases.js'
 import { KODAX_TOOLS } from '../packages/coding/src/tools/registry.js';
 import { buildWorkerSystemPrompt } from '../benchmark/harness/worker-system-prompt.js';
 import { executeWithPermission } from '../packages/repl/src/permission/executor.js';
-import { getPlanModeBlockReason } from '../packages/coding/src/permissions/permission.js';
+import { getPlanModeBlockReason } from '../packages/coding/src/permissions/plan-mode-gate.js';
 import { toolRead } from '../packages/coding/src/tools/read.js';
 
 const baselineRef = '2ee4a782dff80c5a9f0d9eac8dee66ef65796a82^';
