@@ -257,7 +257,8 @@ async function converse(
 describe('the Host library source', () => {
   // Modules on the import path that hold code for other processes, never run by an in-process Host.
   const OTHER_PROCESS_CODE: Record<string, string> = {
-    'sandbox-runtime.ts': 'child-process scripts and the sandbox broker command',
+    'sandbox/child-scripts.ts': 'inline child-process bootstrap and gate scripts',
+    'sandbox/broker-processes.ts': 'sandbox broker sidecar command entry points',
     'runtime-daemon/windows-job-supervisor.ts': 'the supervisor process script',
     'runtime-daemon/startup-progress.ts': 'writes only inside `kodax host serve`',
   };
