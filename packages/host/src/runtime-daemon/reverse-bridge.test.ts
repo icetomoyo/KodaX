@@ -721,6 +721,58 @@ describe('runtime daemon reverse bridge', () => {
     bridge.close();
   });
 
+  it('threads optional actorPath and actorTurnId onto host_tool lease.request notifications and omits them on root calls', async () => {
+    const notifications: RuntimeDaemonReverseCall[] = [];
+    const bridge = createRuntimeDaemonReverseBridge(notification => notifications.push(notification));
+    bridge.registerHostTools({
+      leaseId: 'ui-tools',
+      tools: [{
+        name: 'emit_surface',
+        description: 'Emit UI surface',
+        inputSchema: { type: 'object' },
+        sideEffect: 'none',
+      }],
+    });
+    const runtime = bridge.createHostToolRuntime({ leaseId: 'ui-tools', sessionId: 'session-1', runId: 'run-1' });
+
+    const rootCall = runtime.executeCapability('mcp', 'host:ui-tools:emit_surface', { id: 'card-1' }, {
+      toolCallId: 'call-root',
+    });
+    const [rootRequest] = notifications;
+    expect(rootRequest?.params).toMatchObject({
+      kind: 'host_tool',
+      leaseId: 'ui-tools',
+      tool: 'emit_surface',
+      sessionId: 'session-1',
+      runId: 'run-1',
+      toolCallId: 'call-root',
+    });
+    expect(rootRequest?.params).not.toHaveProperty('actorPath');
+    expect(rootRequest?.params).not.toHaveProperty('actorTurnId');
+    bridge.completeHostTool({ invocationId: readString(rootRequest?.params, 'callId'), result: { content: 'ok-root' } });
+    await expect(rootCall).resolves.toMatchObject({ content: 'ok-root' });
+
+    const childCall = runtime.executeCapability('mcp', 'host:ui-tools:emit_surface', { id: 'card-2' }, {
+      toolCallId: 'call-child',
+      actorPath: '/root/worker-a',
+      actorTurnId: 'turn-42',
+    });
+    const childRequest = notifications[1];
+    expect(childRequest?.params).toMatchObject({
+      kind: 'host_tool',
+      leaseId: 'ui-tools',
+      tool: 'emit_surface',
+      sessionId: 'session-1',
+      runId: 'run-1',
+      toolCallId: 'call-child',
+      actorPath: '/root/worker-a',
+      actorTurnId: 'turn-42',
+    });
+    bridge.completeHostTool({ invocationId: readString(childRequest?.params, 'callId'), result: { content: 'ok-child' } });
+    await expect(childCall).resolves.toMatchObject({ content: 'ok-child' });
+    bridge.close();
+  });
+
   describe('host tool review facts', () => {
     const deployTool = (reviewFacts?: boolean) => ({
       name: 'deploy_job', description: 'Run a deploy job', inputSchema: { type: 'object' },

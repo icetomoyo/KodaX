@@ -82,8 +82,12 @@ export interface CapabilityRuntimeContract {
     providerId: string,
     capabilityId: string,
     input: Record<string, unknown>,
-    /** `toolCallId` names the model's call; run-scoped tools such as side chats key on it. */
-    options?: CapabilityExecuteOptions & { readonly toolCallId?: string },
+    /** `toolCallId` names the model's call; `actorPath`/`actorTurnId` identify child Actor calls. */
+    options?: CapabilityExecuteOptions & {
+      readonly toolCallId?: string;
+      readonly actorPath?: string;
+      readonly actorTurnId?: string;
+    },
   ): Promise<CapabilityResult & RunScopedToolControl>;
 
   readCapability(

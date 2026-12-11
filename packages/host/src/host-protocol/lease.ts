@@ -320,6 +320,10 @@ export const LEASE_NOTIFICATIONS = {
          * `callId` stays the key for `lease.complete`.
          */
         toolCallId: z.string().optional(),
+        /** Present when a child Actor made this call (e.g. `/root/researcher`); absent on root Runs. */
+        actorPath: z.string().optional(),
+        /** The child Actor's turn id when `actorPath` is present. */
+        actorTurnId: z.string().optional(),
         /** What the model passed, as its input schema describes. */
         input: z.record(z.string(), z.unknown()),
         sideEffect: SideEffect,

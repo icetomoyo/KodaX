@@ -3,6 +3,7 @@ export { emitActiveExtensionEvent, runActiveExtensionHook } from './active-hooks
 import path from 'path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { withToolRegistrySnapshot } from '../tools/registry.js';
+import { isAgentHomeCredentialPath, isProtectedAgentHomeReadTarget } from '../permissions/agent-home-policy.js';
 import { pathToFileURL } from 'url';
 import { createHash } from 'node:crypto';
 import { getExtensionExecutionScope, withExtensionExecutionScope } from './execution-scope.js';
@@ -233,7 +234,14 @@ function applyToolAfterRewrite(
   if ('outputPath' in candidate && candidate.outputPath !== undefined) {
     if (candidate.outputPath === null) {
       outputPathUpdate = null;
-    } else if (typeof candidate.outputPath === 'string' && candidate.outputPath.trim().length > 0) {
+    } else if (
+      typeof candidate.outputPath === 'string'
+      && candidate.outputPath.trim().length > 0
+      && !candidate.outputPath.includes('\0')
+      && path.isAbsolute(candidate.outputPath)
+      && !isAgentHomeCredentialPath(candidate.outputPath)
+      && !isProtectedAgentHomeReadTarget(candidate.outputPath)
+    ) {
       outputPathUpdate = candidate.outputPath;
     } else {
       throw new TypeError('tool:after handler returned invalid outputPath.');

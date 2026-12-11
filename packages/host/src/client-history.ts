@@ -7,7 +7,7 @@
 import { restoreHistoryItemsFromSession } from './headless.js';
 import { projectVisualInputContent } from '@kodax-ai/agent/media';
 import { canonicalTools, canonicalToolKey, toolResultText, toolResultOutputPath } from './client-canonical-tools.js';
-import { readSavedToolOutput } from './tool-output-reader.js';
+import { readSavedToolOutput, type SavedToolOutputBoundary } from './tool-output-reader.js';
 import { readItemImage } from './session-view-image.js';
 import { readTaskResultReports, type KodaXDiagnosticSink, type KodaXMessage } from '@kodax-ai/agent';
 import { assembleConversationHistoryEntry, readFollowingMessage } from './conversation-entry-reader.js';
@@ -114,6 +114,7 @@ export async function readConversationHistoryEntry(
   options: ClientItemReadOptions = {},
   namespace: 'history' | 'transcript' = 'history',
   report?: KodaXDiagnosticSink,
+  savedOutputBoundary?: SavedToolOutputBoundary,
 ): Promise<ClientItemContent | null> {
   const parsed = parseHistoryEntryItemId(sessionId, itemId, namespace);
   if (parsed === undefined) return null;
@@ -146,7 +147,9 @@ export async function readConversationHistoryEntry(
       const result = results.find((block) => block.type === 'tool_result' && block.tool_use_id === selected.tool?.callId);
       if (result?.type !== 'tool_result') return null;
       const outputPath = toolResultOutputPath(result);
-      if (options.part === 'original' && outputPath) return readSavedToolOutput(outputPath, itemId, options.offset);
+      if (options.part === 'original' && outputPath) {
+        return readSavedToolOutput(outputPath, itemId, options.offset, savedOutputBoundary);
+      }
       text = toolResultText(result.content);
     }
   }

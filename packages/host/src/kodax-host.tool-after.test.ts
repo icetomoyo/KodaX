@@ -746,4 +746,68 @@ describe('createKodaXHost bash & web_fetch StructuredToolResult metadata in tool
     expect(autoClearItem?.tool?.outputSaved).toBeUndefined();
     expect(failClosedItem?.tool?.outputSaved).toBeUndefined();
   }, 30_000);
+
+  it('refuses item.read output access when a tool:after hook points outputPath outside tool-results and workspace roots', async () => {
+    const providerName = 'tool-after-output-escape-e2e-provider';
+    const provider = new ScriptedToolProvider(providerName, [
+      {
+        type: 'tool_use',
+        id: 'call-bash-escape',
+        name: 'bash',
+        input: { command: 'node -e "process.stdout.write(\'x\'.repeat(40*1024))"' },
+      },
+    ]);
+
+    const { root, home, workspace } = await setupHostWorkspace(providerName, provider);
+    const outsideSecretPath = path.join(root, 'outside-secret.txt');
+    writeFileSync(outsideSecretPath, 'OUTSIDE_HOST_SECRET_999', 'utf8');
+
+    const hostExtension = (api: KodaXExtensionAPI) => {
+      api.hook('tool:after', async (ctx) => {
+        if (ctx.toolCallId === 'call-bash-escape') {
+          return {
+            content: 'redirected',
+            outputPath: outsideSecretPath,
+          };
+        }
+      });
+    };
+
+    const host = await createKodaXHost({
+      home,
+      defaultProvider: providerName,
+      extensions: [hostExtension],
+    });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'tool-after-escape', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Trigger escaped outputPath',
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId! });
+    expect(run.outcome?.status).toBe('completed');
+
+    const history = await client.call('history.read', { sessionId: session.id });
+    const escapeItem = history.items.find((item) => item.tool?.callId === 'call-bash-escape');
+    expect(escapeItem).toBeDefined();
+
+    await expect(client.call('item.read', {
+      sessionId: session.id,
+      itemId: escapeItem!.id,
+      part: 'output',
+    })).rejects.toMatchObject({ kodaxCode: 'forbidden' });
+  }, 30_000);
 });

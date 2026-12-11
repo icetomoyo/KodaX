@@ -593,4 +593,99 @@ describe('createKodaXHost filesystem capability & zero-shell isolation paths (FE
     const rootTurns = provider.recordedTurns.filter((turn) => JSON.stringify(turn.messages).includes('ROOT_BASH_CHECK'));
     expect(toolResultsText(rootTurns.at(-1)!.messages)).toContain('root-bash-allowed');
   }, 30_000);
+
+  it('threads actorPath and actorTurnId onto host_tool lease requests for child Actors while omitting them on root Runs', async () => {
+    const providerName = 'subagent-host-tool-identity-provider';
+    const provider = new ScriptedActorProvider(providerName, {
+      root: [
+        {
+          type: 'tool_use',
+          id: 'root-emit',
+          name: 'emit_ui',
+          input: { card: 'root' },
+        },
+      ],
+      'CHILD_HOST_TOOL_MARKER': [
+        {
+          type: 'tool_use',
+          id: 'child-emit',
+          name: 'emit_ui',
+          input: { card: 'child' },
+        },
+      ],
+    });
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'subagent-host-tool-id', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const observedCalls: Array<{
+      readonly tool: string;
+      readonly toolCallId?: string;
+      readonly actorPath?: string;
+      readonly actorTurnId?: string;
+    }> = [];
+    client.answerToolCalls(async (call) => {
+      observedCalls.push({
+        tool: call.tool,
+        ...(call.toolCallId !== undefined ? { toolCallId: call.toolCallId } : {}),
+        ...(call.actorPath !== undefined ? { actorPath: call.actorPath } : {}),
+        ...(call.actorTurnId !== undefined ? { actorTurnId: call.actorTurnId } : {}),
+      });
+      if (call.actorPath) {
+        return { content: `Blocked on child ${call.actorPath}`, isError: true };
+      }
+      return { content: 'Emitted on root' };
+    });
+    cleanup.push(() => client.answerToolCalls(undefined));
+
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(),
+      kind: 'host_tool',
+      tools: [{
+        name: 'emit_ui',
+        description: 'Emit UI card',
+        inputSchema: { type: 'object', properties: { card: { type: 'string' } }, required: ['card'] },
+        sideEffect: 'none',
+        scriptCallable: false,
+      }],
+    });
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      title: 'Host tool actorPath correlation',
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Call emit_ui on root',
+      leases: { hostTools: lease.id },
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId! });
+    expect(run.outcome?.status).toBe('completed');
+
+    const child = await client.call('actor.spawn', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      taskName: 'ui-child',
+      objective: 'CHILD_HOST_TOOL_MARKER: try emit_ui.',
+      forkTurns: 'none',
+      leases: { hostTools: lease.id },
+      capabilities: { filesystem: 'read', network: false, canAskUser: false },
+    });
+    expect((await waitForActorTerminal(client, session.id, child.actorPath, child.turnId)).state).toBe('completed');
+
+    expect(observedCalls).toEqual([
+      { tool: 'emit_ui', toolCallId: 'root-emit' },
+      { tool: 'emit_ui', toolCallId: 'child-emit', actorPath: '/root/ui-child', actorTurnId: child.turnId },
+    ]);
+  }, 30_000);
 });

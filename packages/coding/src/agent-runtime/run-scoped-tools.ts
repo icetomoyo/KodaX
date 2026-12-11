@@ -118,7 +118,14 @@ export async function executeRunScopedTool(
       'mcp',
       definition.capabilityId,
       input,
-      { ...mcpExecuteOptions(ctx), ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}) },
+      {
+        ...mcpExecuteOptions(ctx),
+        ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}),
+        ...(ctx.currentAgentId !== undefined ? {
+          actorPath: ctx.currentAgentId,
+          ...(ctx.actorTurnId !== undefined ? { actorTurnId: ctx.actorTurnId } : {}),
+        } : {}),
+      },
     );
     return {
       content: renderRunScopedContent(ctx, definition, result),

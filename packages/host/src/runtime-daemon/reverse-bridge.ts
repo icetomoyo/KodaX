@@ -488,6 +488,8 @@ export function createRuntimeDaemonReverseBridge(
     readonly runId: string;
     readonly toolInput: Record<string, unknown>;
     readonly toolCallId?: string;
+    readonly actorPath?: string;
+    readonly actorTurnId?: string;
     readonly signal?: AbortSignal;
   }): Promise<RuntimeHostToolResult> => {
     requireOpen();
@@ -506,6 +508,8 @@ export function createRuntimeDaemonReverseBridge(
       sessionId: input.sessionId,
       runId: input.runId,
       ...(input.toolCallId !== undefined ? { toolCallId: input.toolCallId } : {}),
+      ...(input.actorPath !== undefined ? { actorPath: input.actorPath } : {}),
+      ...(input.actorTurnId !== undefined ? { actorTurnId: input.actorTurnId } : {}),
       input: input.toolInput,
       sideEffect: input.descriptor.sideEffect,
     } };
@@ -938,6 +942,8 @@ export function createRuntimeDaemonReverseBridge(
             runId: input.runId,
             toolInput,
             ...(callOptions?.toolCallId !== undefined ? { toolCallId: callOptions.toolCallId } : {}),
+            ...(callOptions?.actorPath !== undefined ? { actorPath: callOptions.actorPath } : {}),
+            ...(callOptions?.actorTurnId !== undefined ? { actorTurnId: callOptions.actorTurnId } : {}),
             ...(callOptions?.signal !== undefined ? { signal: callOptions.signal } : {}),
           });
           // The answer's endRun/handoff ride through to the Run (validated in completeHostTool).

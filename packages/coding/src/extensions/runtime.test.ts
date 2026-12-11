@@ -1806,13 +1806,16 @@ describe('tool:after post-processing hook', () => {
     expect(preserved.outputPathUpdate).toBeUndefined();
     expect(preserved.result.metadata?.outputPath).toBe('/raw/kodax-bash-1.txt');
 
-    // 5. Invalid outputPath (empty/whitespace or non-string) fails closed and clears outputPath.
-    const invalidRuntime = createExtensionRuntime();
-    invalidRuntime.registerHook('tool:after', () => ({ outputPath: '   ' }), source('bad-path'));
-    const invalid = await invalidRuntime.runToolAfterHook(payloadWithOutput);
-    expect(invalid.failedClosed).toBe(true);
-    expect(invalid.outputPathUpdate).toBeNull();
-    expect(invalid.result.metadata).toBeUndefined();
+    // 5. Invalid outputPath (empty/whitespace, non-string, relative, NUL byte, or credential path) fails closed and clears outputPath.
+    for (const badPath of ['   ', '../escape.txt', 'relative/out.txt', '/sanitized/bad\0.txt']) {
+      const invalidRuntime = createExtensionRuntime();
+      invalidRuntime.registerHook('tool:after', () => ({ outputPath: badPath }), source('bad-path'));
+      const invalid = await invalidRuntime.runToolAfterHook(payloadWithOutput);
+      expect(invalid.failedClosed).toBe(true);
+      expect(invalid.outputPathUpdate).toBeNull();
+      expect(invalid.result.metadata).toBeUndefined();
+      await invalidRuntime.dispose();
+    }
 
     // 6. CombinedExtensionRuntime preserves secondary outputPathUpdate across primary isError-only handler.
     const primary = createExtensionRuntime();
@@ -1831,7 +1834,6 @@ describe('tool:after post-processing hook', () => {
     await clearRuntime.dispose();
     await autoClearRuntime.dispose();
     await isErrorOnlyRuntime.dispose();
-    await invalidRuntime.dispose();
     await primary.dispose();
     await secondary.dispose();
   });

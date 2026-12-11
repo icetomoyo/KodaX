@@ -3,7 +3,7 @@ import { countTokens, emitKodaXDiagnostic, getSessionLineagePath } from '@kodax-
 import { redactScopedProviderCredentialContent } from '@kodax-ai/llm';
 import { projectVisualInputContent } from '@kodax-ai/agent/media';
 import type { KodaXMessage, KodaXSessionUiHistoryItem, KodaXSessionData } from '@kodax-ai/agent';
-import { createOutputSegmentProjection, reduceOutputSegmentProjection, effectiveOutputSegmentText } from '@kodax-ai/coding';
+import { createOutputSegmentProjection, reduceOutputSegmentProjection, effectiveOutputSegmentText, resolveToolOutputDir } from '@kodax-ai/coding';
 import type { KodaXEvents, KodaXOutputSegmentProjection, KodaXActivityEventMeta, KodaXShellSandboxObservation } from '@kodax-ai/coding';
 import type { CreatableHistoryItem } from './headless.js';
 import { buildManagedLiveEventDrafts, restoreHistoryItemsFromSession,
@@ -25,7 +25,7 @@ import {
   canonicalTools, canonicalToolKey, toolResultAttachments, toolResultFileChange, toolResultOutputPath, withoutInternalToolRecords,
 } from './client-canonical-tools.js';
 import { readItemImage } from './session-view-image.js';
-import { readSavedToolOutput } from './tool-output-reader.js';
+import { readSavedToolOutput, type SavedToolOutputBoundary } from './tool-output-reader.js';
 
 const SESSION_VIEW_ITEM_LIMIT = 150;
 /** Each checkpoint reads the whole Session before saving its display history, so a busy Run saves at most this often. */
@@ -177,7 +177,23 @@ export class SessionViewOwner {
       liveItems: readonly SessionViewItem[]) => Promise<SessionViewReadResult>,
     private readonly save: (sessionId: string, runIds: readonly string[], items: readonly SessionViewItem[]) => Promise<void>,
     private readonly readCommittedItem?: (sessionId: string, itemId: string) => Promise<ClientViewItem | null>,
+    private readonly options?: { readonly configHome?: string; readonly enforceSavedOutputBoundary?: boolean },
   ) {}
+
+  savedOutputBoundary(
+    sessionId: string,
+    sessionHint?: Pick<ClientSessionView['session'], 'workspaceRoot' | 'gitRoot' | 'executionCwd'>,
+  ): SavedToolOutputBoundary | undefined {
+    const session = sessionHint ?? this.sessions.get(sessionId)?.view?.session;
+    const roots = new Set<string>();
+    if (this.options?.enforceSavedOutputBoundary || this.options?.configHome !== undefined) {
+      roots.add(resolveToolOutputDir(this.options.configHome));
+    }
+    for (const candidate of [session?.workspaceRoot, session?.gitRoot, session?.executionCwd]) {
+      if (candidate && candidate.trim().length > 0) roots.add(candidate);
+    }
+    return roots.size > 0 ? { allowedRoots: [...roots] } : undefined;
+  }
 
   private assertOpen(): void {
     if (this.closing) throw new Error('Session view owner is closed.');
@@ -663,7 +679,7 @@ export class SessionViewOwner {
       if (options.part === 'attachment') return { id: item.id, text: '', offset: 0, totalLength: 0,
         image: await readItemImage(item, options) };
       if (options.part === 'original' && item.tool?.outputPath) {
-        return readSavedToolOutput(item.tool.outputPath, item.id, offset);
+        return readSavedToolOutput(item.tool.outputPath, item.id, offset, this.savedOutputBoundary(sessionId, state.view?.session));
       }
       const content = options.part === 'input' ? item.tool?.inputText ?? '' : item.text;
       const text = content.slice(offset, offset + 64 * 1024);

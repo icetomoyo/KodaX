@@ -255,6 +255,6 @@ export function createHostSessionViews(deps: {
     const restored = restoreSessionContentItems(sessionId, { title: '', gitRoot: '', messages }, messages)
       .find(item => identity || toolIdentity || inputId !== undefined ? item.id === itemId : item.tool?.callId === toolId);
     return restored ? { ...restored, id: itemId } : null;
-  });
+  }, { enforceSavedOutputBoundary: true, ...(options.configHome !== undefined ? { configHome: options.configHome } : {}) });
   return sessionViews;
 }

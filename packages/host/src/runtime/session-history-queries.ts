@@ -139,6 +139,12 @@ export function createSessionHistoryQueries(deps: Pick<RuntimeSessionServiceDeps
       ensureOpen();
       const { readConversationHistoryEntry } = await import('../client-history.js');
       const transcript = itemId.startsWith(`${sessionId}:transcript:`);
+      const sessionHint = options?.part === 'original'
+        ? await owners.service.load(sessionId).catch(() => null)
+        : null;
+      const boundary = options?.part === 'original'
+        ? sessionViews.savedOutputBoundary(sessionId, sessionHint ?? undefined)
+        : undefined;
       return readConversationHistoryEntry(
         sessionId,
         itemId,
@@ -146,6 +152,7 @@ export function createSessionHistoryQueries(deps: Pick<RuntimeSessionServiceDeps
         options,
         transcript ? 'transcript' : 'history',
         emitKodaXDiagnostic,
+        boundary,
       );
     },
     async searchHistory(sessionId, input) {
