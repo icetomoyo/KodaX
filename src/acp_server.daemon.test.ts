@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { TransformStream } from 'node:stream/web';
@@ -100,19 +100,13 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
       return { outcome: { outcome: 'selected', optionId: 'allow_once' } };
     },
   }), ndJsonStream(request.writable, response.readable));
-  /** The Host picks a Session's id; ACP keeps its own for the editor, so the Host's is found by its title. */
-  const hostSessionId = async (title: string): Promise<string> => {
-    const found = (await runtime.sessions.list()).find(item => item.title === title);
-    if (!found) throw new Error(`No Host Session titled ${title}.`);
-    return found.id;
-  };
   try {
     await client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
     const session = await client.newSession({ cwd: homeDir, mcpServers: [] });
     const result = await client.prompt({ sessionId: session.sessionId, prompt: [{ type: 'text', text: 'Say hello.' }] });
     expect(result.stopReason).toBe('end_turn');
-    const hostId = await hostSessionId('Say hello.');
-    expect(hostId).not.toBe(session.sessionId);
+    const hostId = session.sessionId;
+    expect(await runtime.sessions.load(hostId)).toBeTruthy();
     expect(await runtime.sessions.getSettings(hostId)).toMatchObject({
       repoIntelligenceMode: 'light', repoIntelligenceTrace: true,
     });
@@ -127,7 +121,7 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
     let enterWriter!: () => void;
     const writerEntered = new Promise<void>(resolve => { enterWriter = resolve; });
     const writerGate = new Promise<void>(resolve => { releaseWriter = resolve; });
-    // Marked by tag: a save keeps the Host-owned title, and ACP titles its Sessions.
+    // Identify the controlled background save by its tag.
     const backgroundTag = 'controlled-acp-background-commit';
     const renameProbe = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
       if (String(to).endsWith(`${path.sep}${hostId}.jsonl`)) {
@@ -172,16 +166,43 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
     expect(notifications).toContainEqual(expect.objectContaining({ update: expect.objectContaining({
       sessionUpdate: 'tool_call_update', toolCallId: 'read-probe', status: 'completed', rawOutput: expect.stringContaining('ACP tool output'),
     }) }));
-    const mcpSession = await client.newSession({ cwd: homeDir, mcpServers: [{ name: fixture.serverId,
-      command: process.execPath, args: [fixture.scriptPath], env: [] }] });
-    notifications.length = 0;
-    callMcp = true;
-    await client.prompt({ sessionId: mcpSession.sessionId, prompt: [{ type: 'text', text: 'Use the private MCP.' }] });
-    expect(notifications).toContainEqual(expect.objectContaining({ update: expect.objectContaining({
-      sessionUpdate: 'tool_call_update', toolCallId: 'private-mcp', status: 'completed', rawOutput: expect.stringContaining('ACP private MCP'),
-    }) }));
+    const launches = path.join(homeDir, 'mcp-launches.txt');
+    await appendFile(fixture.scriptPath, `\nrequire('node:fs').appendFileSync(${JSON.stringify(launches)}, process.env.ACP_INSTANCE + '\\n');`);
+    const stdio = { name: fixture.serverId, command: process.execPath, args: [path.basename(fixture.scriptPath)],
+      env: [{ name: 'ACP_INSTANCE', value: 'first' }] };
+    const mcpSession = await client.newSession({ cwd: homeDir, mcpServers: [stdio] });
+    const reopened = { sessionId: mcpSession.sessionId, cwd: homeDir };
+    const useMcp = async () => {
+      notifications.length = 0;
+      callMcp = true;
+      await client.prompt({ sessionId: mcpSession.sessionId, prompt: [{ type: 'text', text: 'Use the private MCP.' }] });
+      expect(notifications).toContainEqual(expect.objectContaining({ update: expect.objectContaining({
+        sessionUpdate: 'tool_call_update', toolCallId: 'private-mcp', status: 'completed', rawOutput: expect.stringContaining('ACP private MCP'),
+      }) }));
+    };
+    await useMcp();
+    await client.unstable_resumeSession(reopened);
+    await useMcp();
+    await client.loadSession({ ...reopened, mcpServers: [stdio] });
+    await useMcp();
+    expect((await readFile(launches, 'utf8')).trim().split('\n')).toEqual(['first']);
+    const relative = path.relative(homeDir, process.execPath);
+    await client.unstable_resumeSession({ ...reopened, mcpServers: [{ ...stdio, command: relative,
+      env: [{ name: 'ACP_INSTANCE', value: 'second' }] }] });
+    await useMcp();
+    expect((await readFile(launches, 'utf8')).trim().split('\n')).toEqual(['first', 'second']);
+    const remote = { url: 'http://127.0.0.1:1/mcp', headers: [{ name: 'X-Workspace', value: 'sample' }] };
+    await client.loadSession({ ...reopened, mcpServers: [
+      { ...remote, name: 'web', type: 'http' }, { ...remote, name: 'events', type: 'sse' },
+    ] });
+    const transport = { url: remote.url, headers: { 'X-Workspace': 'sample' } };
+    expect(await runtime.sessions.updateMcpServers(mcpSession.sessionId, {
+      web: { ...transport, type: 'streamable-http' }, events: { ...transport, type: 'sse' },
+    })).toMatchObject({ updated: false });
+    await client.unstable_resumeSession({ ...reopened, mcpServers: [] });
+    expect(await runtime.sessions.updateMcpServers(mcpSession.sessionId, {})).toMatchObject({ updated: false });
     expect(await runtime.mcp.listServers()).not.toHaveProperty(fixture.serverId);
-    expect(await runtime.sessions.load(await hostSessionId('Use the private MCP.'))).toBeTruthy();
+    expect(await runtime.sessions.load(mcpSession.sessionId)).toBeTruthy();
     hold = true;
     providerStarted = false;
     const heldPrompt = client.prompt({ sessionId: session.sessionId, prompt: [{ type: 'text', text: 'Wait for approval.' }] });

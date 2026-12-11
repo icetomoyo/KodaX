@@ -24,7 +24,7 @@ it('leaves an omitted ACP homeDir to the shared launcher resolver', async () => 
   }
 });
 
-it.each(['session', 'settings', 'observe', 'submit'] as const)('honors cancellation while %s admission is awaiting its Host reply', async stage => {
+it.each(['settings', 'observe', 'submit'] as const)('honors cancellation while %s admission is awaiting its Host reply', async stage => {
   const { client, homeDir } = await replHost('hold');
   launcher.ensure.mockResolvedValue(client);
   let release: () => void = () => {};
@@ -35,8 +35,7 @@ it.each(['session', 'settings', 'observe', 'submit'] as const)('honors cancellat
   const call = client.call.bind(client);
   vi.spyOn(client, 'call').mockImplementation((async (method: string, params: Record<string, unknown>) => {
     const result = await (call as (method: string, params: Record<string, unknown>) => Promise<unknown>)(method, params);
-    const held = stage === 'session' ? method === 'session.create'
-      : stage === 'settings' ? method === 'session.settings.update' && 'provider' in (params.patch as object)
+    const held = stage === 'settings' ? method === 'session.settings.update' && 'effort' in (params.patch as object)
         : stage === 'submit' && method === 'input.submit';
     if (held) await wait();
     return result;
@@ -51,16 +50,14 @@ it.each(['session', 'settings', 'observe', 'submit'] as const)('honors cancellat
   }
   const server = new KodaXAcpServer({ homeDir, provider: MODEL, permissionMode: 'full-access', logLevel: 'off' });
   const session = await server.newSession({ cwd: homeDir, mcpServers: [] });
-  const prompt = server.prompt({ sessionId: session.sessionId, prompt: [{ type: 'text', text: 'Wait for cancellation' }] });
+  const request = { sessionId: session.sessionId, effort: 'high', prompt: [{ type: 'text' as const, text: 'Wait for cancellation' }] };
+  const prompt = server.prompt(request);
   try {
     await Promise.race([reached, prompt.then(() => { throw new Error('Prompt completed before its admission gate.'); })]);
     await server.cancel({ sessionId: session.sessionId });
     release();
     await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' });
-    const { items: sessions } = await call('session.list', {});
-    const created = sessions.find(item => item.title === 'Wait for cancellation');
-    expect(created).toBeDefined();
-    const { items: runs } = await call('run.list', { sessionId: created!.id });
+    const { items: runs } = await call('run.list', { sessionId: session.sessionId });
     if (stage === 'submit') expect(runs.every(run => ['cancelled', 'interrupted'].includes(run.phase))).toBe(true);
     else expect(runs).toHaveLength(0);
   } finally {

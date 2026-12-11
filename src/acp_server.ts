@@ -8,6 +8,10 @@ import {
   type ContentBlock,
   type InitializeRequest,
   type InitializeResponse,
+  type LoadSessionRequest,
+  type LoadSessionResponse,
+  type ResumeSessionRequest,
+  type ResumeSessionResponse,
   type McpServer,
   type NewSessionRequest,
   type NewSessionResponse,
@@ -34,6 +38,7 @@ import {
   KODAX_DEFAULT_PROVIDER,
   type KodaXContextTokenSnapshot,
   type KodaXOptions,
+  type KodaXMcpServerConfig,
   type KodaXReasoningMode,
   type KodaXWireReasoningEffort,
   normalizeReasoningEffortValue,
@@ -83,8 +88,10 @@ import {
   type RuntimeRunHandle,
 } from './sdk-runtime.js';
 import { mapLegacyReasoningModeToEffortIntent } from '@kodax-ai/llm';
+import { readAcpHistory } from './acp-history.js';
 import { observeAcpClientPrompt } from './acp-client-view.js';
 import { toolResultFileChange } from '@kodax-ai/host/internal/client-canonical-tools';
+import { HostProtocolError } from '@kodax-ai/host/host-protocol';
 import { createRequestId, type HostCallParams, type KodaXHostClient } from '@kodax-ai/host/host-client';
 import { ensureKodaXHostClient } from '@kodax-ai/host/internal/local-host-client';
 import { awaitHostRun, projectOneShotOutcome } from './one-shot-task.js';
@@ -175,18 +182,13 @@ interface KodaXAcpSessionState {
   sessionId: string;
   cwd: string;
   permissionMode: AcpPermissionMode;
-  permissionModeExplicit?: boolean;
-  mcpServers: McpServer[];
   activeRunIds: Set<string>;
   /** Connection-local protocol requests; execution remains exclusively in the Host. */
   promptTail?: Promise<void>;
   cancellationGeneration: number;
   stopRequest?: { expectedRunId: string; requestId: string };
-  /**
-   * Created lazily on the first valid prompt so handshake-only sessions stay
-   * in memory. Resolves to the Host's id for it, which the Host picks.
-   */
-  runtimeSessionReady?: Promise<string>;
+  /** The injected Runtime creates its provisional session on the first valid prompt. */
+  runtimeSessionReady?: Promise<void>;
   contextTokenSnapshot?: KodaXContextTokenSnapshot;
   /** Runtime view used for prompts when client provides per-session MCP servers. */
   extensionRuntime?: AcpPromptExtensionRuntime;
@@ -237,43 +239,21 @@ function resolvePromptEffortOverride(params: PromptRequest): AcpPromptEffortOver
   }
 }
 
-/** Convert ACP McpServer[] to KodaX flat server config. */
-function convertAcpMcpServers(
-  servers: McpServer[],
-): import('@kodax-ai/coding').KodaXMcpServersConfig {
-  const result: import('@kodax-ai/coding').KodaXMcpServersConfig = {};
+/** The Host runs in a separate process, so its stdio children need the session cwd. */
+function convertAcpMcpServers(servers: McpServer[], hostCwd?: string) {
+  const result: Record<string, KodaXMcpServerConfig & Record<string, unknown>> = Object.create(null);
   for (const server of servers) {
     if ('command' in server) {
-      // Stdio
-      const envMap: Record<string, string> = {};
-      for (const entry of server.env ?? []) {
-        envMap[entry.name] = entry.value;
-      }
       result[server.name] = {
-        type: 'stdio',
-        command: server.command,
-        args: server.args ?? [],
-        env: Object.keys(envMap).length > 0 ? envMap : undefined,
+        type: 'stdio', command: server.command, args: server.args ?? [],
+        ...(hostCwd ? { cwd: hostCwd } : {}),
+        env: server.env?.length ? Object.fromEntries(server.env.map(({ name, value }) => [name, value])) : undefined,
       };
-    } else if ('type' in server && server.type === 'sse') {
-      const headerMap: Record<string, string> = {};
-      for (const h of (server as { headers?: Array<{ name: string; value: string }> }).headers ?? []) {
-        headerMap[h.name] = h.value;
-      }
+    } else {
       result[server.name] = {
-        type: 'sse',
+        type: hostCwd && server.type === 'http' ? 'streamable-http' : server.type,
         url: server.url,
-        headers: Object.keys(headerMap).length > 0 ? headerMap : undefined,
-      };
-    } else if ('type' in server && server.type === 'http') {
-      const headerMap: Record<string, string> = {};
-      for (const h of (server as { headers?: Array<{ name: string; value: string }> }).headers ?? []) {
-        headerMap[h.name] = h.value;
-      }
-      result[server.name] = {
-        type: 'http',
-        url: server.url,
-        headers: Object.keys(headerMap).length > 0 ? headerMap : undefined,
+        headers: server.headers?.length ? Object.fromEntries(server.headers.map(({ name, value }) => [name, value])) : undefined,
       };
     }
   }
@@ -510,6 +490,10 @@ function acpToolKind(toolName: string): ToolKind {
  */
 function acpLocations(change: { readonly path: string } | undefined): Array<{ path: string }> | undefined {
   return change === undefined ? undefined : [{ path: change.path }];
+}
+
+function describeAcpTool(name: string, input: string) {
+  return { rawInput: parsePermissionInputPreview(input), kind: acpToolKind(name) };
 }
 
 function extractPromptText(blocks: ContentBlock[]): string {
@@ -806,26 +790,31 @@ export class KodaXAcpServer implements Agent {
           image: false,
           audio: false,
         },
-        sessionCapabilities: {},
+        ...(this.hostReady
+          ? { loadSession: true, mcpCapabilities: { http: true, sse: true }, sessionCapabilities: { resume: {}, list: {} } }
+          : { sessionCapabilities: {} }),
       },
     };
   }
 
-  async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
-    const requestedCwd = this.hasFixedCwd
-      ? this.defaultCwd
-      : (params.cwd ?? this.defaultCwd);
-    if (!path.isAbsolute(requestedCwd)) {
-      throw acpSdk().RequestError.invalidParams({ cwd: requestedCwd }, 'Session cwd must be an absolute path.');
+  private sessionCwd(cwd: string): string {
+    const requested = this.hasFixedCwd ? this.defaultCwd : cwd ?? this.defaultCwd;
+    if (!path.isAbsolute(requested)) {
+      throw acpSdk().RequestError.invalidParams({ cwd: requested }, 'Session cwd must be an absolute path.');
     }
+    return path.resolve(requested);
+  }
 
-    const sessionId = randomUUID();
+  async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
+    const requestedCwd = this.sessionCwd(params.cwd);
     const clientMcpServers = params.mcpServers ?? [];
+    const sessionId = this.hostReady
+      ? await this.createHostDraft(requestedCwd, clientMcpServers)
+      : randomUUID();
     const session: KodaXAcpSessionState = {
       sessionId,
-      cwd: path.resolve(requestedCwd),
+      cwd: requestedCwd,
       permissionMode: this.defaultPermissionMode,
-      mcpServers: clientMcpServers,
       activeRunIds: new Set(),
       cancellationGeneration: 0,
     };
@@ -856,13 +845,51 @@ export class KodaXAcpServer implements Agent {
       sessionId,
       cwd: session.cwd,
       permissionMode: session.permissionMode,
-      mcpServers: session.mcpServers.length,
+      mcpServers: clientMcpServers.length,
     });
 
     return {
       sessionId,
       modes: buildModeState(session.permissionMode),
     };
+  }
+
+  async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
+    return this.reopenSession(params, true);
+  }
+
+  async unstable_resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
+    return this.reopenSession(params, false);
+  }
+
+  private async reopenSession(params: ResumeSessionRequest, replay: boolean): Promise<LoadSessionResponse> {
+    if (!this.hostReady) throw acpSdk().RequestError.methodNotFound(replay ? 'session/load' : 'session/resume');
+    const { client } = await this.hostReady;
+    const { sessionId } = params;
+    const requested = this.sessionCwd(params.cwd);
+    const { session: saved } = await client.call('session.get', { sessionId }).catch((error: unknown) => {
+      if (error instanceof HostProtocolError && error.kodaxCode === 'not_found') throw acpSdk().RequestError.resourceNotFound(sessionId);
+      throw error;
+    });
+    const cwd = saved.executionCwd ?? saved.workspaceRoot ?? requested;
+    if (params.mcpServers !== undefined) {
+      await client.call('session.mcpServers.update', { requestId: createRequestId(), sessionId,
+        mcpServers: convertAcpMcpServers(params.mcpServers, cwd) });
+    }
+    if (replay) {
+      const updates = await readAcpHistory(client, sessionId, describeAcpTool);
+      for (const update of updates) {
+        if (!this.connection || this.connection.signal.aborted) throw new Error('ACP connection closed during history replay.');
+        await this.connection.sessionUpdate({ sessionId, update });
+      }
+    }
+    const { settings } = await client.call('session.settings.get', { sessionId });
+    const permissionMode = normalizeAcpPermissionMode(settings.permissionMode, this.defaultPermissionMode);
+    const session = this.sessions.get(sessionId) ?? { sessionId, cwd, activeRunIds: new Set<string>(),
+      cancellationGeneration: 0, permissionMode };
+    session.permissionMode = permissionMode;
+    this.sessions.set(sessionId, session);
+    return { modes: buildModeState(permissionMode) };
   }
 
   async authenticate(): Promise<void> {
@@ -873,9 +900,11 @@ export class KodaXAcpServer implements Agent {
     const session = this.requireSession(params.sessionId);
     const previousMode = session.permissionMode;
     const nextMode = parseSessionMode(params.modeId);
-    if (session.runtimeSessionReady) await this.updateSessionSettings(await session.runtimeSessionReady, { permissionMode: nextMode });
+    if (this.hostReady || session.runtimeSessionReady) {
+      await session.runtimeSessionReady;
+      await this.updateSessionSettings(session.sessionId, { permissionMode: nextMode });
+    }
     session.permissionMode = nextMode;
-    session.permissionModeExplicit = true;
     this.events.emit({
       type: 'session_mode_changed',
       sessionId: session.sessionId,
@@ -928,8 +957,8 @@ export class KodaXAcpServer implements Agent {
         if (this.extensionRuntimeReady) {
           await this.extensionRuntimeReady;
         }
-        const hostSessionId = await this.ensureRuntimeSession(session, promptText);
-        if (!this.runtimeReady) return await this.promptThroughHost(session, hostSessionId, params, promptText, promptEffortOverride, promptStartedAt, cancellationGeneration);
+        if (!this.runtimeReady) return await this.promptThroughHost(session, params, promptText, promptEffortOverride, promptStartedAt, cancellationGeneration);
+        await this.ensureRuntimeSession(session, promptText);
         const runtime = await this.runtimeReady;
         permissionBridge = this.createRuntimePermissionBridge(runtime, session);
         handle = await runtime.runs.start({
@@ -1021,7 +1050,6 @@ export class KodaXAcpServer implements Agent {
 
   private async promptThroughHost(
     session: KodaXAcpSessionState,
-    hostSessionId: string,
     params: PromptRequest,
     text: string,
     effortOverride: AcpPromptEffortOverride,
@@ -1033,25 +1061,21 @@ export class KodaXAcpServer implements Agent {
     const { client, plane } = await this.hostReady!;
     if (session.cancellationGeneration !== cancellationGeneration) return cancelledResponse;
     if (effortOverride.kind === 'value') {
-      await this.updateSessionSettings(hostSessionId, { effort: effortOverride.value ?? null });
+      await this.updateSessionSettings(session.sessionId, { effort: effortOverride.value ?? null });
     }
     if (session.cancellationGeneration !== cancellationGeneration) return cancelledResponse;
-    // The client knows this session by ACP's own id, not the Host's.
-    const projection = await observeAcpClientPrompt(plane, hostSessionId,
-      notification => this.sendSessionUpdate({ ...notification, sessionId: session.sessionId }),
+    const projection = await observeAcpClientPrompt(plane, session.sessionId,
+      notification => this.sendSessionUpdate(notification),
       async request => toClientPermissionDecision(await this.requestPermissionFromClient(session,
         request.options.toolName, request.options.plan === undefined
           ? parsePermissionInputPreview(request.options.inputPreview) : { plan: request.options.plan }, request.options.toolCallId,
         request.options.diff), request.options),
-      (name, inputText) => {
-        const rawInput = parsePermissionInputPreview(inputText);
-        return { rawInput, kind: acpToolKind(name) };
-      }, settings => this.applyHostSettings(session, settings));
+      describeAcpTool, settings => this.applyHostSettings(session, settings));
     let runId: string | undefined;
     try {
       if (session.cancellationGeneration !== cancellationGeneration) return cancelledResponse;
       const { input } = await client.call('input.submit', { requestId: params.messageId ?? randomUUID(),
-        sessionId: hostSessionId, text, delivery: 'immediate' });
+        sessionId: session.sessionId, text, delivery: 'immediate' });
       runId = input.runId;
       if (!runId) throw new Error(`ACP input was ${input.state} without an executable Run.`);
       session.activeRunIds.add(runId);
@@ -1078,34 +1102,28 @@ export class KodaXAcpServer implements Agent {
     }
   }
 
-  private async ensureRuntimeSession(
-    session: KodaXAcpSessionState,
-    prompt: string,
-  ): Promise<string> {
-    session.runtimeSessionReady ??= this.createHostSession(session, buildAcpSessionTitle(prompt));
+  private async ensureRuntimeSession(session: KodaXAcpSessionState, prompt: string): Promise<void> {
+    session.runtimeSessionReady ??= (async () => {
+      const runtime = await this.runtimeReady!;
+      await runtime.sessions.create({ sessionId: session.sessionId, title: buildAcpSessionTitle(prompt),
+        projectPath: session.cwd, gitRoot: session.cwd, surface: 'acp' });
+      await runtime.sessions.updateSettings(session.sessionId, { permissionMode: session.permissionMode });
+    })();
     try {
-      return await session.runtimeSessionReady;
+      await session.runtimeSessionReady;
     } catch (error) {
       session.runtimeSessionReady = undefined;
       throw error;
     }
   }
 
-  private async createHostSession(session: KodaXAcpSessionState, title: string): Promise<string> {
-    if (this.runtimeReady) {
-      const runtime = await this.runtimeReady;
-      await runtime.sessions.create({ sessionId: session.sessionId, title, projectPath: session.cwd, gitRoot: session.cwd, surface: 'acp' });
-      await runtime.sessions.updateSettings(session.sessionId, { permissionMode: session.permissionMode });
-      return session.sessionId;
-    }
+  private async createHostDraft(cwd: string, mcpServers: McpServer[]): Promise<string> {
     const { client } = await this.hostReady!;
-    const { session: created } = await client.call('session.create', { requestId: createRequestId(), title,
-      projectRoot: session.cwd, surface: 'acp',
-      ...(session.mcpServers.length > 0 ? { mcpServers: Object.fromEntries(Object.entries(convertAcpMcpServers(session.mcpServers))
-        .map(([name, config]) => [name, { ...config }])) } : {}) });
-    const settings = { ...this.initialHostSettings, ...(session.permissionModeExplicit ? { permissionMode: session.permissionMode } : {}) };
-    if (Object.keys(settings).length > 0) await this.updateSessionSettings(created.id, settings);
-    return created.id;
+    const { session } = await client.call('session.create', { requestId: createRequestId(),
+      projectRoot: cwd, surface: 'acp', draft: true,
+      ...(mcpServers.length ? { mcpServers: convertAcpMcpServers(mcpServers, cwd) } : {}) });
+    if (Object.keys(this.initialHostSettings).length) await this.updateSessionSettings(session.id, this.initialHostSettings);
+    return session.id;
   }
 
   /** `id` is the Host's id for the session; an embedded Runtime takes only the mode. */
@@ -1143,10 +1161,8 @@ export class KodaXAcpServer implements Agent {
       await (await this.runtimeReady).sessions.cancel({ sessionId: session.sessionId, ...session.stopRequest });
       return;
     }
-    // A Run is active only once the Host session exists.
-    const sessionId = await session.runtimeSessionReady!;
     await (await this.hostReady!).client.call('session.cancel', { requestId: session.stopRequest.requestId,
-      sessionId, ifRunId: expectedRunId });
+      sessionId: session.sessionId, ifRunId: expectedRunId });
   }
 
   private requireSession(sessionId: string): KodaXAcpSessionState {

@@ -168,7 +168,8 @@ export function createSessionConversationQueries(deps: Pick<RuntimeSessionServic
         capture,
         () => sessionReadOptionsFromBudget(budget),
       );
-      if (capture.transcript.lineage !== undefined) {
+      // An in-memory draft has no file beside which to prepare a page cache.
+      if (capture.transcript.lineage !== undefined && !manager.storage.isDraft(input.sessionId)) {
         try {
           await manager.storage.prepareConversationPageCache(
             input.sessionId,

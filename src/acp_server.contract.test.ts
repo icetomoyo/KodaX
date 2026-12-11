@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { ClientSideConnection, PROTOCOL_VERSION, ndJsonStream, type RequestPermissionRequest, type SessionNotification } from '@agentclientprotocol/sdk';
 import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders, type KodaXMessage, type KodaXStreamResult,
   type KodaXToolDefinition, type KodaXReasoningRequest } from '@kodax-ai/llm';
+import { FileSessionStorage } from '@kodax-ai/host/headless';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
 import { connectTestHost } from '../tests/repl-v2-host.js';
 import { createRequestId, type KodaXHostClient } from '@kodax-ai/host/host-client';
@@ -16,6 +17,16 @@ import { resolveRuntimeDaemonPaths, tryAcquireRuntimeDaemonLock } from '@kodax-a
 const launcher = vi.hoisted(() => ({ ensure: vi.fn<() => Promise<KodaXHostClient<'local'>>>() }));
 vi.mock('@kodax-ai/host/internal/local-host-client', () => ({ ensureKodaXHostClient: launcher.ensure }));
 import { KodaXAcpServer } from './acp_server.js';
+
+async function serveRuntime(runtime: Awaited<ReturnType<typeof createKodaXRuntime>>, homeDir: string) {
+  const paths = resolveRuntimeDaemonPaths(homeDir);
+  const lock = tryAcquireRuntimeDaemonLock(paths, { runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt });
+  if (!lock) throw new Error('Cannot lock isolated ACP Host');
+  const endpoint = process.platform === 'win32' ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-acp-contract-${randomUUID()}` }
+    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
+  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
+  return { paths, host };
+}
 
 it('delivers complete plan approval and preserves Host mode and effort across ACP prompts', async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-acp-contract-'));
@@ -42,12 +53,7 @@ it('delivers complete plan approval and preserves Host mode and effort across AC
   vi.stubEnv('KODAX_ACP_CONTRACT_KEY', 'fixture');
   registerModelProvider('acp-contract', () => new Provider());
   const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'acp-contract' });
-  const paths = resolveRuntimeDaemonPaths(homeDir);
-  const lock = tryAcquireRuntimeDaemonLock(paths, { runtimeId: runtime.identity.runtimeId, pid: process.pid, createdAt: runtime.identity.startedAt });
-  if (!lock) throw new Error('Cannot lock isolated ACP Host');
-  const endpoint = process.platform === 'win32' ? { kind: 'pipe' as const, path: `\\\\.\\pipe\\kodax-acp-contract-${randomUUID()}` }
-    : { kind: 'unix' as const, path: path.join(homeDir, 'host.sock') };
-  const host = await startRuntimeDaemonHost({ runtime, paths, lock, endpoint });
+  const { paths, host } = await serveRuntime(runtime, homeDir);
   const other = await connectTestHost(host, paths);
   launcher.ensure.mockResolvedValue(await connectTestHost(host, paths));
   const server = new KodaXAcpServer({ homeDir, provider: 'acp-contract', permissionMode: 'plan', planModeEffort: 'medium', logLevel: 'off' });
@@ -72,8 +78,15 @@ it('delivers complete plan approval and preserves Host mode and effort across AC
     },
   }), ndJsonStream(requests.writable, responses.readable));
   try {
-    await acp.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    const { agentCapabilities } = await acp.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    expect(agentCapabilities).toMatchObject({ loadSession: true, mcpCapabilities: { http: true, sse: true },
+      sessionCapabilities: { resume: {}, list: {} } });
     const session = await acp.newSession({ cwd: homeDir, mcpServers: [] });
+    expect((await other.call('session.get', { sessionId: session.sessionId })).session.id).toBe(session.sessionId);
+    const reopened = { sessionId: session.sessionId, cwd: homeDir, mcpServers: [] };
+    expect(await acp.loadSession(reopened)).toMatchObject({ modes: { currentModeId: 'plan' } });
+    expect(updates.some(({ update }) => update.sessionUpdate.endsWith('_chunk'))).toBe(false);
+    await expect(acp.unstable_resumeSession({ ...reopened, sessionId: 'missing' })).rejects.toMatchObject({ code: -32002 });
     await acp.prompt({ sessionId: session.sessionId, prompt: [{ type: 'text', text: 'Prepare plan.' }] });
     expect(approvals[0]?.toolCall.rawInput).toEqual({ plan });
     expect(approvals[0]?.toolCall.content).toContainEqual({ type: 'content', content: { type: 'text', text: plan } });
@@ -101,6 +114,66 @@ it('delivers complete plan approval and preserves Host mode and effort across AC
   } finally {
     await server.dispose(); await other.close(); await host.close(); await runtime.close();
     clearRuntimeModelProviders(); vi.unstubAllEnvs(); launcher.ensure.mockReset();
+    await rm(homeDir, { recursive: true, force: true, maxRetries: 5 });
+  }
+}, 60_000);
+
+it('replays saved pages in order across Host restarts, bounds tool output and resumes silently', async () => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-acp-replay-'));
+  const configHome = path.join(homeDir, '.kodax');
+  vi.stubEnv('KODAX_HOME', configHome);
+  const sessionId = 'saved-conversation';
+  const questions = Array.from({ length: 205 }, (_, i) => `Previous message ${i}`);
+  const toolInput = { path: 'x'.repeat(16_000) };
+  const output = '猫'.repeat(50_000);
+  const messages: KodaXMessage[] = [
+    ...questions.map(content => ({ role: 'user' as const, content })),
+    { role: 'assistant', content: [{ type: 'thinking', thinking: 'Check the file.' },
+      { type: 'tool_use', id: 'probe', name: 'read', input: toolInput }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'probe', content: output, is_error: true }] },
+    { role: 'assistant', content: 'Finished.' },
+  ];
+  const storage = new FileSessionStorage({ configHome, sessionsDir: path.join(configHome, 'sessions') });
+  let lostDraft = '';
+  try {
+    await storage.save(sessionId, { title: 'Saved conversation', gitRoot: homeDir, messages });
+    for (const restart of [false, true]) {
+      const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true });
+      const { paths, host } = await serveRuntime(runtime, homeDir);
+      launcher.ensure.mockResolvedValue(await connectTestHost(host, paths));
+      const server = new KodaXAcpServer({ homeDir, logLevel: 'off' });
+      const requests = new TransformStream<Uint8Array, Uint8Array>();
+      const responses = new TransformStream<Uint8Array, Uint8Array>();
+      server.attach(requests.readable, responses.writable);
+      const updates: SessionNotification['update'][] = [];
+      const acp = new ClientSideConnection(() => ({ sessionUpdate: async ({ update }) => { updates.push(update); },
+        requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }) }), ndJsonStream(requests.writable, responses.readable));
+      try {
+        await acp.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+        const params = { sessionId, cwd: homeDir, mcpServers: [] };
+        if (!restart) lostDraft = (await acp.newSession({ cwd: homeDir, mcpServers: [] })).sessionId;
+        else await expect(acp.loadSession({ ...params, sessionId: lostDraft })).rejects.toMatchObject({ code: -32002 });
+        await acp.unstable_resumeSession({ sessionId, cwd: homeDir });
+        expect(updates.filter(update => update.sessionUpdate.endsWith('_chunk'))).toHaveLength(0);
+        await acp.loadSession(params);
+        expect(updates.flatMap(update => update.sessionUpdate === 'user_message_chunk' && update.content.type === 'text'
+          ? [update.content.text] : [])).toEqual(questions);
+        expect(updates.filter(update => update.sessionUpdate.endsWith('_chunk') || update.sessionUpdate.startsWith('tool_call'))
+          .slice(-4)).toMatchObject([
+          { sessionUpdate: 'agent_thought_chunk', content: { text: 'Check the file.' } },
+          { sessionUpdate: 'tool_call', toolCallId: 'probe', kind: 'read', rawInput: toolInput },
+          { sessionUpdate: 'tool_call_update', toolCallId: 'probe', status: 'failed' },
+          { sessionUpdate: 'agent_message_chunk', content: { text: 'Finished.' } },
+        ]);
+        const tool = updates.find(update => update.sessionUpdate === 'tool_call_update');
+        expect(typeof tool?.rawOutput).toBe('string');
+        const replayed = String(tool?.rawOutput);
+        expect(replayed).toContain('猫'.repeat(3000));
+        expect(Buffer.byteLength(replayed)).toBeLessThanOrEqual(64 * 1024);
+      } finally { await server.dispose(); await host.close(); await runtime.close(); }
+    }
+  } finally {
+    launcher.ensure.mockReset(); vi.unstubAllEnvs();
     await rm(homeDir, { recursive: true, force: true, maxRetries: 5 });
   }
 }, 60_000);
