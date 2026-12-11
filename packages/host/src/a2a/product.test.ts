@@ -65,7 +65,7 @@ describe('FEATURE_267 A2A product authentication', () => {
 
   it('maps one validated declaration into initial and hot server options', async () => {
     const config = parseA2AIntegrationDocument({
-      version: 1,
+      version: 2,
       agents: {},
       server: {
         execution: { kind: 'runtime-default', profileId: 'a2a/general' },

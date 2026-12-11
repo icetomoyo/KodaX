@@ -276,7 +276,7 @@ describe('FEATURE_295 Windows policy smoke verdict', () => {
 
   it('does not invoke the synchronous PID identity probe on native Job control', async () => {
     const source = await readFile(
-      new URL('../packages/host/src/sandbox-runtime.ts', import.meta.url),
+      new URL('../packages/host/src/sandbox/common.ts', import.meta.url),
       'utf8',
     );
     expect(source).toContain(

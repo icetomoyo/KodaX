@@ -31,7 +31,8 @@ import {
   CodingActorSession,
 } from './actor-runtime.js';
 
-vi.mock('../child-executor.js', () => ({
+vi.mock('../child-executor.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../child-executor.js')>(),
   executeChildAgents: vi.fn(),
 }));
 

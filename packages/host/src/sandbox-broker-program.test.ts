@@ -5,12 +5,12 @@ import { expect, it, vi } from 'vitest';
 import { loadAuditedRuntimeProgram } from './windows-native-artifacts.js';
 
 it('emits the pre-extraction broker bytes with literal slot substitution and one cached load', () => {
-  const source = readFileSync(new URL('./sandbox-runtime.ts', import.meta.url), 'utf8');
-  const ast = ts.createSourceFile('sandbox-runtime.ts', source, ts.ScriptTarget.Latest, true);
+  const source = readFileSync(new URL('./sandbox/windows-artifacts.ts', import.meta.url), 'utf8');
+  const ast = ts.createSourceFile('windows-artifacts.ts', source, ts.ScriptTarget.Latest, true);
   let factory: ts.FunctionDeclaration | undefined;
   ts.forEachChild(ast, node => { if (ts.isFunctionDeclaration(node) && node.name?.text === 'asrtBrokerSource') factory = node; });
   if (!factory) throw new Error('Missing broker program assembly');
-  const js = ts.transpileModule(factory.getText(ast), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const js = ts.transpileModule(factory.getText(ast).replace(/^export\s+/, ''), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const values = {
     SANDBOX_BROKER_REQUEST_MAX_BYTES: 2097152,
     WINDOWS_GIT_BROKER_SOURCE: "const marker = '$&';",

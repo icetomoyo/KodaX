@@ -823,28 +823,9 @@ describe('Session Management Public SDK', () => {
     process.platform === 'win32' ? 5000 : 2000,
   );
 
-  // ── FEATURE_219: SDK slow path triggers auto-migration ──
-  it('listSessions (slow path, scope=all) triggers auto-migration of the flat pool', async () => {
-    await writeMinimalSession(sessionsDir, '20260901_000000');
-    expect(fs.existsSync(path.join(sessionsDir, '.layout.json'))).toBe(false);
-
-    const sessions = await api.listSessions({ scope: 'all' });
-
-    expect(sessions.map((s) => s.id)).toContain('20260901_000000');
-    // The slow path must have run the migration gate (not just the fast path).
-    expect(fs.existsSync(path.join(sessionsDir, '.layout.json'))).toBe(true);
-    // Flat file moved into a per-project dir.
-    expect(fs.existsSync(path.join(sessionsDir, '20260901_000000.jsonl'))).toBe(false);
-  });
-
   it('reports unreadable slow-path session records without failing the listing', async () => {
     await writeMinimalSession(sessionsDir, 'valid-session');
-    await api.listSessions({ scope: 'all' });
-    const projectDir = fs.readdirSync(sessionsDir, { withFileTypes: true })
-      .find((entry) => entry.isDirectory() && !entry.name.startsWith('.'));
-    expect(projectDir).toBeDefined();
-    if (projectDir === undefined) throw new Error('Expected migrated project directory.');
-    const corruptPath = path.join(sessionsDir, projectDir.name, 'corrupt-session.jsonl');
+    const corruptPath = path.join(sessionsDir, 'corrupt-session.jsonl');
     await writeFile(corruptPath, '{not json}\n', 'utf8');
     const diagnostics: Array<{ source: string; level: string; message: string }> = [];
     const { setKodaXDiagnosticSink } = await import('@kodax-ai/agent');

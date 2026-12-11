@@ -320,8 +320,8 @@ const CODING_CALLERS: readonly CodingCallerCheck[] = [
     file: 'packages/coding/src/agent-runtime/middleware/compaction-orchestration.ts',
   },
   {
-    description: 'repl/interactive/commands.ts (manual /compact command)',
-    file: 'packages/repl/src/interactive/commands.ts',
+    description: 'repl/interactive/commands/session-commands.ts (manual /compact command)',
+    file: 'packages/repl/src/interactive/commands/session-commands.ts',
   },
 ];
 
