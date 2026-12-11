@@ -63,7 +63,7 @@ export type AcpRuntimeEvent =
   | {
     type: 'prompt_finished';
     sessionId: string;
-    stopReason: 'cancelled' | 'end_turn';
+    stopReason: 'cancelled' | 'end_turn' | 'max_tokens' | 'max_turn_requests';
     interrupted: boolean;
     durationMs: number;
   }

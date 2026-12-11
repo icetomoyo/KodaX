@@ -210,6 +210,8 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
     expect(providerStarted).toBe(true);
     const active = (await runtime.runs.list({ sessionId: hostId })).find(run => run.phase === 'running');
     expect(active).toBeDefined();
+    await expect(client.unstable_resumeSession({ sessionId: session.sessionId, cwd: homeDir, mcpServers: [stdio] }))
+      .rejects.toMatchObject({ code: -32603, data: { code: 'conflict', details: expect.any(String) } });
     let queuedSettled = false;
     const queuedPrompt = client.prompt({ sessionId: session.sessionId, prompt: [{ type: 'text', text: 'Queued request must not execute.' }] })
       .then(result => { queuedSettled = true; return result; });
@@ -228,11 +230,11 @@ it('runs default ACP prompts in the existing shared Host and only detaches on di
     await expect(queuedPrompt).resolves.toMatchObject({ stopReason: 'cancelled' });
     expect(['cancelled', 'interrupted']).toContain((await runtime.runs.get(active!.runId)).phase);
     vi.spyOn(serverConnection, 'sessionUpdate').mockRejectedValueOnce(new Error('Fixture notification transport failed'));
-    const failedDelivery = await client.prompt({ sessionId: session.sessionId, prompt: [{ type: 'text', text: 'Fail notification delivery.' }] });
-    expect(failedDelivery.stopReason).toBe('end_turn');
+    await expect(client.prompt({ sessionId: session.sessionId, prompt: [{ type: 'text', text: 'Fail notification delivery.' }] }))
+      .rejects.toMatchObject({ code: -32603, data: { details: 'Fixture notification transport failed' } });
     await expect.poll(async () => (await runtime.runs.list({ sessionId: hostId }))
       .every(run => run.phase !== 'running' && run.phase !== 'queued')).toBe(true);
-    expect(notifications).toContainEqual(expect.objectContaining({ update: expect.objectContaining({
+    expect(notifications).not.toContainEqual(expect.objectContaining({ update: expect.objectContaining({
       content: { type: 'text', text: expect.stringContaining('Fixture notification transport failed') },
     }) }));
     await server.dispose();

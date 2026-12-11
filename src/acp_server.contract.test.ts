@@ -5,7 +5,7 @@ import path from 'node:path';
 import { TransformStream } from 'node:stream/web';
 import { expect, it, vi } from 'vitest';
 import { ClientSideConnection, PROTOCOL_VERSION, ndJsonStream, type RequestPermissionRequest, type SessionNotification } from '@agentclientprotocol/sdk';
-import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders, type KodaXMessage, type KodaXStreamResult,
+import { KodaXBaseProvider, KodaXProviderError, OAuthCredentialError, registerModelProvider, clearRuntimeModelProviders, type KodaXMessage, type KodaXStreamResult,
   type KodaXToolDefinition, type KodaXReasoningRequest } from '@kodax-ai/llm';
 import { FileSessionStorage } from '@kodax-ai/host/headless';
 import { createKodaXRuntime } from "../tests/runtime-fixture.js";
@@ -114,6 +114,76 @@ it('delivers complete plan approval and preserves Host mode and effort across AC
   } finally {
     await server.dispose(); await other.close(); await host.close(); await runtime.close();
     clearRuntimeModelProviders(); vi.unstubAllEnvs(); launcher.ensure.mockReset();
+    await rm(homeDir, { recursive: true, force: true, maxRetries: 5 });
+  }
+}, 60_000);
+
+it('reports Host run limits and actionable provider failures on the ACP wire', async () => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-acp-outcome-'));
+  vi.stubEnv('KODAX_HOME', path.join(homeDir, '.kodax'));
+  const key = 'KODAX_ACP_OUTCOME_KEY';
+  const provider = 'acp-outcome';
+  let failure: Error | undefined;
+  let callTool = false;
+  class Provider extends KodaXBaseProvider {
+    readonly name = provider;
+    readonly supportsThinking = false;
+    protected readonly config = { apiKeyEnv: key, model: 'fixture', supportsThinking: false };
+    async stream(): Promise<KodaXStreamResult> {
+      this.getApiKey();
+      if (failure) throw failure;
+      if (callTool) return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use',
+        toolBlocks: [{ type: 'tool_use', id: 'list', name: 'glob', input: { pattern: '*.ts' } }],
+        usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 } };
+      return { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [] };
+    }
+  }
+  const unregister = registerModelProvider(provider, () => new Provider());
+  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: provider });
+  const { paths, host } = await serveRuntime(runtime, homeDir);
+  const owner = await connectTestHost(host, paths);
+  launcher.ensure.mockResolvedValue(owner);
+  const server = new KodaXAcpServer({ homeDir, provider, permissionMode: 'full-access', logLevel: 'off' });
+  const requests = new TransformStream<Uint8Array, Uint8Array>();
+  const responses = new TransformStream<Uint8Array, Uint8Array>();
+  server.attach(requests.readable, responses.writable);
+  const acp = new ClientSideConnection(() => ({ sessionUpdate: async () => {},
+    requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }) }), ndJsonStream(requests.writable, responses.readable));
+  try {
+    await acp.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
+    const prompt = async (budget?: { maxIter?: number; maxTokens?: number; maxDurationMs?: number }) => {
+      const { sessionId } = await acp.newSession({ cwd: homeDir, mcpServers: [] });
+      if (budget) {
+        await owner.call('session.settings.update', { requestId: createRequestId(), sessionId, patch: { toolMode: 'direct' } });
+        await owner.call('session.policy.update', { requestId: createRequestId(), sessionId, policy: { budget } });
+      }
+      return acp.prompt({ sessionId, prompt: [{ type: 'text', text: 'Say hello.' }] });
+    };
+    vi.stubEnv(key, 'offline-acp-key');
+    callTool = true;
+    await expect(prompt({ maxTokens: 5 })).resolves.toMatchObject({ stopReason: 'max_tokens' });
+    await expect(prompt({ maxIter: 1 })).resolves.toMatchObject({ stopReason: 'max_turn_requests' });
+    await expect(prompt({ maxDurationMs: 1 })).rejects.toMatchObject({ code: -32603, data: { code: 'time_limit' } });
+    callTool = false;
+    vi.stubEnv(key, '');
+    await expect(prompt()).rejects.toMatchObject({ code: -32000, data: { code: 'credential_unavailable' } });
+    vi.stubEnv(key, 'offline-acp-key');
+    failure = new OAuthCredentialError('reauthentication_required');
+    await expect(prompt()).rejects.toMatchObject({ code: -32000, data: { code: 'credential_unavailable' } });
+    for (const [httpStatus, rpcCode, code] of [[401, -32000, 'authentication_failed'], [403, -32603, 'upstream_client_error'],
+      [429, -32603, 'rate_limited'], [503, -32603, 'upstream_server_error']] as const) {
+      failure = new KodaXProviderError('Provider declined this request.', provider, {
+        httpStatus, requestId: 'req_fixture', retryable: false, ...(httpStatus === 429 ? { retryAfterMs: 12 } : {}),
+      });
+      await expect(prompt()).rejects.toMatchObject({ code: rpcCode, data: { details: expect.stringContaining('Provider declined'),
+        code, httpStatus, stage: expect.any(String), kind: expect.any(String), providerRequestId: 'req_fixture',
+        ...(httpStatus === 429 ? { retryAfterMs: 12 } : {}) } });
+    }
+    failure = new KodaXProviderError('Invalid request format.', provider, { failureCode: 'request_build_failed' });
+    await expect(prompt()).rejects.toMatchObject({ code: -32602, data: { code: 'request_build_failed' } });
+  } finally {
+    await server.dispose(); await host.close(); await runtime.close(); unregister();
+    vi.unstubAllEnvs(); launcher.ensure.mockReset();
     await rm(homeDir, { recursive: true, force: true, maxRetries: 5 });
   }
 }, 60_000);

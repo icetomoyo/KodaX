@@ -14,6 +14,7 @@ import {
   type SessionNotification,
 } from '@agentclientprotocol/sdk';
 import {
+  CombinedExtensionRuntime,
   KodaXExtensionRuntime,
   type KodaXOptions,
   type KodaXResult,
@@ -404,8 +405,9 @@ describe('KodaXAcpServer', () => {
       'utf8',
     );
     discoverDefaultExtensionsMock.mockResolvedValue([extensionPath]);
-    registerConfiguredMcpCapabilityProviderMock.mockImplementationOnce(
-      async (runtime: KodaXExtensionRuntime) => {
+    registerConfiguredMcpCapabilityProviderMock.mockImplementation(
+      async (runtime: KodaXExtensionRuntime, servers?: Record<string, unknown>) => {
+        if (!servers?.['session-mcp']) return;
         runtime.registerCapabilityProvider({
           id: 'mcp',
           kinds: ['tool'],
@@ -417,9 +419,8 @@ describe('KodaXAcpServer', () => {
     );
     runManagedTaskMock.mockImplementation(async (options) => {
       const runtime = options.extensionRuntime;
-      expect(runtime).toBeDefined();
-      if (!(runtime instanceof KodaXExtensionRuntime)) {
-        throw new Error('Expected ACP prompt to receive the KodaX extension runtime.');
+      if (!(runtime instanceof KodaXExtensionRuntime || runtime instanceof CombinedExtensionRuntime)) {
+        throw new Error('Expected the configured extension runtime for the ACP prompt.');
       }
       expect(runtime.getDiagnostics().loadedExtensions).toEqual([
         expect.objectContaining({ path: extensionPath, label: 'pdf4agent' }),
@@ -788,21 +789,15 @@ describe('KodaXAcpServer', () => {
   });
 
   it('fails closed when the ACP client cannot complete a permission request', async () => {
-    runManagedTaskMock.mockImplementation(async (options) => {
-      const decision = await options.events?.beforeToolExecute?.(
-        'write',
-        { path: 'README.md', content: '# test' },
-        { toolId: 'tool-write' },
-      );
-
-      expect(decision).toContain('[Cancelled]');
-      return createResult();
-    });
-
     const harness = await createHarness({
-      onPermissionRequest: async () => {
-        throw new Error('client disconnected');
-      },
+      onPermissionRequest: async () => { throw new Error('client disconnected'); },
+    });
+    runManagedTaskMock.mockImplementation(async () => {
+      const [run] = await harness.runtime.runs.list({ sessionId: harness.sessionId });
+      const decision = await harness.runtime.permissions.request({ sessionId: harness.sessionId, runId: run!.runId,
+        toolCallId: 'tool-write', toolName: 'write', inputPreview: '{"path":"README.md"}' });
+      expect(decision).toMatchObject({ type: 'reject', reason: expect.stringContaining('[Cancelled]') });
+      return createResult();
     });
 
     await harness.client.prompt({
@@ -848,6 +843,18 @@ describe('KodaXAcpServer', () => {
         }),
       ]),
     );
+  });
+
+  it('reports embedded Runtime budgets and authentication failures on the ACP wire', async () => {
+    const harness = await createHarness();
+    const prompt = () => harness.client.prompt({ sessionId: harness.sessionId, prompt: [{ type: 'text', text: 'Continue' }] });
+    runManagedTaskMock.mockResolvedValueOnce(createResult({ limitReached: true }));
+    await expect(prompt()).resolves.toMatchObject({ stopReason: 'max_turn_requests' });
+    runManagedTaskMock.mockResolvedValueOnce(createResult({ interrupted: true, tokenLimitReached: true }));
+    await expect(prompt()).resolves.toMatchObject({ stopReason: 'max_tokens' });
+    const missing = Object.assign(new Error('Provider key unavailable.'), { code: 'credential_unavailable' });
+    runManagedTaskMock.mockRejectedValueOnce(missing);
+    await expect(prompt()).rejects.toMatchObject({ code: -32000, data: { code: 'credential_unavailable', details: expect.any(String) } });
   });
 
   it('treats abort-style runtime errors as cancellation without emitting ACP error text', async () => {

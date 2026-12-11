@@ -92,9 +92,9 @@ import { readAcpHistory } from './acp-history.js';
 import { observeAcpClientPrompt } from './acp-client-view.js';
 import { toolResultFileChange } from '@kodax-ai/host/internal/client-canonical-tools';
 import { HostProtocolError } from '@kodax-ai/host/host-protocol';
-import { createRequestId, type HostCallParams, type KodaXHostClient } from '@kodax-ai/host/host-client';
+import { createRequestId, type HostCallParams, type HostCallResult, type KodaXHostClient } from '@kodax-ai/host/host-client';
 import { ensureKodaXHostClient } from '@kodax-ai/host/internal/local-host-client';
-import { awaitHostRun, projectOneShotOutcome } from './one-shot-task.js';
+import { awaitHostRun } from './one-shot-task.js';
 import { createReplClientPlane } from './repl-host/plane.js';
 import type { InkClientPlane } from '@kodax-ai/repl';
 import type {
@@ -532,16 +532,42 @@ function isToolResultFailure(content: string): boolean {
   return /^\[(?:Tool Error|Cancelled|Blocked|Error)\]/.test(content);
 }
 
-function isAbortLikeError(error: unknown): boolean {
-  if (!(error instanceof Error)) {
-    return false;
+function acpRequestError(error: unknown, sessionId?: string) {
+  const { RequestError } = acpSdk();
+  if (error instanceof RequestError) return error;
+  if (error instanceof HostProtocolError) {
+    const data = { code: error.kodaxCode, details: error.message, retryAfterMs: error.retryAfterMs };
+    if (error.kodaxCode === 'unauthorized') return RequestError.authRequired(data);
+    if (error.kodaxCode === 'not_found') return RequestError.resourceNotFound(sessionId);
+    if (error.kodaxCode === 'invalid_params') return RequestError.invalidParams(data);
+    return RequestError.internalError(data);
   }
+  return RequestError.internalError({ details: error instanceof Error ? error.message : String(error) });
+}
 
-  return (
-    error.name === 'AbortError' ||
-    error.message.includes('aborted') ||
-    error.message.includes('ABORTED')
-  );
+function acpRequest<T>(operation: Promise<T>, sessionId?: string): Promise<T> {
+  return operation.catch((error: unknown) => { throw acpRequestError(error, sessionId); });
+}
+
+type HostRunOutcome = NonNullable<HostCallResult<'run.get', 'local'>['run']['outcome']>;
+
+function acpRunFailure(failure: NonNullable<HostRunOutcome['failure']>) {
+  const { detail, safeMessage, code, stage, kind, httpStatus, retryAfterMs, providerRequestId } = failure;
+  const data = { details: detail ?? safeMessage, code, stage, kind, httpStatus, retryAfterMs, providerRequestId };
+  const { RequestError } = acpSdk();
+  if (code === 'credential_unavailable' || (code === 'authentication_failed' && httpStatus !== 403)) {
+    return RequestError.authRequired(data);
+  }
+  if (code === 'request_build_failed') return RequestError.invalidParams(data);
+  return RequestError.internalError(data);
+}
+
+function acpStopReason(outcome: Pick<HostRunOutcome, 'code' | 'message' | 'limitReached' | 'failure'> & { status: string }) {
+  if (outcome.code === 'token_limit') return 'max_tokens';
+  if (outcome.status === 'completed') return outcome.limitReached ? 'max_turn_requests' : 'end_turn';
+  if (outcome.status === 'cancelled' || (outcome.status === 'interrupted' && outcome.code === 'interrupted')) return 'cancelled';
+  if (outcome.failure) throw acpRunFailure(outcome.failure);
+  throw acpSdk().RequestError.internalError({ code: outcome.code, details: outcome.message ?? `Run ended with ${outcome.code}.` });
 }
 
 function toAcpUsage(snapshot: KodaXContextTokenSnapshot | undefined): PromptResponse['usage'] | undefined {
@@ -809,7 +835,7 @@ export class KodaXAcpServer implements Agent {
     const requestedCwd = this.sessionCwd(params.cwd);
     const clientMcpServers = params.mcpServers ?? [];
     const sessionId = this.hostReady
-      ? await this.createHostDraft(requestedCwd, clientMcpServers)
+      ? await acpRequest(this.createHostDraft(requestedCwd, clientMcpServers))
       : randomUUID();
     const session: KodaXAcpSessionState = {
       sessionId,
@@ -855,11 +881,11 @@ export class KodaXAcpServer implements Agent {
   }
 
   async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
-    return this.reopenSession(params, true);
+    return acpRequest(this.reopenSession(params, true), params.sessionId);
   }
 
   async unstable_resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
-    return this.reopenSession(params, false);
+    return acpRequest(this.reopenSession(params, false), params.sessionId);
   }
 
   private async reopenSession(params: ResumeSessionRequest, replay: boolean): Promise<LoadSessionResponse> {
@@ -867,10 +893,7 @@ export class KodaXAcpServer implements Agent {
     const { client } = await this.hostReady;
     const { sessionId } = params;
     const requested = this.sessionCwd(params.cwd);
-    const { session: saved } = await client.call('session.get', { sessionId }).catch((error: unknown) => {
-      if (error instanceof HostProtocolError && error.kodaxCode === 'not_found') throw acpSdk().RequestError.resourceNotFound(sessionId);
-      throw error;
-    });
+    const { session: saved } = await client.call('session.get', { sessionId });
     const cwd = saved.executionCwd ?? saved.workspaceRoot ?? requested;
     if (params.mcpServers !== undefined) {
       await client.call('session.mcpServers.update', { requestId: createRequestId(), sessionId,
@@ -902,7 +925,7 @@ export class KodaXAcpServer implements Agent {
     const nextMode = parseSessionMode(params.modeId);
     if (this.hostReady || session.runtimeSessionReady) {
       await session.runtimeSessionReady;
-      await this.updateSessionSettings(session.sessionId, { permissionMode: nextMode });
+      await acpRequest(this.updateSessionSettings(session.sessionId, { permissionMode: nextMode }), session.sessionId);
     }
     session.permissionMode = nextMode;
     this.events.emit({
@@ -969,44 +992,33 @@ export class KodaXAcpServer implements Agent {
         });
         permissionBridge?.setRunId(handle.runId);
         session.activeRunIds.add(handle.runId);
-        const runtimeResult = await handle.result;
-        if (runtimeResult.error) {
-          throw runtimeResult.error;
-        }
-        const cancelled = runtimeResult.phase === 'cancelled' || runtimeResult.phase === 'interrupted';
-        const result = runtimeResult.result;
-        if (!result) {
-          if (cancelled) {
-            this.events.emit({
-              type: 'prompt_cancelled',
-              sessionId: session.sessionId,
-              durationMs: Date.now() - promptStartedAt,
-            });
-            return {
-              stopReason: 'cancelled',
-              userMessageId: params.messageId ?? undefined,
-            };
-          }
-          throw new Error(`Runtime run ${handle.runId} ended without a coding result.`);
-        }
-        session.contextTokenSnapshot = result.contextTokenSnapshot;
-        const interrupted = !!result.interrupted || cancelled;
-        const stopReason = interrupted ? 'cancelled' : 'end_turn';
-        this.events.emit({
-          type: 'prompt_finished',
-          sessionId: session.sessionId,
-          stopReason,
-          interrupted,
-          durationMs: Date.now() - promptStartedAt,
+        const { result, phase, terminal, error, failureDetail } = await handle.result;
+        if (phase === 'failed' && error?.name === 'AbortError' && (!failureDetail || failureDetail.failureKind === 'provider_aborted')) throw error;
+        if (error && !terminal && !failureDetail) throw error;
+        if (phase === 'completed' && !result) throw new Error(`Runtime run ${handle.runId} ended without a coding result.`);
+        const stopReason = acpStopReason({
+          status: phase,
+          code: terminal?.code ?? (result?.tokenLimitReached ? 'token_limit' : phase),
+          message: terminal?.message ?? error?.message,
+          limitReached: result?.limitReached,
+          failure: failureDetail && { code: failureDetail.providerErrorCode, safeMessage: failureDetail.safeMessage,
+            detail: failureDetail.detail, stage: failureDetail.stage, kind: failureDetail.failureKind,
+            httpStatus: failureDetail.httpStatus, retryAfterMs: failureDetail.retryAfterMs, providerRequestId: failureDetail.requestId },
+        });
+        if (result) session.contextTokenSnapshot = result.contextTokenSnapshot;
+        const usage = toAcpUsage(result?.contextTokenSnapshot);
+        const timing = { sessionId: session.sessionId, durationMs: Date.now() - promptStartedAt };
+        this.events.emit(!result && stopReason === 'cancelled' ? { type: 'prompt_cancelled', ...timing } : {
+          type: 'prompt_finished', stopReason, interrupted: stopReason === 'cancelled' || stopReason === 'max_tokens', ...timing,
         });
 
         return {
           stopReason,
           userMessageId: params.messageId ?? undefined,
-          ...(toAcpUsage(result.contextTokenSnapshot) ? { usage: toAcpUsage(result.contextTokenSnapshot) } : {}),
+          ...(usage ? { usage } : {}),
         };
       } catch (error) {
-        if (isAbortLikeError(error)) {
+        if (this.runtimeReady && error instanceof Error && error.name === 'AbortError') {
           this.events.emit({
             type: 'prompt_cancelled',
             sessionId: session.sessionId,
@@ -1025,11 +1037,7 @@ export class KodaXAcpServer implements Agent {
           durationMs: Date.now() - promptStartedAt,
           error: message,
         });
-        await this.sendTextChunk(session.sessionId, `\n[ACP Server Error] ${message}\n`);
-        return {
-          stopReason: 'end_turn',
-          userMessageId: params.messageId ?? undefined,
-        };
+        throw acpRequestError(error, session.sessionId);
       } finally {
         if (handle) {
           session.activeRunIds.delete(handle.runId);
@@ -1072,6 +1080,7 @@ export class KodaXAcpServer implements Agent {
         request.options.diff), request.options),
       describeAcpTool, settings => this.applyHostSettings(session, settings));
     let runId: string | undefined;
+    let runEnded = false;
     try {
       if (session.cancellationGeneration !== cancellationGeneration) return cancelledResponse;
       const { input } = await client.call('input.submit', { requestId: params.messageId ?? randomUUID(),
@@ -1081,19 +1090,19 @@ export class KodaXAcpServer implements Agent {
       session.activeRunIds.add(runId);
       if (session.cancellationGeneration !== cancellationGeneration) await client.call('run.stop', { requestId: createRequestId(), runId });
       const run = await Promise.race([awaitHostRun(client, runId), projection.failed.then(error => { throw error; })]);
+      runEnded = true;
       await projection.flush();
-      const result = projectOneShotOutcome(run);
-      const interrupted = !!result.interrupted;
-      const stopReason = interrupted ? 'cancelled' : 'end_turn';
+      const stopReason = acpStopReason(run.outcome!);
+      const interrupted = stopReason === 'cancelled' || stopReason === 'max_tokens';
       this.events.emit({ type: 'prompt_finished', sessionId: session.sessionId,
         stopReason, interrupted, durationMs: Date.now() - startedAt });
       // The Run's own total; the Host does not hand its context snapshot to clients.
       const usage = run.outcome?.usage;
       return { stopReason, userMessageId: params.messageId ?? undefined, ...(usage ? { usage } : {}) };
     } catch (error) {
-      if (runId) {
+      if (runId && !runEnded) {
         try { await client.call('run.stop', { requestId: createRequestId(), runId }); }
-        catch (stopError) { throw new AggregateError([error, stopError], 'ACP delivery failed and its Host Run could not be stopped.'); }
+        catch (stopError) { this.logger.error(`ACP could not stop Run ${runId} after failed delivery: ${String(stopError)}`); }
       }
       throw error;
     } finally {
@@ -1284,13 +1293,7 @@ export class KodaXAcpServer implements Agent {
             capsuleEstimatedTokens: event.trace?.capsuleEstimatedTokens,
           });
         },
-        onError: (error) => {
-          this.dispatchNotification(
-            'error text chunk',
-            session.sessionId,
-            this.sendTextChunk(session.sessionId, `\n[Error] ${error.message}\n`),
-          );
-        },
+        onError: (error) => this.logger.error(`ACP Runtime error for ${session.sessionId}: ${error.message}`),
       },
     };
   }
