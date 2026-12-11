@@ -96,6 +96,15 @@ const packages = new Map([...workspaceNames.values()].map(name => [name, new Set
 function dependencies(file) {
   const source = readFileSync(file, 'utf8');
   for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles) recordLayer(file, fileName);
+  const staticEdges = new Set();
+  const sourceAst = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  for (const stmt of sourceAst.statements) {
+    if ((ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt))
+      && stmt.moduleSpecifier && ts.isStringLiteralLike(stmt.moduleSpecifier)) {
+      const target = resolveSource(file, stmt.moduleSpecifier.text);
+      if (target && target !== file) staticEdges.add(target);
+    }
+  }
   const emitted = /\.[cm]?tsx?$/.test(file) ? ts.transpileModule(source, {
     fileName: file,
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
@@ -120,7 +129,7 @@ function dependencies(file) {
     ts.forEachChild(node, visit);
   }
   visit(ast);
-  return edges;
+  return { runtime: edges, static: staticEdges };
 }
 
 function findCycles(graph) {
@@ -145,7 +154,16 @@ function findCycles(graph) {
   return cycles;
 }
 
-const graph = new Map([...sources].map(file => [file, dependencies(file)]));
+const STATIC_TYPE_ACYCLIC_WORKSPACES = new Set(['coding', 'repl', 'artifacts']);
+const graph = new Map();
+const staticGraph = new Map();
+for (const file of sources) {
+  const deps = dependencies(file);
+  graph.set(file, deps.runtime);
+  if (STATIC_TYPE_ACYCLIC_WORKSPACES.has(owner(file))) {
+    staticGraph.set(file, new Set([...deps.static].filter(target => STATIC_TYPE_ACYCLIC_WORKSPACES.has(owner(target)))));
+  }
+}
 for (const [file, edges] of graph) {
   const name = owner(file);
   if (!packages.has(name)) packages.set(name, new Set());
@@ -153,9 +171,15 @@ for (const [file, edges] of graph) {
     if (owner(edge) !== name) packages.get(name).add(owner(edge));
   }
 }
-const cycles = [...findCycles(graph), ...findCycles(packages)];
-for (const cycle of cycles) process.stderr.write(cycle.join(' -> ') + '\n');
-process.stdout.write(cycles.length + ' cycles across ' + sources.size + ' production modules\n');
+const runtimeCycles = [...findCycles(graph), ...findCycles(packages)];
+const staticTypeCycles = findCycles(staticGraph);
+const cycles = [...runtimeCycles, ...staticTypeCycles];
+for (const cycle of runtimeCycles) process.stderr.write(cycle.join(' -> ') + '\n');
+for (const cycle of staticTypeCycles) process.stderr.write('[static/type] ' + cycle.join(' -> ') + '\n');
+process.stdout.write(
+  cycles.length + ' cycles across ' + sources.size + ' production modules ('
+  + runtimeCycles.length + ' runtime, ' + staticTypeCycles.length + ' static/type in coding/repl/artifacts)\n',
+);
 if (cycles.length) process.exitCode = 1;
 
 // Follow workspace dependencies from Host so a lower package cannot reintroduce the UI.
