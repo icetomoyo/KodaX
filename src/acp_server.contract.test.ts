@@ -32,6 +32,7 @@ it('delivers complete plan approval and preserves Host mode and effort across AC
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-acp-contract-'));
   const plan = `Plan\n${'完整实施和验证步骤。'.repeat(3000)}\nEND OF PLAN`;
   let firstTurn = true;
+  let firstProviderInput = '';
   const reasoningRequests: (boolean | KodaXReasoningRequest | undefined)[] = [];
   class Provider extends KodaXBaseProvider {
     readonly name = 'acp-contract';
@@ -44,6 +45,7 @@ it('delivers complete plan approval and preserves Host mode and effort across AC
       }
       reasoningRequests.push(reasoning);
       if (firstTurn) {
+        firstProviderInput = JSON.stringify(_messages);
         firstTurn = false;
         return { textBlocks: [], thinkingBlocks: [], toolBlocks: [{ type: 'tool_use', id: 'plan', name: 'exit_plan_mode', input: { plan } }], stopReason: 'tool_use' };
       }
@@ -56,7 +58,10 @@ it('delivers complete plan approval and preserves Host mode and effort across AC
   const { paths, host } = await serveRuntime(runtime, homeDir);
   const other = await connectTestHost(host, paths);
   launcher.ensure.mockResolvedValue(await connectTestHost(host, paths));
-  const server = new KodaXAcpServer({ homeDir, provider: 'acp-contract', permissionMode: 'plan', planModeEffort: 'medium', logLevel: 'off' });
+  const cliInstructions = 'Follow the editor’s formatting conventions.';
+  const sessionInstructions = 'Prefer descriptive names. '.repeat(400);
+  const server = new KodaXAcpServer({ homeDir, provider: 'acp-contract', permissionMode: 'plan', planModeEffort: 'medium',
+    appendSystemPrompt: cliInstructions, logLevel: 'off' });
   const requests = new TransformStream<Uint8Array, Uint8Array>();
   const responses = new TransformStream<Uint8Array, Uint8Array>();
   const approvals: RequestPermissionRequest[] = [];
@@ -80,8 +85,13 @@ it('delivers complete plan approval and preserves Host mode and effort across AC
   try {
     const { agentCapabilities } = await acp.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
     expect(agentCapabilities).toMatchObject({ loadSession: true, mcpCapabilities: { http: true, sse: true },
-      sessionCapabilities: { resume: {}, list: {} } });
-    const session = await acp.newSession({ cwd: homeDir, mcpServers: [] });
+      sessionCapabilities: { resume: {}, list: {} }, _meta: { kodax: { systemPrompt: { append: true } } } });
+    const session = await acp.newSession({ cwd: homeDir, mcpServers: [],
+      _meta: { kodax: { systemPrompt: { append: sessionInstructions } } } });
+    expect((await other.call('session.policy.get', { sessionId: session.sessionId })).policy.prompt?.context).toEqual([
+      { key: 'acp-cli-instructions', kind: 'rule', text: cliInstructions },
+      { key: 'acp-session-instructions', kind: 'rule', text: sessionInstructions },
+    ]);
     expect((await other.call('session.get', { sessionId: session.sessionId })).session.id).toBe(session.sessionId);
     const reopened = { sessionId: session.sessionId, cwd: homeDir, mcpServers: [] };
     for (const state of [session, await acp.loadSession(reopened), await acp.unstable_resumeSession(reopened)]) {
@@ -100,6 +110,8 @@ it('delivers complete plan approval and preserves Host mode and effort across AC
     expect(updates.some(({ update }) => update.sessionUpdate.endsWith('_chunk'))).toBe(false);
     await expect(acp.unstable_resumeSession({ ...reopened, sessionId: 'missing' })).rejects.toMatchObject({ code: -32002 });
     await acp.prompt({ sessionId: session.sessionId, prompt: [{ type: 'text', text: 'Prepare plan.' }] });
+    expect(firstProviderInput).toContain(cliInstructions);
+    expect(firstProviderInput).toContain(sessionInstructions.trim());
     expect(approvals[0]?.toolCall.rawInput).toEqual({ plan });
     expect(approvals[0]?.toolCall.content).toContainEqual({ type: 'content', content: { type: 'text', text: plan } });
     expect(planEffort).toBe('medium');

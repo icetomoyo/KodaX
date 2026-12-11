@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { readFileSync } from 'node:fs';
 import {
   parseEffortOption,
   parsePermissionModeOption,
@@ -33,6 +34,9 @@ export function configureKodaXAcpCommand(program: Command, version: string): Com
     .command('serve')
     .description('Run KodaX as a stdio ACP server for editors and IDEs')
     .option('--cwd <dir>', 'Working directory exposed to ACP sessions')
+    .option('--append-system-prompt-file <path>', 'Read standing instructions from this UTF-8 file at startup')
+    .option('--skill-dir <dir>', 'Add an absolute skill directory for these sessions (repeatable)',
+      (dir: string, dirs: string[] = []) => [...dirs, dir])
     .option('-m, --provider <name>', 'Provider to use')
     .option('--model <name>', 'Model override')
     // prettier-ignore
@@ -62,6 +66,8 @@ export function configureKodaXAcpCommand(program: Command, version: string): Com
       async (
         localOptions: {
           cwd?: string;
+          appendSystemPromptFile?: string;
+          skillDir?: string[];
           provider?: string;
           model?: string;
           effort?: string;
@@ -86,6 +92,9 @@ export function configureKodaXAcpCommand(program: Command, version: string): Com
         const { runAcpServer } = await loadAcpServer();
         await runAcpServer({
           cwd: options.cwd,
+          appendSystemPrompt: options.appendSystemPromptFile !== undefined
+            ? readFileSync(options.appendSystemPromptFile, 'utf8') : undefined,
+          skillDirs: options.skillDir,
           provider: options.provider,
           model: options.model,
           effort: options.effort,

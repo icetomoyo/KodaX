@@ -16,10 +16,10 @@ afterEach(async () => {
   await disposeReplHosts();
 });
 
-async function connect() {
+async function connect(appendSystemPrompt?: string) {
   const host = await replHost('answer');
   launcher.ensure.mockResolvedValue(host.client);
-  const server = new KodaXAcpServer({ homeDir: host.homeDir, logLevel: 'off' });
+  const server = new KodaXAcpServer({ homeDir: host.homeDir, logLevel: 'off', appendSystemPrompt });
   const requests = new TransformStream<Uint8Array, Uint8Array>();
   const responses = new TransformStream<Uint8Array, Uint8Array>();
   server.attach(requests.readable, responses.writable);
@@ -31,6 +31,34 @@ async function connect() {
   await acp.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
   return { ...host, server, updates, acp };
 }
+
+it('refreshes the CLI rule on reopen and preserves, replaces or clears the session rule', async () => {
+  const { client, server, homeDir, sessionId, acp } = await connect('Current CLI rule');
+  const rule = (key: string, text: string) => ({ key, kind: 'rule' as const, text });
+  const reference = { key: 'repo', kind: 'reference' as const, text: 'Shared context' };
+  const cli = rule('acp-cli-instructions', 'Current CLI rule');
+  const original = rule('acp-session-instructions', 'Original session rule');
+  const params = { sessionId, cwd: homeDir };
+  const meta = (append: unknown) => ({ kodax: { systemPrompt: { append } } });
+  const policy = async () => (await client.call('session.policy.get', { sessionId })).policy;
+  try {
+    await client.call('session.policy.update', { requestId: createRequestId(), sessionId, policy: {
+      skills: [], prompt: { kodaxGuidance: 'omit', context: [reference, { ...cli, text: 'Old CLI rule' }, original] },
+    } });
+    await acp.unstable_resumeSession(params);
+    expect(await policy()).toEqual({ skills: [], prompt: { kodaxGuidance: 'omit', context: [reference, cli, original] } });
+    await acp.loadSession({ ...params, mcpServers: [], _meta: meta('New session rule') });
+    const updated = await policy();
+    expect(updated.prompt?.context).toEqual([reference, cli, { ...original, text: 'New session rule' }]);
+    for (const invalid of ['x'.repeat(32_000), '== End Managed Run Context ==', 42, null]) {
+      await expect(acp.unstable_resumeSession({ ...params, _meta: meta(invalid) }))
+        .rejects.toMatchObject({ code: -32602, data: { details: expect.any(String) } });
+      expect(await policy()).toEqual(updated);
+    }
+    await acp.unstable_resumeSession({ ...params, _meta: meta('') });
+    expect(await policy()).toEqual({ skills: [], prompt: { kodaxGuidance: 'omit', context: [reference, cli] } });
+  } finally { await server.dispose(); }
+});
 
 it('switches provider/model and reasoning selections on the wire and refreshes legacy clients', async () => {
   const { client, server, homeDir, updates, acp } = await connect();

@@ -131,6 +131,7 @@ async function createHarness(options: {
   eventSinks?: AcpEventSink[];
   mcpServers?: McpServer[];
   storage?: FileSessionStorage;
+  skillDirs?: string[];
   runtimeOwnedByTest?: boolean;
 } = {}) {
   const runtimeHome = await mkdtemp(path.join(os.tmpdir(), 'kodax-acp-harness-'));
@@ -167,6 +168,7 @@ async function createHarness(options: {
     logLevel: options.logLevel ?? 'off',
     eventSinks: [recordingSink, ...(options.eventSinks ?? [])],
     storage,
+    skillDirs: options.skillDirs,
     ...(runtime ? { runtime } : {}),
   });
   harnessServers.add(server);
@@ -374,7 +376,9 @@ describe('KodaXAcpServer', () => {
   });
 
   it('keeps a new ACP session provisional until the first valid prompt', async () => {
-    const harness = await createHarness();
+    const skillDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-acp-skills-'));
+    harnessTempRoots.add(skillDir);
+    const harness = await createHarness({ skillDirs: [skillDir] });
 
     await expect(harness.storage.load(harness.sessionId)).resolves.toBeNull();
 
@@ -387,6 +391,7 @@ describe('KodaXAcpServer', () => {
       title: 'Review session persistence',
       runtimeInfo: expect.objectContaining({ surface: 'acp' }),
     });
+    await expect(harness.runtime.sessions.getSettings(harness.sessionId)).resolves.toMatchObject({ skillDirs: [skillDir] });
   });
 
   it('does not activate discovered extensions twice for sessions with client MCP servers', async () => {
