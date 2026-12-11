@@ -1637,6 +1637,7 @@ function makeRuntime(
       },
       async readGoal() { return null; },
       async createGoal() { throw new Error("Goals are not used by this fixture."); },
+      async updateGoal() { throw new Error("No goal exists in this fixture."); },
       async pauseGoal() { throw new Error("No goal exists in this fixture."); },
       async resumeGoal() { throw new Error("No goal exists in this fixture."); },
       async clearGoal() {},

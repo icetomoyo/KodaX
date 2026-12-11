@@ -231,6 +231,64 @@ export function buildCompleteGoal(
   });
 }
 
+export interface GoalUpdatePatch {
+  readonly objective?: string;
+  /** Positive finite number sets the budget; null clears the budget cap; undefined leaves it unchanged. */
+  readonly tokenBudget?: number | null;
+}
+
+/**
+ * Revise an existing non-complete goal in place while keeping its `id` and
+ * accumulated accounting (`tokensUsed`, `timeUsedSeconds`, blocker counters).
+ * When raising or clearing `tokenBudget` on a `budget_limited` goal, status
+ * transitions to `paused` so the caller resumes explicitly via `buildResumedGoal`.
+ */
+export function buildUpdatedGoal(
+  current: KodaXGoalState,
+  patch: GoalUpdatePatch,
+  now: number = Date.now(),
+): KodaXGoalState {
+  if (current.status === 'complete') {
+    throw new Error("Cannot update a goal with status 'complete'; create a new goal instead.");
+  }
+  if (patch.objective === undefined && patch.tokenBudget === undefined) {
+    throw new Error('Goal update requires at least one of objective or tokenBudget.');
+  }
+  let nextObjective = current.objective;
+  if (patch.objective !== undefined) {
+    const trimmed = patch.objective.trim();
+    if (trimmed.length === 0) {
+      throw new Error('Goal objective must be a non-empty string');
+    }
+    nextObjective = trimmed;
+  }
+  let nextBudget = current.tokenBudget;
+  if (patch.tokenBudget !== undefined) {
+    if (!isValidTokenBudget(patch.tokenBudget)) {
+      throw new Error(
+        `Goal tokenBudget must be a positive finite number or null, got ${patch.tokenBudget}`,
+      );
+    }
+    if (patch.tokenBudget !== null && patch.tokenBudget <= current.tokensUsed) {
+      throw new Error(
+        `Goal tokenBudget must be above the ${current.tokensUsed} tokens the goal used, got ${patch.tokenBudget}.`,
+      );
+    }
+    nextBudget = patch.tokenBudget;
+  }
+  const nextStatus: KodaXGoalStatus =
+    current.status === 'budget_limited' && patch.tokenBudget !== undefined
+      ? 'paused'
+      : current.status;
+  return Object.freeze({
+    ...current,
+    objective: nextObjective,
+    tokenBudget: nextBudget,
+    status: nextStatus,
+    updatedAt: now,
+  });
+}
+
 /**
  * Visible-for-tests: re-export tokenBudget validation so the slash
  * command can pre-validate user input without instantiating a goal.

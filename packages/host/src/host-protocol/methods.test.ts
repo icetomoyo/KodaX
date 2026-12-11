@@ -290,6 +290,20 @@ describe('host method definitions', () => {
     });
   });
 
+  describe('what session.goal.update accepts', () => {
+    it('accepts optional goalId, non-empty objective, and positive integer or null tokenBudget', () => {
+      const parse = (value: Record<string, unknown>) =>
+        HOST_METHODS['session.goal.update'].params.safeParse({ requestId: 'r', sessionId: 's', ...value });
+      expect(parse({ objective: 'Refine acceptance criteria' }).success).toBe(true);
+      expect(parse({ goalId: 'goal-1', tokenBudget: 10_000 }).success).toBe(true);
+      expect(parse({ tokenBudget: null }).success).toBe(true);
+      expect(parse({ objective: '   ' }).success).toBe(false);
+      expect(parse({ tokenBudget: 0 }).success).toBe(false);
+      expect(parse({ tokenBudget: -10 }).success).toBe(false);
+      expect(parse({ criteria: ['nope'] }).success).toBe(false);
+    });
+  });
+
   it('hands the SDK the commands it must not send again', async () => {
     // Generated so the SDK, which loads no schemas, needs no copy kept by hand. Update it with vitest -u.
     const never = entries.filter(([, spec]) => spec.resend === 'never').map(([name]) => `  '${name}',`).sort();

@@ -3077,6 +3077,99 @@ describe('v2 Session goals served by the Host', () => {
     await expect(user.request('session.goal.charge', { requestId: 'charge-2', sessionId, tokens: 0 }))
       .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
   }, 60_000);
+
+  it('updates a goal in place while keeping its id and usage ledger, and moves budget_limited to paused on budget raise', async () => {
+    const host = await makeModelHost();
+    const user = await connect('user', await host.start(), host.workspace);
+    const { session } = await user.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
+    const sessionId = session.id;
+
+    // Cannot update when no goal exists.
+    await expect(user.request('session.goal.update', { requestId: 'upd-0', sessionId, objective: 'Missing' }))
+      .rejects.toMatchObject({ kodaxCode: 'conflict' });
+
+    const { goal } = await user.request('session.goal.create',
+      { requestId: 'goal-1', sessionId, objective: 'Ship v0.8.0', tokenBudget: 1_000 }) as GoalAnswer;
+    expect(goal).toMatchObject({ status: 'active', tokenBudget: 1_000, tokensUsed: 0 });
+
+    // Charge partial usage and update objective + budget in place.
+    await user.request('session.goal.charge', { requestId: 'charge-1', sessionId, tokens: 400 });
+    const update1 = {
+      requestId: 'upd-1',
+      sessionId,
+      goalId: goal!.id,
+      objective: 'Ship v0.8.0 with ACP and tests',
+      tokenBudget: 1_500,
+    };
+    const updated1 = await user.request('session.goal.update', update1) as GoalAnswer;
+    expect(updated1.goal).toMatchObject({
+      id: goal!.id,
+      status: 'active',
+      objective: 'Ship v0.8.0 with ACP and tests',
+      tokenBudget: 1_500,
+      tokensUsed: 400,
+    });
+    // Idempotent resend returns the same goal.
+    expect(await user.request('session.goal.update', update1)).toEqual(updated1);
+
+    // Rejects mismatched goalId, empty update, invalid budget, and budget <= tokensUsed.
+    await expect(user.request('session.goal.update', { requestId: 'upd-bad-id', sessionId, goalId: 'wrong-id', objective: 'Nope' }))
+      .rejects.toMatchObject({ kodaxCode: 'conflict' });
+    await expect(user.request('session.goal.update', { requestId: 'upd-empty', sessionId }))
+      .rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    await expect(user.request('session.goal.update', { requestId: 'upd-low', sessionId, tokenBudget: 400 }))
+      .rejects.toMatchObject({ kodaxCode: 'conflict' });
+
+    // Hit budget_limited: objective-only edit keeps budget_limited; budget raise moves to paused (not active).
+    await user.request('session.goal.charge', { requestId: 'charge-2', sessionId, tokens: 1_100 });
+    expect(await user.request('session.goal.get', { sessionId })).toMatchObject({
+      goal: { status: 'budget_limited', tokensUsed: 1_500 },
+    });
+    const objOnly = await user.request('session.goal.update', {
+      requestId: 'upd-obj-limited',
+      sessionId,
+      objective: 'Ship v0.8.0 carefully',
+    }) as GoalAnswer;
+    expect(objOnly.goal).toMatchObject({
+      id: goal!.id,
+      status: 'budget_limited',
+      objective: 'Ship v0.8.0 carefully',
+      tokenBudget: 1_500,
+      tokensUsed: 1_500,
+    });
+    await expect(user.request('session.goal.update', { requestId: 'upd-same-limited', sessionId, tokenBudget: 1_500 }))
+      .rejects.toMatchObject({ kodaxCode: 'conflict' });
+
+    const raised = await user.request('session.goal.update', {
+      requestId: 'upd-raise',
+      sessionId,
+      tokenBudget: 3_000,
+    }) as GoalAnswer;
+    expect(raised.goal).toMatchObject({
+      id: goal!.id,
+      status: 'paused',
+      tokenBudget: 3_000,
+      tokensUsed: 1_500,
+    });
+    // Explicit resume activates it while preserving updated objective and ledger.
+    const resumed = await user.request('session.goal.resume', { requestId: 'resume-after-upd', sessionId }) as GoalAnswer;
+    expect(resumed.goal).toMatchObject({
+      id: goal!.id,
+      status: 'active',
+      objective: 'Ship v0.8.0 carefully',
+      tokenBudget: 3_000,
+      tokensUsed: 1_500,
+    });
+
+    // Setting tokenBudget: null clears the cap.
+    const clearedCap = await user.request('session.goal.update', {
+      requestId: 'upd-clear-cap',
+      sessionId,
+      tokenBudget: null,
+    }) as GoalAnswer;
+    expect(clearedCap.goal).toMatchObject({ id: goal!.id, status: 'active', tokensUsed: 1_500 });
+    expect(clearedCap.goal?.tokenBudget).toBeUndefined();
+  }, 60_000);
 });
 
 describe('v2 conversation tree served by the Host', () => {

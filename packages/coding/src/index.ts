@@ -1473,6 +1473,7 @@ export {
   buildSessionGoalRuntimeBinding,
   buildPausedGoal,
   buildResumedGoal,
+  buildUpdatedGoal,
   chargeGoalTokens,
   goalTokenDelta,
   isValidTokenBudget,
@@ -1485,8 +1486,9 @@ export {
   withGoalStopHook,
   planGoalCreate,
   planGoalTransition,
+  planGoalUpdate,
 } from './goal/index.js';
-export type { GoalPlan } from './goal/index.js';
+export type { GoalPlan, GoalUpdatePatch, GoalUpdatePlanInput } from './goal/index.js';
 export type {
   BlockerAttemptResult,
   GoalBlockedResult,

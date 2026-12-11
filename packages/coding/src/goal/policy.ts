@@ -11,7 +11,7 @@ import {
   type KodaXGoalState,
   type KodaXSessionLineage,
 } from '@kodax-ai/agent';
-import { buildCreatedGoal, buildPausedGoal, buildResumedGoal } from './state.js';
+import { buildCreatedGoal, buildPausedGoal, buildResumedGoal, buildUpdatedGoal, type GoalUpdatePatch } from './state.js';
 
 export type GoalPlan =
   | {
@@ -91,4 +91,55 @@ export function planGoalTransition(
   }
   const goal = buildResumedGoal(existing, Date.now(), tokenBudget);
   return { ok: true, goal, lineage: appendGoalEntry(lineage, goal, 'resumed') };
+}
+
+export interface GoalUpdatePlanInput extends GoalUpdatePatch {
+  readonly goalId?: string;
+}
+
+/**
+ * In-place revision policy for active/paused/blocked/budget_limited goals:
+ * preserves `id` and accumulated usage counters, validates optional `goalId`
+ * and `tokenBudget > tokensUsed`, and skips appending a redundant lineage entry
+ * when the resulting goal is unchanged.
+ */
+export function planGoalUpdate(
+  lineage: KodaXSessionLineage,
+  input: GoalUpdatePlanInput,
+  now: number = Date.now(),
+): GoalPlan {
+  const existing = readLatestGoalState(lineage);
+  if (existing === null) {
+    return { ok: false, code: 'conflict', message: 'No goal to update.' };
+  }
+  if (existing.status === 'complete') {
+    return {
+      ok: false,
+      code: 'conflict',
+      message: "Cannot update a goal with status 'complete'; create a new goal instead.",
+    };
+  }
+  if (input.goalId !== undefined && existing.id !== input.goalId) {
+    return {
+      ok: false,
+      code: 'conflict',
+      message: `Goal '${input.goalId}' does not match the current goal '${existing.id}'.`,
+    };
+  }
+  if (input.tokenBudget !== undefined && input.tokenBudget !== null && input.tokenBudget <= existing.tokensUsed) {
+    return {
+      ok: false,
+      code: 'conflict',
+      message: `The new tokenBudget must be above the ${existing.tokensUsed} tokens the goal used.`,
+    };
+  }
+  const goal = buildUpdatedGoal(existing, input, now);
+  if (
+    goal.objective === existing.objective &&
+    goal.tokenBudget === existing.tokenBudget &&
+    goal.status === existing.status
+  ) {
+    return { ok: true, goal: existing, lineage };
+  }
+  return { ok: true, goal, lineage: appendGoalEntry(lineage, goal, 'updated') };
 }

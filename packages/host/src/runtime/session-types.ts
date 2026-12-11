@@ -522,6 +522,13 @@ export interface RuntimeSessionService {
     readonly objective: string;
     readonly tokenBudget?: number;
   }): Promise<KodaXGoalState>;
+  /** Revises an active/paused/blocked/budget_limited goal in place while preserving its id and usage ledger. */
+  updateGoal(input: {
+    readonly sessionId: string;
+    readonly goalId?: string;
+    readonly objective?: string;
+    readonly tokenBudget?: number | null;
+  }): Promise<KodaXGoalState>;
   pauseGoal(sessionId: string): Promise<KodaXGoalState>;
   /** With `tokenBudget`, the goal takes that limit, which also takes up a `budget_limited` goal. */
   resumeGoal(sessionId: string, options?: { readonly tokenBudget?: number }): Promise<KodaXGoalState>;

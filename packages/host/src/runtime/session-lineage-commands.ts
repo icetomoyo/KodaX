@@ -19,6 +19,7 @@ import {
   createCircuitBreaker,
   isValidTokenBudget,
   planGoalCreate,
+  planGoalUpdate,
   stopPromptCacheWarming,
 } from '@kodax-ai/coding';
 import * as hostInfrastructure from '../headless.js';
@@ -44,7 +45,7 @@ export function createSessionLineageCommands(deps: Pick<RuntimeSessionServiceDep
   | 'readAutoModeStats' | 'sessionOperations' | 'sessionViews' | 'settingsOwner'
 >, owners: LineageDependencies): Pick<RuntimeSessionOperations,
   'openSide' | 'fork' | 'recover' | 'getSettingsVersioned' | 'getSettings' | 'getAutoModeStats'
-  | 'updateSettings' | 'updateSettingsVersioned' | 'readGoal' | 'createGoal' | 'pauseGoal'
+  | 'updateSettings' | 'updateSettingsVersioned' | 'readGoal' | 'createGoal' | 'updateGoal' | 'pauseGoal'
   | 'resumeGoal' | 'clearGoal'
 > {
   const {
@@ -221,6 +222,29 @@ export function createSessionLineageCommands(deps: Pick<RuntimeSessionServiceDep
       }
       return mutateGoal(input.sessionId, (lineage) => {
         const plan = planGoalCreate(lineage, objective, input.tokenBudget ?? null);
+        if (!plan.ok) throw sessionCommandError("conflict", plan.message);
+        return { goal: plan.goal, lineage: plan.lineage };
+      });
+    },
+
+    async updateGoal(input) {
+      if (input.objective === undefined && input.tokenBudget === undefined) {
+        throw sessionCommandError("invalid_params", "At least one of objective or tokenBudget must be provided.");
+      }
+      const objective = input.objective !== undefined ? input.objective.trim() : undefined;
+      if (objective !== undefined && objective.length === 0) {
+        throw sessionCommandError("invalid_params", "Goal objective must be a non-empty string.");
+      }
+      if (input.tokenBudget !== undefined && input.tokenBudget !== null
+        && (!Number.isInteger(input.tokenBudget) || !isValidTokenBudget(input.tokenBudget))) {
+        throw sessionCommandError("invalid_params", "Goal token budget must be a positive integer or null.");
+      }
+      return mutateGoal(input.sessionId, (lineage) => {
+        const plan = planGoalUpdate(lineage, {
+          ...(input.goalId !== undefined ? { goalId: input.goalId } : {}),
+          ...(objective !== undefined ? { objective } : {}),
+          ...(input.tokenBudget !== undefined ? { tokenBudget: input.tokenBudget } : {}),
+        });
         if (!plan.ok) throw sessionCommandError("conflict", plan.message);
         return { goal: plan.goal, lineage: plan.lineage };
       });

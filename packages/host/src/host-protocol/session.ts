@@ -626,6 +626,28 @@ export const SESSION_METHODS = {
     }),
     result: GoalAnswer,
   },
+  /**
+   * Revises the Session's current goal in place while keeping its `id` and
+   * accumulated usage (`tokensUsed`, `timeUsedSeconds`). At least one of
+   * `objective` or `tokenBudget` must be provided; `tokenBudget: null` clears
+   * the budget cap. Fails with `conflict` when the Session has no goal, the
+   * goal is `complete`, `goalId` does not match the current goal, the new
+   * `tokenBudget` is not above `tokensUsed`, or the Session is running. When
+   * raising or clearing `tokenBudget` on a `budget_limited` goal, status moves
+   * to `paused` so the caller resumes explicitly via `session.goal.resume`.
+   */
+  'session.goal.update': {
+    primitive: 'command',
+    resend: 'auto',
+    plane: 'data',
+    params: hostCommandParams({
+      sessionId: SessionRef,
+      goalId: z.string().min(1).max(256).optional(),
+      objective: z.string().regex(/\S/).max(8_000).optional(),
+      tokenBudget: z.int().min(1).nullable().optional(),
+    }),
+    result: GoalAnswer,
+  },
   // Pause, resume and clear each name a state, so sending one again changes nothing.
   // Each fails with `conflict` when it would change the goal while the Session is running.
   /** Sets an `active` goal aside. Fails with `conflict` for a goal in any other state but `paused`. */

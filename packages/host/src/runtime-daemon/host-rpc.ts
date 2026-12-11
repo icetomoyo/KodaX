@@ -571,6 +571,20 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     goal => goal !== null && goal.status !== 'complete'
       && goal.objective === objective.trim() && goal.tokenBudget === (tokenBudget ?? null),
   ),
+  'session.goal.update': async ({ sessionId, goalId, objective, tokenBudget }, { engine }) => holdsAlready(
+    goalChange(engine, 'session.goal.update', sessionId, sessions => sessions.updateGoal({
+      sessionId,
+      ...(goalId !== undefined ? { goalId } : {}),
+      ...(objective !== undefined ? { objective } : {}),
+      ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+    })).then(toGoalAnswer), engine, sessionId,
+    goal => goal !== null && goal.status !== 'complete'
+      && (goalId === undefined || goal.id === goalId)
+      && (objective === undefined || goal.objective === objective.trim())
+      && (tokenBudget === undefined || goal.tokenBudget === tokenBudget)
+      && !(goal.status === 'budget_limited' && tokenBudget !== undefined)
+      && !(tokenBudget !== undefined && tokenBudget !== null && tokenBudget <= goal.tokensUsed),
+  ),
   'session.goal.pause': async ({ sessionId }, { engine }) => holdsAlready(
     goalChange(engine, 'session.goal.pause', sessionId, sessions => sessions.pauseGoal(sessionId)).then(toGoalAnswer),
     engine, sessionId, goal => goal?.status === 'paused',
@@ -1765,7 +1779,7 @@ function readGoal(engine: HostCaller['engine'], sessionId: string): Promise<Clie
 /** A change to the Session's goal, made once the Session is known to be reachable. */
 function goalChange<T>(
   engine: HostCaller['engine'],
-  method: 'session.goal.create' | 'session.goal.pause' | 'session.goal.resume' | 'session.goal.clear' | 'session.goal.charge',
+  method: 'session.goal.create' | 'session.goal.update' | 'session.goal.pause' | 'session.goal.resume' | 'session.goal.clear' | 'session.goal.charge',
   sessionId: string,
   change: (sessions: KodaXRuntime['sessions']) => Promise<T>,
 ): Promise<T> {

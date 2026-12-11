@@ -33,6 +33,7 @@ const DRAINING_SENSITIVE_OPERATIONS: ReadonlySet<string> = new Set([
   'runtime.shutdown',
   'daemon.stop',
   'session.goal.create',
+  'session.goal.update',
   'session.goal.pause',
   'session.goal.resume',
   'session.goal.clear',

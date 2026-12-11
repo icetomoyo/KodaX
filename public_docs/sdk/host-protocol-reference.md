@@ -52,7 +52,7 @@ Node client uses `spawnKodaXHostClient` from `@kodax-ai/kodax/client` instead.
 - **skill**: [`skill.list`](#skilllist), [`skill.get`](#skillget)
 - **tool**: [`tool.list`](#toollist)
 - **agent**: [`agent.list`](#agentlist), [`agent.reviewLean`](#agentreviewlean), [`agent.registration.list`](#agentregistrationlist), [`agent.registration.upsert`](#agentregistrationupsert), [`agent.registration.setEnabled`](#agentregistrationsetenabled), [`agent.registration.remove`](#agentregistrationremove)
-- **session**: [`session.list`](#sessionlist), [`session.get`](#sessionget), [`session.create`](#sessioncreate), [`session.policy.get`](#sessionpolicyget), [`session.policy.update`](#sessionpolicyupdate), [`session.archive`](#sessionarchive), [`session.unarchive`](#sessionunarchive), [`session.rename`](#sessionrename), [`session.delete`](#sessiondelete), [`session.promote`](#sessionpromote), [`session.promotion.get`](#sessionpromotionget), [`session.compact`](#sessioncompact), [`session.lineage.get`](#sessionlineageget), [`session.lineage.label`](#sessionlineagelabel), [`session.branch.select`](#sessionbranchselect), [`session.notice.append`](#sessionnoticeappend), [`session.goal.get`](#sessiongoalget), [`session.goal.create`](#sessiongoalcreate), [`session.goal.pause`](#sessiongoalpause), [`session.goal.resume`](#sessiongoalresume), [`session.goal.clear`](#sessiongoalclear), [`session.goal.charge`](#sessiongoalcharge), [`session.fork`](#sessionfork), [`session.recover`](#sessionrecover), [`session.rewind`](#sessionrewind), [`session.side.open`](#sessionsideopen), [`session.settings.get`](#sessionsettingsget), [`session.settings.update`](#sessionsettingsupdate), [`session.cancel`](#sessioncancel), [`session.background.stop`](#sessionbackgroundstop), [`session.diagnostics`](#sessiondiagnostics)
+- **session**: [`session.list`](#sessionlist), [`session.get`](#sessionget), [`session.create`](#sessioncreate), [`session.policy.get`](#sessionpolicyget), [`session.policy.update`](#sessionpolicyupdate), [`session.archive`](#sessionarchive), [`session.unarchive`](#sessionunarchive), [`session.rename`](#sessionrename), [`session.delete`](#sessiondelete), [`session.promote`](#sessionpromote), [`session.promotion.get`](#sessionpromotionget), [`session.compact`](#sessioncompact), [`session.lineage.get`](#sessionlineageget), [`session.lineage.label`](#sessionlineagelabel), [`session.branch.select`](#sessionbranchselect), [`session.notice.append`](#sessionnoticeappend), [`session.goal.get`](#sessiongoalget), [`session.goal.create`](#sessiongoalcreate), [`session.goal.update`](#sessiongoalupdate), [`session.goal.pause`](#sessiongoalpause), [`session.goal.resume`](#sessiongoalresume), [`session.goal.clear`](#sessiongoalclear), [`session.goal.charge`](#sessiongoalcharge), [`session.fork`](#sessionfork), [`session.recover`](#sessionrecover), [`session.rewind`](#sessionrewind), [`session.side.open`](#sessionsideopen), [`session.settings.get`](#sessionsettingsget), [`session.settings.update`](#sessionsettingsupdate), [`session.cancel`](#sessioncancel), [`session.background.stop`](#sessionbackgroundstop), [`session.diagnostics`](#sessiondiagnostics)
 - **view**: [`view.subscribe`](#viewsubscribe), [`view.unsubscribe`](#viewunsubscribe)
 - **item**: [`item.read`](#itemread)
 - **history**: [`history.read`](#historyread), [`history.search`](#historysearch), [`history.resolveTurn`](#historyresolveturn)
@@ -1198,6 +1198,33 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `sessionId` | string | yes |  |
 | `objective` | string | yes |  |
 | `tokenBudget` | integer | no |  |
+
+| Result field | Type | Always | Notes |
+| --- | --- | --- | --- |
+| `goal` | object | yes |  |
+| `goal.id` | string | yes |  |
+| `goal.objective` | string | yes |  |
+| `goal.status` | "active" or "paused" or "budget_limited" or "blocked" or "complete" | yes |  |
+| `goal.tokenBudget` | number | no | The most tokens the goal may use. Absent when it has no limit. |
+| `goal.tokensUsed` | number | yes |  |
+| `goal.timeUsedSeconds` | number | yes |  |
+| `goal.blocker` | string | no | The kind of obstacle the model last reported. |
+| `goal.createdAt` | number | yes | UTC milliseconds. |
+| `goal.updatedAt` | number | yes |  |
+
+### `session.goal.update`
+
+Revises the Session's current goal in place while keeping its `id` and accumulated usage (`tokensUsed`, `timeUsedSeconds`). At least one of `objective` or `tokenBudget` must be provided; `tokenBudget: null` clears the budget cap. Fails with `conflict` when the Session has no goal, the goal is `complete`, `goalId` does not match the current goal, the new `tokenBudget` is not above `tokensUsed`, or the Session is running. When raising or clearing `tokenBudget` on a `budget_limited` goal, status moves to `paused` so the caller resumes explicitly via `session.goal.resume`.
+
+Kind: command · Resend: auto · Who: owner, user, service
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `sessionId` | string | yes |  |
+| `goalId` | string | no |  |
+| `objective` | string | no |  |
+| `tokenBudget` | integer or null | no |  |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |

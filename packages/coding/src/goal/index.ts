@@ -27,9 +27,11 @@ export {
   buildCreatedGoal,
   buildPausedGoal,
   buildResumedGoal,
+  buildUpdatedGoal,
   chargeGoalTokens,
   isValidTokenBudget,
 } from './state.js';
+export type { GoalUpdatePatch } from './state.js';
 
 export {
   withGoalBeforeNextTurn,
@@ -51,5 +53,5 @@ export type {
   GoalRuntimeBinding,
   GoalRuntimeBindingDeps,
 } from './runtime-wiring.js';
-export { planGoalCreate, planGoalTransition } from './policy.js';
-export type { GoalPlan } from './policy.js';
+export { planGoalCreate, planGoalTransition, planGoalUpdate } from './policy.js';
+export type { GoalPlan, GoalUpdatePlanInput } from './policy.js';
