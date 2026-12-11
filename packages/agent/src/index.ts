@@ -178,7 +178,6 @@ export type {
   AgentTool,
   Guardrail,
   Handoff,
-  ReasoningDepth,
 } from './primitives/agent.js';
 export { createAgent, createHandoff, normalizeAgentReasoningProfile } from './primitives/agent.js';
 

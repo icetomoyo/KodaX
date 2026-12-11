@@ -27,14 +27,6 @@ import type {
 import { mapLegacyReasoningModeToEffortIntent } from '@kodax-ai/llm';
 
 /**
- * Reasoning depth / mode selector. Alias for `KodaXReasoningMode` to keep the
- * Layer A surface independent of the `KodaX*` brand; unified during the prefix
- * cleanup in FEATURE_086 (v0.7.27).
- */
-/** @deprecated Compatibility alias for old SDK inputs; use KodaXWireReasoningEffort. */
-export type ReasoningDepth = KodaXReasoningMode;
-
-/**
  * Tool binding accepted by an `Agent`. Layer A treats tools as opaque
  * definitions; the executor lives in `@kodax-ai/coding` and is wired up by the
  * Runner when it dispatches through `runKodaX`.

@@ -42,7 +42,7 @@ import {
   createWindowsSandboxV2RunRequest,
   resolveWindowsSandboxV2Executable,
 } from '@kodax-ai/host/internal/windows-sandbox-v2';
-import { createWindowsTrustedTextMutationHost } from '@kodax-ai/host/internal/windows-text-transaction';
+import { createTrustedTextMutationHost } from '@kodax-ai/host/internal/windows-text-transaction';
 
 const execFile = promisify(execFileCallback);
 const STATUS_DLL_INIT_FAILED = 0xc0000142;
@@ -766,7 +766,7 @@ describe.runIf(realWindowsV2)('FEATURE_295 real Windows policy isolation', () =>
     });
     expect(createResult).toMatchObject({ status: 'completed', sandboxed: true, exitCode: 0 });
 
-    const textHost = createWindowsTrustedTextMutationHost(
+    const textHost = createTrustedTextMutationHost(
       () => [root],
       assertTrustedTextMutationPolicy,
     );
@@ -823,7 +823,7 @@ describe.runIf(realWindowsV2)('FEATURE_295 real Windows policy isolation', () =>
     await rename(source, target);
     expect(await windowsDaclIsProtected(target)).toBe(false);
 
-    const textHost = createWindowsTrustedTextMutationHost(
+    const textHost = createTrustedTextMutationHost(
       () => [targetRoot],
       assertTrustedTextMutationPolicy,
     );
@@ -1876,7 +1876,7 @@ $rule = [Security.AccessControl.FileSystemAccessRule]::new($users, [Security.Acc
       expect(worker.observations.some((item) => item.state === 'applied')).toBe(true);
       await expect(stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
 
-      const textHost = createWindowsTrustedTextMutationHost(
+      const textHost = createTrustedTextMutationHost(
         () => [workerRoot],
         assertTrustedTextMutationPolicy,
       );
@@ -2053,7 +2053,7 @@ $rule = [Security.AccessControl.FileSystemAccessRule]::new($users, [Security.Acc
       }
       await expect(stat(ready)).resolves.toBeDefined();
 
-      const textHost = createWindowsTrustedTextMutationHost(
+      const textHost = createTrustedTextMutationHost(
         () => [root],
         assertTrustedTextMutationPolicy,
       );
@@ -2148,7 +2148,7 @@ $rule = [Security.AccessControl.FileSystemAccessRule]::new($users, [Security.Acc
         expect(completion).toMatchObject({ code: 0, signal: null });
         expect(completion.stdout).toContain('TERMINAL:');
 
-        const textHost = createWindowsTrustedTextMutationHost(
+        const textHost = createTrustedTextMutationHost(
           () => [root],
           assertTrustedTextMutationPolicy,
         );
@@ -2284,7 +2284,7 @@ $rule = [Security.AccessControl.FileSystemAccessRule]::new($users, [Security.Acc
     const root = await createWindowsV2TestRoot('kodax-v2-private-namespace-');
     roots.push(root);
     const target = path.join(root, 'initialize.txt');
-    const textHost = createWindowsTrustedTextMutationHost(
+    const textHost = createTrustedTextMutationHost(
       () => [root],
       assertTrustedTextMutationPolicy,
     );

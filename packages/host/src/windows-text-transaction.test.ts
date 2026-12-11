@@ -23,7 +23,7 @@ import { createContentHashCache } from '../../coding/src/multi-instance/content-
 
 import {
   _internalWindowsTextTransaction,
-  createWindowsTrustedTextMutationHost,
+  createTrustedTextMutationHost,
 } from './windows-text-transaction.js';
 import { trustedTextNativeArtifactStateRoots } from './windows-native-artifacts.js';
 import { createTrustedTextApprovals } from './trusted-text-approvals.js';
@@ -74,7 +74,7 @@ describe('Windows trusted text transaction integration', () => {
     expect(fsSync.realpathSync.native(short)).toBe(fsSync.realpathSync.native(root));
     const target = path.join(short, 'short-path.md');
     await fs.writeFile(target, 'before');
-    const host = createWindowsTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget);
+    const host = createTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget);
     const ctx: KodaXToolExecutionContext = {
       backups: new Map(), executionCwd: root, gitRoot: root, trustedTextMutationHost: host,
     };
@@ -98,7 +98,7 @@ describe('Windows trusted text transaction integration', () => {
       await fs.writeFile(target, fixture.before);
       const ctx: KodaXToolExecutionContext = {
         backups: new Map(), executionCwd: root, gitRoot: root,
-        trustedTextMutationHost: createWindowsTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget),
+        trustedTextMutationHost: createTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget),
         contentHashCache: createContentHashCache(),
       };
       expect(await toolRead({ path: target }, ctx)).toContain('body');
@@ -118,7 +118,7 @@ describe('Windows trusted text transaction integration', () => {
     await fs.writeFile(target, before);
     const ctx: KodaXToolExecutionContext = {
       backups: new Map(), executionCwd: root,
-      trustedTextMutationHost: createWindowsTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget),
+      trustedTextMutationHost: createTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget),
     };
     expect(await toolInsertAfterAnchor({ path: target, anchor: '# Heading', content: 'new\n' }, ctx)).toContain('ANCHOR_AMBIGUOUS');
     expect(await toolEdit({ path: target, old_string: '# Heading\n', new_string: '# Heading\nnew\n' }, ctx)).toContain('EDIT_AMBIGUOUS');
@@ -135,7 +135,7 @@ describe('Windows trusted text transaction integration', () => {
       await fs.writeFile(target, before);
       const ctx: KodaXToolExecutionContext = {
         backups: new Map(), executionCwd: root, contentHashCache: createContentHashCache(),
-        trustedTextMutationHost: createWindowsTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget),
+        trustedTextMutationHost: createTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget),
       };
       await toolRead({ path: target }, ctx);
       await writeFromExternalProcess(target, external);
@@ -158,7 +158,7 @@ describe('Windows trusted text transaction integration', () => {
     await fs.writeFile(target, before);
     const ctx: KodaXToolExecutionContext = {
       backups: new Map(), executionCwd: root, contentHashCache: createContentHashCache(),
-      trustedTextMutationHost: createWindowsTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget),
+      trustedTextMutationHost: createTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget),
     };
     await toolRead({ path: target }, ctx);
     const first = Array.from({ length: 250 }, (_, i) => `added-${i}`).join(eol) + eol;
@@ -188,7 +188,7 @@ describe('Windows trusted text transaction integration', () => {
     await fs.writeFile(target, '# Heading\nbody\n');
     const ctx: KodaXToolExecutionContext = {
       backups: new Map(), executionCwd: root,
-      trustedTextMutationHost: createWindowsTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget),
+      trustedTextMutationHost: createTrustedTextMutationHost(() => [root], authorizeOrdinaryCanonicalTarget),
     };
     const content = 'new\n'.repeat(401);
     const rejected = await toolEdit({ path: target, old_string: '# Heading\n', new_string: '# Heading\n' + content }, ctx);
@@ -241,7 +241,7 @@ describe('Windows trusted text transaction integration', () => {
 
   portableIt('allows a text target when its only authorization root contains native state', async () => {
     const target = path.join(root, 'index.js');
-    const host = createWindowsTrustedTextMutationHost(
+    const host = createTrustedTextMutationHost(
       () => [root], authorizeOrdinaryCanonicalTarget,
     );
     // Load the binding in its normal cache before relocating protected state
@@ -264,7 +264,7 @@ describe('Windows trusted text transaction integration', () => {
       await fs.mkdir(path.join(protectedRoot, 'nested'), { recursive: true, mode: 0o700 });
       const alias = path.join(root, 'alias');
       await fs.symlink(protectedRoot, alias, process.platform === 'win32' ? 'junction' : 'dir');
-      const host = createWindowsTrustedTextMutationHost(
+      const host = createTrustedTextMutationHost(
         () => [root], authorizeOrdinaryCanonicalTarget, () => fullAccess,
       );
       for (const directory of [protectedRoot, alias]) {
@@ -285,7 +285,7 @@ describe('Windows trusted text transaction integration', () => {
     await fs.mkdir(workspace);
     await fs.mkdir(outside);
     const protectedPath = path.join(workspace, '.kodax', 'exec-policy.jsonc');
-    const host = createWindowsTrustedTextMutationHost(() => [workspace],
+    const host = createTrustedTextMutationHost(() => [workspace],
       (target) => assertTrustedTextMutationPolicy(target, workspace, [protectedPath], true), () => true);
     const ctx: KodaXToolExecutionContext = { backups: new Map(), executionCwd: workspace,
       gitRoot: workspace, trustedTextMutationHost: host, resolveShellPermissionMode: () => 'full-access' };
@@ -304,9 +304,9 @@ describe('Windows trusted text transaction integration', () => {
     await fs.symlink(realParent, aliasParent, process.platform === 'win32' ? 'junction' : 'dir');
     const workspace = path.join(aliasParent, 'workspace');
     const protectedPath = path.join(workspace, '.kodax', 'exec-policy.jsonc');
-    const unapproved = createWindowsTrustedTextMutationHost(() => [workspace],
+    const unapproved = createTrustedTextMutationHost(() => [workspace],
       (target, approved) => assertTrustedTextMutationPolicy(target, workspace, [protectedPath], false, approved));
-    const approved = createWindowsTrustedTextMutationHost(() => [workspace],
+    const approved = createTrustedTextMutationHost(() => [workspace],
       (target, request) => assertTrustedTextMutationPolicy(target, workspace, [protectedPath], false, request),
       () => false, () => true);
     const ctx = (host: typeof approved): KodaXToolExecutionContext => ({ backups: new Map(), executionCwd: workspace,
@@ -329,7 +329,7 @@ describe('Windows trusted text transaction integration', () => {
     await fs.mkdir(path.dirname(target));
     await fs.writeFile(target, 'before');
     const approvals = createTrustedTextApprovals(workspace, () => true);
-    const host = createWindowsTrustedTextMutationHost(() => [workspace],
+    const host = createTrustedTextMutationHost(() => [workspace],
       (canonical, request) => assertTrustedTextMutationPolicy(canonical, workspace, [], false, request),
       () => false, approvals.authorize);
     const backups = new Map<string, string>();
@@ -362,7 +362,7 @@ describe('Windows trusted text transaction integration', () => {
     });
 
     const target = path.join(root, 'hello.md');
-    const host = createWindowsTrustedTextMutationHost(
+    const host = createTrustedTextMutationHost(
       () => [root],
       authorizeOrdinaryCanonicalTarget,
     );
@@ -399,11 +399,11 @@ describe('Windows trusted text transaction integration', () => {
   portableIt('lets only one Runtime commit the same observed revision', async () => {
     const target = path.join(root, 'same.txt');
     await fs.writeFile(target, 'before', 'utf8');
-    const first = createWindowsTrustedTextMutationHost(
+    const first = createTrustedTextMutationHost(
       () => [root],
       authorizeOrdinaryCanonicalTarget,
     );
-    const second = createWindowsTrustedTextMutationHost(
+    const second = createTrustedTextMutationHost(
       () => [root],
       authorizeOrdinaryCanonicalTarget,
     );
@@ -431,7 +431,7 @@ describe('Windows trusted text transaction integration', () => {
   portableIt('returns stale instead of overwriting a shell-side change before CAS', async () => {
     const target = path.join(root, 'shell-race.txt');
     await fs.writeFile(target, 'before', 'utf8');
-    const host = createWindowsTrustedTextMutationHost(
+    const host = createTrustedTextMutationHost(
       () => [root],
       authorizeOrdinaryCanonicalTarget,
     );
@@ -495,7 +495,7 @@ describe('Windows trusted text transaction integration', () => {
   portableIt('keeps the native undo receipt when an intervening shell write makes it stale', async () => {
     const target = path.join(root, 'undo-shell-race.txt');
     await fs.writeFile(target, 'before', 'utf8');
-    const host = createWindowsTrustedTextMutationHost(
+    const host = createTrustedTextMutationHost(
       () => [root],
       authorizeOrdinaryCanonicalTarget,
     );
@@ -526,7 +526,7 @@ describe('Windows trusted text transaction integration', () => {
   });
 
   portableIt('rejects targets outside the Runtime roots before native I/O', async () => {
-    const host = createWindowsTrustedTextMutationHost(
+    const host = createTrustedTextMutationHost(
       () => [root],
       authorizeOrdinaryCanonicalTarget,
     );
@@ -591,7 +591,7 @@ describe('Windows trusted text transaction integration', () => {
     const target = path.join(lexicalRoot, 'policy.txt');
     await fs.writeFile(target, 'before', 'utf8');
     const authorizedTargets: string[] = [];
-    const host = createWindowsTrustedTextMutationHost(() => [lexicalRoot], (canonicalTarget) => {
+    const host = createTrustedTextMutationHost(() => [lexicalRoot], (canonicalTarget) => {
       authorizedTargets.push(canonicalTarget);
       assertTrustedTextMutationPolicy(canonicalTarget, root);
     });

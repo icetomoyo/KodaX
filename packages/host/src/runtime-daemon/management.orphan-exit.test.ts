@@ -398,7 +398,6 @@ function idlePreflight(): RuntimeDaemonPreflight {
     queuedRuns: [],
     activeWorkflows: [],
     activeAgentTurns: [],
-    activeAgentTasks: [],
     pendingPermissions: [],
     pendingUserInputs: [],
     blockers: [],

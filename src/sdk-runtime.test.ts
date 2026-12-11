@@ -892,10 +892,8 @@ describe("createKodaXRuntime", () => {
     ).result;
     expect(effectiveAgentMode).toBe("ama");
     const preflight = await runtime.status.preflight();
-    // Compile-time compatibility: 0.7.x consumers may access the legacy
-    // property without an undefined guard.
-    const legacyTasks: readonly unknown[] = preflight.activeAgentTasks;
-    expect(legacyTasks).toBe(preflight.activeAgentTurns);
+    expect(preflight.activeAgentTurns).toEqual([]);
+    expect("activeAgentTasks" in preflight).toBe(false);
     await runtime.close();
   });
 

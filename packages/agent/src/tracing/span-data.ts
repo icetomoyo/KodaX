@@ -73,8 +73,6 @@ export interface MemoryDecisionTraceReceipt {
   readonly selectionModes: readonly (
     | 'task_hint'
     | 'exact'
-    /** @deprecated Retained for source compatibility; F275 no longer emits this mode. */
-    | 'semantic_prefetch'
     | 'semantic_intervention'
     | 'deliberate_query'
   )[];

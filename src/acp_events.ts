@@ -96,16 +96,6 @@ export type AcpRuntimeEvent =
     tool: string;
     toolId: string | null;
     outcome:
-      /** @deprecated Accepted for 0.7.x source/wire-read compatibility; never emitted by alpha.4. */
-      | 'auto_allowed_read_only_bash'
-      /** @deprecated Accepted for 0.7.x source/wire-read compatibility; never emitted by alpha.4. */
-      | 'auto_allowed_remembered'
-      /** @deprecated Accepted for 0.7.x source/wire-read compatibility; never emitted by alpha.4. */
-      | 'blocked_plan_mode'
-      /** @deprecated Accepted for 0.7.x source/wire-read compatibility; never emitted by alpha.4. */
-      | 'auto_allowed_plan_mode'
-      /** @deprecated Accepted for 0.7.x source/wire-read compatibility; never emitted by alpha.4. */
-      | 'auto_allowed_policy'
       | 'request_failed_disconnected'
       | 'request_failed_incomplete'
       | 'request_dismissed'

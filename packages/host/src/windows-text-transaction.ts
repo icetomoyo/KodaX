@@ -477,9 +477,6 @@ export function createTrustedTextMutationHost(
   };
 }
 
-/** @deprecated The trusted text authority is cross-platform. */
-export const createWindowsTrustedTextMutationHost = createTrustedTextMutationHost;
-
 export const _internalWindowsTextTransaction = {
   authorizeTarget,
   requireWrittenOutcome,

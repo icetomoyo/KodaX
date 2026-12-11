@@ -24,22 +24,6 @@ export interface CompactionConfig {
    */
   triggerTokens?: number;
   /**
-   * @deprecated V2 compaction no longer uses this option.
-   * FEATURE_272 derives protection from the effective trigger and covers the
-   * complete eligible prefix in one logical wave.
-   */
-  keepRecentPercent?: number;
-  /**
-   * @deprecated Large compaction protects 20% of its effective trigger.
-   * Retained only for source compatibility with v0.7.x callers.
-   */
-  protectionPercent?: number;
-  /**
-   * @deprecated FEATURE_272 replaces rolling summary passes with one complete
-   * eligible-prefix wave. Retained for source compatibility.
-   */
-  rollingSummaryPercent?: number;
-  /**
    * Explicit legacy opt-in for destructive emergency pruning after semantic
    * compaction cannot restore a physically valid request. Undefined keeps the
    * fallback disabled.

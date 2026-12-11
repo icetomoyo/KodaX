@@ -86,7 +86,6 @@ export function createRuntimeStatusService(deps: {
         queuedRuns,
         activeWorkflows,
         activeAgentTurns,
-        activeAgentTasks: activeAgentTurns,
         pendingPermissions,
         pendingUserInputs,
         pendingBackgroundWork: deps.pendingBackgroundWork(),

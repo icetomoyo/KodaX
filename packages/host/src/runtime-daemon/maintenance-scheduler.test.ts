@@ -130,7 +130,7 @@ it.each([
   vi.spyOn(homeRetention, 'createHomeRetention').mockReturnValue({ runOnce: retain });
   const preflight = vi.fn(async (): Promise<RuntimeDaemonPreflight> => ({
     runtimeId: 'Host', clientCount: 2, activeRuns: [], queuedRuns: [], activeWorkflows: [],
-    activeAgentTurns: [], activeAgentTasks: [], pendingPermissions: [], pendingUserInputs: [],
+    activeAgentTurns: [], pendingPermissions: [], pendingUserInputs: [],
     blockers, canStop: false, pendingBackgroundWork: background,
   }));
   const maintenance = startRuntimeDaemonHostMaintenance(resolveRuntimeDaemonPaths('/fixture', 'coder'),

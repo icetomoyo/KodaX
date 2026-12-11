@@ -98,8 +98,6 @@ export interface RuntimeDaemonPreflight {
   readonly queuedRuns: readonly RuntimeRunStatus[];
   readonly activeWorkflows: readonly RuntimeWorkflowSummary[];
   readonly activeAgentTurns: readonly RuntimeActiveAgentTurn[];
-  /** @deprecated Use activeAgentTurns. Alias retained through the 0.7.x line. */
-  readonly activeAgentTasks: readonly RuntimeActiveAgentTurn[];
   readonly pendingPermissions: readonly RuntimePermissionRequest[];
   readonly pendingUserInputs: readonly RuntimeUserInputRequest[];
   /** Optional work preserved by idle exit; explicit shutdown cancels/settles it. */

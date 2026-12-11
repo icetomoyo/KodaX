@@ -207,12 +207,6 @@ export type AutoModeRulesDecision =
   | { readonly action: 'block'; readonly reason: string }
   | { readonly action: 'escalate'; readonly reason: string };
 
-/** @deprecated Type-only source compatibility; KodaX no longer executes Auto rules. */
-export type AutoModeRulesEvaluator = (
-  call: RunnerToolCall,
-  context: AutoModeRulesContext,
-) => AutoModeRulesDecision | Promise<AutoModeRulesDecision>;
-
 export interface AutoModeGuardrailConfig {
   /** @deprecated Legacy compatibility input. Auto rules are ignored. */
   readonly rules?: ClassifyOptions['rules'];

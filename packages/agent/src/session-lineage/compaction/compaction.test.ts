@@ -220,8 +220,6 @@ describe('compaction', () => {
     const config = {
       enabled: true,
       triggerPercent: 30,
-      protectionPercent: 20,
-      rollingSummaryPercent: 10,
       pruningThresholdTokens: 500,
     };
 
@@ -276,8 +274,6 @@ describe('compaction', () => {
     const config = {
       enabled: true,
       triggerPercent: 30,
-      protectionPercent: 20,
-      rollingSummaryPercent: 10,
       pruningThresholdTokens: 500,
     };
 
@@ -332,8 +328,6 @@ describe('compaction', () => {
     await expect(compact(messages, {
       enabled: true,
       triggerPercent: 100,
-      protectionPercent: 0,
-      rollingSummaryPercent: 10,
     }, provider, 1_000)).rejects.toBeInstanceOf(ContextCapacityError);
     expect(messages).toEqual(buildToolPair(1, 6_500));
   });
@@ -344,8 +338,6 @@ describe('compaction', () => {
     const config = {
       enabled: true,
       triggerPercent: 70,
-      protectionPercent: 1,
-      rollingSummaryPercent: 10,
       pruningThresholdTokens: 50000,
     };
 
@@ -418,8 +410,6 @@ describe('compaction', () => {
     const config = {
       enabled: true,
       triggerPercent: 10,
-      protectionPercent: 0,
-      rollingSummaryPercent: 20,
     };
 
     const messages = buildLongConversation(3, 30000);
@@ -440,8 +430,6 @@ describe('compaction', () => {
       {
         enabled: true,
         triggerPercent: 10,
-        protectionPercent: 0,
-        rollingSummaryPercent: 20,
         reasoning: { effort: 'low' },
       },
       provider,
@@ -486,8 +474,6 @@ describe('compaction', () => {
     await expect(compact(messages, {
       enabled: true,
       triggerPercent: 10,
-      protectionPercent: 0,
-      rollingSummaryPercent: 10,
     }, provider, 30_000)).rejects.toThrow('did not contain usable semantic content');
 
     expect(provider.callCount).toBe(1);
@@ -511,8 +497,6 @@ describe('compaction', () => {
     const result = await compact(messages, {
       enabled: true,
       triggerPercent: 10,
-      protectionPercent: 0,
-      rollingSummaryPercent: 20,
     }, provider, 200_000);
 
     expect(result.compacted).toBe(true);
@@ -695,8 +679,6 @@ describe('FEATURE_181 (v0.7.42): empty LLM summary does not overwrite a non-empt
     const config = {
       enabled: true,
       triggerPercent: 60,
-      protectionPercent: 20,
-      rollingSummaryPercent: 10,
       pruningThresholdTokens: 500,
     };
     const contextWindow = 100000;
@@ -723,8 +705,6 @@ describe('FEATURE_181 (v0.7.42): empty LLM summary does not overwrite a non-empt
     const config = {
       enabled: true,
       triggerPercent: 60,
-      protectionPercent: 20,
-      rollingSummaryPercent: 10,
       pruningThresholdTokens: 500,
     };
     const contextWindow = 100000;
@@ -755,8 +735,6 @@ describe('FEATURE_181 (v0.7.42): empty LLM summary does not overwrite a non-empt
     const config = {
       enabled: true,
       triggerPercent: 60,
-      protectionPercent: 20,
-      rollingSummaryPercent: 10,
       pruningThresholdTokens: 500,
     };
     const contextWindow = 100000;
@@ -837,8 +815,6 @@ describe('FEATURE_182 (v0.7.42): fast-path requires a non-empty previousSummary'
     const config = {
       enabled: true,
       triggerPercent: 70,
-      protectionPercent: 1,
-      rollingSummaryPercent: 10,
       pruningThresholdTokens: 50000,
     };
 
@@ -864,8 +840,6 @@ describe('FEATURE_182 (v0.7.42): fast-path requires a non-empty previousSummary'
     const config = {
       enabled: true,
       triggerPercent: 70,
-      protectionPercent: 1,
-      rollingSummaryPercent: 10,
       pruningThresholdTokens: 50000,
     };
 
@@ -893,8 +867,6 @@ describe('FEATURE_182 (v0.7.42): fast-path requires a non-empty previousSummary'
     const config = {
       enabled: true,
       triggerPercent: 70,
-      protectionPercent: 1,
-      rollingSummaryPercent: 10,
       pruningThresholdTokens: 50000,
     };
 
@@ -1008,8 +980,6 @@ describe('FEATURE_183 (v0.7.42): PROTECTED_TOOL_NAMES whitelist expansion', () =
     const result = await compact(messages, {
       enabled: true,
       triggerPercent: 50,
-      protectionPercent: 1,
-      rollingSummaryPercent: 10,
       pruningThresholdTokens: 100,
     }, provider, 5000);
 
@@ -1050,8 +1020,6 @@ describe('FEATURE_183 (v0.7.42): PROTECTED_TOOL_NAMES whitelist expansion', () =
     await compact(messages, {
       enabled: true,
       triggerPercent: 10,
-      protectionPercent: 1,
-      rollingSummaryPercent: 20,
     }, provider, 10_000);
 
     expect(provider.callCount).toBeGreaterThan(0);
@@ -1109,8 +1077,6 @@ describe('FEATURE_183 (v0.7.42): PROTECTED_TOOL_NAMES whitelist expansion', () =
     const config = {
       enabled: true,
       triggerPercent: 70,
-      protectionPercent: 1,
-      rollingSummaryPercent: 10,
       pruningThresholdTokens: 50000,
     };
 

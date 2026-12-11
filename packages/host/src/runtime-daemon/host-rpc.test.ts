@@ -4256,7 +4256,6 @@ describe('v2 local management served by the Host', () => {
           queuedRuns: [{ ...run, runId: 'run-2', phase: 'queued' }],
           activeWorkflows: [{ runId: 'workflow-1' }],
           activeAgentTurns: [{ sessionId: 'session-1', actorPath: '/root/helper', turnId: 'turn-1', kind: 'task' }],
-          activeAgentTasks: [{ sessionId: 'session-1', actorPath: '/root/helper', turnId: 'turn-1', kind: 'task' }],
           pendingPermissions: [{ requestId: 'permission-1' }],
           pendingUserInputs: [{ requestId: 'question-1' }],
           pendingBackgroundWork: 2,
@@ -4362,7 +4361,7 @@ describe('v2 local management served by the Host', () => {
         ownerPolicy: { mode: 'daemon', revision: 1, updatedAt: '2026-11-21T00:00:00.000Z' },
         owner: { runtimeId: 'runtime-test', pid: 4242, createdAt: '2026-11-21T00:00:00.500Z', kind: 'daemon', processStartIdentity: 'start-1' },
         preflight: {
-          runtimeId: 'runtime-test', clientCount: 0, clients: [], activeRuns: [], queuedRuns: [], activeWorkflows: [], activeAgentTurns: [], activeAgentTasks: [],
+          runtimeId: 'runtime-test', clientCount: 0, clients: [], activeRuns: [], queuedRuns: [], activeWorkflows: [], activeAgentTurns: [],
           pendingPermissions: [], pendingUserInputs: [], pendingBackgroundWork: 0, blockers: [], canStop: true,
         },
       }) as unknown as Awaited<ReturnType<RuntimeDaemonManagementController['inspect']>>,
