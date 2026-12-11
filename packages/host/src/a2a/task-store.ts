@@ -238,43 +238,6 @@ export class A2AFileTaskStore {
     return removed;
   }
 
-  migrateUnversionedPrincipalKeys(input: {
-    readonly legacyToCurrent: ReadonlyMap<string, string>;
-    readonly currentKeys: ReadonlySet<string>;
-    readonly apply: boolean;
-  }): {
-    readonly matchedLegacyTaskCount: number;
-    readonly matchedCurrentTaskCount: number;
-    readonly unmatchedUnversionedTaskCount: number;
-  } {
-    let matchedLegacyTaskCount = 0;
-    let matchedCurrentTaskCount = 0;
-    let unmatchedUnversionedTaskCount = 0;
-    const updates: Array<readonly [string, A2AServerTaskRecord]> = [];
-    for (const [taskId, record] of this.#records) {
-      if (record.principalKeyScheme !== undefined) continue;
-      const currentKey = input.legacyToCurrent.get(record.principalKey);
-      if (currentKey !== undefined) {
-        matchedLegacyTaskCount += 1;
-        updates.push([taskId, {
-          ...record,
-          principalKey: currentKey,
-          principalKeyScheme: A2A_PRINCIPAL_KEY_SCHEME,
-        }]);
-      } else if (input.currentKeys.has(record.principalKey)) {
-        matchedCurrentTaskCount += 1;
-        updates.push([taskId, { ...record, principalKeyScheme: A2A_PRINCIPAL_KEY_SCHEME }]);
-      } else {
-        unmatchedUnversionedTaskCount += 1;
-      }
-    }
-    if (input.apply && updates.length > 0) {
-      for (const [taskId, record] of updates) this.#records.set(taskId, record);
-      this.persist();
-    }
-    return { matchedLegacyTaskCount, matchedCurrentTaskCount, unmatchedUnversionedTaskCount };
-  }
-
   subscribe(taskId: string, listener: TaskListener): () => void {
     const listeners = this.#listeners.get(taskId) ?? new Set<TaskListener>();
     listeners.add(listener);

@@ -2,7 +2,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { KODAX_SESSIONS_DIR } from '../common/utils.js';
-import { ensureLayoutMigrated } from './session-migration.js';
 
 export type SessionDedupeSkipReason =
   | 'managed-task-worker'
@@ -281,7 +280,6 @@ export async function dedupeSessions(
   const sessionsDir = options.sessionsDir ?? KODAX_SESSIONS_DIR;
   if (options.apply) {
     await fs.mkdir(sessionsDir, { recursive: true });
-    await ensureLayoutMigrated(sessionsDir);
   }
 
   const filePaths = await collectSessionFiles(sessionsDir);

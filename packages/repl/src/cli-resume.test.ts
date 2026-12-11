@@ -5,8 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { listCliResumeSessions } from './cli-resume.js';
 import { deriveProjectKeyFromRoot } from './interactive/project-key.js';
-import { LAYOUT_VERSION } from './interactive/session-migration.js';
 import { FileSessionStorage } from './interactive/storage.js';
+
+const LAYOUT_VERSION = 3;
 
 describe('listCliResumeSessions', () => {
   const tempDirs: string[] = [];

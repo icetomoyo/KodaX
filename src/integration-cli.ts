@@ -37,7 +37,6 @@ import { INTEGRATION_COMMAND_DESCRIPTIONS } from './integration-cli-lazy.js';
 import { reported, withJsonOption } from './cli/output.js';
 
 import {
-  migrateA2AIntegrationV1,
   removeA2AOutboundAgent,
   setA2AOutboundAgentEnabled,
   setA2AServerConfig,
@@ -48,8 +47,6 @@ import {
   configuredA2AArtifactPolicy,
   createA2AAgentExecutorFactory,
   discoverA2ARegistration,
-  inspectA2AIntegration,
-  migrateA2ALegacyTaskOwners,
   parseA2AIntegrationDocument,
   readA2AIntegration,
   type A2AAgentCard,
@@ -1000,96 +997,6 @@ function configureA2ACommands(
   root?: Command,
 ): void {
   const a2a = root ?? program.command('a2a').description(INTEGRATION_COMMAND_DESCRIPTIONS.a2a);
-  withJsonOption(a2a
-    .command("migrate")
-    .description(
-      "Explicitly migrate a legacy non-empty A2A version 1 file to version 2",
-    ))
-    .option(
-      "--confirm-daemons-stopped",
-      "Confirm every daemon using this config home has been stopped",
-    )
-    .action(reported(async (options: { confirmDaemonsStopped?: boolean }) => {
-      const inspection = inspectA2AIntegration(KODAX_DIR);
-      if (inspection.sourceVersion === 2) {
-        return {
-          migrated: false,
-          path: inspection.snapshot.path,
-          version: inspection.snapshot.document.version,
-        };
-      }
-      if (options.confirmDaemonsStopped !== true) {
-        throw new Error(
-          "A2A version 1 migration requires --confirm-daemons-stopped.",
-        );
-      }
-      await assertA2AConfigOwnerCompatible(KODAX_DIR, true);
-      const result = migrateA2AIntegrationV1(
-        KODAX_DIR,
-        inspection.snapshot.revision,
-      );
-      return {
-        migrated: result.migrated,
-        path: result.snapshot.path,
-        version: result.snapshot.document.version,
-      };
-    }));
-  withJsonOption(a2a
-    .command("migrate-tasks")
-    .description("Plan or apply the offline pre-realm A2A task-owner migration"))
-    .option(
-      "--subject <id>",
-      "OAuth subject whose existing tasks should be migrated",
-    )
-    .option("--apply", "Apply the planned task-store changes")
-    .option(
-      "--confirm-server-stopped",
-      "Confirm the A2A server using this task store has been stopped",
-    )
-    .action(reported(
-      (options: {
-        subject?: string;
-        apply?: boolean;
-        confirmServerStopped?: boolean;
-      }) => {
-        if (options.apply === true && options.confirmServerStopped !== true) {
-          throw new Error(
-            "A2A task-owner migration requires --confirm-server-stopped when --apply is used.",
-          );
-        }
-        const server = readA2AIntegration(KODAX_DIR).document.server;
-        if (!server)
-          throw new Error(
-            "A2A task-owner migration requires a configured server.",
-          );
-        let subject: string;
-        let securityRealm: string;
-        if (server.authentication.type === "bearer-env") {
-          subject = server.authentication.principalId;
-          if (options.subject !== undefined && options.subject !== subject) {
-            throw new Error(
-              "A2A bearer task-owner migration subject must match server.authentication.principalId.",
-            );
-          }
-          securityRealm = `bearer-env:${server.authentication.tokenEnv}`;
-        } else {
-          subject = options.subject?.trim() ?? "";
-          if (subject.length === 0) {
-            throw new Error(
-              "OAuth and Host A2A task-owner migration requires --subject.",
-            );
-          }
-          securityRealm = server.authentication.type === "host"
-            ? "kodax-host"
-            : `oauth2-jwt:${server.authentication.issuer}`;
-        }
-        return migrateA2ALegacyTaskOwners({
-          dataDir: server.dataDir,
-          mappings: [{ subject, securityRealm }],
-          apply: options.apply === true,
-        });
-      },
-    ));
   withJsonOption(a2a.command("list").description("List configured Agents and the exposed server"))
     .action(reported(() => readA2AIntegration(KODAX_DIR).document, a2aDocumentText));
   withJsonOption(a2a

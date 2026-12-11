@@ -1010,7 +1010,6 @@ describe('FileSessionStorage', () => {
   it('does not claim a non-empty project bucket whose identity manifest is missing', async () => {
     const { FileSessionStorage } = await import('./storage.js');
     const { deriveProjectKeyFromData } = await import('./project-key.js');
-    const { LAYOUT_VERSION } = await import('./session-migration.js');
     const canonicalRoot = path.join(tempHome, 'repo');
     const foreignRoot = path.join(tempHome, 'foreign-repo');
     const runtimeInfo = { canonicalRepoRoot: canonicalRoot, executionCwd: canonicalRoot };
@@ -1021,7 +1020,7 @@ describe('FileSessionStorage', () => {
     );
     await mkdir(projectDir, { recursive: true });
     await Promise.all([
-      writeFile(path.join(sessionsDir, '.layout.json'), JSON.stringify({ version: LAYOUT_VERSION }), 'utf8'),
+      writeFile(path.join(sessionsDir, '.layout.json'), JSON.stringify({ version: 3 }), 'utf8'),
       writeFile(path.join(projectDir, 'foreign.jsonl'), JSON.stringify({
         _type: 'meta', id: 'foreign', title: 'foreign', gitRoot: foreignRoot,
         activeMessageCount: 1, runtimeInfo: { canonicalRepoRoot: foreignRoot },
@@ -6245,106 +6244,6 @@ describe('FileSessionStorage', () => {
 
     const loaded = await new FileSessionStorage({ sessionsDir: testSessionsDir() }).load('20260101_999999');
     expect(loaded?.title).toBe('Legacy Flat');
-  });
-
-  it('FEATURE_219: saving a legacy flat session migrates it into the project dir + removes the flat copy', async () => {
-    const { FileSessionStorage } = await import('./storage.js');
-    const { deriveProjectKeyFromRoot } = await import('./project-key.js');
-    const gitRoot = path.resolve(KODAX_REPO_ROOT).replace(/\\/g, '/');
-    const sessionsDir = path.join(tempHome, '.kodax', 'sessions');
-    const { mkdir } = await import('fs/promises');
-    await mkdir(sessionsDir, { recursive: true });
-    const flatPath = path.join(sessionsDir, '20260101_888888.jsonl');
-    const meta = JSON.stringify({
-      _type: 'meta', id: '20260101_888888', title: 'Pre-migration', gitRoot, activeMessageCount: 1,
-    });
-    await writeFile(flatPath, `${meta}\n${JSON.stringify({ role: 'user', content: 'x' })}\n`, 'utf8');
-
-    const storage = new FileSessionStorage({ sessionsDir: testSessionsDir() });
-    const loaded = await storage.load('20260101_888888');
-    await storage.save('20260101_888888', { ...loaded!, title: 'Migrated', gitRoot });
-
-    const projectPath = path.join(
-      sessionsDir, deriveProjectKeyFromRoot(gitRoot).key, '20260101_888888.jsonl',
-    );
-    expect(existsSync(projectPath)).toBe(true);
-    expect(existsSync(flatPath)).toBe(false); // flat copy superseded
-    expect((await storage.load('20260101_888888'))?.title).toBe('Migrated');
-  });
-
-  it('FEATURE_219: first list() auto-migrates the flat pool into per-project dirs + stamps marker', async () => {
-    const { FileSessionStorage } = await import('./storage.js');
-    const { deriveProjectKeyFromRoot } = await import('./project-key.js');
-    const gitRoot = path.resolve(KODAX_REPO_ROOT).replace(/\\/g, '/');
-    const sessionsDir = path.join(tempHome, '.kodax', 'sessions');
-    const { mkdir } = await import('fs/promises');
-    await mkdir(sessionsDir, { recursive: true });
-    // Seed two legacy flat sessions directly.
-    for (const id of ['20260701_000000', '20260701_000001']) {
-      const meta = JSON.stringify({ _type: 'meta', id, title: id, gitRoot, activeMessageCount: 1 });
-      await writeFile(path.join(sessionsDir, `${id}.jsonl`), `${meta}\n${JSON.stringify({ role: 'user', content: 'x' })}\n`, 'utf8');
-    }
-
-    const storage = new FileSessionStorage({ sessionsDir: testSessionsDir() });
-    const listed = await storage.list(gitRoot); // first entry point → triggers migration
-
-    const projectDir = path.join(sessionsDir, deriveProjectKeyFromRoot(gitRoot).key);
-    expect(existsSync(path.join(sessionsDir, '.layout.json'))).toBe(true);
-    expect(existsSync(path.join(projectDir, '20260701_000000.jsonl'))).toBe(true);
-    expect(existsSync(path.join(sessionsDir, '20260701_000000.jsonl'))).toBe(false); // moved out of flat
-    expect(listed.map((s) => s.id).sort()).toEqual(['20260701_000000', '20260701_000001']);
-  });
-
-  it('retries legacy cache cleanup after a failed migration on the same storage instance', async () => {
-    const { FileSessionStorage } = await import('./storage.js');
-    const { deriveProjectKeyFromRoot } = await import('./project-key.js');
-    const gitRoot = path.resolve(KODAX_REPO_ROOT).replace(/\\/g, '/');
-    const sessionsDir = testSessionsDir();
-    const sessionId = 'legacy-cache-migration-retry';
-    await mkdir(sessionsDir, { recursive: true });
-    const flatPath = path.join(sessionsDir, `${sessionId}.jsonl`);
-    const cachePath = path.join(sessionsDir, `${sessionId}.conversation-cache.generation.data`);
-    await writeFile(flatPath, [
-      JSON.stringify({
-        _type: 'meta',
-        id: sessionId,
-        title: 'Legacy cache migration retry',
-        gitRoot,
-        activeMessageCount: 1,
-      }),
-      JSON.stringify({ role: 'user', content: 'legacy body' }),
-    ].join('\n'), 'utf8');
-    await writeFile(cachePath, 'recoverable cached body', 'utf8');
-    const storage = new FileSessionStorage({ sessionsDir });
-    const originalRm = fsPromises.rm.bind(fsPromises);
-    let denied = false;
-    const remove = vi.spyOn(fsPromises, 'rm').mockImplementation(async (candidate, options) => {
-      if (!denied && path.resolve(String(candidate)) === path.resolve(cachePath)) {
-        denied = true;
-        throw Object.assign(new Error('migration cache cleanup denied'), { code: 'EACCES' });
-      }
-      return originalRm(candidate, options);
-    });
-
-    try {
-      await expect(storage.list(gitRoot)).rejects.toMatchObject({
-        name: 'ConversationPageCacheCleanupError',
-      });
-    } finally {
-      remove.mockRestore();
-    }
-
-    expect(existsSync(flatPath)).toBe(true);
-    await expect(storage.list(gitRoot)).resolves.toEqual([
-      expect.objectContaining({ id: sessionId }),
-    ]);
-    expect(existsSync(flatPath)).toBe(false);
-    expect(existsSync(cachePath)).toBe(false);
-    expect(existsSync(path.join(
-      sessionsDir,
-      deriveProjectKeyFromRoot(gitRoot).key,
-      `${sessionId}.jsonl`,
-    ))).toBe(true);
   });
 
   it('FEATURE_219: archive() hides a session from the default list; includeArchived + unarchive restore it', async () => {

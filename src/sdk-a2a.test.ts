@@ -3,9 +3,10 @@ import { describe, expect, it } from 'vitest';
 import * as a2aSdk from './sdk-a2a.js';
 
 describe('@kodax-ai/kodax/a2a public surface', () => {
-  it('keeps live config mutations owner-fenced and exposes offline task-owner migration', () => {
+  it('keeps live config mutations owner-fenced and exposes read/inspect helpers', () => {
     const rawMutations = [
       'migrateA2AIntegrationV1',
+      'migrateA2ALegacyTaskOwners',
       'removeA2AOutboundAgent',
       'setA2AOutboundAgentEnabled',
       'setA2AServerConfig',
@@ -17,6 +18,5 @@ describe('@kodax-ai/kodax/a2a public surface', () => {
     }
     expect(a2aSdk.readA2AIntegration).toBeTypeOf('function');
     expect(a2aSdk.inspectA2AIntegration).toBeTypeOf('function');
-    expect(a2aSdk.migrateA2ALegacyTaskOwners).toBeTypeOf('function');
   });
 });

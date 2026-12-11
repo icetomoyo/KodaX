@@ -24,15 +24,11 @@ export function withRuntimeStatusFileLock<T>(
   const token = randomUUID();
   retryAbandonedRuntimeLockCleanup(lockFile);
   reconcileRuntimeStatusLockCandidates(lockFile, deadline);
-  const reclaimFile = `${lockFile}.reclaim`;
-  let acquired = !fs.existsSync(reclaimFile)
-    && !fs.existsSync(`${reclaimFile}.cleanup`)
-    && !hasRuntimeStatusAcquisitionGateFiles(lockFile)
+  let acquired = !hasRuntimeStatusAcquisitionGateFiles(lockFile)
     && createRuntimeStatusLockFile(lockFile, token);
   while (!acquired) {
     try {
       acquired = withRuntimeStatusAcquisitionGate(lockFile, deadline, () => {
-        if (!clearLegacyRuntimeReclaimGates(lockFile, deadline)) return false;
         if (fs.existsSync(lockFile)) {
           if (
             runtimeStatusLockOwnerState(lockFile, runtimeLockProbeBudget(deadline))
@@ -530,18 +526,6 @@ function removeGoneRuntimeStatusGateFile(
   if (record === undefined) return false;
   tryRemoveRuntimeStatusLockOwnedBy(file, record.token);
   return !fs.existsSync(file);
-}
-
-function clearLegacyRuntimeReclaimGates(
-  lockFile: string,
-  deadline: number,
-): boolean {
-  const reclaimFile = `${lockFile}.reclaim`;
-  for (const file of [`${reclaimFile}.cleanup`, reclaimFile]) {
-    if (!fs.existsSync(file)) continue;
-    if (!removeGoneRuntimeStatusGateFile(file, deadline)) return false;
-  }
-  return true;
 }
 
 function retryAbandonedRuntimeLockCleanup(lockFile: string): void {

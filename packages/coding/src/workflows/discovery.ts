@@ -57,8 +57,7 @@ export interface SavedWorkflowDirs {
 export interface SavedGeneratedWorkflowFile {
   readonly manifest: WorkflowScriptManifest;
   readonly source: string;
-  readonly capsule?: WorkflowCapsule;
-  readonly legacy?: boolean;
+  readonly capsule: WorkflowCapsule;
 }
 
 export interface SaveGeneratedWorkflowInput {
@@ -254,42 +253,19 @@ function parseGeneratedWorkflowFile(raw: string): SavedGeneratedWorkflowFile {
   if (!isRecord(data)) {
     throw new Error('generated workflow file must be an object');
   }
-  if (data.format !== undefined && data.format !== 'kodax.workflow') {
+  if (data.format !== 'kodax.workflow') {
     throw new Error(`unsupported workflow capsule format: ${String(data.format)}`);
   }
-  if (data.format === 'kodax.workflow') {
-    const capsule = validateWorkflowCapsule(data);
-    return {
-      manifest: capsule.manifest,
-      source: capsule.source,
-      capsule,
-      legacy: false,
-    };
-  }
-  const source = data.source;
-  if (typeof source !== 'string' || source.trim().length === 0) {
-    throw new Error('generated workflow file source must be a non-empty string');
-  }
-  const manifest = validateWorkflowScriptManifest(data.manifest);
+  const capsule = validateWorkflowCapsule(data);
   return {
-    manifest,
-    source,
-    capsule: createWorkflowCapsule({
-      minKodaxVersion: KODAX_WORKFLOW_CAPSULE_MIN_VERSION,
-      manifest,
-      source,
-    }),
-    legacy: true,
+    manifest: capsule.manifest,
+    source: capsule.source,
+    capsule,
   };
 }
 
 export async function loadSavedWorkflowCapsule(filePath: string): Promise<WorkflowCapsule> {
-  const generated = parseGeneratedWorkflowFile(await readFile(filePath, 'utf8'));
-  return generated.capsule ?? createWorkflowCapsule({
-    minKodaxVersion: KODAX_WORKFLOW_CAPSULE_MIN_VERSION,
-    manifest: generated.manifest,
-    source: generated.source,
-  });
+  return parseGeneratedWorkflowFile(await readFile(filePath, 'utf8')).capsule;
 }
 
 /** Dynamically import + normalize a saved workflow file. Executes local code. */

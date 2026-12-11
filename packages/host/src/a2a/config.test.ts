@@ -12,7 +12,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   classifyA2AServerChange,
-  migrateA2AIntegrationV1,
   parseA2AIntegrationDocument,
   readA2AIntegration,
   removeA2AOutboundAgent,
@@ -380,8 +379,8 @@ describe('FEATURE_267/268 A2A integration config', () => {
     expect(JSON.stringify(parsed)).not.toContain('client-secret-value');
   });
 
-  it('defaults legacy outbound entries to enabled and rejects ambiguous authentication', () => {
-    const parsed = parseA2AIntegrationDocument({
+  it('rejects version 1 A2A documents and ambiguous authentication', () => {
+    expect(() => parseA2AIntegrationDocument({
       version: 1,
       agents: {
         legacy: {
@@ -390,20 +389,7 @@ describe('FEATURE_267/268 A2A integration config', () => {
           effect: 'read',
         },
       },
-    });
-    expect(parsed.version).toBe(2);
-    expect(parsed.agents.legacy?.enabled).toBe(true);
-
-    expect(() => parseA2AIntegrationDocument({
-      version: 1,
-      agents: {
-        invalidModernEntry: {
-          cardUrl: 'https://agents.example.com/.well-known/agent-card.json',
-          enabled: false,
-          effect: 'read',
-        },
-      },
-    })).toThrow(/enabled/i);
+    })).toThrow(/version must be 2/i);
 
     expect(() => parseA2AIntegrationDocument({
       version: 2,
@@ -427,60 +413,6 @@ describe('FEATURE_267/268 A2A integration config', () => {
     })).toThrow(/credentialEnv.*authentication/i);
   });
 
-  it('fails closed on ordinary mutations of a non-empty v1 file until explicit migration', () => {
-    const file = path.join(configHome, 'integrations', 'a2a.json');
-    mkdirSync(path.dirname(file), { recursive: true });
-    const legacy = `${JSON.stringify({
-      version: 1,
-      agents: {
-        legacy: {
-          cardUrl: 'https://agents.example.com/.well-known/agent-card.json',
-          credentialEnv: 'LEGACY_A2A_TOKEN',
-          effect: 'read',
-        },
-      },
-    }, null, 2)}\n`;
-    writeFileSync(file, legacy, 'utf8');
-
-    const operations = [
-      () => upsertA2AOutboundAgent(configHome, 'new-agent', {
-        cardUrl: 'https://new.example.com/.well-known/agent-card.json',
-        effect: 'none',
-      }),
-      () => removeA2AOutboundAgent(configHome, 'legacy'),
-      () => setA2AOutboundAgentEnabled(configHome, 'legacy', false),
-      () => setA2AServerConfig(configHome, undefined),
-    ];
-    for (const operation of operations) {
-      expect(operation).toThrow(/explicit migration|a2a migrate/i);
-      expect(readFileSync(file, 'utf8')).toBe(legacy);
-    }
-
-    const result = migrateA2AIntegrationV1(configHome);
-    expect(result.migrated).toBe(true);
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({
-      version: 2,
-      agents: { legacy: { enabled: true, credentialEnv: 'LEGACY_A2A_TOKEN' } },
-    });
-    expect(migrateA2AIntegrationV1(configHome).migrated).toBe(false);
-  });
-
-  it('allows an empty v1 file to upgrade through the first ordinary write', () => {
-    const file = path.join(configHome, 'integrations', 'a2a.json');
-    mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, '{"version":1,"agents":{}}\n', 'utf8');
-
-    upsertA2AOutboundAgent(configHome, 'first', {
-      cardUrl: 'https://first.example.com/.well-known/agent-card.json',
-      effect: 'none',
-    });
-
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({
-      version: 2,
-      agents: { first: { enabled: true } },
-    });
-  });
-
   it('parses an RFC 9068 JWT resource-server authentication profile', () => {
     expect(() => parseA2AIntegrationDocument({
       version: 1,
@@ -491,7 +423,7 @@ describe('FEATURE_267/268 A2A integration config', () => {
         authentication: { type: 'oauth2-jwt' },
         dataDir: '~/.kodax/a2a/tasks',
       },
-    })).toThrow(/requires.*version 2/i);
+    })).toThrow(/version must be 2/i);
 
     const parsed = parseA2AIntegrationDocument({
       version: 2,
@@ -716,7 +648,7 @@ describe('FEATURE_267/268 A2A integration config', () => {
     })).toThrow(/owner/);
     expect(() => parseA2AIntegrationDocument({
       version: 1, agents: {}, server: { ...base, publicBaseUrl, authentication: { type: 'host' } },
-    })).toThrow(/version 2/);
+    })).toThrow(/version must be 2/);
 
     // Where A2A is served changes with it, so the switch waits for a restart.
     expect(classifyA2AServerChange(server, { ...server, authentication: authentication() })).toEqual({

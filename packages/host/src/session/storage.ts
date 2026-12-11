@@ -74,7 +74,6 @@ import {
   projectManifestExists,
   publishProjectManifest,
 } from './project-manifest.js';
-import { ensureLayoutMigrated } from './session-migration.js';
 import {
   assertConversationTurnBoundary,
   buildSessionConversationHistory,
@@ -3216,23 +3215,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
 
   private projectJsonWritten = new Map<string, string>();
 
-  // ── FEATURE_219 one-shot auto-migration gate (ADR-038 §8) ──
-  // Runs the flat→per-project migration on the first storage entry point.
-  // Successful work is cached; observable cleanup failures clear the gate so
-  // the same storage instance can retry safely.
-  private migrationPromise?: Promise<void>;
-  private ensureMigrated(): Promise<void> {
-    if (!this.migrationPromise) {
-      let tracked: Promise<void>;
-      tracked = ensureLayoutMigrated(this.sessionsDir).catch((error: unknown) => {
-        if (this.migrationPromise === tracked) this.migrationPromise = undefined;
-        throw error;
-      });
-      this.migrationPromise = tracked;
-    }
-    return this.migrationPromise;
-  }
-
   /** Update watermarks without retaining or serializing the full Session graph. */
   private syncAppendState(
     id: string,
@@ -3657,7 +3639,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const draft = this.drafts.get(id);
     if (draft) return { data: cloneSessionDataForRead(draft), filePath: this.writeFilePath(id, draft),
       activeMessageCount: draft.messages.length };
-    if (options.migrate !== false) await this.ensureMigrated();
     const filePath = await this.resolveSessionLocation(id, options.strict === true);
     if (!filePath) {
       return null;
@@ -4400,8 +4381,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
   // cross-process change is merged with the caller snapshot rather than
   // allowing either writer to silently discard the other's new branch.
   async appendSessionDelta(id: string, data: SessionData): Promise<void> {
-    await this.ensureMigrated();
-
     await this.serializedWrite(id, async () => {
       const cached = this.appendState.get(id);
       const latestMainIdentity = cached?.filePath === undefined
@@ -4431,7 +4410,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
     expectedOwnerId?: string,
   ): Promise<KodaXExtensionSessionRecord> {
     const request = structuredClone(input);
-    await this.ensureMigrated();
     const mainPath = await this.resolveSessionLocation(id, true);
     if (mainPath === null) throw new Error(`Session ${id} was not found.`);
     let result: KodaXExtensionSessionRecord | undefined;
@@ -4489,7 +4467,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
     // callers retain mutable object references; validation and serialization
     // must observe the same values.
     const preparedDelta = structuredClone(delta);
-    await this.ensureMigrated();
     let nextBaseline: PreparedSessionAppendBaseline | undefined;
     let committed = false;
     try {
@@ -5714,7 +5691,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
 
   async has(id: string): Promise<boolean> {
     try {
-      await this.ensureMigrated();
       return await this.resolveSessionLocation(id) !== null;
     } catch (error: unknown) {
       reportStorageDiagnostic('warn', `Unable to locate Session ${id}.`, error);
@@ -5723,7 +5699,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
   }
 
   async isArchived(id: string): Promise<boolean> {
-    await this.ensureMigrated();
     const filePath = await this.resolveSessionLocation(id);
     return filePath !== null && path.basename(path.dirname(filePath)) === 'archived';
   }
@@ -5736,7 +5711,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
   async loadFullLineage(id: string): Promise<KodaXSessionLineage | null> {
     const draft = this.drafts.get(id);
     if (draft) return structuredClone(draft.lineage ?? null);
-    await this.ensureMigrated();
     return withKodaXFileLock(
       this.sessionWriteLockPath(id),
       async () => {
@@ -6138,7 +6112,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
     createdAt?: string;
     lastMessageAt?: string;
   }>> {
-    await this.ensureMigrated();
     await fs.mkdir(this.sessionsDir, { recursive: true });
     // v0.7.46 fix — only auto-resolve gitRoot when the caller has
     // signaled project intent (explicit `gitRoot` arg OR `hostCwd`
@@ -6476,7 +6449,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
     id: string,
     expectedOwnerId?: string,
   ): Promise<boolean> {
-    await this.ensureMigrated();
     // Serialized through the per-session write queue so a concurrent
     // appendSessionDelta / save can't write to a path we're moving.
     let result = false;
@@ -6536,7 +6508,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
     id: string,
     expectedOwnerId?: string,
   ): Promise<boolean> {
-    await this.ensureMigrated();
     let result = false;
     await this.serializedWrite(id, async () => {
       const resolved = await this.readSession(id);
@@ -6772,7 +6743,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
     id: string,
     expectedOwnerId?: string,
   ): Promise<void> {
-    await this.ensureMigrated();
     // Locate the session anywhere (project dir / archived / legacy flat), then
     // remove it together with its island sidecar (paired — never orphan a
     // sidecar, ADR-038 §4). Also sweep a legacy flat copy if one lingers.
@@ -6857,7 +6827,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
     if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
       return 0;
     }
-    await this.ensureMigrated();
     let removed = 0;
     const failures: unknown[] = [];
     const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;

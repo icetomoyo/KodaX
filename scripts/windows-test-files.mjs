@@ -5,7 +5,6 @@ const RECOVERY_CONTRACTS = new Set([
   'packages/repl/src/common/core-config-lock.test.ts',
   'packages/repl/src/common/config-save.test.ts',
   'packages/repl/src/common/integration-config.test.ts',
-  'packages/repl/src/interactive/session-migration.test.ts',
   'packages/repl/src/ui/utils/transcript-input-policy.test.ts',
   'packages/repl/src/permission/executor.test.ts',
   'packages/agent/src/session-lineage/persistence.test.ts',

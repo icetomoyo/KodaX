@@ -39,7 +39,6 @@ test('the real selection includes recovery, path-alias and credential regression
     'packages/host/src/provider-oauth-store.test.ts',
     'packages/llm/src/auth-file.test.ts',
     'packages/repl/src/common/core-config-lock.test.ts',
-    'packages/repl/src/interactive/session-migration.test.ts',
     'packages/repl/src/ui/utils/transcript-input-policy.test.ts',
     'packages/host/src/execution-facts.test.ts',
     'src/cli-provider-credentials.test.ts',

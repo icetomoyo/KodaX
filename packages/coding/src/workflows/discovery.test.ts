@@ -46,6 +46,10 @@ describe('discoverSavedWorkflows', () => {
     writeFileSync(
       join(project, 'generated.workflow.json'),
       JSON.stringify({
+        format: 'kodax.workflow',
+        version: 1,
+        workflowApiVersion: 1,
+        minKodaxVersion: '0.7.49',
         manifest: {
           name: 'generated',
           description: 'generated',
@@ -130,6 +134,10 @@ describe('loadSavedWorkflow', () => {
     writeFileSync(
       file,
       JSON.stringify({
+        format: 'kodax.workflow',
+        version: 1,
+        workflowApiVersion: 1,
+        minKodaxVersion: '0.7.49',
         manifest: {
           name: 'generated',
           description: 'generated',

@@ -12,7 +12,6 @@ export * from './client-auth.js';
 export * from './security.js';
 export * from './server.js';
 export * from './server-auth.js';
-export * from './task-migration.js';
 export {
   classifyA2AServerChange,
   inspectA2AIntegration,
@@ -21,7 +20,6 @@ export {
   type A2ABearerAuthenticationConfig,
   type A2AIntegrationDocument,
   type A2AIntegrationInspection,
-  type A2AIntegrationMigrationResult,
   type A2AOAuth2ClientCredentialsConfig,
   type A2AOAuth2JwtAuthenticationConfig,
   type A2AOutboundAgentConfig,

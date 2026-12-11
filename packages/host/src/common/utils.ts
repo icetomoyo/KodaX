@@ -277,66 +277,6 @@ function writePersistedCoreConfig(config: Readonly<Record<string, unknown>>): vo
   writeCoreConfigAtomically(KODAX_CONFIG_FILE, JSON.stringify(config, null, 2));
 }
 
-function migrateLegacyPermissionModeInConfig<T extends { permissionMode?: string }>(
-  config: T,
-): T {
-  if (config.permissionMode !== 'default') {
-    return config;
-  }
-
-  const migrated = {
-    ...config,
-    permissionMode: 'accept-edits',
-  } as T;
-
-  try {
-    withCoreConfigWriteLock(KODAX_CONFIG_FILE, () => {
-      const persisted = readPersistedCoreConfig();
-      if (persisted?.value.permissionMode !== 'default') return;
-      writePersistedCoreConfig({
-        ...persisted.value,
-        permissionMode: 'accept-edits',
-      });
-    });
-  } catch {
-    // Best-effort self-heal. The in-memory canonicalization still applies,
-    // while a competing KodaX writer remains authoritative on disk.
-  }
-
-  return migrated;
-}
-
-/**
- * FEATURE_092 follow-up (v0.7.46): the `auto-in-project` permission-mode alias is
- * retired. Self-heal the user config to the canonical `auto` instead of nagging a
- * deprecation notice on every startup. Uses a TARGETED rewrite of just the
- * permissionMode value (preserves every other field, comment and formatting,
- * unlike the lossy `JSON.stringify` rewrite above) and canonicalizes the in-memory
- * value so downstream state only observes canonical mode names.
- */
-function migrateAutoInProjectAliasInConfig<T extends { permissionMode?: string }>(
-  config: T,
-): T {
-  if (config.permissionMode !== 'auto-in-project') {
-    return config;
-  }
-  try {
-    withCoreConfigWriteLock(KODAX_CONFIG_FILE, () => {
-      const persisted = readPersistedCoreConfig();
-      if (persisted?.value.permissionMode !== 'auto-in-project') return;
-      const next = persisted.raw.replace(
-        /("permissionMode"\s*:\s*)"auto-in-project"/,
-        '$1"auto"',
-      );
-      if (next !== persisted.raw) writeCoreConfigAtomically(KODAX_CONFIG_FILE, next);
-    });
-  } catch {
-    // Best-effort self-heal. The in-memory canonicalization below still applies,
-    // while a competing KodaX writer remains authoritative on disk.
-  }
-  return { ...config, permissionMode: 'auto' } as T;
-}
-
 // Read version from package.json dynamically - 动态读取版本号
 // In standalone binary builds (Bun --compile), package.json is not on disk;
 // the build script injects `process.env.KODAX_VERSION` via --define so this
@@ -1161,14 +1101,12 @@ export function loadConfig(): {
         // See the Extension-domain note above.
       }
       const { sandbox: _ignoredLegacySandbox, ...activeCore } = migrated;
-      return migrateAutoInProjectAliasInConfig(
-        migrateLegacyPermissionModeInConfig({
-          ...activeCore,
-          reasoningMode: collapsedReasoning,
-          extensions: normalizeConfiguredExtensions(effectiveExtensions),
-          mcpServers: effectiveMcpServers,
-        }),
-      );
+      return {
+        ...activeCore,
+        reasoningMode: collapsedReasoning,
+        extensions: normalizeConfiguredExtensions(effectiveExtensions),
+        mcpServers: effectiveMcpServers,
+      };
     }
   } catch (error) {
     if (error instanceof InvalidAgentModeConfigError) throw error;

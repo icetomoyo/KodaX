@@ -15,10 +15,6 @@ function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export function legacyA2APrincipalKey(principal: A2APrincipalIdentity): string {
-  return sha256(`${principal.subject}\0${principal.tenant ?? ''}`);
-}
-
 export function realmA2APrincipalKey(principal: A2ARealmPrincipalIdentity): string {
   return sha256(JSON.stringify([
     principal.securityRealm,

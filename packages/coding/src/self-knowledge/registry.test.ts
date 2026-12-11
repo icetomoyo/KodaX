@@ -422,8 +422,6 @@ describe('FEATURE_218 manual registry', () => {
     expect(doctor).toContain('--verify-storage');
     expect(doctor).toContain('--writers-stopped');
     expect(install).toContain('Windows has no arm64 build');
-    expect(a2a).toContain('--confirm-daemons-stopped');
-    expect(a2a).toContain('--confirm-server-stopped');
     expect(sdk).toContain('UUIDv7');
     expect(sdk).toContain('X-Session-Id');
     expect(sdk).toContain('machine-local approval recorded at activation');
@@ -841,7 +839,6 @@ describe('FEATURE_218 manual registry', () => {
     expect(a2a.content).toContain('~/.kodax/integrations/a2a.json');
     expect(a2a.content).toContain('version 2');
     expect(a2a.content).toContain('a2a add|list|test|call|enable|disable|remove');
-    expect(a2a.content).toContain('a2a migrate');
     expect(a2a.content).toContain('a2a expose');
     expect(a2a.content).toContain('a2a serve');
     expect(a2a.content).toContain('same trusted origin');
@@ -849,9 +846,6 @@ describe('FEATURE_218 manual registry', () => {
     expect(a2a.content).toContain('OAuth Resource Server');
     expect(a2a.content).toContain('external Authorization Server');
     expect(a2a.content).toContain('securityRealm');
-    expect(a2a.content).toContain('a2a migrate-tasks');
-    expect(a2a.content).toContain('--confirm-server-stopped');
-    expect(a2a.content).toContain('migrateA2ALegacyTaskOwners()');
     expect(a2a.content).toContain('does not cancel');
     expect(a2a.content).toContain('original Runtime run');
     expect(a2a.content).toContain('stable opaque cursor');

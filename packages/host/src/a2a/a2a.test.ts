@@ -24,14 +24,12 @@ import {
   createKodaXA2AServer,
   discoverA2ARegistration,
   assertSafeA2AUrl,
-  migrateA2ALegacyTaskOwners,
   safeA2AFetch,
   parseA2AAgentCard,
   parseA2ATask,
   type A2AServerEvent,
   type A2ATask,
 } from './index.js';
-import { legacyA2APrincipalKey } from './principal-key.js';
 import { A2AFileTaskStore } from './task-store.js';
 
 const roots: string[] = [];
@@ -799,7 +797,7 @@ describe('FEATURE_267 bidirectional A2A', () => {
     }
   });
 
-  it('keeps pre-realm tasks hidden until an explicit offline owner migration restores access', async () => {
+  it('keeps pre-realm tasks hidden during normal serving', async () => {
     const dataDir = temporaryRoot();
     const realm = 'bearer-env:KODAX_A2A_TOKEN';
     const message = {
@@ -821,7 +819,7 @@ describe('FEATURE_267 bidirectional A2A', () => {
     const taskFile = path.join(dataDir, 'tasks.json');
     const records = JSON.parse(readFileSync(taskFile, 'utf8')) as Array<Record<string, unknown>>;
     expect(records).toHaveLength(1);
-    records[0]!.principalKey = legacyA2APrincipalKey({ subject: 'caller-1' });
+    records[0]!.principalKey = 'pre-realm-unversioned-key';
     delete records[0]!.principalKeyScheme;
     writeFileSync(taskFile, `${JSON.stringify(records, null, 2)}\n`, 'utf8');
 
@@ -831,33 +829,12 @@ describe('FEATURE_267 bidirectional A2A', () => {
       authentication: authenticationForRealm(realm),
     });
     await hidden.whenReady();
-    const inaccessible = await hidden.handle(directRpcRequest('GetTask', { id: taskId }));
-    expect((await inaccessible.json() as { readonly error: { readonly code: number } }).error.code)
-      .toBe(-32001);
-    await hidden.close();
-
-    expect(migrateA2ALegacyTaskOwners({
-      dataDir,
-      mappings: [{ subject: 'caller-1', securityRealm: realm }],
-      apply: true,
-    })).toMatchObject({ matchedLegacyTaskCount: 1 });
-
-    const restoredBase = serverOptions(fakeRuntime(), dataDir);
-    const restored = createKodaXA2AServer({
-      ...restoredBase,
-      authentication: authenticationForRealm(realm),
-    });
-    await restored.whenReady();
     try {
-      const recovered = await restored.handle(directRpcRequest('GetTask', { id: taskId }));
-      expect((await recovered.json() as { readonly result: { readonly id: string } }).result.id)
-        .toBe(taskId);
-      const retried = await restored.handle(directRpcRequest('SendMessage', { message }));
-      expect((await retried.json() as {
-        readonly result: { readonly task: { readonly id: string } };
-      }).result.task.id).toBe(taskId);
+      const inaccessible = await hidden.handle(directRpcRequest('GetTask', { id: taskId }));
+      expect((await inaccessible.json() as { readonly error: { readonly code: number } }).error.code)
+        .toBe(-32001);
     } finally {
-      await restored.close();
+      await hidden.close();
     }
   });
 
