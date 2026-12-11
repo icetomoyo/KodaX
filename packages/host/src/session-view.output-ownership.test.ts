@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { FileSessionStorage } from '@kodax-ai/repl';
+import { FileSessionStorage } from './headless.js';
 import type { KodaXSessionData } from '@kodax-ai/agent';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';
 import { SessionViewOwner, persistSessionViewItems, restoreSessionViewItems, mergeSessionViewItems } from './session-view.js';

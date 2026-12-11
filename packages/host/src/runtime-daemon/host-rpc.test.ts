@@ -19,7 +19,7 @@ import {
   type KodaXCustomProviderConfig, type KodaXMessage, type KodaXProviderConfig, type KodaXStreamResult, type OAuthSessionRecord, type OAuthSessionStore,
 } from '@kodax-ai/llm';
 import { sessionVisualMediaDirectory } from '@kodax-ai/agent/media';
-import { FileSessionStorage } from '@kodax-ai/repl';
+import { FileSessionStorage } from '../headless.js';
 
 import { createKodaXRuntime } from '../../../../tests/runtime-fixture.js';
 import { createKodaXArtifactHostPort } from '../../../artifacts/src/host-port.js';

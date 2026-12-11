@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { FileSessionStorage } from '@kodax-ai/repl';
+import { FileSessionStorage } from './headless.js';
 import { SessionViewOwner } from './session-view.js';
 
 it.each([false, true])('drains an in-flight view read before close permits removal of its storage root (released=%s)', async released => {

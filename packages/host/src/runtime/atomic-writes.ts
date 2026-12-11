@@ -36,20 +36,11 @@ export function writeRuntimeTextAtomic(file: string, content: string): void {
   } catch (error: unknown) {
     cleanupErrors.push(error);
   }
-  if (!operationCompleted) {
-    if (cleanupErrors.length > 0) {
-      throw new AggregateError(
-        [operationError, ...cleanupErrors],
-        `Runtime atomic write and cleanup both failed: ${file}`,
-      );
-    }
-    throw operationError;
-  }
-  if (cleanupErrors.length === 1) throw cleanupErrors[0];
-  if (cleanupErrors.length > 1) {
+  if (cleanupErrors.length > 0) {
     throw new AggregateError(
-      cleanupErrors,
-      `Runtime atomic-write cleanup failed: ${file}`,
+      [operationError, ...cleanupErrors],
+      `Runtime atomic write and cleanup both failed: ${file}`,
     );
   }
+  throw operationError;
 }

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ClientObservationStatus, ClientViewItem } from '@kodax-ai/coding/client-contract';
-import { createRetryHistoryItem } from '@kodax-ai/repl';
+import { createRetryHistoryItem } from '../headless.js';
 
 import type { HostIncident } from '../host-protocol/codec.js';
 import { LocalSessionView, SessionView } from '../host-protocol/view.js';

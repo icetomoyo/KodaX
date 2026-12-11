@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ExternalAgentRegistration } from '@kodax-ai/agent';
 import { createKodaXRuntime } from "../../../../tests/runtime-fixture.js";
-import { writeIntegrationDocument } from '@kodax-ai/repl';
+import { writeIntegrationDocument } from '../headless.js';
 import {
   A2A_EXECUTOR_ID,
   createConfiguredA2ARuntimeIntegration,

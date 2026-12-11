@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { inspectStorageRepair, applyStorageRepair, confirmStorageRepair } from './storage-repair.js';
 import { createRuntimeAgentExecutorPlaneStore } from './runtime-agent-store.js';
-import { withCoreConfigWriteLock, CoreConfigWriteConflictError } from '../../repl/src/common/core-config-lock.js';
+import { withCoreConfigWriteLock, CoreConfigWriteConflictError } from './common/core-config-lock.js';
 import { createExtensionStore, createAgentExecutorPlane } from '@kodax-ai/agent';
 import { A2AFileTaskStore } from './a2a/task-store.js';
 

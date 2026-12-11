@@ -64,10 +64,12 @@ import { resolveSessionPreparationRoot } from './workspace-sandbox-roots.js';
 import { type AgentActorOwner, type AgentExecutorPlane, cleanupManagedRunChildProcess } from '@kodax-ai/agent';
 import {
   getAllRegisteredTools,
+  inspectRepoIntelligenceProject,
   isSameFilesystemPath,
   KODAX_DEFAULT_PROVIDER,
   listRunScopedTools,
   loadExecPolicy,
+  prepareRepoIntelligenceProject,
   type RepoIntelSupervisor,
   resolveWorkMode,
   withExtensionRuntimeContext,
@@ -131,9 +133,8 @@ export function createHostFacade({
     const settings = resolveEffectiveRuntimeSessionSettings(config, (await settingsOwner.read(sessionId)).value, true);
     const workspaceRoot = resolveSessionPreparationRoot(session, settings);
     const context = { executionCwd: workspaceRoot, gitRoot: session.gitRoot };
-    const repo = await import('@kodax-ai/coding');
-    const status = prewarm ? await repo.prepareRepoIntelligenceProject(context, { mode: settings.repoIntelligenceMode })
-      : repo.inspectRepoIntelligenceProject(context, { mode: settings.repoIntelligenceMode });
+    const status = prewarm ? await prepareRepoIntelligenceProject(context, { mode: settings.repoIntelligenceMode })
+      : inspectRepoIntelligenceProject(context, { mode: settings.repoIntelligenceMode });
     return { ...status, sessionId, runtimeId: identity.runtimeId, workspaceRoot };
   };
   const runtime: KodaXRuntime = {
@@ -183,7 +184,6 @@ export function createHostFacade({
         ensureOpen();
         await sessionAdmission.loadRequired(sessionId);
         return withExtensionRuntimeContext(async () => {
-          const { getAllRegisteredTools } = await import('@kodax-ai/coding');
           return getAllRegisteredTools().map(tool => ({ name: tool.name, sideEffect: tool.sideEffect,
             planModeAllowed: tool.planModeAllowed === true }));
         }, integrations.forSession(sessionId));

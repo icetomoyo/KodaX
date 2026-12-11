@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { expect, it, vi } from 'vitest';
-import { withCoreConfigWriteLock, writeCoreConfigAtomically } from '@kodax-ai/repl';
+import { withCoreConfigWriteLock, writeCoreConfigAtomically } from '../headless.js';
 import { readRuntimeDaemonState, resolveRuntimeDaemonPaths, writeRuntimeDaemonState } from './state.js';
 
 it.skipIf(process.platform !== 'win32').each(['daemon', 'configuration'] as const)

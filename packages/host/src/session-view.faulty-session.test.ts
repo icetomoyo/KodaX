@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { FileSessionStorage } from '@kodax-ai/repl';
+import { FileSessionStorage } from './headless.js';
 import type { KodaXMessage } from '@kodax-ai/llm';
 import { SessionViewOwner, restoreSessionViewItems } from './session-view.js';
 import type { ClientSessionView } from '@kodax-ai/coding/client-contract';

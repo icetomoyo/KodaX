@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 let configHome = "";
 let previousKodaXHome: string | undefined;
 let coding: typeof import("@kodax-ai/coding");
-let repl: typeof import("@kodax-ai/repl");
+let headless: typeof import("./headless.js");
 let createIntegrationEventBridge: typeof import("./integration-hot-reload.js").createIntegrationEventBridge;
 let startIntegrationHotReload: typeof import("./integration-hot-reload.js").startIntegrationHotReload;
 
@@ -19,13 +19,13 @@ beforeAll(async () => {
   );
   process.env.KODAX_HOME = configHome;
   vi.resetModules();
-  const [codingModule, replModule, hotReloadModule] = await Promise.all([
+  const [codingModule, headlessModule, hotReloadModule] = await Promise.all([
     import("@kodax-ai/coding"),
-    import("@kodax-ai/repl"),
+    import("./headless.js"),
     import("./integration-hot-reload.js"),
   ]);
   coding = codingModule;
-  repl = replModule;
+  headless = headlessModule;
   createIntegrationEventBridge = hotReloadModule.createIntegrationEventBridge;
   startIntegrationHotReload = hotReloadModule.startIntegrationHotReload;
 });
@@ -119,7 +119,7 @@ describe("integration hot reload", () => {
       ).toBeUndefined();
       expect(events).toContainEqual(expect.stringMatching(/mcp:.*invalid/i));
 
-      repl.writeIntegrationDocument({
+      headless.writeIntegrationDocument({
         domain: "mcp",
         configHome,
         document: {
@@ -133,7 +133,7 @@ describe("integration hot reload", () => {
             },
           },
         },
-        validate: repl.parseMcpIntegrationDocument,
+        validate: headless.parseMcpIntegrationDocument,
       });
       await waitUntil(() => runtime.hasCapabilityProvider("mcp"));
       expect(events).toContainEqual(
@@ -156,11 +156,11 @@ describe("integration hot reload", () => {
       }`,
         "utf8",
       );
-      repl.writeIntegrationDocument({
+      headless.writeIntegrationDocument({
         domain: "extensions",
         configHome,
         document: { version: 1, paths: [extensionPath] },
-        validate: repl.parseExtensionsIntegrationDocument,
+        validate: headless.parseExtensionsIntegrationDocument,
       });
       await waitUntil(
         () => runtime.getDiagnostics().loadedExtensions.length === 1,
@@ -170,7 +170,7 @@ describe("integration hot reload", () => {
       );
 
       writeFileSync(
-        repl.resolveIntegrationConfigPath("extensions", configHome),
+        headless.resolveIntegrationConfigPath("extensions", configHome),
         JSON.stringify({ version: 1, paths: [42] }),
         "utf8",
       );
