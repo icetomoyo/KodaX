@@ -31,6 +31,7 @@
 import { spawn } from 'child_process';
 import { promises as fs } from 'fs';
 import path from 'path';
+import { getProviderCredentialEnvironmentNames } from '@kodax-ai/llm';
 
 import {
   cleanupWorktree,
@@ -258,19 +259,24 @@ function buildSpawnEnv(opts: {
   alias: ModelAlias;
   variant: EvalVariant;
   extraEnv?: Readonly<Record<string, string>>;
-}): NodeJS.ProcessEnv {
+}) {
   const provider = providerEnv(opts.alias);
-  return {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     HOME: opts.isolatedHome,
     USERPROFILE: opts.isolatedHome,
-    [provider.name]: provider.value,
     ...variantEnv(opts.variant),
     KODAX_DISABLE_BANNER: '1',
-    // Eval-only experiment overrides (eg compaction trigger sweep). Spread
-    // last so caller can intentionally override anything above.
-    ...(opts.extraEnv ?? {}),
+    ...opts.extraEnv,
   };
+  // Filter after experiment overrides. Windows resolves names case-insensitively.
+  const credentials = new Set(getProviderCredentialEnvironmentNames().map(name => name.toUpperCase()));
+  credentials.add('HAIZHI_TOKENHUB_API_KEY'); // Direct benchmark target outside the registry.
+  for (const name of Object.keys(env)) {
+    if (credentials.has(name.toUpperCase())) delete env[name];
+  }
+  env[provider.name] = provider.value;
+  return { env, key: provider.value };
 }
 
 /**
@@ -322,6 +328,12 @@ export async function runAgentTaskInWorktree(
   const startedAt = Date.now();
 
   try {
+    const { env, key } = buildSpawnEnv({
+      isolatedHome,
+      alias: input.alias,
+      variant: input.variant,
+      extraEnv: input.extraEnv,
+    });
     await new Promise<void>((resolve) => {
       // Windows-only: shell:true for PATH-resolved `.cmd`/`.bat` shims (the
       // global `kodax` install is a `.cmd` wrapper). When the caller passed
@@ -332,12 +344,7 @@ export async function runAgentTaskInWorktree(
         process.platform === 'win32' && !input.binOverride;
       const child = spawn(command, args, {
         cwd: handle.path,
-        env: buildSpawnEnv({
-          isolatedHome,
-          alias: input.alias,
-          variant: input.variant,
-          extraEnv: input.extraEnv,
-        }),
+        env,
         shell: needsShell,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -380,6 +387,12 @@ export async function runAgentTaskInWorktree(
       ? await readSessionJsonlWithRetry(sessionJsonlPath)
       : null;
     const filesChanged = await listFilesChangedInWorktree(handle);
+    // Mask before truncation so a key crossing the tail boundary cannot survive in part.
+    const escapedKey = JSON.stringify(key).slice(1, -1);
+    const redact = (text: string) => {
+      const masked = text.replaceAll(key, '[REDACTED]');
+      return escapedKey === key ? masked : masked.replaceAll(escapedKey, '[REDACTED]');
+    };
 
     return {
       caseId: input.caseId,
@@ -390,10 +403,10 @@ export async function runAgentTaskInWorktree(
       timedOut,
       durationMs,
       sessionJsonlPath,
-      sessionJsonlContent,
+      sessionJsonlContent: sessionJsonlContent?.replaceAll(escapedKey, '[REDACTED]') ?? null,
       filesChanged,
-      stdoutTail: tail(stdout, TAIL_BYTES),
-      stderrTail: tail(stderr, TAIL_BYTES),
+      stdoutTail: tail(redact(stdout), TAIL_BYTES),
+      stderrTail: tail(redact(stderr), TAIL_BYTES),
     };
   } finally {
     // Move sessionJsonl out of isolatedHome before nuking, so caller can

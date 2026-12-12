@@ -24,11 +24,12 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 import { tmpdir } from 'os';
-import { describe, expect, it, afterEach, beforeEach } from 'vitest';
+import { describe, expect, it, afterEach, beforeEach, vi } from 'vitest';
 
 import { runH2BoundaryEval } from './h2-boundary-runner.js';
 
 const repoRoot = process.cwd();
+const FAKE_KEY = 'fake-"key.for+plumbing-test';
 
 /**
  * Write a small node script that pretends to be `kodax`. It:
@@ -64,8 +65,12 @@ fs.mkdirSync(sessionsDir, { recursive: true });
 
 const sessionId = 'fake-' + Date.now();
 const sessionPath = path.join(sessionsDir, sessionId + '.jsonl');
+const key = process.env.DEEPSEEK_API_KEY;
+if (key !== ${JSON.stringify(FAKE_KEY)}) throw new Error('Expected the test provider key');
 const events = [
   { type: 'meta', title: prompt.slice(0, 80), provider, model },
+  { type: 'diagnostic', key, otherKeyPresent: !!(process.env.OPENAI_API_KEY ||
+      process.env.Kimi_Code_Api_Key || process.env.HAIZHI_TOKENHUB_API_KEY) },
   { type: 'env', forceMaxHarness: process.env.KODAX_FORCE_MAX_HARNESS || null,
                    plannerInputFilter: process.env.KODAX_PLANNER_INPUTFILTER || null },
   { type: 'simulated_tool_call', name: 'write', file: ${JSON.stringify(touchFile)} },
@@ -76,8 +81,9 @@ fs.writeFileSync(sessionPath, events.map(e => JSON.stringify(e)).join('\\n'));
 fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(touchFile)}),
                  'fake kodax run for ' + sessionId);
 
-process.stdout.write('FAKE_KODAX_OK session=' + sessionId);
-process.exit(0);
+process.stdout.write('FAKE_KODAX_OK session=' + sessionId + ' ' + key + ' ' + key + ' sk-fixture-only');
+// The unredacted key straddles the tail boundary.
+process.stderr.write(key + 'x'.repeat(64 * 1024 - '[REDACTED]'.length));
 `;
   await fs.writeFile(scriptPath, body, 'utf8');
   return scriptPath;
@@ -88,22 +94,16 @@ const ALIAS_KEY_ENV = 'DEEPSEEK_API_KEY';
 
 describe('h2-boundary-runner — end-to-end plumbing (fake kodax)', () => {
   const cleanups: Array<() => Promise<void>> = [];
-  let originalKey: string | undefined;
-
   beforeEach(() => {
-    // Stub the API key the alias expects so providerEnv() doesn't throw.
-    originalKey = process.env[ALIAS_KEY_ENV];
-    process.env[ALIAS_KEY_ENV] = 'fake-key-for-plumbing-test';
+    vi.stubEnv(ALIAS_KEY_ENV, FAKE_KEY);
+    vi.stubEnv('OPENAI_API_KEY', 'unused-test-key');
+    vi.stubEnv('Kimi_Code_Api_Key', 'mixed-case-test-key');
+    vi.stubEnv('HAIZHI_TOKENHUB_API_KEY', 'local-test-key');
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     for (const c of cleanups.splice(0)) await c();
-  });
-
-  // Restore the real key after each test — vitest doesn't auto-isolate envs.
-  afterEach(() => {
-    if (originalKey === undefined) delete process.env[ALIAS_KEY_ENV];
-    else process.env[ALIAS_KEY_ENV] = originalKey;
   });
 
   // Worktree setup + subprocess spawn + git diff add up to 1-3s on a hot
@@ -148,6 +148,12 @@ describe('h2-boundary-runner — end-to-end plumbing (fake kodax)', () => {
     const jsonl = await fs.readFile(path.join(cell.persistedAt, 'session.jsonl'), 'utf8');
     expect(jsonl).toMatch(/"forceMaxHarness":"H2"/);  // variant H2-A → KODAX_FORCE_MAX_HARNESS=H2
     expect(jsonl).toMatch(/"plannerInputFilter":null/);  // H2-A doesn't set strip-reasoning
+    expect(JSON.parse(jsonl.split('\n')[1])).toMatchObject({ key: '[REDACTED]', otherKeyPresent: false });
+    expect(cell.task.sessionJsonlContent).toBe(jsonl);
+    expect(cell.task.stdoutTail).toContain('[REDACTED] [REDACTED] sk-fixture-only');
+    expect(cell.task.stderrTail.startsWith('[REDACTED]')).toBe(true);
+    expect(await fs.readFile(path.join(cell.persistedAt, 'stdout.tail.txt'), 'utf8')).toBe(cell.task.stdoutTail);
+    expect(await fs.readFile(path.join(cell.persistedAt, 'stderr.tail.txt'), 'utf8')).toBe(cell.task.stderrTail);
 
     // Generator effect captured: filesChanged includes EVAL_TOUCHED.txt
     expect(cell.task.filesChanged).toContain('EVAL_TOUCHED.txt');
