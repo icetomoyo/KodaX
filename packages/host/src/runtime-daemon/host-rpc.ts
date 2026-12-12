@@ -212,12 +212,12 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
       { sessionId, name, ...(args !== undefined ? { args } : {}) })) ?? undefined,
   }),
   'skill.list': async ({ sessionId, project, projectRoot }, caller) => {
-    const root = sessionId && !project && !projectRoot ? undefined : await catalogProject(caller, project, projectRoot);
+    const root = await skillCatalogProjectRoot(caller, sessionId, project, projectRoot);
     const skills = await caller.engine('skill.list', ({ runtime }) => runtime.catalog.skills(defined({ sessionId, projectRoot: root })));
     return { items: skills.map(toHostSkill) };
   },
   'skill.get': async ({ sessionId, name, project, projectRoot }, caller) => {
-    const root = sessionId && !project && !projectRoot ? undefined : await catalogProject(caller, project, projectRoot);
+    const root = await skillCatalogProjectRoot(caller, sessionId, project, projectRoot);
     const skill = await caller.engine('skill.describe', ({ runtime }) => runtime.catalog.describeSkill(
       defined({ name, sessionId, projectRoot: root })));
     return { skill: skill ? toHostSkill(skill) : undefined };
@@ -2046,6 +2046,16 @@ async function catalogProject(
   projectRoot: string | undefined,
 ): Promise<string | undefined> {
   return await namedProject(caller, project, projectRoot) ?? await caller.workspace?.resolve('.');
+}
+
+async function skillCatalogProjectRoot(
+  caller: HostCaller,
+  sessionId: string | undefined,
+  project: string | undefined,
+  projectRoot: string | undefined,
+): Promise<string | undefined> {
+  if (sessionId && !project && !projectRoot) return undefined;
+  return catalogProject(caller, project, projectRoot);
 }
 
 /** The notes of the project named, else of the one a Session created without a project works in. */

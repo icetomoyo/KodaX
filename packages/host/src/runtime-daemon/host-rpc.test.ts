@@ -2651,6 +2651,11 @@ describe('v2 Session policy served by the Host', () => {
       expect(await owner.request('skill.get', { ...query, name: 'private-method' })).toEqual({});
     }
     expect(await owner.request('skill.get', { sessionId: session.id, name: 'excluded-method' })).toEqual({});
+
+    // Deleting a persisted skillDir must not brick later skill discovery or Runs on that session.
+    await rm(dir, { recursive: true, force: true });
+    expect(await owner.request('skill.list', { sessionId: session.id })).toEqual({ items: [] });
+    expect(await owner.request('skill.get', { sessionId: session.id, name: 'private-method' })).toEqual({});
   });
 
   it('uses the same private Skill for the Run catalog, explicit invocation and the skill tool', async () => {

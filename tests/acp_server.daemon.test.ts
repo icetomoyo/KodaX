@@ -192,14 +192,14 @@ it('shares ACP sessions across editors, detaches cleanly and reopens persisted s
     const stdio = { name: fixture.serverId, command: process.execPath, args: [path.basename(fixture.scriptPath)],
       env: [{ name: 'ACP_INSTANCE', value: 'first' }] };
     const mcpSession = await client.newSession({ cwd: homeDir, mcpServers: [stdio] });
-    expect(menus(notifications, mcpSession.sessionId)).toContain('skill:editor-private');
+    await vi.waitFor(() => expect(menus(notifications, mcpSession.sessionId)).toContain('skill:editor-private'));
     const other = new KodaXAcpServer({ homeDir, logLevel: 'off' });
     let draftId: string;
     try {
       const peer = connectAcp(other);
       await peer.client.initialize(initialize);
       draftId = (await peer.client.newSession({ cwd: homeDir, mcpServers: [] })).sessionId;
-      expect(menus(peer.notifications, draftId)).toContain('compact');
+      await vi.waitFor(() => expect(menus(peer.notifications, draftId)).toContain('compact'));
       expect(menus(peer.notifications, draftId)).not.toContain('skill:editor-private');
     } finally { await other.dispose(); }
     const reopened = { sessionId: mcpSession.sessionId, cwd: homeDir };
@@ -288,7 +288,7 @@ it('shares ACP sessions across editors, detaches cleanly and reopens persisted s
       await expect(peer.client.unstable_resumeSession({ sessionId: draftId, cwd: homeDir })).rejects.toMatchObject({ code: -32002 });
       await peer.client.unstable_resumeSession(reopened);
       expect(peer.notifications.some(({ update }) => update.sessionUpdate.endsWith('_chunk'))).toBe(false);
-      expect(menus(peer.notifications, mcpSession.sessionId)).toContain('skill:editor-private');
+      await vi.waitFor(() => expect(menus(peer.notifications, mcpSession.sessionId)).toContain('skill:editor-private'));
       await peer.client.loadSession({ ...reopened, mcpServers: [] });
       expect(peer.notifications).toContainEqual(expect.objectContaining({ update: {
         sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '[Attached image]' },

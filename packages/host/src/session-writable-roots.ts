@@ -18,6 +18,7 @@ import { trustedTextNativeArtifactStateRoots } from './windows-native-artifacts.
 /** Each root widens the shell sandbox, whose Windows setup grants access root by root. */
 export const MAX_WRITABLE_ROOTS = 16;
 export const MAX_READ_ONLY_ROOTS = MAX_WRITABLE_ROOTS;
+export const MAX_SKILL_DIRS = MAX_WRITABLE_ROOTS;
 
 export interface SessionRootConflictOptions {
   readonly workspaceRoot?: string;
@@ -102,7 +103,7 @@ export function normalizeWritableRoots(value: unknown): string[] {
 
 /** Validate discovery roots without granting the Session a writable sandbox mount. */
 export function normalizeSkillDirs(value: unknown): string[] {
-  return normalizeSessionRoots(value, 'skillDirs', 16);
+  return normalizeSessionRoots(value, 'skillDirs', MAX_SKILL_DIRS);
 }
 
 /** Checks a requested read-only root list; a list the client got wrong fails with `invalid_params`. */
@@ -159,6 +160,21 @@ export function assertSessionRootsCompatible(options: SessionRootConflictOptions
 /** The stored roots a Run may use when it starts: one removed or now protected since it was chosen is left out. */
 export function usableWritableRoots(roots: readonly string[] | undefined): string[] {
   return (roots ?? []).filter(root => sessionRootRefusal(root) === undefined);
+}
+
+/** The stored skill directories a Session may discover from: one removed or now protected since it was chosen is left out. */
+export function usableSkillDirs(dirs: readonly string[] | undefined): string[] {
+  const usable: string[] = [];
+  const seen = new Set<string>();
+  for (const dir of dirs ?? []) {
+    if (sessionRootRefusal(dir) !== undefined) continue;
+    const resolved = canonical(dir);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    usable.push(resolved);
+    if (usable.length >= MAX_SKILL_DIRS) break;
+  }
+  return usable;
 }
 
 /** The stored read-only roots a Run may use when it starts: one removed, now protected, or now conflicting is left out. */

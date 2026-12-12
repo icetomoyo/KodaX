@@ -26,11 +26,15 @@ async function connect(mode: 'answer' | 'hold' | 'brief' = 'brief') {
   const requests = new TransformStream<Uint8Array, Uint8Array>();
   const replies = new TransformStream<Uint8Array, Uint8Array>();
   const updates: SessionNotification['update'][] = [];
+  const notifications: SessionNotification[] = [];
   server.attach(requests.readable, replies.writable);
-  const acp = new ClientSideConnection(() => ({ sessionUpdate: async ({ update }) => { updates.push(update); },
+  const acp = new ClientSideConnection(() => ({ sessionUpdate: async (notification) => {
+    notifications.push(notification);
+    updates.push(notification.update);
+  },
     requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }) }), ndJsonStream(requests.writable, replies.readable));
   const { agentCapabilities } = await acp.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} });
-  return { ...host, acp, agentCapabilities, updates };
+  return { ...host, acp, agentCapabilities, updates, notifications };
 }
 
 it('streams a long assistant response once across live and committed Host views', async () => {
@@ -113,8 +117,8 @@ it('returns the native busy conflict while a prompt from the same client is runn
   }
 }, 30_000);
 
-it('publishes compact and user-invocable skills when creating, loading and resuming a session', async () => {
-  const { acp, homeDir, updates } = await connect();
+it('publishes compact and user-invocable skills after creating, loading and resuming a session', async () => {
+  const { acp, homeDir, updates, notifications } = await connect();
   const skills = path.join(homeDir, '.kodax', 'skills');
   for (const [name, invocable] of [['publish-notes', true], ['background-reference', false]] as const) {
     await mkdir(path.join(skills, name), { recursive: true });
@@ -123,10 +127,13 @@ it('publishes compact and user-invocable skills when creating, loading and resum
     ].join('\n'));
   }
   const { sessionId } = await acp.newSession({ cwd: homeDir, mcpServers: [] });
+  // Clients do not know sessionId until NewSessionResponse resolves; available_commands_update must not arrive earlier.
+  expect(notifications.some(frame => frame.sessionId === sessionId && frame.update.sessionUpdate === 'available_commands_update')).toBe(false);
+  await vi.waitFor(() => expect(updates.filter(update => update.sessionUpdate === 'available_commands_update')).toHaveLength(1));
   await acp.loadSession({ sessionId, cwd: homeDir, mcpServers: [] });
   await acp.unstable_resumeSession({ sessionId, cwd: homeDir });
+  await vi.waitFor(() => expect(updates.filter(update => update.sessionUpdate === 'available_commands_update')).toHaveLength(3));
   const menus = updates.filter(update => update.sessionUpdate === 'available_commands_update');
-  expect(menus).toHaveLength(3);
   for (const { availableCommands } of menus) {
     expect(availableCommands).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: 'compact', input: { hint: 'Optional focus instructions for compaction' } }),

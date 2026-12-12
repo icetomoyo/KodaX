@@ -5,6 +5,7 @@ import { Readable, Writable } from 'node:stream';
 import {
   type AgentSideConnection,
   type Agent,
+  type AvailableCommand,
   type ContentBlock,
   type InitializeRequest,
   type ImageContent,
@@ -808,7 +809,7 @@ export class KodaXAcpServer implements Agent {
         : rt;
     }
 
-    const configuration = await acpRequest(this.sessionConfiguration(session), sessionId);
+    const { state: configuration, availableCommands } = await acpRequest(this.sessionConfiguration(session), sessionId);
     this.sessions.set(sessionId, session);
     this.events.emit({
       type: 'session_created',
@@ -817,6 +818,7 @@ export class KodaXAcpServer implements Agent {
       permissionMode: session.permissionMode,
       mcpServers: clientMcpServers.length,
     });
+    this.scheduleAvailableCommands(sessionId, availableCommands);
 
     return { sessionId, ...configuration };
   }
@@ -853,29 +855,48 @@ export class KodaXAcpServer implements Agent {
     }
     const session = this.sessions.get(sessionId) ?? { sessionId, cwd, activeRunIds: new Set<string>(),
       cancellationGeneration: 0, permissionMode: this.defaultPermissionMode };
-    const configuration = await this.sessionConfiguration(session);
+    const { state: configuration, availableCommands } = await this.sessionConfiguration(session);
     this.sessions.set(sessionId, session);
+    this.scheduleAvailableCommands(sessionId, availableCommands);
     return configuration;
   }
 
-  private async sessionConfiguration(session: KodaXAcpSessionState): Promise<LoadSessionResponse> {
-    if (!this.hostReady) return { modes: buildModeState(session.permissionMode) };
+  private async sessionConfiguration(session: KodaXAcpSessionState): Promise<{
+    state: LoadSessionResponse;
+    availableCommands?: AvailableCommand[];
+  }> {
+    if (!this.hostReady) return { state: { modes: buildModeState(session.permissionMode) } };
     const { client } = await this.hostReady;
     const { sessionId } = session;
     const [{ state }, { items: skills }] = await Promise.all([
       readAcpConfig(client, sessionId, this.defaultPermissionMode), client.call('skill.list', { sessionId }),
     ]);
-    await this.sendSessionUpdate({ sessionId, update: { sessionUpdate: 'available_commands_update', availableCommands: [
+    const availableCommands: AvailableCommand[] = [
       { name: 'compact', description: 'Summarize the session context.', input: { hint: 'Optional focus instructions for compaction' } },
       ...skills.filter(skill => skill.userInvocable !== false).map(skill => ({
         name: `skill:${skill.name}`, description: skill.description, _meta: { kind: 'skill', scope: skill.source, path: skill.path },
         ...(skill.argumentHint ? { input: { hint: skill.argumentHint } } : {}),
       })),
-    ] } });
+    ];
     session.permissionMode = state.modes.currentModeId;
     session.sentConfigOptions = JSON.stringify(state.configOptions);
     session.observedConfig = undefined;
-    return state;
+    return { state, availableCommands };
+  }
+
+  private scheduleAvailableCommands(sessionId: string, availableCommands?: AvailableCommand[]): void {
+    if (!availableCommands) return;
+    setImmediate(() => {
+      if (!this.connection || this.connection.signal.aborted || !this.sessions.has(sessionId)) return;
+      void this.sendSessionUpdate({
+        sessionId,
+        update: { sessionUpdate: 'available_commands_update', availableCommands },
+      }).catch((error: unknown) => {
+        if (this.connection?.signal.aborted || !this.sessions.has(sessionId)) return;
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.error(`ACP available_commands_update failed for ${sessionId}: ${message}`);
+      });
+    });
   }
 
   async setSessionConfigOption(params: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse> {

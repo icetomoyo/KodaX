@@ -53,29 +53,42 @@ async function itemUpdates(client: KodaXHostClient<'local'>, sessionId: string, 
   return [{ sessionUpdate, content: { type: 'text', text } }];
 }
 
+async function collectHistorySnapshot(
+  client: KodaXHostClient<'local'>,
+  sessionId: string,
+  describeTool: DescribeTool,
+): Promise<Update[]> {
+  const updates: Update[] = [];
+  let bytes = 0;
+  let cursor: string | undefined;
+  for (let pages = 0; pages < 100; pages++) {
+    let page: HostCallResult<'history.read', 'local'>;
+    try {
+      page = await client.call('history.read', { sessionId, limit: 200, cursor });
+    } catch (error) {
+      if (error instanceof HostProtocolError && error.reason === 'history_not_found' && !cursor && !updates.length) return [];
+      throw error;
+    }
+    for (let i = page.items.length - 1; i >= 0; i--) {
+      const frames = await itemUpdates(client, sessionId, page.items[i]!, describeTool);
+      for (const update of frames) bytes += Buffer.byteLength(JSON.stringify({ sessionId, update })) + 128;
+      if (bytes > REPLAY_BYTES || updates.length + frames.length > REPLAY_FRAMES) return updates.reverse();
+      updates.push(...frames.reverse());
+    }
+    cursor = page.nextCursor;
+    if (!cursor) break;
+  }
+  return updates.reverse();
+}
+
 /** Keep the most recent whole items within both limits. Collect before sending so a
  * stale cursor can restart the snapshot without duplicating notifications. */
 export async function readAcpHistory(client: KodaXHostClient<'local'>, sessionId: string, describeTool: DescribeTool): Promise<Update[]> {
   for (let attempt = 0; ; attempt++) {
-    const updates: Update[] = [];
-    let bytes = 0;
-    let cursor: string | undefined;
     try {
-      for (let pages = 0; pages < 100; pages++) {
-        const page = await client.call('history.read', { sessionId, limit: 200, cursor });
-        for (let i = page.items.length - 1; i >= 0; i--) {
-          const frames = await itemUpdates(client, sessionId, page.items[i]!, describeTool);
-          for (const update of frames) bytes += Buffer.byteLength(JSON.stringify({ sessionId, update })) + 128;
-          if (bytes > REPLAY_BYTES || updates.length + frames.length > REPLAY_FRAMES) return updates.reverse();
-          updates.push(...frames.reverse());
-        }
-        cursor = page.nextCursor;
-        if (!cursor) break;
-      }
-      return updates.reverse();
+      return await collectHistorySnapshot(client, sessionId, describeTool);
     } catch (error) {
       if (!(error instanceof HostProtocolError)) throw error;
-      if (error.reason === 'history_not_found' && !cursor && !updates.length) return [];
       if (attempt || error.kodaxCode !== 'resync_required') throw error;
     }
   }

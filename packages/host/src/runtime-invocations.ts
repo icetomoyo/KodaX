@@ -7,7 +7,7 @@
  * enforce-at-runtime policy is minted Host-side so prepared permission
  * strings are re-derived by the executor regardless of transport.
  */
-import { normalizeSkillDirs } from "./session-writable-roots.js";
+import { usableSkillDirs } from "./session-writable-roots.js";
 import { basename, dirname, join } from "node:path";
 
 import {
@@ -173,7 +173,7 @@ export function createRuntimeInvocationService(deps: {
 /** A Host-owned catalog, isolated from the process-wide registry. */
 export async function discoverSessionSkills(projectRoot: string, configHome: string, skillDirs: readonly string[] = []): Promise<SkillRegistry> {
   const sharedPaths = getDefaultSkillPaths(projectRoot).userPaths.filter(skillPath => basename(dirname(skillPath)) === '.agents');
-  const registry = new SkillRegistry(projectRoot, { userPaths: [...normalizeSkillDirs(skillDirs), join(configHome, 'skills'), ...sharedPaths] });
+  const registry = new SkillRegistry(projectRoot, { userPaths: [...usableSkillDirs(skillDirs), join(configHome, 'skills'), ...sharedPaths] });
   await registry.discover();
   return registry;
 }

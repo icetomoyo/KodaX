@@ -28,18 +28,27 @@ const ACP_PERMISSION_MODE_DEFINITIONS: SessionMode[] = [
   },
 ];
 
+function tryParseSessionMode(mode: string | undefined): AcpPermissionMode | undefined {
+  if (mode === 'auto-in-project') return 'auto';
+  if (mode && ACP_PERMISSION_MODE_IDS.includes(mode as AcpPermissionMode)) return mode as AcpPermissionMode;
+  return undefined;
+}
+
+function toThoughtLevel(effort: string | undefined): string {
+  return effort === 'none' ? 'off' : effort ?? 'auto';
+}
+
+function fromThoughtLevel(value: string): string | null {
+  if (value === 'auto') return null;
+  if (value === 'off') return 'none';
+  return value;
+}
+
 export function normalizeAcpPermissionMode(
   mode: string | undefined,
   fallback: AcpPermissionMode = 'accept-edits',
 ): AcpPermissionMode {
-  if (mode === 'auto-in-project') {
-    return 'auto';
-  }
-  if (mode && ACP_PERMISSION_MODE_IDS.includes(mode as AcpPermissionMode)) {
-    return mode as AcpPermissionMode;
-  }
-
-  return fallback;
+  return tryParseSessionMode(mode) ?? fallback;
 }
 
 export function buildModeState(currentModeId: AcpPermissionMode) {
@@ -74,7 +83,7 @@ export async function readAcpConfig(client: KodaXHostClient<'local'>, sessionId:
   const availableModels = Array.from(ids, modelId => ({ modelId, name: modelId }));
   const modes = buildModeState(normalizeAcpPermissionMode(settings.permissionMode ?? configured('permissionMode'), defaultMode));
   const { items: efforts } = await client.call('provider.reasoning.efforts', { provider, model });
-  const currentEffort = settings.effort === 'none' ? 'off' : settings.effort ?? 'auto';
+  const currentEffort = toThoughtLevel(settings.effort);
   const configOptions: SessionConfigOption[] = [
     { id: 'mode', category: 'mode', name: 'Mode', type: 'select', currentValue: modes.currentModeId,
       options: modes.availableModes.map(({ id, name, description }) => ({ value: id, name, description })) },
@@ -87,12 +96,8 @@ export async function readAcpConfig(client: KodaXHostClient<'local'>, sessionId:
 }
 
 export function parseSessionMode(mode: string | undefined): AcpPermissionMode {
-  if (mode === 'auto-in-project') {
-    return 'auto';
-  }
-  if (mode && ACP_PERMISSION_MODE_IDS.includes(mode as AcpPermissionMode)) {
-    return mode as AcpPermissionMode;
-  }
+  const parsed = tryParseSessionMode(mode);
+  if (parsed !== undefined) return parsed;
 
   throw RequestError.invalidParams(
     { modeId: mode },
@@ -114,10 +119,10 @@ export async function updateAcpConfig(client: KodaXHostClient<'local'>,
     const provider = value.slice(0, slash);
     const model = value.slice(slash + 1);
     const { items } = await client.call('provider.reasoning.efforts', { provider, model });
-    const effort = settings.effort === 'none' ? 'off' : settings.effort;
+    const effort = settings.effort === undefined ? undefined : toThoughtLevel(settings.effort);
     patch = { provider, model, ...(effort && !items.includes(effort) ? { effort: null } : {}) };
   } else if (configId === 'thought_level') {
-    patch = { effort: value === 'auto' ? null : value === 'off' ? 'none' : value };
+    patch = { effort: fromThoughtLevel(value) };
   } else {
     patch = { permissionMode: parseSessionMode(value) };
   }

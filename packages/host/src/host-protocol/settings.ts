@@ -96,11 +96,12 @@ const WritableRoots = z.array(z.string().min(1).max(4096)).max(16);
  * starts and leaves out any that no longer qualify.
  */
 const ReadOnlyRoots = z.array(z.string().min(1).max(4096)).max(16);
+const SkillDirs = z.array(z.string().min(1).max(4096)).max(16);
 
 /** What the owner on the Host's own machine is sent: the settings, plus the shell, writable roots and read-only roots it chose. */
 const LocalSettings = Settings.extend({
   shellExecution: ShellExecution.optional(),
-  skillDirs: WritableRoots.optional(),
+  skillDirs: SkillDirs.optional(),
   writableRoots: WritableRoots.optional(),
   readOnlyRoots: ReadOnlyRoots.optional(),
 });
@@ -130,7 +131,7 @@ const SettingsPatch = z.strictObject({
   /** Directories outside the project the Session may write to. Owner only: they are paths on the Host. */
   writableRoots: WritableRoots.nullable(),
   /** Additional directories to discover Skills in for this Session. */
-  skillDirs: WritableRoots.nullable(),
+  skillDirs: SkillDirs.nullable(),
   /** Directories mounted read-only for this Session. Owner only: they are paths on the Host. */
   readOnlyRoots: ReadOnlyRoots.nullable(),
 }).partial();
