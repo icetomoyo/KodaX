@@ -17,12 +17,30 @@ import {
   CoreConfigWriteConflictError,
   claimConfigLockReclamation,
   coreConfigWriteLockPath,
+  withConfigWriteLock,
   withCoreConfigWriteLock,
   writeCoreConfigAtomically,
 } from './core-config-lock.js';
 
 describe('withCoreConfigWriteLock', () => {
   afterEach(() => { vi.restoreAllMocks(); syncBuiltinESMExports(); });
+  it('requires a confirmed process identity change to reclaim a migration lock with a live PID', () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'kodax-migration-owner-'));
+    const lock = path.join(home, '.migration-lock');
+    const owner = JSON.stringify({ version: 1, nonce: 'old', pid: process.pid, processStartIdentity: 'first' });
+    const readProcessStartIdentity = vi.fn<() => string | undefined>();
+    const attempt = () => withConfigWriteLock(path.join(home, '.layout.json'), lock, () => 'acquired',
+      { kind: 'owner-record', readProcessStartIdentity });
+    try {
+      writeFileSync(lock, owner);
+      expect(attempt).toThrow(CoreConfigWriteConflictError);
+      readProcessStartIdentity.mockReturnValue('first');
+      expect(attempt).toThrow(CoreConfigWriteConflictError);
+      expect(readFileSync(lock, 'utf8')).toBe(owner);
+      readProcessStartIdentity.mockReturnValue('second');
+      expect(attempt()).toBe('acquired');
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
   it.skipIf(process.platform !== 'win32')('publishes after a transient reader denies Windows replacement', () => {
     const home = mkdtempSync(path.join(tmpdir(), 'kodax-core-rename-'));
     const file = path.join(home, 'config.json');

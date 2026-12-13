@@ -140,17 +140,31 @@ export function publishConfigLock(lockPath: string, raw: string): boolean {
   }
 }
 
-function reclaim(lockPath: string): boolean {
-  let raw: string, owner: { version?: unknown; pid?: unknown; nonce?: unknown };
-  try { raw = readFileSync(lockPath, 'utf8'); owner = JSON.parse(raw) as typeof owner; }
+type LockGeneration = 'nonce' | {
+  kind: 'owner-record';
+  readProcessStartIdentity: (pid: number) => string | undefined;
+};
+
+function reclaim(lockPath: string, generation: LockGeneration): boolean {
+  let raw: string, owner: { version?: unknown; pid?: unknown; nonce?: unknown; processStartIdentity?: unknown };
+  try {
+    if (!lstatSync(lockPath).isFile()) return false;
+    raw = readFileSync(lockPath, 'utf8');
+    owner = JSON.parse(raw) as typeof owner;
+  }
   catch (error) { if (errorCode(error) === 'ENOENT') return true; return false; }
   if (!owner || owner.version !== 1 || !Number.isSafeInteger(owner.pid) || (owner.pid as number) <= 0
     || typeof owner.nonce !== 'string' || !owner.nonce) return false;
-  try { process.kill(owner.pid as number, 0); return false; }
+  try {
+    process.kill(owner.pid as number, 0);
+    if (generation === 'nonce' || typeof owner.processStartIdentity !== 'string' || !owner.processStartIdentity) return false;
+    const current = generation.readProcessStartIdentity(owner.pid as number);
+    if (current === undefined || current === owner.processStartIdentity) return false;
+  }
   catch (error) { if (errorCode(error) !== 'ESRCH') return false; }
   // A generation has one non-transferable deletion claim. Keep its tombstone:
   // a delayed second reclaimer must never unlink a replacement writer's lock.
-  if (!claimConfigLockReclamation(lockPath, owner.nonce)) return false;
+  if (!claimConfigLockReclamation(lockPath, generation === 'nonce' ? owner.nonce : raw)) return false;
   if (readFileSync(lockPath, 'utf8') !== raw) return false;
   rmSync(lockPath);
   return true;
@@ -163,11 +177,11 @@ export function claimConfigLockReclamation(lockPath: string, generation: string)
 }
 
 /** Internal shared boundary for core and integration config writers; old lock paths stay honored. */
-export function withConfigWriteLock<T>(configPath: string, lockPath: string, action: () => T): T {
+export function withConfigWriteLock<T>(configPath: string, lockPath: string, action: () => T, generation: LockGeneration = 'nonce'): T {
   mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
   retryInactiveRelease(lockPath);
   const raw = JSON.stringify({ version: 1, pid: process.pid, nonce: randomUUID() });
-  if (!publishConfigLock(lockPath, raw) && (!reclaim(lockPath) || !publishConfigLock(lockPath, raw))) {
+  if (!publishConfigLock(lockPath, raw) && (!reclaim(lockPath, generation) || !publishConfigLock(lockPath, raw))) {
     throw new CoreConfigWriteConflictError(configPath, lockPath);
   }
   let actionError: unknown;

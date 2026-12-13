@@ -87,11 +87,8 @@ function stderr(value: string): void {
   process.stderr.write(`${value}\n`);
 }
 
-async function assertA2AConfigOwnerCompatible(
-  configHome = KODAX_DIR,
-  requireStopped = false,
-): Promise<void> {
-  const resolvedConfigHome = path.resolve(configHome);
+async function assertA2AConfigOwnerCompatible(): Promise<void> {
+  const resolvedConfigHome = path.resolve(KODAX_DIR);
   const daemonRoot = path.join(resolvedConfigHome, "runtime", "daemon");
   if (!fs.existsSync(daemonRoot)) return;
   const profiles = fs
@@ -130,16 +127,6 @@ async function assertA2AConfigOwnerCompatible(
       );
     }
     const health = classifyRuntimeDaemonHealth(observation);
-    if (
-      requireStopped &&
-      (health === "healthy" ||
-        observation.pidAlive ||
-        observation.endpointReachable)
-    ) {
-      throw new Error(
-        `Daemon profile "${profile}" is still running; stop every daemon before explicitly migrating A2A config version 1.`,
-      );
-    }
     if (health === "stale" || health === "missing") continue;
     if (health !== "healthy") {
       throw new Error(

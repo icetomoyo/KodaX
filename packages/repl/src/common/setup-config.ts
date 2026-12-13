@@ -6,6 +6,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 
+import { parseA2AIntegrationDocument } from '@kodax-ai/host/internal/a2a/config';
 import { getAgentConfigHome } from '@kodax-ai/agent';
 import { withCoreConfigWriteLock, writeCoreConfigAtomically } from './core-config-lock.js';
 
@@ -36,10 +37,7 @@ export interface SetupConfigurationResult {
 
 export interface InitializeSetupConfigurationInput {
   readonly configHome?: string;
-  /**
-   * Host-owned canonical A2A parser. The standalone REPL package can safely
-   * recognize only the inert empty document without this dependency.
-   */
+  /** Optional additional validation for the embedding Host. */
   readonly validateA2A?: (value: unknown) => unknown;
 }
 
@@ -100,27 +98,6 @@ function requireRecord(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function validateA2ADocument(
-  value: unknown,
-  validateA2A: ((value: unknown) => unknown) | undefined,
-): void {
-  const document = requireRecord(value, 'A2A config');
-  const unknown = Object.keys(document).find((key) => !['version', 'agents', 'server'].includes(key));
-  if (unknown) throw new Error(`A2A config contains unknown field "${unknown}".`);
-  if (document.version !== 1 && document.version !== 2) {
-    throw new Error('A2A config version must be 1 or 2.');
-  }
-  const agents = requireRecord(document.agents, 'A2A config agents');
-  if (document.server !== undefined) requireRecord(document.server, 'A2A config server');
-  if (validateA2A) {
-    validateA2A(value);
-  } else if (Object.keys(agents).length > 0 || document.server !== undefined) {
-    throw new Error(
-      'A2A config contains active declarations that require the KodaX host validator.',
-    );
-  }
-}
-
 function validateActiveFile(
   file: SetupConfigFile,
   validateA2A: ((value: unknown) => unknown) | undefined,
@@ -139,7 +116,8 @@ function validateActiveFile(
   } else if (file.domain === 'extensions') {
     parseExtensionsIntegrationDocument(parsed);
   } else {
-    validateA2ADocument(parsed, validateA2A);
+    parseA2AIntegrationDocument(parsed);
+    if (validateA2A && validateA2A !== parseA2AIntegrationDocument) validateA2A(parsed);
   }
 }
 

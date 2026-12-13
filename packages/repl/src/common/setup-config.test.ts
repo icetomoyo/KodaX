@@ -121,6 +121,18 @@ describe('initializeSetupConfiguration', () => {
     expect(result.files.some((entry) => entry.status === 'created')).toBe(false);
   });
 
+  it('accepts an existing v1 A2A config during setup and leaves its bytes intact', () => {
+    const file = join(configHome, 'integrations', 'a2a.json');
+    mkdirSync(join(file, '..'), { recursive: true });
+    const original = JSON.stringify({ version: 1, agents: { peer: { cardUrl: 'https://example.com/card', effect: 'read' } } });
+    writeFileSync(file, original);
+    const result = initializeSetupConfiguration({ configHome });
+    expect(result.files.find(entry => entry.path === file)).toMatchObject({
+      status: 'existing',
+    });
+    expect(readFileSync(file, 'utf8')).toBe(original);
+  });
+
   it('uses the host A2A validator before classifying a non-empty document as existing', () => {
     const a2aPath = join(configHome, 'integrations', 'a2a.json');
     mkdirSync(join(a2aPath, '..'), { recursive: true });

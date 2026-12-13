@@ -7,7 +7,7 @@ import {
   resolveIntegrationConfigPath,
   writeIntegrationDocument,
   type IntegrationConfigSnapshot,
-} from '../headless.js';
+} from '../common/integration-config.js';
 
 import {
   assertOAuthScopeToken,
@@ -170,7 +170,7 @@ export interface A2AIntegrationDocument {
 }
 
 export interface A2AIntegrationInspection {
-  readonly sourceVersion: 2;
+  readonly sourceVersion: 1 | 2;
   readonly snapshot: IntegrationConfigSnapshot<A2AIntegrationDocument>;
 }
 
@@ -319,11 +319,13 @@ function parseOutboundAuthentication(
 function parseOutboundAgent(
   value: unknown,
   label: string,
+  version: 1 | 2,
 ): A2AOutboundAgentConfig {
   const source = record(value, label);
   noUnknown(
     source,
-    ['cardUrl', 'enabled', 'credentialEnv', 'authentication', 'network', 'effect'],
+    version === 1 ? ['cardUrl', 'credentialEnv', 'effect']
+      : ['cardUrl', 'enabled', 'credentialEnv', 'authentication', 'network', 'effect'],
     label,
   );
   const network = source.network === undefined
@@ -565,7 +567,7 @@ function parsePublished(value: unknown): A2APublishedAgentConfig {
   };
 }
 
-function parseAuthentication(value: unknown): A2AServerAuthenticationConfig {
+function parseAuthentication(value: unknown, version: 1 | 2): A2AServerAuthenticationConfig {
   const source = record(value, 'A2A server authentication');
   if (source.type === 'bearer-env') {
     noUnknown(source, ['type', 'tokenEnv', 'principalId'], 'A2A server authentication');
@@ -575,6 +577,7 @@ function parseAuthentication(value: unknown): A2AServerAuthenticationConfig {
       principalId: text(source.principalId, 'A2A server authentication.principalId'),
     };
   }
+  if (version === 1) throw new Error('A2A v1 server authentication must use bearer-env.');
   if (source.type === 'host') {
     noUnknown(source, ['type'], 'A2A server authentication');
     return { type: 'host' };
@@ -648,7 +651,7 @@ function assertServedByHost(listen: A2AServerListenConfig | undefined, publicBas
   }
 }
 
-function parseServer(value: unknown): A2AServerConfig {
+function parseServer(value: unknown, version: 1 | 2): A2AServerConfig {
   const source = record(value, 'A2A server');
   noUnknown(source, ['execution', 'published', 'publicBaseUrl', 'listen', 'authentication', 'limits', 'dataDir'], 'A2A server');
   const execution = parseExecution(source.execution);
@@ -656,7 +659,7 @@ function parseServer(value: unknown): A2AServerConfig {
     ? undefined
     : parseHttpUrl(source.publicBaseUrl, 'A2A server.publicBaseUrl', true);
   const listen = source.listen === undefined ? undefined : parseListen(source.listen);
-  const authentication = parseAuthentication(source.authentication);
+  const authentication = parseAuthentication(source.authentication, version);
   if (authentication.type === 'host') assertServedByHost(listen, publicBaseUrl);
   return {
     execution,
@@ -672,19 +675,18 @@ function parseServer(value: unknown): A2AServerConfig {
 export function parseA2AIntegrationDocument(value: unknown): A2AIntegrationDocument {
   const source = record(value, 'A2A integration config');
   noUnknown(source, ['version', 'agents', 'server'], 'A2A integration config');
-  if (source.version !== 2) {
-    throw new Error('A2A integration config version must be 2.');
-  }
+  const version = source.version;
+  if (version !== 1 && version !== 2) throw new Error('A2A integration config version must be 1 or 2.');
   const rawAgents = record(source.agents, 'A2A integration config agents');
   const agents: Record<string, A2AOutboundAgentConfig> = {};
   for (const [name, agent] of Object.entries(rawAgents)) {
     if (!NAME_PATTERN.test(name)) throw new Error(`A2A outbound Agent name "${name}" is invalid.`);
-    agents[name] = parseOutboundAgent(agent, `A2A outbound Agent "${name}"`);
+    agents[name] = parseOutboundAgent(agent, `A2A outbound Agent "${name}"`, version);
   }
   return {
     version: 2,
     agents,
-    ...(source.server === undefined ? {} : { server: parseServer(source.server) }),
+    ...(source.server === undefined ? {} : { server: parseServer(source.server, version) }),
   };
 }
 
@@ -692,9 +694,9 @@ function hash(raw: string): string {
   return createHash('sha256').update(raw).digest('hex');
 }
 
-function loadA2AIntegration(
+export function inspectA2AIntegration(
   configHome: string,
-): IntegrationConfigSnapshot<A2AIntegrationDocument> {
+): A2AIntegrationInspection {
   const file = resolveIntegrationConfigPath('a2a', configHome);
   const present = existsSync(file);
   const raw = present ? readFileSync(file, 'utf8') : JSON.stringify({ version: 2, agents: {} });
@@ -704,27 +706,25 @@ function loadA2AIntegration(
   } catch (error: unknown) {
     throw new Error('Invalid A2A integration JSON.', { cause: error });
   }
-  const document = parseA2AIntegrationDocument(value);
+  const source = record(value, 'A2A integration config');
+  const document = parseA2AIntegrationDocument(source);
   return {
-    domain: 'a2a',
-    source: present ? 'user' : 'default',
-    path: file,
-    revision: hash(raw),
-    document,
-    loadedAt: new Date().toISOString(),
-  } as const;
+    sourceVersion: source.version === 1 ? 1 : 2,
+    snapshot: {
+      domain: 'a2a',
+      source: present ? 'user' : 'default',
+      path: file,
+      revision: hash(raw),
+      document,
+      loadedAt: new Date().toISOString(),
+    },
+  };
 }
 
 export function readA2AIntegration(
   configHome: string,
 ): IntegrationConfigSnapshot<A2AIntegrationDocument> {
-  return loadA2AIntegration(configHome);
-}
-
-export function inspectA2AIntegration(
-  configHome: string,
-): A2AIntegrationInspection {
-  return { sourceVersion: 2, snapshot: loadA2AIntegration(configHome) };
+  return inspectA2AIntegration(configHome).snapshot;
 }
 
 function writeA2AIntegration(
@@ -748,8 +748,8 @@ export function upsertA2AOutboundAgent(
   expectedRevision?: string,
 ): IntegrationConfigSnapshot<A2AIntegrationDocument> {
   if (!NAME_PATTERN.test(name)) throw new Error('A2A outbound Agent name is invalid.');
-  const current = loadA2AIntegration(configHome);
-  const normalized = parseOutboundAgent(agent, `A2A outbound Agent "${name}"`);
+  const current = readA2AIntegration(configHome);
+  const normalized = parseOutboundAgent(agent, `A2A outbound Agent "${name}"`, 2);
   return writeA2AIntegration(configHome, {
     ...current.document,
     agents: { ...current.document.agents, [name]: normalized },
@@ -761,7 +761,7 @@ export function removeA2AOutboundAgent(
   name: string,
   expectedRevision?: string,
 ): boolean {
-  const current = loadA2AIntegration(configHome);
+  const current = readA2AIntegration(configHome);
   if (current.document.agents[name] === undefined) return false;
   const agents = { ...current.document.agents };
   delete agents[name];
@@ -779,7 +779,7 @@ export function setA2AOutboundAgentEnabled(
   enabled: boolean,
   expectedRevision?: string,
 ): IntegrationConfigSnapshot<A2AIntegrationDocument> {
-  const current = loadA2AIntegration(configHome);
+  const current = readA2AIntegration(configHome);
   const agent = current.document.agents[name];
   if (!agent) throw new Error(`Unknown configured A2A Agent: ${name}.`);
   return writeA2AIntegration(configHome, {
@@ -793,7 +793,7 @@ export function setA2AServerConfig(
   server: A2AServerConfig | undefined,
   expectedRevision?: string,
 ): IntegrationConfigSnapshot<A2AIntegrationDocument> {
-  const current = loadA2AIntegration(configHome);
+  const current = readA2AIntegration(configHome);
   const document: A2AIntegrationDocument = server === undefined
     ? { version: 2, agents: current.document.agents }
     : { ...current.document, server };

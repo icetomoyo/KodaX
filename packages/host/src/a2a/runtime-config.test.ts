@@ -163,6 +163,34 @@ describe('configured A2A Runtime integration', () => {
     }
   });
 
+  it('registers v1 agents on startup and reload without rewriting a shared config', async () => {
+    const root = tempRoot();
+    const configHome = path.join(root, '.kodax');
+    const file = path.join(configHome, 'integrations', 'a2a.json');
+    const original = JSON.stringify({ version: 1, agents: { legacy: {
+      cardUrl: 'https://127.0.0.1/legacy/card', credentialEnv: 'LEGACY_TOKEN', effect: 'read',
+    } } });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, original);
+    const integration = createConfiguredA2ARuntimeIntegration({
+      configHome, fetch: async () => card('legacy'),
+    });
+    const runtime = await createKodaXRuntime({
+      mode: 'embedded', homeDir: path.join(root, 'runtime'), externalAgents: integration.runtimeOptions,
+    });
+    const handle = await integration.start(runtime);
+    try {
+      const expected = [expect.objectContaining({ agentId: 'external:legacy', enabled: true })];
+      expect(await runtime.admin.agentRegistrations.list()).toEqual(expected);
+      await handle.reload();
+      expect(await runtime.admin.agentRegistrations.list()).toEqual(expected);
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    } finally {
+      handle.close();
+      await runtime.close();
+    }
+  });
+
   it('preserves bounded inline and remote artifact references without fetching remote URLs', async () => {
     const root = tempRoot();
     const configHome = path.join(root, '.kodax');

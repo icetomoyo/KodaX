@@ -323,17 +323,17 @@ describe("integration CLI", () => {
   }
 
   /** Writes one enabled outbound Agent, `guarded`; the returned function puts the file back. */
-  function writeGuardedA2AConfig() {
+  function writeGuardedA2AConfig(version: 1 | 2 = 2) {
     const file = path.join(configHome, "integrations", "a2a.json");
     mkdirSync(path.dirname(file), { recursive: true });
     const previous = existsSync(file) ? readFileSync(file, "utf8") : undefined;
     const document = `${JSON.stringify(
       {
-        version: 2,
+        version,
         agents: {
           guarded: {
             cardUrl: "https://agents.example.com/.well-known/agent-card.json",
-            enabled: true,
+            ...(version === 2 ? { enabled: true } : {}),
             effect: "read",
           },
         },
@@ -349,12 +349,16 @@ describe("integration CLI", () => {
     return { file, document, restore };
   }
 
-  it("changes the A2A config when the running Host reports it reloads that config", async () => {
+  it.each([1, 2] as const)("reads v%i in place and saves v2 when the running Host can reload A2A", async version => {
     const { host } = await startOwnerGuardHost(true);
-    const { file, restore } = writeGuardedA2AConfig();
+    const { file, document, restore } = writeGuardedA2AConfig(version);
     try {
+      expect(JSON.parse(await runJson(["a2a", "list"]))).toMatchObject({
+        version: 2, agents: { guarded: { enabled: true } },
+      });
+      expect(readFileSync(file, "utf8")).toBe(document);
       await runCommand(["a2a", "disable", "guarded"]);
-      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ agents: { guarded: { enabled: false } } });
+      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ version: 2, agents: { guarded: { enabled: false } } });
     } finally {
       await host.close();
       restore();
@@ -363,7 +367,7 @@ describe("integration CLI", () => {
 
   it("fails closed for legacy or mismatched daemon ownership beside a non-.kodax config home", async () => {
     const { host, paths } = await startOwnerGuardHost();
-    const { file, document, restore } = writeGuardedA2AConfig();
+    const { file, document, restore } = writeGuardedA2AConfig(1);
     try {
       await expect(runCommand(["a2a", "disable", "guarded"])).rejects.toThrow(
         /safely apply A2A config/i,
