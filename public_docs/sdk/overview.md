@@ -357,9 +357,11 @@ const electron = spawn(electronBin, [appEntry], {
 });
 ```
 
-To check that KodaX is not the cause, run
-`scripts/probe-sdk-stdin.mjs` from a checkout of the KodaX repository, optionally with the path to an installed `dist` folder. It imports
-every entry and reports any change to stdin listeners or raw mode.
+To check what importing the Client does to stdin, run this in a fresh terminal from the project containing your installed SDK. Compare the raw-mode flag and the number of data listeners before and after the import. Substitute the SDK entry your app uses if it differs.
+
+```sh
+node --input-type=module -e "const stdin = () => ({raw: process.stdin.isRaw, listeners: process.stdin.listenerCount('data')}); const before = stdin(); await import('@kodax-ai/kodax/client'); console.log({before, after: stdin()})"
+```
 
 ### Background processes
 

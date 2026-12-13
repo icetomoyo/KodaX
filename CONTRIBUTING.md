@@ -88,7 +88,7 @@ npm test -- --coverage
 
 - **TypeScript** strict mode enabled
 - **Functional, immutable patterns** preferred
-- **Small files**: 200-400 lines typical, 800 max
+- **Cohesive files**: At about 800 lines, review the module's responsibilities. Keep a workflow together when splitting it would scatter the state and decisions needed to understand a change. Extract a responsibility when it has a clear interface and can be tested independently. For hot paths, check the cost of additional calls, copying and I/O.
 - **Small functions**: < 50 lines preferred
 - **No deep nesting**: Maximum 4 levels
 

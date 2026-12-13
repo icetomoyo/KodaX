@@ -334,10 +334,11 @@ const electron = spawn(electronBin, [appEntry], {
 });
 ```
 
-要确认问题不在 KodaX，在 KodaX 仓库的检出目录里运行
-`scripts/probe-sdk-stdin.mjs`，可以附上
-已安装的 `dist` 目录路径。它会导入每个入口，并报告 stdin 监听器或原始模式的
-任何变化。
+要检查导入 Client 对 stdin 的影响，在新终端中进入已安装 SDK 的项目，运行以下命令，比较导入前后的原始模式标记和 data 监听器数量。如果应用使用其他 SDK 入口，将 import 中的包名换成实际入口。
+
+```sh
+node --input-type=module -e "const stdin = () => ({raw: process.stdin.isRaw, listeners: process.stdin.listenerCount('data')}); const before = stdin(); await import('@kodax-ai/kodax/client'); console.log({before, after: stdin()})"
+```
 
 ### 后台进程
 

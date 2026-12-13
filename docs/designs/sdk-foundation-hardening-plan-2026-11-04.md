@@ -2,7 +2,7 @@
 
 > Status: approved 2026-11-04; Phase 1, WP6 (FEATURE_303), WP7 (FEATURE_304) and WP8 are implemented and pushed. See section 0.
 > Scope: work in the KodaX SDK repository (this worktree). The Space-side plan is a separate document:
-> [space-workbuddy-class-evolution-handoff-2026-11-04.md](space-workbuddy-class-evolution-handoff-2026-11-04.md).
+> [space-workbuddy-class-evolution-handoff-2026-11-04.md](https://github.com/icetomoyo/KodaX/blob/20386c99cd2e1704f70c95a50fa2cb00661d3756/docs/designs/space-workbuddy-class-evolution-handoff-2026-11-04.md).
 > Baseline: `@kodax-ai/kodax@0.7.97-beta.1`, branch `KodaX-next-dev` at `fc296bd56`.
 > Every `path:line` below was read on 2026-11-04. Re-check line numbers before editing.
 

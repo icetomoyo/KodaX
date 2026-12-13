@@ -22,7 +22,7 @@ passed. No npm publication, GitHub release or installed Space update occurred.
   their key resolutions found no concrete runtime regression; this does not
   substitute for the tests below.
 
-The [2026-11-06 assessment](next-dev-integration-assessment-2026-11-06.md)
+The [2026-11-06 assessment](https://github.com/icetomoyo/KodaX/blob/20386c99cd2e1704f70c95a50fa2cb00661d3756/docs/designs/next-dev-integration-assessment-2026-11-06.md)
 remains historical. Its W0–W5/A1–A10 dependencies guide this new candidate;
 its original SHAs, failure records and model conclusions are not rewritten.
 The current CLI fence is 5 MiB minus 49 KiB (5,192,704 bytes), independently

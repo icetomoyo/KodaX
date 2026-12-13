@@ -2802,11 +2802,16 @@ npm run build:packages
 npm run typecheck
 ```
 
-Explicit opt-in real-network smoke (billed; raw output stays in the OS temp dir):
+Run the offline reasoning replay cases, including OpenRouter history:
 
 ```sh
-npm run build:packages
-node scripts/openrouter-reasoning-live.mjs --run pilot|matrix|replay|rejection [model]
+npx vitest run packages/llm/src/providers/reasoning-replay.test.ts
+```
+
+For the billed provider handoff matrix, set `KODAX_INTEGRATION_TEST=1` and supply the credentials for the selected endpoints. The suite documents its source and target filters and writes raw results to the OS temporary directory.
+
+```sh
+npm run test:integration -- packages/llm/src/providers/reasoning-handoff.integration.test.ts
 ```
 
 ## 24. Related Documents

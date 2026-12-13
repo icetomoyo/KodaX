@@ -13,7 +13,7 @@
 - `src/sdk-runtime.visual-sources.test.ts`；
 - `scripts/build-bundle.mjs`的既有CLI字节限额及审计说明。
 
-随片归档[操作合同验收](visual-harness-id-contract-closure-2026-10-30.md)、[合同成本差量](visual-harness-id-contract-costs-2026-10-30.json)、[首轮模型字段统一计数](visual-harness-first-turn-current-costs-2026-10-30.json)及本记录。其余本地实验脚本、设计草稿和原失败原样保留，不顺带纳入提交。没有新视觉方法、router、宿主、视频API或模型路由。
+随片归档[操作合同验收](https://github.com/icetomoyo/KodaX/blob/20386c99cd2e1704f70c95a50fa2cb00661d3756/docs/designs/visual-harness-id-contract-closure-2026-10-30.md)、[合同成本差量](https://github.com/icetomoyo/KodaX/blob/20386c99cd2e1704f70c95a50fa2cb00661d3756/docs/designs/visual-harness-id-contract-costs-2026-10-30.json)、[首轮模型字段统一计数](https://github.com/icetomoyo/KodaX/blob/20386c99cd2e1704f70c95a50fa2cb00661d3756/docs/designs/visual-harness-first-turn-current-costs-2026-10-30.json)及本记录。其余本地实验脚本、设计草稿和原失败原样保留，不顺带纳入提交。没有新视觉方法、router、宿主、视频API或模型路由。
 
 ## 隔离与环境修正
 

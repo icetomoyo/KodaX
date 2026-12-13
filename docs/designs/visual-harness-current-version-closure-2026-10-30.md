@@ -1,10 +1,10 @@
 # VISTA融合：当前版本收口方案
 
-> 实施更新：用户已授权并实施C1合同/回归及C2证据收口，见[小切片实施与验收](visual-harness-id-contract-closure-2026-10-30.md)。下文保留设计复核时点；“尚未实施”不代表最新实施状态。P7行为价值仍为mixed，没有新增付费评估。
+> 实施更新：用户已授权并实施C1合同/回归及C2证据收口，见[小切片实施与验收](https://github.com/icetomoyo/KodaX/blob/20386c99cd2e1704f70c95a50fa2cb00661d3756/docs/designs/visual-harness-id-contract-closure-2026-10-30.md)。下文保留设计复核时点；“尚未实施”不代表最新实施状态。P7行为价值仍为mixed，没有新增付费评估。
 
 2026-10-30。状态：**主会话与3个只读子Agent交叉复核后的推荐边界，尚未实施本节补修**。本轮新增评估generation为0。依据主设计、当前源码、冻结候选、既有实验全文和本地VISTA，不重开整轮调研。
 
-本文件收敛[上一版计划](visual-harness-integration-next-plan-2026-10-30.md)：**保留已验证的取证底座，只补清真实引用的操作合同；方法保留为明确任务可选候选，暂不新增全局装配、视频平台或记忆系统。** 工程能力可按限定范围收口，P7本轮以mixed结案，不宣称完整融合已提高整体任务质量或降低全程token。
+本文件收敛[上一版计划](https://github.com/icetomoyo/KodaX/blob/20386c99cd2e1704f70c95a50fa2cb00661d3756/docs/designs/visual-harness-integration-next-plan-2026-10-30.md)：**保留已验证的取证底座，只补清真实引用的操作合同；方法保留为明确任务可选候选，暂不新增全局装配、视频平台或记忆系统。** 工程能力可按限定范围收口，P7本轮以mixed结案，不宣称完整融合已提高整体任务质量或降低全程token。
 
 这不是认定整套能力无用，也不是把所有视觉问题都纳入本版修到零错误。采用判断关注重要改善、可信回退和真实代价；底层可靠性与模型使用收益分别结算。
 
@@ -53,7 +53,7 @@ owner表示长期Session能力，不表示当前任务需要视觉。现阶段�
 | 原V | 525,756 | 恢复错误，成本回退 |
 | V＋方法 | 325,979 | 相对原V −38.00%，相对B0 +23.56%；质量混合 |
 
-原V后的整题重做合计851,735；不能用325,979抹掉先前失败成本。辅助失败、cache计入和使用量口径沿用[本次成本](visual-harness-video-autonomous-costs-2026-10-30.json)。原六格、补帧两个替代分支和早期实验仍各自保留，不能把不同分支累加成一个用户任务。
+原V后的整题重做合计851,735；不能用325,979抹掉先前失败成本。辅助失败、cache计入和使用量口径沿用[本次成本](https://github.com/icetomoyo/KodaX/blob/20386c99cd2e1704f70c95a50fa2cb00661d3756/docs/designs/visual-harness-video-autonomous-costs-2026-10-30.json)。原六格、补帧两个替代分支和早期实验仍各自保留，不能把不同分支累加成一个用户任务。
 
 本套whole-value r2–r5f加后续补帧及自主smoke，已知累计4,125,690 token、158次尝试、154次完整usage，4次旧请求usage未知；这不是精确总量，也不含更早method-placement。最终六格已是累计子集，不能再加一次。本轮复核没有增加这些计数。
 
@@ -94,7 +94,7 @@ owner表示长期Session能力，不表示当前任务需要视觉。现阶段�
 | 按任务暴露及上下文成本优化 | 本版不新增router、不削减现有57工具、不改变图片保留；分别验证后再采用 |
 | 其他宿主、Artifact全面接通、子Actor owner、steer崩溃回放、ARC/桌面 | 保持未验/未交付标注，不强塞进“完整”一词下作为本版必修 |
 
-VISTA固定源码支持的是足够证据、可修订理解与环境反馈，并未要求每次读取原PNG或调用某个工具。BabyVision的专用两工具profile不是通用KodaX删除read/shell/skills的理由。游戏checkpoint与环境暂停也不是所有静态/视频任务的基础要求。源码依据及具体差异沿用[主设计](visual-harness-after-first-turn.md)和[复核提案](visual-harness-fusion-reassessment-2026-10-30.md)，此处没有将它们扩成新平台需求。
+VISTA固定源码支持的是足够证据、可修订理解与环境反馈，并未要求每次读取原PNG或调用某个工具。BabyVision的专用两工具profile不是通用KodaX删除read/shell/skills的理由。游戏checkpoint与环境暂停也不是所有静态/视频任务的基础要求。源码依据及具体差异沿用[主设计](https://github.com/icetomoyo/KodaX/blob/20386c99cd2e1704f70c95a50fa2cb00661d3756/docs/designs/visual-harness-after-first-turn.md)和[复核提案](https://github.com/icetomoyo/KodaX/blob/20386c99cd2e1704f70c95a50fa2cb00661d3756/docs/designs/visual-harness-fusion-reassessment-2026-10-30.md)，此处没有将它们扩成新平台需求。
 
 ## 五、如果以后继续验证方法
 
