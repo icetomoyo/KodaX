@@ -781,7 +781,11 @@ CLI 的 Ink、classic、单次输入使用 Host v2 Client（`ensureKodaXHostClie
 
 `session/new` 直接返回 Host draft 的 ID，首次提交后持久化。新连接可用 `session/list` 按绝对 cwd 和游标发现会话。`session/load` 在响应前按顺序发送历史中的 user、thinking、assistant 和工具开始/结束通知；每条文本最多 64 KiB，保留最近的完整条目，最多 4 MiB / 4,000 帧。`session/resume` 只恢复当前设置和命令菜单。已失效的空 draft 返回 `-32002`。load 的 MCP 列表是权威配置，resume 省略列表会保留配置，显式空列表清空配置。活动 Run 期间更新 MCP 返回冲突。
 
-设置 `--cwd` 后，列表、加载和续接按会话的实际执行目录匹配，包括嵌入式 SDK 的工作目录覆盖和指向同一目录的路径别名。列表每次筛选一页 Host 会话，即使当前页为空，只要返回 `nextCursor` 仍可读取下一页。其他目录的会话返回 `-32002`。刷新宿主指令时，`session.policy.update` 可带 `ifPrompt` 指定原有提示词（未设置时传 `null`），此时仅接受对 `policy.prompt` 的更新。Host 在同一次存储修改中检查前置条件并保留其余策略及租约归属。若提示词已变化则返回 `conflict`，ACP 重新读取并合并指令，最多尝试三次。
+`session/list` 的 `cwd` 按会话的实际执行目录匹配，包括嵌入式 SDK 的工作目录覆盖和指向同一目录的路径别名。列表每次筛选一页 Host 会话，即使当前页为空，只要返回 `nextCursor` 仍可读取下一页。设置 `--cwd` 后，固定目录优先，加载和续接其他目录的会话返回 `-32002`。若回放时工具输出原文件已被清理，Host 的 `item.read` 返回 `saved_output_missing` 原因，ACP 标记并展示保留的预览，继续回放。
+
+刷新宿主指令时，`session.policy.update` 可带 `ifPrompt` 指定原有提示词（未设置时传 `null`），此时仅接受对 `policy.prompt` 的更新。Host 在同一次存储修改中检查前置条件并保留其余策略及租约归属。若提示词已变化则返回 `conflict`，ACP 重新读取并合并指令，最多尝试三次。
+
+本地 Host 的 `session.settings.get` 和 `session.settings.update` 在同一修订下返回原始覆盖 `settings` 和合并会话创建时默认值后的 `effective`。ACP 从后者读取权限和模型。切换模型时分别校验常规档位 `baseEffort` 和规划档位 `planModeEffort`，保留新模型支持的选择。打开会话时，ACP 按修订号清除当前模型已不支持的显式档位。仅观察会话变化时不会写回。
 
 新建、加载、续接均返回 `modes`、兼容旧客户端的 `models` 和完整的 `configOptions`。切换 `provider/model` 会重新校验 `thought_level`；`auto` 清除覆盖，`off` 对应 Host `none`。认证失败返回 `-32000`，无效参数返回 `-32602`，403、限流、超时和其他运行失败返回 `-32603`，客户端从 `error.data.details` 读取说明。正常完成、取消、轮次上限和 token 上限分别映射为 `end_turn`、`cancelled`、`max_turn_requests`、`max_tokens`。
 

@@ -144,6 +144,16 @@ const SettingsState = {
   workModeLocked: z.boolean(),
 };
 
+const LocalSettingsState = hostResult({
+  ...SettingsState,
+  settings: LocalSettings,
+  /** Session choices after applying its captured defaults, at this same revision. */
+  effective: Settings.pick({ provider: true, model: true, permissionMode: true, effort: true, planModeEffort: true }).extend({
+    /** The effort outside plan mode, even while a plan-specific choice takes precedence. */
+    baseEffort: z.string().optional(),
+  }),
+});
+
 export const SETTINGS_METHODS = {
   /** The Session's settings and their `revision`. */
   'session.settings.get': {
@@ -151,7 +161,7 @@ export const SETTINGS_METHODS = {
     plane: 'data',
     params: hostParams({ sessionId: SessionRef }),
     result: hostResult(SettingsState),
-    localResult: hostResult({ ...SettingsState, settings: LocalSettings }),
+    localResult: LocalSettingsState,
   },
   /**
    * Answers with the settings as they are after the change.
@@ -169,6 +179,6 @@ export const SETTINGS_METHODS = {
     }),
     restricted: { 'patch.shellExecution': 'local', 'patch.writableRoots': 'local', 'patch.readOnlyRoots': 'local', 'patch.skillDirs': 'local' },
     result: hostResult(SettingsState),
-    localResult: hostResult({ ...SettingsState, settings: LocalSettings }),
+    localResult: LocalSettingsState,
   },
 } as const satisfies HostMethodRegistry;

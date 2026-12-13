@@ -79,16 +79,24 @@ function savedCwd(session: SavedDirectory): string | undefined {
   return session.executionCwd ?? session.workspaceRoot ?? session.gitRoot;
 }
 
-async function matchesFixedCwd(saved: string | undefined, fixed: string): Promise<boolean> {
-  if (!saved || !path.isAbsolute(saved)) return false;
-  if (path.relative(fixed, saved) === '') return true;
-  try {
-    const [left, right] = await Promise.all([realpath(fixed), realpath(saved)]);
-    return path.relative(left, right) === '';
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw error;
+/** Resolve aliases only on a lexical mismatch, once per distinct directory on this page. */
+function cwdMatcher(requested: string) {
+  const resolved = new Map<string, Promise<string>>();
+  function resolve(dir: string) {
+    if (!resolved.has(dir)) resolved.set(dir, realpath(dir));
+    return resolved.get(dir)!;
   }
+  return async (saved?: string) => {
+    if (!saved || !path.isAbsolute(saved)) return false;
+    if (path.relative(requested, saved) === '') return true;
+    try {
+      const [left, right] = await Promise.all([resolve(requested), resolve(saved)]);
+      return path.relative(left, right) === '';
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+  };
 }
 
 export async function listAcpSessions(client: KodaXHostClient<'local'>, { cwd, cursor }: ListSessionsRequest,
@@ -96,15 +104,14 @@ export async function listAcpSessions(client: KodaXHostClient<'local'>, { cwd, c
   if (cwd != null && !path.isAbsolute(cwd)) {
     throw RequestError.invalidParams({ details: 'Session list cwd must be an absolute path.' });
   }
-  // The Host's project filter groups by repository. A fixed ACP directory can be a subdirectory
-  // or an alias of a Session's effective working directory, so filter one Host page locally.
-  const { items, nextCursor } = await client.call('session.list', {
-    projectRoot: fixed ? undefined : cwd ?? undefined, cursor: cursor ?? undefined,
-  });
+  // Host project roots group repositories. ACP filters the execution directory it reports.
+  const filter = fixed ? defaultCwd : cwd;
+  const matches = filter ? cwdMatcher(filter) : undefined;
+  const { items, nextCursor } = await client.call('session.list', { cursor: cursor ?? undefined });
   const sessions: ListSessionsResponse['sessions'] = [];
   for (const item of items) {
     const directory = savedCwd(item);
-    if (fixed && !await matchesFixedCwd(directory, defaultCwd)) continue;
+    if (matches && !await matches(directory)) continue;
     const updated = item.lastMessageAt ?? item.createdAt;
     sessions.push({ sessionId: item.id, cwd: path.resolve(directory ?? defaultCwd), title: item.title,
       updatedAt: updated === undefined ? undefined : new Date(updated).toISOString() });
@@ -117,7 +124,7 @@ export async function reopenAcpSession(client: KodaXHostClient<'local'>, params:
   const { sessionId } = params;
   const { session } = await client.call('session.get', { sessionId });
   const directory = savedCwd(session);
-  if (fixed && !await matchesFixedCwd(directory, requested)) throw RequestError.resourceNotFound(sessionId);
+  if (fixed && !await cwdMatcher(requested)(directory)) throw RequestError.resourceNotFound(sessionId);
   const cwd = fixed ? requested : directory ?? requested;
   const append = sessionInstructions(params._meta);
   const prepareInstructions = async () => {

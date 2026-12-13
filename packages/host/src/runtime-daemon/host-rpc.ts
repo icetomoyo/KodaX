@@ -54,6 +54,7 @@ import {
 } from './host-operations.js';
 import { isSideId } from '../side-chat.js';
 import { runtimeConfigRevision } from '../runtime-config-revision.js';
+import { capturedSessionDefaults, resolveEffectiveRuntimeSessionSettings } from '../runtime/session-settings.js';
 import { agentRegistrationAdmin } from './agent-registration-admin.js';
 import { isDrainingSensitiveHostOperation, raceCancellation, runHostCall } from './connection-steps.js';
 import { hostErrorFromEngine } from './host-errors.js';
@@ -1839,7 +1840,11 @@ function registrationConflict(): HostProtocolError {
 }
 
 function toSettingsState({ revision, value, workModeLocked }: VersionedSettings): Readonly<Record<string, unknown>> {
-  return { settings: value, revision: String(revision), workModeLocked: workModeLocked === true };
+  // The settings owner attaches the captured defaults to this version on both reads and writes.
+  const { provider, model, permissionMode, effort, planModeEffort } = resolveEffectiveRuntimeSessionSettings(undefined, value, true);
+  const effective = { provider, model, permissionMode, effort, planModeEffort,
+    baseEffort: value.effort ?? capturedSessionDefaults(value)?.effort };
+  return { settings: value, effective, revision: String(revision), workModeLocked: workModeLocked === true };
 }
 
 /** The v1 revision an `ifRevision` names. One the Host never gave out names no state, so it is stale. */

@@ -92,7 +92,7 @@ import {
   type RuntimeRunHandle,
 } from './sdk-runtime.js';
 import { mapLegacyReasoningModeToEffortIntent } from '@kodax-ai/llm';
-import { buildModeState, normalizeAcpPermissionMode, parseSessionMode, readAcpConfig, updateAcpConfig } from './acp-config.js';
+import { acpConfigKey, buildModeState, normalizeAcpPermissionMode, parseSessionMode, readAcpConfig, updateAcpConfig } from './acp-config.js';
 import { convertAcpMcpServers, mergeInstructions, sessionInstructions, reopenAcpSession, listAcpSessions,
   type AcpInstructions } from './acp-sessions.js';
 import { readAcpHistory } from './acp-history.js';
@@ -868,8 +868,8 @@ export class KodaXAcpServer implements Agent {
     if (!this.hostReady) return { state: { modes: buildModeState(session.permissionMode) } };
     const { client } = await this.hostReady;
     const { sessionId } = session;
-    const [{ state }, { items: skills }] = await Promise.all([
-      readAcpConfig(client, sessionId, this.defaultPermissionMode), client.call('skill.list', { sessionId }),
+    const [{ state, observed }, { items: skills }] = await Promise.all([
+      readAcpConfig(client, sessionId, 'open'), client.call('skill.list', { sessionId }),
     ]);
     const availableCommands: AvailableCommand[] = [
       { name: 'compact', description: 'Summarize the session context.', input: { hint: 'Optional focus instructions for compaction' } },
@@ -880,7 +880,7 @@ export class KodaXAcpServer implements Agent {
     ];
     session.permissionMode = state.modes.currentModeId;
     session.sentConfigOptions = JSON.stringify(state.configOptions);
-    session.observedConfig = undefined;
+    session.observedConfig = observed;
     return { state, availableCommands };
   }
 
@@ -913,12 +913,9 @@ export class KodaXAcpServer implements Agent {
     if (!this.hostReady) throw acpSdk().RequestError.methodNotFound('session/set_config_option');
     const session = this.requireSession(sessionId);
     const { client } = await this.hostReady;
-    const updated = await updateAcpConfig(client, { sessionId, configId, value }, this.defaultPermissionMode);
-    await this.publishMode(session, updated.modes.currentModeId);
-    await this.sendSessionUpdate({ sessionId, update: { sessionUpdate: 'config_option_update', configOptions: updated.configOptions } });
-    session.sentConfigOptions = JSON.stringify(updated.configOptions);
-    session.observedConfig = undefined;
-    return { configOptions: updated.configOptions };
+    const updated = await updateAcpConfig(client, { sessionId, configId, value });
+    await this.publishConfig(session, updated, true);
+    return { configOptions: updated.state.configOptions };
   }
 
   async authenticate(): Promise<void> {
@@ -1224,12 +1221,15 @@ export class KodaXAcpServer implements Agent {
   }
 
   private async applyHostSettings(session: KodaXAcpSessionState, settings: ClientSessionSettings): Promise<void> {
-    const observed = JSON.stringify([settings.permissionMode, settings.provider, settings.model, settings.effort]);
-    if (observed === session.observedConfig) return;
-    const { state } = await readAcpConfig((await this.hostReady!).client, session.sessionId, this.defaultPermissionMode);
+    if (acpConfigKey(settings) === session.observedConfig) return;
+    await this.publishConfig(session, await readAcpConfig((await this.hostReady!).client, session.sessionId, 'observe'));
+  }
+
+  private async publishConfig(session: KodaXAcpSessionState,
+    { state, observed }: Awaited<ReturnType<typeof readAcpConfig>>, requested = false): Promise<void> {
     await this.publishMode(session, state.modes.currentModeId);
     const options = JSON.stringify(state.configOptions);
-    if (options !== session.sentConfigOptions) {
+    if (requested || options !== session.sentConfigOptions) {
       await this.sendSessionUpdate({ sessionId: session.sessionId,
         update: { sessionUpdate: 'config_option_update', configOptions: state.configOptions } });
       session.sentConfigOptions = options;

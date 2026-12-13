@@ -225,6 +225,9 @@ it('replays saved pages in order across Host restarts, bounds tool output and re
   const output = '猫'.repeat(50_000);
   const messages: KodaXMessage[] = [
     ...questions.map(content => ({ role: 'user' as const, content })),
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'expired', name: 'read', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'expired', content: 'Retained preview',
+      metadata: { truncated: true, outputPath: path.join(homeDir, 'expired-output.txt') } }] },
     { role: 'assistant', content: [{ type: 'thinking', thinking: 'Check the file.' },
       { type: 'tool_use', id: 'probe', name: 'read', input: toolInput }] },
     { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'probe', content: output, is_error: true }] },
@@ -262,7 +265,10 @@ it('replays saved pages in order across Host restarts, bounds tool output and re
           { sessionUpdate: 'tool_call_update', toolCallId: 'probe', status: 'failed' },
           { sessionUpdate: 'agent_message_chunk', content: { text: 'Finished.' } },
         ]);
-        const tool = updates.find(update => update.sessionUpdate === 'tool_call_update');
+        expect(updates).toContainEqual(expect.objectContaining({
+          sessionUpdate: 'tool_call_update', toolCallId: 'expired', rawOutput: 'Retained preview\n[Truncated]',
+        }));
+        const tool = updates.filter(update => update.sessionUpdate === 'tool_call_update').find(update => update.toolCallId === 'probe');
         expect(typeof tool?.rawOutput).toBe('string');
         const replayed = String(tool?.rawOutput);
         expect(replayed).toContain('猫'.repeat(3000));

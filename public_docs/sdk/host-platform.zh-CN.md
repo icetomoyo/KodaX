@@ -370,7 +370,9 @@ KodaX 双向支持 [A2A](https://a2a-protocol.org)，都用 `kodax a2a` 命令�
 
 保存 `session/new` 返回的 `sessionId`。首次输入会将草稿持久化到 Host。编辑器重连时，用 `session/load` 按时间顺序接收历史消息和工具调用，或用 `session/resume` 直接续聊。空草稿在 Host 重启后消失，收到 `-32002` 时可新建会话。`session/list` 支持按绝对 `cwd` 筛选和使用返回的游标翻页。加载时提供完整的 `mcpServers` 列表。续聊时省略该字段将保留配置，传入 `[]` 会清空。支持 stdio、HTTP 和 SSE。
 
-从 `configOptions` 读取 `mode`、`model` 和 `thought_level`。通过 `session/set_config_option` 选择 `provider/model` 后，按返回值刷新档位列表。旧档位不适用时会变为 `auto`。登录或凭据失效返回 `-32000`，无效参数返回 `-32602`，403、429 和服务端错误返回 `-32603`。错误详情见 `error.data.details`。
+`cwd` 按会话实际执行目录匹配，包括 SDK 指定的子目录。即使筛选后的当前页为空，只要返回了 `nextCursor`，就继续翻页。如果工具输出原文件已被清理，回放会显示带截断标记的预览并继续。
+
+从 `configOptions` 读取 `mode`、`model` 和 `thought_level`。会话保留创建时的默认配置。打开会话时，ACP 会清除当前模型已不支持的显式档位。通过 `session/set_config_option` 选择 `provider/model` 后，按返回值刷新档位列表。普通模式与规划模式的档位分别校验，只清除新模型不支持的档位。登录或凭据失效返回 `-32000`，无效参数返回 `-32602`，403、429 和服务端错误返回 `-32603`。错误详情见 `error.data.details`。
 
 `--append-system-prompt-file <path>` 在启动时读取 UTF-8 指令，并在创建或重新打开会话时应用。可以在这些请求的 `_meta` 中传入 `{"kodax":{"systemPrompt":{"append":"使用项目术语表。"}}}`。重新打开时省略该值会保留原有会话指令，传入空串会清除它。所有 prompt context 文本合计最多 32,000 个 UTF-16 代码单元。重复传入 `--skill-dir <绝对目录>` 可为当前会话发现技能，写入权限仍由原策略决定。
 

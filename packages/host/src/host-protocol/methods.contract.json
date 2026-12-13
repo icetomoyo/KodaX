@@ -8779,6 +8779,36 @@
         "workModeLocked": {
           "type": "boolean"
         },
+        "effective": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "permissionMode": {
+              "type": "string",
+              "enum": [
+                "plan",
+                "accept-edits",
+                "auto",
+                "full-access"
+              ]
+            },
+            "effort": {
+              "type": "string"
+            },
+            "planModeEffort": {
+              "type": "string"
+            },
+            "baseEffort": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
         "_meta": {
           "type": "object",
           "propertyNames": {
@@ -8790,7 +8820,8 @@
       "required": [
         "settings",
         "revision",
-        "workModeLocked"
+        "workModeLocked",
+        "effective"
       ],
       "additionalProperties": false
     }
@@ -9337,6 +9368,36 @@
         "workModeLocked": {
           "type": "boolean"
         },
+        "effective": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "permissionMode": {
+              "type": "string",
+              "enum": [
+                "plan",
+                "accept-edits",
+                "auto",
+                "full-access"
+              ]
+            },
+            "effort": {
+              "type": "string"
+            },
+            "planModeEffort": {
+              "type": "string"
+            },
+            "baseEffort": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
         "_meta": {
           "type": "object",
           "propertyNames": {
@@ -9348,7 +9409,8 @@
       "required": [
         "settings",
         "revision",
-        "workModeLocked"
+        "workModeLocked",
+        "effective"
       ],
       "additionalProperties": false
     }
@@ -9827,6 +9889,12 @@
                   "items": {
                     "type": "object",
                     "properties": {
+                      "stage": {
+                        "type": "string"
+                      },
+                      "stageChangedAt": {
+                        "type": "string"
+                      },
                       "id": {
                         "type": "string"
                       },
@@ -10569,6 +10637,27 @@
                 "activity": {
                   "type": "object",
                   "properties": {
+                    "state": {
+                      "type": "string"
+                    },
+                    "retryAt": {
+                      "type": "number"
+                    },
+                    "toolNames": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "parallelCount": {
+                      "type": "number"
+                    },
+                    "startedAt": {
+                      "type": "number"
+                    },
+                    "elapsedMs": {
+                      "type": "number"
+                    },
                     "runId": {
                       "type": "string"
                     },
@@ -12536,6 +12625,12 @@
                   "items": {
                     "type": "object",
                     "properties": {
+                      "stage": {
+                        "type": "string"
+                      },
+                      "stageChangedAt": {
+                        "type": "string"
+                      },
                       "id": {
                         "type": "string"
                       },
@@ -13289,6 +13384,27 @@
                 "activity": {
                   "type": "object",
                   "properties": {
+                    "state": {
+                      "type": "string"
+                    },
+                    "retryAt": {
+                      "type": "number"
+                    },
+                    "toolNames": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "parallelCount": {
+                      "type": "number"
+                    },
+                    "startedAt": {
+                      "type": "number"
+                    },
+                    "elapsedMs": {
+                      "type": "number"
+                    },
                     "runId": {
                       "type": "string"
                     },

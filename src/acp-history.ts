@@ -39,7 +39,13 @@ async function itemUpdates(client: KodaXHostClient<'local'>, sessionId: string, 
   if (item.type === 'tool' && item.tool) {
     const { callId: toolCallId, name: title, status } = item.tool;
     const input = await itemText(client, sessionId, item, 'input');
-    const text = await itemText(client, sessionId, item, item.tool.outputSaved ? 'output' : 'text');
+    // A saved original can expire independently of the conversation. Its inline preview remains valid.
+    const text = item.tool.outputSaved
+      ? await itemText(client, sessionId, item, 'output').catch((error: unknown) => {
+          if (error instanceof HostProtocolError && error.reason === 'saved_output_missing') return boundedText(item.text, true);
+          throw error;
+        })
+      : await itemText(client, sessionId, item, 'text');
     return [
       { sessionUpdate: 'tool_call', toolCallId, title, ...describeTool(title, input), status: 'pending' },
       { sessionUpdate: 'tool_call_update', toolCallId, title, status: status === 'success' ? 'completed' : 'failed',

@@ -14,6 +14,13 @@ function forbiddenSavedOutputError(message: string): Error & { readonly code: 'p
   return Object.assign(new Error(message), { code: 'permission_denied' as const });
 }
 
+function unavailableSavedOutput(cause: unknown): Error {
+  const missing = cause instanceof Error && 'code' in cause && cause.code === 'ENOENT';
+  return Object.assign(new Error('Saved tool output is unavailable.', { cause }), missing
+    ? { code: 'not_found', data: { reason: 'saved_output_missing' } }
+    : { code: 'internal_error' });
+}
+
 async function resolveExistingRoots(roots: readonly string[]): Promise<string[]> {
   const resolved: string[] = [];
   for (const root of roots) {
@@ -57,8 +64,7 @@ export async function readSavedToolOutput(
     }
   } catch (cause: unknown) {
     if (cause instanceof Error && 'code' in cause && cause.code === 'permission_denied') throw cause;
-    const code = cause instanceof Error && 'code' in cause && cause.code === 'ENOENT' ? 'not_found' : 'internal_error';
-    throw Object.assign(new Error('Saved tool output is unavailable.', { cause }), { code });
+    throw unavailableSavedOutput(cause);
   }
 
   if (isAgentHomeCredentialPath(canonicalTarget) || isProtectedAgentHomeReadTarget(canonicalTarget)) {
@@ -85,8 +91,7 @@ export async function readSavedToolOutput(
       totalLength += content.length;
     }
   } catch (cause: unknown) {
-    const code = cause instanceof Error && 'code' in cause && cause.code === 'ENOENT' ? 'not_found' : 'internal_error';
-    throw Object.assign(new Error('Saved tool output is unavailable.', { cause }), { code });
+    throw unavailableSavedOutput(cause);
   }
   const nextOffset = offset + text.length;
   return { id, text, offset, totalLength, ...(nextOffset < totalLength ? { nextOffset } : {}) };

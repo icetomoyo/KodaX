@@ -64,6 +64,31 @@ it('refreshes the CLI rule on reopen and preserves, replaces or clears the sessi
   } finally { await server.dispose(); }
 });
 
+it('reports the same MCP validation failure when creating and reopening a session', async () => {
+  const { server, homeDir, acp, sessionId } = await connect();
+  const params = { cwd: homeDir, mcpServers: [{ name: 'editor', command: '  ', args: [], env: [] }] };
+  const invalid = { code: -32602, data: { details: expect.stringContaining('requires command') } };
+  try {
+    await expect(acp.newSession(params)).rejects.toMatchObject(invalid);
+    await expect(acp.unstable_resumeSession({ ...params, sessionId })).rejects.toMatchObject(invalid);
+  } finally { await server.dispose(); }
+});
+
+it('keeps the Host permission mode when global defaults change after creation', async () => {
+  const { client, server, homeDir, acp } = await connect();
+  const setDefault = (permissionMode: 'full-access' | 'plan') =>
+    client.call('config.update', { requestId: createRequestId(), patch: { permissionMode } });
+  try {
+    await setDefault('full-access');
+    const { sessionId } = await acp.newSession({ cwd: homeDir, mcpServers: [] });
+    await setDefault('plan');
+    const resumed = await acp.unstable_resumeSession({ sessionId, cwd: homeDir });
+    expect(resumed.modes?.currentModeId).toBe('full-access');
+    expect(resumed.configOptions).toContainEqual(expect.objectContaining({ id: 'mode', currentValue: 'full-access' }));
+    expect((await acp.newSession({ cwd: homeDir, mcpServers: [] })).modes?.currentModeId).toBe('plan');
+  } finally { await server.dispose(); }
+});
+
 it('switches provider/model and reasoning selections on the wire and refreshes legacy clients', async () => {
   const { client, server, homeDir, updates, acp } = await connect();
   class Relay extends KodaXBaseProvider {
@@ -109,13 +134,50 @@ it('switches provider/model and reasoning selections on the wire and refreshes l
   }
 });
 
-it('keeps the effective provider’s default model and includes the active model of an unconfigured provider', async () => {
+it('accepts only advertised efforts and clears incompatible inherited defaults on model changes', async () => {
+  const { client, server, homeDir, acp } = await connect();
+  try {
+    const { items } = await client.call('provider.reasoning.efforts', { provider: MODEL, model: MODEL });
+    expect(items).not.toContain('xhigh');
+    await client.call('config.update', { requestId: createRequestId(), patch: { effort: 'xhigh', planModeEffort: 'xhigh' } });
+    const { sessionId } = await acp.newSession({ cwd: homeDir, mcpServers: [] });
+    await client.call('session.settings.update', { requestId: createRequestId(), sessionId, patch: { model: 'old' } });
+    await acp.unstable_setSessionModel({ sessionId, modelId: `${MODEL}/${MODEL}` });
+    const effective = async () => (await client.call('session.settings.get', { sessionId })).effective;
+    expect((await effective()).effort).toBeUndefined();
+    await acp.setSessionMode({ sessionId, modeId: 'plan' });
+    expect((await effective()).effort).toBeUndefined();
+    await client.call('session.settings.update', { sessionId, requestId: createRequestId(), patch: { effort: 'xhigh' } });
+    const { configOptions } = await acp.unstable_resumeSession({ sessionId, cwd: homeDir });
+    expect(configOptions).toContainEqual(expect.objectContaining({
+      id: 'thought_level', currentValue: 'auto', options: items.map(value => ({ value, name: value })),
+    }));
+    expect((await effective()).effort).toBeUndefined();
+    await expect(acp.setSessionConfigOption({ sessionId, configId: 'thought_level', value: 'xhigh' }))
+      .rejects.toMatchObject({ code: -32602 });
+    // A legal plan setting can hide an incompatible default until the user leaves plan mode.
+    const other = await acp.newSession({ cwd: homeDir, mcpServers: [] });
+    await client.call('session.settings.update', { sessionId: other.sessionId, requestId: createRequestId(),
+      patch: { model: 'old', permissionMode: 'plan', planModeEffort: 'medium' } });
+    await acp.unstable_setSessionModel({ sessionId: other.sessionId, modelId: `${MODEL}/${MODEL}` });
+    const read = async () => (await client.call('session.settings.get', { sessionId: other.sessionId })).effective;
+    expect((await read()).effort).toBe('medium');
+    await acp.setSessionMode({ sessionId: other.sessionId, modeId: 'accept-edits' });
+    expect((await read()).effort).toBeUndefined();
+  } finally { await server.dispose(); }
+});
+
+it('uses the model captured by the Host and includes the active model of an unconfigured provider', async () => {
   const { client, server, homeDir, acp } = await connect();
   try {
     await client.call('config.update', { requestId: createRequestId(),
       patch: { provider: 'anthropic', model: 'saved/anthropic-model', permissionMode: 'plan' } });
     const created = await acp.newSession({ cwd: homeDir, mcpServers: [] });
-    expect(created).toMatchObject({ modes: { currentModeId: 'plan' }, models: { currentModelId: `${MODEL}/${MODEL}` } });
+    const observation = await client.observeSession(created.sessionId, { onView(view) {
+      expect(view.settings).toMatchObject({ provider: 'anthropic', model: 'saved/anthropic-model' });
+    } });
+    observation.close();
+    expect(created).toMatchObject({ modes: { currentModeId: 'plan' }, models: { currentModelId: 'anthropic/saved/anthropic-model' } });
     const { sessionId } = created;
     vi.stubEnv('ANTHROPIC_API_KEY', '');
     await client.call('session.settings.update', { requestId: createRequestId(), sessionId,
@@ -149,7 +211,10 @@ it('lists Host sessions by cwd and resumes the next page using its opaque cursor
       expect(item).toMatchObject({ cwd: homeDir, title: expect.any(String), updatedAt: expect.any(String) });
       expect(new Date(item.updatedAt!).toISOString()).toBe(item.updatedAt);
     }
-    expect((await acp.unstable_listSessions({ cwd: secondProject })).sessions).toMatchObject([
+    const older = await acp.unstable_listSessions({ cwd: secondProject });
+    expect(older.sessions).toEqual([]);
+    expect(older.nextCursor).toEqual(expect.any(String));
+    expect((await acp.unstable_listSessions({ cwd: secondProject, cursor: older.nextCursor })).sessions).toMatchObject([
       { sessionId: other, cwd: secondProject, title: 'Other project' },
     ]);
     const fixed = await connectToHost(shared, undefined, secondProject);
@@ -214,6 +279,12 @@ it('uses the effective SDK working directory to list persisted sessions and reop
     expect((await root.client.call('session.list', { projectRoot: root.homeDir })).items)
       .toContainEqual(expect.objectContaining({ id: root.sessionId, executionCwd: directory, workspaceRoot: root.homeDir }));
     expect((await root.client.call('session.list', { projectRoot: directory })).items).toEqual([]);
+    const editor = await connectToHost(root);
+    try {
+      expect((await editor.acp.unstable_listSessions({ cwd: directory })).sessions).toContainEqual(
+        expect.objectContaining({ sessionId: root.sessionId, cwd: directory }));
+      expect((await editor.acp.unstable_listSessions({ cwd: root.homeDir })).sessions).toEqual([]);
+    } finally { await editor.server.dispose(); }
   } finally { await subdir.server.dispose(); await root.server.dispose(); }
 });
 
