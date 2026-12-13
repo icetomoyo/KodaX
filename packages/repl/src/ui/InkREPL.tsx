@@ -9921,7 +9921,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           setWorkMode: async mode => {
             if (isLoading) throw new Error('Wait for the active Run to settle before switching work mode.');
             if (!options.clientPlane?.updateSettings) throw new Error('Work mode switching requires a Session settings host.');
-            await selectClientConfig({ ...currentConfigRef.current, workMode: mode }, ['workMode']);
+            await selectClientConfig({ ...currentConfigRef.current, workMode: mode }, migrateLegacyWorkMode(mode).toolMode !== undefined ? ['workMode', 'toolMode'] : ['workMode']);
             // `script` named one mode; the engine reads it as the surface and the tool shape it stood for.
             const modes = migrateLegacyWorkMode(mode);
             currentOptionsRef.current.workMode = modes.workMode;

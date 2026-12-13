@@ -674,6 +674,11 @@ async function checkWorkModeBeforeFirstRun(state) {
     });
     await delay(400);
   }
+  // FEATURE_330 defaults sessions to script toolMode; switch back to direct for
+  // the scripted single-tool fixtures (ACCEPT_EDIT, ACCEPT_TOOL, ACCEPT_PANEL_SHELL).
+  await state.terminal.submit('/script off');
+  await waitFor('/script off updates Host', async () => (await sessionSettings(state)).toolMode === 'direct');
+  await delay(400);
 }
 
 async function checkProviderCapabilities(state) {
