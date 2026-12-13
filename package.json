@@ -257,6 +257,7 @@
     "dist/semantic-worker.js",
     "dist/constructed-handler-worker.js",
     "dist/script-worker.cjs",
+    "dist/search-worker.cjs",
     "dist/types-chunks",
     "dist/native",
     "dist/artifacts",

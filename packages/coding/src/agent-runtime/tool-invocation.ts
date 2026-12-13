@@ -1,3 +1,4 @@
+import { persistToolOutput } from '../tools/truncate.js';
 import { randomUUID } from 'node:crypto';
 import { collectGuardrails, createAgent } from '@kodax-ai/agent';
 import type { KodaXToolUseBlock } from '@kodax-ai/llm';
@@ -42,9 +43,14 @@ export async function runToolInvocation(
     const call: KodaXToolUseBlock = { type: 'tool_use', id: randomUUID(), name: invocation.name, input: invocation.input };
     const outcome = script ? await runScriptCellInvocation(host, script) : await dispatchInvocation(host, call);
     const lastText = toolResultText(outcome.content);
-    const toolResult = createToolResultBlock(call.id, outcome.content, undefined, script ? !outcome.success : undefined);
+    // Keep the complete explicit cell available through item.read without
+    // duplicating every spilled leaf in the transcript and display history.
+    const outputPath = script && Buffer.byteLength(lastText) > 24 * 1024
+      ? await persistToolOutput('script_exec', lastText, host.ctx) : undefined;
+    const toolResult = createToolResultBlock(call.id, outputPath ? lastText.slice(0, 2048) + '…' : outcome.content,
+      outputPath ? { outputPath, truncated: true } : undefined, script ? !outcome.success : undefined);
     messages.push({ role: 'assistant', content: [call] }, { role: 'user', content: [toolResult] });
-    options.events?.onToolResult?.({ id: call.id, name: call.name, content: lastText, toolResult });
+    options.events?.onToolResult?.({ id: call.id, name: call.name, content: toolResultText(toolResult.content), toolResult });
     await save();
     return { sessionId, messages, lastText, interrupted: outcome.interrupted, success: outcome.success,
       runtimeSessionSnapshot: snapshotRuntimeSessionState(state, { includeUnchanged: false }) };

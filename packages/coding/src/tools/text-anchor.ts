@@ -1,6 +1,6 @@
 import type { KodaXToolExecutionContext } from '../types.js';
 import { resolveExecutionPath } from '../runtime-paths.js';
-import fs from 'fs/promises';
+import { readBoundedText } from './bounded-text.js';
 
 export interface MatchRange {
   start: number;
@@ -44,7 +44,7 @@ export async function readResolvedTextFile(
   ctx: KodaXToolExecutionContext,
 ): Promise<{ filePath: string; content: string }> {
   const filePath = resolveExecutionPath(pathValue, ctx);
-  const content = await fs.readFile(filePath, 'utf-8');
+  const content = await readBoundedText(filePath);
   return { filePath, content };
 }
 

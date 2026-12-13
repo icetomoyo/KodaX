@@ -8,7 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ToolGuardrail } from '@kodax-ai/agent';
 import type { ExtensionRuntimeContract } from '../packages/coding/src/extensions/runtime-contract.js';
 import { FileSessionStorage } from '../packages/repl/src/interactive/storage.js';
-import { runScriptInvocation } from '../packages/coding/src/agent-runtime/script/run.js';
+import { runScriptInvocation, createScriptReceiptReader } from '../packages/coding/src/agent-runtime/script/run.js';
 import { runToolInvocation } from '../packages/coding/src/agent-runtime/tool-invocation.js';
 import type { KodaXOptions } from '../packages/coding/src/types.js';
 import { assertTrustedTextMutationPolicy } from '../packages/coding/src/trusted-text-mutation.js';
@@ -127,6 +127,19 @@ it('pages a large authorized Host result inside one production cell while retain
   expect(canonical?.content).toContain(body);
   expect(calls).toBe(1);
   const records = (await storage.load('script-session'))?.extensionRecords ?? [];
+  const serialized = JSON.stringify(records.find(record => record.type === 'call.settled'));
+  expect(Buffer.byteLength(serialized)).toBeLessThan(32 * 1024);
+  expect(serialized).toContain('outputPath');
+  const artifact = JSON.parse(serialized).data.data.outputPath as string;
+  const original = await readFile(artifact, 'utf8');
+  expect(JSON.parse(original).result.sourceContent).toBe(body);
+  const reader = createScriptReceiptReader({ extensionRecords: records }, { sessionId: 'script-session' });
+  const first = await reader(result.scriptCell.cellId!, 1);
+  expect(first.text).toBe(original.slice(0, 16384));
+  expect((await reader(result.scriptCell.cellId!, 1, first.nextOffset)).text).toBe(original.slice(16384, 32768));
+  await writeFile(artifact, original.replace('original payload', 'tampered payload'));
+  await expect(createScriptReceiptReader({ extensionRecords: records }, { sessionId: 'script-session' })(
+    result.scriptCell.cellId!, 1)).rejects.toThrow(/receipt/i);
   expect(JSON.stringify(records.filter(record => record.type === 'call.settled'))).toContain(body.slice(0, 1024));
   expect(JSON.stringify(records.filter(record => record.type === 'call.settled'))).toContain('WARNING: partial source');
 });

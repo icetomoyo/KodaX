@@ -103,9 +103,9 @@ interface FinalizedStream {
   readonly error?: string;
 }
 
-function finalizeStream(label: 'stdout' | 'stderr', collector: BashOutputCollector): FinalizedStream {
+async function finalizeStream(label: 'stdout' | 'stderr', collector: BashOutputCollector): Promise<FinalizedStream> {
   try {
-    return { text: finishBashOutputCollector(collector).toString('utf-8') };
+    return { text: (await finishBashOutputCollector(collector)).toString('utf-8') };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return {
@@ -113,7 +113,7 @@ function finalizeStream(label: 'stdout' | 'stderr', collector: BashOutputCollect
       error: `[deterministic-evaluator] Failed to finalize complete ${label}: ${message}`,
     };
   } finally {
-    disposeBashOutputCollector(collector);
+    await disposeBashOutputCollector(collector);
   }
 }
 
@@ -202,9 +202,9 @@ export async function runDeterministicEvaluator(
     let timedOut = false;
     let resolved = false;
 
-    const finalizeOutput = (): { stdout: string; stderr: string; captureFailed: boolean } => {
-      const stdout = finalizeStream('stdout', stdoutCollector);
-      const stderr = finalizeStream('stderr', stderrCollector);
+    const finalizeOutput = async () => {
+      const stdout = await finalizeStream('stdout', stdoutCollector);
+      const stderr = await finalizeStream('stderr', stderrCollector);
       const diagnostics = [stdout.error, stderr.error].filter((value): value is string => Boolean(value));
       return {
         stdout: stdout.text,
@@ -221,21 +221,21 @@ export async function runDeterministicEvaluator(
     proc.stdout?.on('data', (chunk: Buffer | string) => {
       appendBashOutputChunk(
         stdoutCollector,
-        typeof chunk === 'string' ? Buffer.from(chunk, 'utf-8') : chunk,
+        typeof chunk === 'string' ? Buffer.from(chunk, 'utf-8') : chunk, proc.stdout ?? undefined,
       );
     });
     proc.stderr?.on('data', (chunk: Buffer | string) => {
       appendBashOutputChunk(
         stderrCollector,
-        typeof chunk === 'string' ? Buffer.from(chunk, 'utf-8') : chunk,
+        typeof chunk === 'string' ? Buffer.from(chunk, 'utf-8') : chunk, proc.stderr ?? undefined,
       );
     });
 
-    proc.on('error', (err) => {
+    proc.on('error', async (err) => {
       if (resolved) return;
       resolved = true;
       clearTimeout(timeoutHandle);
-      const output = finalizeOutput();
+      const output = await finalizeOutput();
       const message = err instanceof Error ? err.message : String(err);
       resolve({
         hint: input.hint,
@@ -248,11 +248,11 @@ export async function runDeterministicEvaluator(
       });
     });
 
-    proc.on('close', (code, signal) => {
+    proc.on('close', async (code, signal) => {
       if (resolved) return;
       resolved = true;
       clearTimeout(timeoutHandle);
-      const output = finalizeOutput();
+      const output = await finalizeOutput();
       const { stdout } = output;
       let { stderr } = output;
       if (timedOut) {

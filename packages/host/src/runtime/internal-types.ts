@@ -318,6 +318,7 @@ export interface RuntimeRunRecord {
   actorDurabilityRecovery?: Promise<void>;
   actorDurabilityPreservesExecutorFact?: boolean;
   activeEffectCount?: number;
+  activeTools?: Map<string, string>;
   finishAfterEffectDrain?: () => void;
   shellCleanups?: Map<string, { reference: RuntimeShellCleanupReference; retry: () => Promise<void> }>;
   shellEffectDrain?: { count: number; promise: Promise<void>; resolve: () => void };
@@ -558,7 +559,9 @@ export interface RuntimePersistence {
   loadSchedules(): ReadonlyMap<string, readonly SessionSchedule[]>;
   removeDeletedSessionState(sessionId: string): void;
   close(): void;
-  nextSessionOrder(sessionId: string): number;
+  nextSessionOrder(sessionId: string): Promise<number>;
+  saveRunProgress(status: RuntimeRunStatus): Promise<void>;
+  admitRunStatus(status: RuntimeRunStatus, actor?: RuntimeIndependentActorRef): Promise<RuntimeRunStatus>;
   saveRunStatus(status: RuntimeRunStatus, actor?: RuntimeIndependentActorRef,
     expected?: PersistedRuntimeRunStatus): RuntimeRunStatus;
   saveGenerationRecovery(runId: string, recovery: RuntimeGenerationRecovery): void;
@@ -576,14 +579,14 @@ export interface RuntimePersistence {
   saveSessionSettings(
     sessionId: string,
     settings: RuntimeSessionSettings,
-  ): void;
+  ): Promise<void>;
   loadSessionSettingsVersioned(
     sessionId: string,
   ): RuntimeVersionedValue<RuntimeSessionSettings>;
   saveSessionSettingsVersioned(
     sessionId: string,
     settings: RuntimeVersionedValue<RuntimeSessionSettings>,
-  ): void;
+  ): Promise<void>;
   loadPermissionGrants(): RuntimeVersionedValue<
     readonly RuntimePermissionGrant[]
   >;

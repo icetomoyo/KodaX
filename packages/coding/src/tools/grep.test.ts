@@ -1,5 +1,4 @@
 import { linkSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
-import fs from 'fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -31,6 +30,34 @@ describe('toolGrep', () => {
     }
     return tempDir;
   }
+
+  it('bounds parallel scans and skips build output, ignored, binary and oversized files', async () => {
+    const dir = setup({
+      '.gitignore': 'ignored.txt\n',
+      'dist/bundle.js': 'needle bundle',
+      'ignored.txt': 'needle ignored',
+      'big.txt': 'needle ' + 'x'.repeat(6 * 1024 * 1024),
+      'data.bin': 'needle\0secret',
+      'src/file.ts': 'needle allowed',
+    });
+    const results = await Promise.all(Array.from({ length: 3 }, () => toolGrep({ pattern: 'needle' }, ctx(dir))));
+    for (const result of results) {
+      expect(result).toContain('needle allowed');
+      expect(result).not.toMatch(/needle (bundle|ignored|x|\0)/);
+      expect(result).toContain('SOURCE_INCOMPLETE');
+    }
+  });
+
+  it('applies directory ignores and resets multiline state on each file in the guarded fallback', async () => {
+    const dir = setup({ '.gitignore': 'ignored/\n', 'ignored/data.ts': 'abc', 'one.ts': 'abc', 'two.ts': 'abc' });
+    const guard = vi.fn();
+    const result = await toolGrep({ pattern: 'abc', multiline: true, output_mode: 'files_with_matches' },
+      { ...ctx(dir), assertReadablePath: guard });
+    expect(result).toContain('one.ts');
+    expect(result).toContain('two.ts');
+    expect(result).not.toContain('data.ts');
+    expect(guard.mock.calls.flat().join(' ')).not.toContain('ignored');
+  });
 
   /* ---------- Basic matching (existing) ---------- */
 
@@ -452,17 +479,14 @@ describe('toolGrep', () => {
 
   it('reports every unreadable file instead of hiding errors after a sample', async () => {
     const fileNames = Array.from({ length: 5 }, (_, index) => `unreadable-${index + 1}.txt`);
-    const dir = setup(Object.fromEntries(fileNames.map((name) => [name, 'needle\n'])));
-    const readFileSpy = vi.spyOn(fs, 'readFile').mockRejectedValue(
-      new Error('simulated read failure'),
-    );
+    const dir = setup(Object.fromEntries(fileNames.map((name) => [name, 'needle\0binary\n'])));
 
     const result = await toolGrep(
       { pattern: 'needle', path: dir, head_limit: 0 },
       ctx(dir),
     );
 
-    expect(readFileSpy).toHaveBeenCalledTimes(fileNames.length);
+    expect(result).toContain('SOURCE_INCOMPLETE');
     for (const fileName of fileNames) {
       expect(result).toContain(join(dir, fileName));
     }
@@ -487,7 +511,7 @@ describe('toolGrep', () => {
       },
     );
 
-    expect(checked.map((candidate) => candidate.split(/[\\/]/).at(-1))).toEqual([
+    expect(checked.map((candidate) => candidate.split(/[\\/]/).at(-1)).sort()).toEqual([
       'credentials',
       'public.txt',
     ]);

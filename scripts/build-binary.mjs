@@ -408,6 +408,7 @@ function buildOne(target, version) {
     [HANDLER_WORKER_SIDECAR, 'constructed-handler-worker.js'],
     [join(ROOT, 'dist', 'script-cell.js'), 'script-cell.js'],
     [join(ROOT, 'dist', 'script-worker.cjs'), 'script-worker.cjs'],
+    [join(ROOT, 'dist', 'search-worker.cjs'), 'search-worker.cjs'],
   ]) {
     if (!existsSync(source)) {
       throw new Error(`Missing ${source}. Run 'npm run build' first.`);

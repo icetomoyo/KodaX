@@ -61,9 +61,20 @@ it('uses reliable legacy message time without writing, with deterministic ties a
   const manager = createSessionManager({ sessionsDir });
   const copy = await manager.storage.peek('copied');
   if (!copy) throw new Error('Expected legacy copy');
-  await manager.storage.save('copied', { ...copy, title: 'renamed legacy copy' });
-  expect((await manager.listSessions()).at(-1)).toMatchObject({ id: 'copied', createdAt: '2026-10-02T00:00:00.000Z' });
-  expect((await manager.listSessions()).at(-1)?.lastMessageAt).toBeUndefined();
+  await expect(manager.storage.save('copied', { ...copy, title: 'renamed legacy copy' }))
+    .rejects.toThrow(/flat.*read.only/i);
+  const bucketDir = path.join(sessionsDir, 'bucket-copied');
+  await fs.mkdir(bucketDir, { recursive: true });
+  await fs.writeFile(path.join(bucketDir, 'copied-bucket.jsonl'), [
+    JSON.stringify({ _type: 'meta', title: 'copied-bucket', gitRoot: root, createdAt: '2026-10-02T00:00:00.000Z', activeMessageCount: 1, activeEntryId: 'copy' }),
+    JSON.stringify({ _type: 'lineage_entry', entry: { type: 'message', id: 'copy', parentId: null, sourceEntryId: 'original', timestamp: '2026-10-20T00:00:00.000Z', message: { role: 'user', content: 'old compacted message' } } }),
+  ].join('\n') + '\n');
+  const writableCopy = await manager.storage.peek('copied-bucket');
+  if (!writableCopy) throw new Error('Expected project-bucket copy');
+  await manager.storage.save('copied-bucket', { ...writableCopy, title: 'renamed copied bucket' });
+  const savedCopy = (await manager.listSessions()).find(row => row.id === 'copied-bucket');
+  expect(savedCopy).toMatchObject({ id: 'copied-bucket', createdAt: '2026-10-02T00:00:00.000Z' });
+  expect(savedCopy?.lastMessageAt).toBeUndefined();
 });
 
 it('preserves activity when compaction rematerializes unstamped messages and a fork copies history', async () => {

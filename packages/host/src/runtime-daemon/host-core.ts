@@ -1,3 +1,4 @@
+import { monitorHostDelay } from '../runtime/loop-delay.js';
 import path from 'node:path';
 import {
   addKodaXDiagnosticSink,
@@ -212,9 +213,16 @@ export function createRuntimeHostCore(options: RuntimeHostCoreOptions): RuntimeH
   // hosts that do not observe `closed` from emitting an unhandled rejection.
   void closedPromise.catch(() => undefined);
 
+  const stopMonitoring = monitorHostDelay(options.runtime, detail => {
+    try { appendRuntimeDaemonLog(options.paths, 'warn', 'Host event loop delayed', detail); }
+    catch (error) { emitKodaXDiagnostic({ source: 'runtime.daemon.host', level: 'warn',
+      message: 'Could not log event loop delay', detail: normalizeHostError(error) }); }
+  });
+
   const closeHost = (): Promise<void> => {
     if (closed) return Promise.resolve();
     if (closeAttempt) return closeAttempt;
+    stopMonitoring();
     maintenanceStopping = true;
     // Probes and new connections see the Host going away while its Runs settle.
     for (const listener of listeners) listener.drain?.();

@@ -1,3 +1,4 @@
+import { credentialGuardRestriction } from '../permissions/agent-home-policy.js';
 /**
  * Tool execution context builder — CAP-048
  *
@@ -52,6 +53,7 @@ import type { CapabilityRuntimeContract } from '../extensions/runtime-contract.j
 import type { ExtensionActorIdentity, ExtensionPathReadHookContext } from '../extensions/types.js';
 import { isPromiseLike } from '../extensions/path-read-bridge.js';
 import {
+  hasActivePathReadHookHandlers,
   runActivePathReadHook,
   type PathReadPolicyVerdict,
 } from '../extensions/runtime.js';
@@ -142,13 +144,16 @@ export function buildToolExecutionContext(
     ? { actorPath, ...(actorTurnId !== undefined ? { actorTurnId } : {}) }
     : {};
   const baseAssertReadablePath = unwrapBaseReadablePathGuard(options.context?.assertReadablePath);
-  const assertReadablePathEntry = createReadablePathEntryGuard(
+  const hooks = runtime as PathReadCapableRuntime | undefined;
+  const hasReadHooks = hasActivePathReadHookHandlers() || (hooks?.hasPathReadHandlers?.()
+    ?? Boolean(hooks?.runPathReadHook || hooks?.runHook));
+  const assertReadablePathEntry = !baseAssertReadablePath && !hasReadHooks ? undefined : createReadablePathEntryGuard(
     baseAssertReadablePath,
     runtime,
     hookSessionId,
     actorIdentity,
   );
-  const assertReadablePath = createSyncReadablePathGuard(
+  const assertReadablePath = assertReadablePathEntry && createSyncReadablePathGuard(
     assertReadablePathEntry,
     baseAssertReadablePath,
   );
@@ -204,6 +209,7 @@ export function buildToolExecutionContext(
     toolResultRecovery: options.context?.toolResultRecovery,
     assertReadablePath,
     assertReadablePathEntry,
+    credentialOnlySearch: hasReadHooks ? undefined : credentialGuardRestriction(baseAssertReadablePath),
     projectRulesRoot: options.context?.projectRulesRoot,
     toolVisibilityPolicy: options.context?.toolVisibilityPolicy,
     hostMemory: options.context?.hostMemory,
@@ -531,6 +537,7 @@ function buildWorkflowToolHost(
 }
 
 interface PathReadCapableRuntime {
+  hasPathReadHandlers?(): boolean;
   runPathReadHook?: (
     payload: ExtensionPathReadHookContext,
   ) => PathReadPolicyVerdict | Promise<PathReadPolicyVerdict>;

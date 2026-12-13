@@ -179,12 +179,29 @@ export function tryGitRemote(cwd: string): string | undefined {
   return value;
 }
 
+// Avoid launching Git for optional context probes in plain workspaces. A
+// .git file also counts (linked worktrees and submodules). Let Git resolve
+// explicit environment overrides and non-canonical aliases.
+export function mayHaveGitWorktree(cwd: string): boolean {
+  if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) return true;
+  let dir: string;
+  try { dir = fs.realpathSync.native(cwd); }
+  catch { return true; }
+  for (;;) {
+    if (fs.existsSync(path.join(dir, '.git'))) return true;
+    const parent = path.dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
 /**
  * The main checkout's root for any directory inside a git repository: a
  * subdirectory or a linked worktree of it gives the same answer. Returns
  * `undefined` outside a repository or when git fails. NEVER throws.
  */
 export function tryGitProjectRoot(cwd: string): string | undefined {
+  if (!mayHaveGitWorktree(cwd)) return undefined;
   try {
     assertNoGitInstallPromptSync({ cwd });
     const [top, common] = execSync('git rev-parse --show-toplevel --git-common-dir', {

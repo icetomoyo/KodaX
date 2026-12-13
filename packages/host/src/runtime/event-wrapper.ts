@@ -268,6 +268,7 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
         throw error;
       }
       input.display.onToolExecutionStart?.(tool, meta);
+      (record.activeTools ??= new Map()).set(tool.id, tool.name);
       record.activeEffectCount = (record.activeEffectCount ?? 0) + 1;
       if (tool.name === "bash") {
         if (record.shellEffectDrain === undefined) {
@@ -280,6 +281,8 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
     },
     onToolExecutionEnd(tool, meta) {
       input.executionFacts?.tool(record.sessionId, targetFromMeta(meta), toolIdentity(tool.id, meta), tool.id, tool.name, { state: 'completed' });
+      record.activeTools?.delete(tool.id);
+      input.display.onToolExecutionEnd?.(tool, meta);
       record.trustedTextApprovals?.revoke(tool.id);
       void meta;
       record.activeEffectCount = Math.max(0, (record.activeEffectCount ?? 0) - 1);

@@ -1,3 +1,6 @@
+import { lstat, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { persistToolOutput, resolveToolOutputDir } from '../../tools/truncate.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { collectGuardrails, createAgent } from '@kodax-ai/agent';
 import type { KodaXJsonValue, KodaXOptions, KodaXResult } from '../../types.js';
@@ -23,8 +26,16 @@ function omitInlineBase64(_key: string, value: unknown): unknown {
   return `[omitted ${match[1] || 'data'};base64: ${bytes.length} bytes, sha256 ${createHash('sha256').update(bytes).digest('hex')}]`;
 }
 
-function toCallRecord(call: unknown): KodaXJsonValue {
-  return JSON.parse(JSON.stringify(call), omitInlineBase64) as KodaXJsonValue;
+async function toCallRecord(call: { id: number; name: string; result?: { isError?: boolean; content: unknown } },
+  ctx: HostInvocation['ctx']): Promise<KodaXJsonValue> {
+  const encoded = JSON.stringify(call, omitInlineBase64);
+  if (Buffer.byteLength(encoded) <= 24 * 1024) return JSON.parse(encoded) as KodaXJsonValue;
+  const outputPath = await persistToolOutput('script-receipt', encoded, ctx);
+  const content = typeof call.result?.content === 'string' ? call.result.content : encoded;
+  const preview = content.length <= 2048 ? content : content.slice(0, 1536) + '…' + content.slice(-512);
+  return { id: call.id, name: call.name.slice(0, 256), outputPath, bytes: Buffer.byteLength(encoded),
+    sha256: createHash('sha256').update(encoded).digest('hex'),
+    ...(call.result ? { result: { content: preview, isError: call.result.isError === true, truncated: true } } : { preview }) };
 }
 
 /** Internal explicit Run entry. No registry registration, public mode, or model request.
@@ -87,7 +98,10 @@ export async function withScriptCells<T>(
     const persist = async (type: string, data: KodaXJsonValue): Promise<void> => {
       const record = records.appendSessionRecord('kodax.script', type, { runId, cellId, data });
       try {
-        if (options.session?.persistedByHost === true) {
+        // Runtime-owned Sessions have a canonical snapshot at cell.started.
+        // A leaf only extends the journal. Preserve standalone save contracts.
+        if (options.session?.persistedByHost === true || (options.session?.persistedByHost === false
+          && options.session.storage?.appendSessionRecords && type.startsWith('call.') && !state.extensionStateDirty)) {
           const found = await options.session.storage!.appendSessionRecords!(host.sessionId, [record]);
           if (!found) throw new Error('Script owner Session no longer exists.');
         } else await save();
@@ -114,11 +128,11 @@ export async function withScriptCells<T>(
       onStore: (key, value) => { if (value === undefined) scope.storedValues.delete(key); else scope.storedValues.set(key, value); },
       onOutput: async text => { await persist('cell.output', { text }); scope.onOutput?.(text); },
       onYield: async () => { await persist('cell.yielded', {}); scope.onYield?.(); },
-      onCall: async call => { await persist('call.started', toCallRecord(call)); scope.onCall?.(call); },
-      onPrepared: async call => { await persist('call.prepared', toCallRecord(call)); scope.onCall?.(call); },
+      onCall: async call => { await persist('call.started', await toCallRecord(call, ctx)); scope.onCall?.(call); },
+      onPrepared: async call => { await persist('call.prepared', await toCallRecord(call, ctx)); scope.onCall?.(call); },
       // cell validates JSON DTOs before this boundary; records keep canonical calls except inline base64 bytes.
       onReceipt: async receipt => {
-        await persist('call.settled', toCallRecord(receipt));
+        await persist('call.settled', await toCallRecord(receipt, ctx));
         scope.onReceipt?.(receipt);
       },
     });
@@ -143,11 +157,31 @@ export async function withScriptCells<T>(
 }
 
 /** Reads canonical Session evidence; no second store and no replay of unfinished calls. */
-export function createScriptReceiptReader(state: RuntimeSessionState) {
+export function createScriptReceiptReader(
+  state: Pick<RuntimeSessionState, 'extensionRecords'>,
+  ctx: Pick<HostInvocation['ctx'], 'configHome' | 'sessionId' | 'contextIdentitySessionId'>,
+) {
+  const directory = path.resolve(resolveToolOutputDir(ctx.configHome, ctx.contextIdentitySessionId ?? ctx.sessionId));
+  let cached: { record: KodaXJsonValue; text: string } | undefined;
+  async function decode(record: KodaXJsonValue): Promise<string> {
+    if (!record || typeof record !== 'object' || Array.isArray(record) || typeof record.outputPath !== 'string'
+      || typeof record.sha256 !== 'string') return JSON.stringify(record);
+    if (cached?.record === record) return cached.text;
+    const file = path.resolve(record.outputPath);
+    if (path.dirname(file) !== directory || !/-script-receipt-[a-z0-9]+\.txt$/.test(path.basename(file))) {
+      throw new Error('Invalid Script receipt location.');
+    }
+    const info = await lstat(file);
+    if (!info.isFile() || info.size !== record.bytes) throw new Error('Missing or invalid Script receipt.');
+    const text = await readFile(file, 'utf8');
+    if (createHash('sha256').update(text).digest('hex') !== record.sha256) throw new Error('Script receipt changed.');
+    cached = { record, text };
+    return text;
+  }
   let key: string | undefined;
   let entry: { started?: KodaXJsonValue; prepared?: KodaXJsonValue; settled?: KodaXJsonValue } = {};
   let indexed = 0;
-  return (cellId: string, callId: number, offset = 0) => {
+  return async (cellId: string, callId: number, offset = 0) => {
     if (!Number.isSafeInteger(callId) || callId < 1 || !Number.isSafeInteger(offset) || offset < 0) {
       throw new Error('Script receipt call_id and offset must be non-negative integers; call_id starts at 1.');
     }
@@ -166,11 +200,12 @@ export function createScriptReceiptReader(state: RuntimeSessionState) {
       else entry.settled = data;
     }
     if (!entry.started && !entry.settled) throw new Error('Script receipt not found in this Session.');
-    const text = JSON.stringify(entry.settled ?? entry.prepared ?? entry.started);
+    const selected = entry;
+    const text = await decode(entry.settled ?? entry.prepared ?? entry.started!);
     if (offset > text.length) throw new Error('Script receipt offset exceeds its length.');
     const page = text.slice(offset, offset + 16_384);
     const nextOffset = offset + page.length;
-    return { cellId, callId, status: entry.settled ? 'settled' : 'unknown', argumentsStage: entry.settled || entry.prepared ? 'canonical' : 'requested',
+    return { cellId, callId, status: selected.settled ? 'settled' : 'unknown', argumentsStage: selected.settled || selected.prepared ? 'canonical' : 'requested',
       offset, totalLength: text.length, text: page,
       ...(nextOffset < text.length ? { nextOffset } : {}) };
   };

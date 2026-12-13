@@ -25,7 +25,7 @@
  *                          via `replace(...)`
  */
 
-import type { TodoEvaluatorHint, TodoItem, TodoList, TodoStatus } from '../types.js';
+import type { TodoEvaluatorHint, TodoItem, TodoList, TodoStatus } from '../types/todo.js';
 
 export interface TodoInit {
   readonly id: string;

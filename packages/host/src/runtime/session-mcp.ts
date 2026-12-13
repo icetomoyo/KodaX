@@ -1,5 +1,5 @@
 import type { createHostIntegrations } from '../host-integrations.js';
-import { normalizeError, runtimeErrorCode } from './errors.js';
+import { createRuntimeInvalidParamsError, normalizeError, runtimeErrorCode } from './errors.js';
 import { writeRuntimeTextAtomic } from './file-locks.js';
 import type { RuntimePersistence } from './internal-types.js';
 import { isRecord } from './validation.js';
@@ -17,6 +17,12 @@ import { parseMcpIntegrationDocument, type SessionManager } from '../headless.js
 import { canonicalJson } from './session-settings.js';
 import * as fs from 'node:fs';
 import path from 'node:path';
+
+/** Validate before activating or replacing a runtime. Persist exactly the parsed configuration. */
+export function parseSessionMcpServers(servers: Readonly<Record<string, unknown>>) {
+  try { return parseMcpIntegrationDocument({ version: 1, servers }).servers; }
+  catch (error) { throw createRuntimeInvalidParamsError(error); }
+}
 
 export async function initializeSessionMcp({
   persistence, integrations, reportStartupProgress, sessionManager,
@@ -88,7 +94,7 @@ export async function initializeSessionMcp({
       await integrations.createSession(
         sessionId,
         record.workspaceRoot,
-        record.servers,
+        parseSessionMcpServers(record.servers),
       );
     } catch (error: unknown) {
       emitKodaXDiagnostic({
@@ -104,7 +110,7 @@ export async function initializeSessionMcp({
       if (pendingDraftMcp.has(sessionId) || fs.existsSync(sessionMcpFile(sessionId))) {
         throw Object.assign(new Error(`Session MCP configuration already exists: ${sessionId}`), { code: 'conflict' });
       }
-      if (draft) pendingDraftMcp.set(sessionId, { workspaceRoot, servers: structuredClone(servers) });
+      if (draft) pendingDraftMcp.set(sessionId, { workspaceRoot, servers });
       else persistSessionMcpServers(sessionId, workspaceRoot, servers);
     },
     persistCurrent(sessionId: string) {
@@ -114,9 +120,7 @@ export async function initializeSessionMcp({
       pendingDraftMcp.delete(sessionId);
     },
     async update(sessionId: string, workspaceRoot: string, input: Readonly<Record<string, unknown>>, draft: boolean) {
-      let servers: RecordData['servers'];
-      try { servers = parseMcpIntegrationDocument({ version: 1, servers: input }).servers; }
-      catch (error) { throw Object.assign(normalizeError(error), { code: 'invalid_params' }); }
+      const servers = parseSessionMcpServers(input);
       const previous = pendingDraftMcp.get(sessionId) ?? readSessionMcpRecord(sessionId);
       const names = Object.keys(servers).sort();
       if (canonicalJson(servers) === canonicalJson(previous?.servers ?? {})) return { updated: false, servers: names };
@@ -132,7 +136,7 @@ export async function initializeSessionMcp({
       } catch (error) {
         try {
           await integrations.releaseSession(sessionId);
-          if (previous) await integrations.createSession(sessionId, previous.workspaceRoot, previous.servers);
+          if (previous) await integrations.createSession(sessionId, previous.workspaceRoot, parseSessionMcpServers(previous.servers));
         } catch (rollback) {
           throw new AggregateError([error, rollback], 'Session MCP update and rollback failed.');
         }

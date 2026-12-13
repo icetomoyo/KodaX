@@ -44,3 +44,21 @@ export function writeRuntimeTextAtomic(file: string, content: string): void {
   }
   throw operationError;
 }
+
+/** Resolve only after the durable replacement, before publishing the new revision. */
+export async function writeRuntimeJsonAtomicAsync(
+  file: string, value: unknown, commit?: (temporary: string) => boolean,
+): Promise<void> {
+  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(temporary, JSON.stringify(value, null, 2) + '\n', {
+      flag: 'wx', mode: 0o600, flush: true,
+    });
+    if (!commit) await fs.promises.rename(temporary, file);
+    else if (!commit(temporary)) await fs.promises.rm(temporary);
+  } catch (error) {
+    try { await fs.promises.rm(temporary, { force: true }); }
+    catch (cleanup) { throw new AggregateError([error, cleanup], 'Runtime write and cleanup failed'); }
+    throw error;
+  }
+}

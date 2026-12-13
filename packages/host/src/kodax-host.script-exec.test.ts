@@ -1,5 +1,7 @@
+import { FileSessionStorage } from './session/storage.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { mkdtemp, realpath, readdir, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -70,7 +72,7 @@ async function openHost(extension?: (api: KodaXExtensionAPI) => void) {
   const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: workspace });
   await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id,
     patch: { workMode: 'agent', provider: PROVIDER, model: PROVIDER } });
-  return { client, sessionId: session.id };
+  return { client, sessionId: session.id, workspace };
 }
 
 type Client = Awaited<ReturnType<typeof openHost>>['client'];
@@ -115,6 +117,8 @@ it('runs script_exec with read-only bindings in an agent Session, asking and red
       return typeof ctx.result.content === 'string' ? { content: ctx.result.content.replaceAll(SECRET, '[REDACTED]') } : undefined;
     });
   });
+  const appended = vi.spyOn(FileSessionStorage.prototype, 'appendSessionRecords');
+  cleanup.push(async () => { appended.mockRestore(); });
   const large = 'x'.repeat(90_000);
   const { run } = await startScript(client, sessionId, { bindings: { path: 'report.txt', label: 'weekly', large }, code: `
     bindings.label = 'changed';
@@ -140,6 +144,8 @@ it('runs script_exec with read-only bindings in an agent Session, asking and red
   const cell = await readCell(client, sessionId, item!);
   expect(cell).toMatchObject({ status: 'completed', hadToolErrors: false,
     value: { label: 'weekly', frozen: true, size: 90_000, large } });
+  expect(item?.tool?.outputSaved).toBe(true);
+  expect(appended.mock.calls.some(([, records]) => records.some(record => record.type === 'call.settled'))).toBe(true);
   const report = (cell.value as { report: string }).report;
   expect(report).toContain('[REDACTED]');
   expect(report).not.toContain(SECRET);
@@ -275,3 +281,98 @@ it('records one completed execution fact per script_exec leaf in stats.tools and
   expect(globFacts[0]).toMatchObject({ state: 'completed', result: 'failed' });
   expect(toolFacts.filter(fact => fact.state === 'not_executed')).toEqual([]);
 }, 60_000);
+
+// Opt in on a dedicated runner. Fixture creation/removal is outside the measurement.
+it.runIf(process.env.KODAX_HOST_STRESS === '1')('isolates five parallel searches from a second Session', async () => {
+  let starts = 0;
+  const { client, sessionId, workspace } = await openHost(api => {
+    api.hook('tool:before', ctx => { if (ctx.name === 'grep') starts++; });
+  });
+  const dir = path.join(workspace, 'source');
+  mkdirSync(dir);
+  for (let i = 0; i < 50_000; i += 50) {
+    await Promise.all(Array.from({ length: 50 }, (_, j) =>
+      writeFile(path.join(dir, `file-${i + j}.ts`), 'const sample = true;')));
+  }
+  mkdirSync(path.join(workspace, 'dist'));
+  for (let i = 0; i < 3; i++) {
+    const file = path.join(workspace, 'dist', `output-${i}.bin`);
+    await writeFile(file, Buffer.alloc(8192));
+    await truncate(file, 200 * 1024 * 1024);
+  }
+  const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: workspace });
+  const update = (id: string, mode: 'direct' | 'script') => client.call('session.settings.update', {
+    sessionId: id, requestId: createRequestId(), patch: { provider: PROVIDER, model: PROVIDER, permissionMode: 'full-access', toolMode: mode },
+  });
+  await update(sessionId, 'script');
+  await update(session.id, 'direct');
+  const submit = () => client.call('input.submit', { requestId: createRequestId(), sessionId: session.id, text: 'ping' });
+  const warmup = await submit();
+  await client.call('run.wait', { runId: warmup.input.runId! });
+  const latencies: number[] = [];
+  const stops: number[] = [];
+  const loop = monitorEventLoopDelay({ resolution: 10 });
+  loop.enable();
+  try {
+    for (let trial = 0; trial < 10; trial++) {
+      starts = 0;
+      const { run } = await startScript(client, sessionId, {
+        code: "await Promise.all(Array.from({length:5}, () => tools.grep({pattern:'unmatched'})));",
+      });
+      await vi.waitFor(() => expect(starts).toBeGreaterThan(0), { interval: 10, timeout: 5000 });
+      const start = performance.now();
+      await update(session.id, trial % 2 ? 'direct' : 'script');
+      const { input } = await submit();
+      latencies.push(performance.now() - start);
+      const stop = performance.now();
+      await client.call('run.stop', { requestId: createRequestId(), runId: run.id });
+      const result = await client.call('run.wait', { runId: run.id, timeoutMs: 5000 });
+      stops.push(performance.now() - stop);
+      expect(result.run.outcome?.status).toMatch(/cancelled|interrupted/);
+      await client.call('run.wait', { runId: input.runId! });
+    }
+  } finally { loop.disable(); }
+  const delay = loop.percentile(99) / 1e6;
+  const metrics = JSON.stringify({ latencies, stops, delay });
+  process.stdout.write(metrics + '\n');
+  expect(Math.max(...latencies), metrics).toBeLessThan(200);
+  expect(Math.max(...stops), metrics).toBeLessThan(1000);
+  expect(delay, metrics).toBeLessThan(50);
+}, 240_000);
+
+it.runIf(process.env.KODAX_HOST_STRESS === '1')('persists 200 large script leaves through the live Host', async () => {
+  const body = 'report '.repeat(5500);
+  const { client, sessionId } = await openHost(api => {
+    api.hook('tool:after', ctx => ctx.name === 'read' ? { content: body } : undefined);
+  });
+  const times: number[] = [];
+  let sessionsDir = '';
+  const original = FileSessionStorage.prototype.appendSessionRecords;
+  const spy = vi.spyOn(FileSessionStorage.prototype, 'appendSessionRecords').mockImplementation(async function (
+    this: FileSessionStorage, id, records,
+  ) {
+    const start = performance.now();
+    const found = await original.call(this, id, records);
+    if (id === sessionId && records[0]?.type === 'call.settled') {
+      times.push(performance.now() - start);
+      sessionsDir = this.getSessionsDir();
+      expect(Buffer.byteLength(JSON.stringify(records))).toBeLessThan(32 * 1024);
+    }
+    return found;
+  });
+  cleanup.push(async () => { spy.mockRestore(); });
+  for (let i = 0; i < 4; i++) {
+    const { run } = await startScript(client, sessionId, {
+      code: "for (let i=0; i<50; i++) { const r=await tools.read({path:'report.txt'}); if (r.content.length!==38500) throw Error('short receipt'); }",
+    });
+    const ended = await client.call('run.wait', { runId: run.id });
+    expect(ended.run.outcome?.status, JSON.stringify(ended.run.outcome)).toBe('completed');
+  }
+  expect(times).toHaveLength(200);
+  const p99 = times.sort((a, b) => a - b)[197]!;
+  const main = (await readdir(sessionsDir, { recursive: true })).find(name => path.basename(name) === sessionId + '.jsonl');
+  const bytes = (await stat(path.join(sessionsDir, main!))).size;
+  expect(bytes).toBeLessThan(2 * 1024 * 1024);
+  process.stdout.write(JSON.stringify({ liveAppendP99: p99, max: times[199], bytes }) + '\n');
+  expect(p99).toBeLessThan(10);
+}, 180_000);

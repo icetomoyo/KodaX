@@ -85,3 +85,39 @@ it('isolates interleaved calls and retires streaming on replace, end, tool start
     expect(await current()).toBeUndefined();
   } finally { await owner.close(); }
 });
+
+it('distinguishes first packet, retry and parallel script leaves', async () => {
+  let phase = 'running';
+  const owner = new SessionViewOwner(async () => ({ session: { id: 'session', title: 'Activity' },
+    settings: {}, items: [], queue: [], interactions: [], runs: [{ runId: 'run', phase, provider: 'test' }] }),
+    async () => undefined);
+  const events = owner.events('session', 'run');
+  const current = async () => {
+    let result: ClientSessionView | undefined;
+    const observation = await owner.observe('session', view => { result = view; });
+    observation.close();
+    return result?.activity;
+  };
+  try {
+    events.onOutputSegmentStart?.({ responseId: 'response', providerRequestId: 'request', mode: 'append' });
+    expect(await current()).toMatchObject({ state: 'waiting_model' });
+    events.onProviderRateLimit?.(1, 2, 3000);
+    expect(await current()).toMatchObject({ retryAt: expect.any(Number) });
+    events.onToolInputDelta?.('script_exec', 'code', { providerRequestId: 'request', toolId: 'outer' });
+    expect(await current()).toMatchObject({ state: 'tool_input', streaming: { toolName: 'script_exec' } });
+    events.onToolExecutionStart?.({ name: 'script_exec', id: 'outer' });
+    const first = { name: 'grep', id: 'script_one' };
+    const second = { name: 'grep', id: 'script_two' };
+    events.onToolExecutionStart?.(first);
+    events.onToolExecutionStart?.(second);
+    expect(await current()).toMatchObject({ state: 'executing_tools', parallelCount: 2, toolNames: ['grep'], elapsedMs: expect.any(Number) });
+    events.onToolExecutionEnd?.(first);
+    expect(await current()).toMatchObject({ parallelCount: 1 });
+    events.onToolExecutionEnd?.(second);
+    expect(await current()).toMatchObject({ toolNames: ['script_exec'] });
+    phase = 'cancelled';
+    owner.changed('session');
+    expect((await current())?.state).toBeUndefined();
+    expect((await current())?.parallelCount).toBeUndefined();
+  } finally { await owner.close(); }
+});

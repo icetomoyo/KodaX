@@ -1,6 +1,7 @@
 import os from 'os';
 import path from 'path';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fsSync, { existsSync } from 'fs';
 import fsPromises from 'fs/promises';
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'fs/promises';
@@ -6242,8 +6243,46 @@ describe('FileSessionStorage', () => {
     const msg = JSON.stringify({ role: 'user', content: 'old flat session' });
     await writeFile(path.join(sessionsDir, '20260101_999999.jsonl'), `${meta}\n${msg}\n`, 'utf8');
 
-    const loaded = await new FileSessionStorage({ sessionsDir: testSessionsDir() }).load('20260101_999999');
+    const storage = new FileSessionStorage({ sessionsDir });
+    const loaded = await storage.load('20260101_999999');
     expect(loaded?.title).toBe('Legacy Flat');
+    await expect(storage.save('20260101_999999', { messages: [], title: 'Renamed', gitRoot: '/legacy/repo' })).rejects.toThrow(/flat.*read.only/i);
+    await expect(storage.delete('20260101_999999')).rejects.toThrow(/flat.*read.only/i);
+    await expect(storage.fork('20260101_999999', undefined, { sessionId: 'writable-copy' }))
+      .resolves.toMatchObject({ sessionId: 'writable-copy', data: { messages: loaded?.messages } });
+    await expect(storage.deleteAll()).rejects.toThrow(/flat.*read.only/i);
+    expect(await storage.load('writable-copy')).not.toBeNull();
+    expect(await fsPromises.readFile(path.join(sessionsDir, '20260101_999999.jsonl'), 'utf8')).toBe(`${meta}\n${msg}\n`);
+    expect(existsSync(path.join(sessionsDir, 'project.json'))).toBe(false);
+  });
+
+  it('recovers a committed layout journal before strict reads and writes', async () => {
+    const { FileSessionStorage } = await import('./storage.js');
+    const sessionsDir = testSessionsDir();
+    const storage = new FileSessionStorage({ sessionsDir });
+    const data = { messages: [], title: 'Keep history', gitRoot: tempHome };
+    await storage.save('existing', data);
+    const journal = path.join(sessionsDir, '.migration-journal.jsonl');
+    await writeFile(journal, '');
+    await expect(storage.readFullSnapshot('existing')).rejects.toMatchObject({ code: 'data_changed' });
+    expect(existsSync(journal)).toBe(true);
+    await writeFile(path.join(sessionsDir, '.layout.json'), JSON.stringify({ version: 3 }));
+    const lock = path.join(sessionsDir, '.migration-lock');
+    await writeFile(lock, JSON.stringify({ version: 1, pid: process.pid, nonce: 'live' }));
+    await expect(storage.save('new', data)).rejects.toMatchObject({ code: 'data_changed' });
+    expect(existsSync(journal)).toBe(true);
+    await fsPromises.unlink(lock);
+    await expect(storage.readFullSnapshot('existing')).resolves.toMatchObject({ data: { title: data.title } });
+    expect(existsSync(journal)).toBe(false);
+    await writeFile(journal, '');
+    const exited = spawnSync(process.execPath, ['-e', '']);
+    expect(exited.status).toBe(0);
+    const staleOwner = JSON.stringify({ version: 1, pid: exited.pid, nonce: 'stale' });
+    await writeFile(lock, staleOwner);
+    await storage.save('new', data);
+    expect(existsSync(journal)).toBe(false);
+    expect(existsSync(lock)).toBe(false);
+    expect(existsSync(`${lock}.reclaim.${createHash('sha256').update(staleOwner).digest('hex')}`)).toBe(true);
   });
 
   it('FEATURE_219: archive() hides a session from the default list; includeArchived + unarchive restore it', async () => {

@@ -3,7 +3,7 @@ import path from 'path';
 import { createHash } from 'node:crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { assertNoGitInstallPrompt } from '@kodax-ai/agent';
+import { assertNoGitInstallPrompt, mayHaveGitWorktree } from '@kodax-ai/agent';
 import { resolveWorkspaceTargetPath } from '../runtime-paths.js';
 import type { KodaXToolExecutionContext } from '../types.js';
 import {
@@ -376,6 +376,7 @@ function isManagedMetadataPath(filePath: string): boolean {
 
 async function resolveWorkspaceRoot(targetPath: string): Promise<{ workspaceRoot: string; source: 'git' | 'filesystem' }> {
   try {
+    if (!mayHaveGitWorktree(targetPath)) return { workspaceRoot: path.resolve(targetPath), source: 'filesystem' };
     const root = (await runGit(['rev-parse', '--show-toplevel'], targetPath)).trim();
     if (root) {
       return { workspaceRoot: path.resolve(root), source: 'git' };
@@ -420,8 +421,8 @@ async function walkFilesystemFiles(workspaceRoot: string): Promise<{ files: stri
       return;
     }
 
-    const entries = await fs.readdir(currentDir, { withFileTypes: true });
-    for (const entry of entries) {
+    const entries = await fs.opendir(currentDir);
+    for await (const entry of entries) {
       if (files.length >= MAX_TRACKED_FILES) {
         truncated = true;
         return;

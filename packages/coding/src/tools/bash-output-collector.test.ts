@@ -30,34 +30,44 @@ describe('Bash output collector', () => {
     );
   });
 
-  it('returns an explicit recoverable marker instead of throwing when a spool cannot be read', () => {
+  it('drains the asynchronous spool before returning a sealed result', async () => {
+    const root = await fs.mkdtemp(join(os.tmpdir(), 'kodax-async-spool-'));
+    tempPaths.push(root);
+    const collector = createBashOutputCollector({ configHome: root, spoolThresholdBytes: 1 });
+    for (let n = 0; n < 32; n++) appendBashOutputChunk(collector, Buffer.alloc(65536, n));
+    const result = finishBashOutputCollector(collector);
+    expect(result).toBeInstanceOf(Promise);
+    expect((await result).length).toBe(32 * 65536);
+  });
+
+  it('returns an explicit recoverable marker instead of throwing when a spool cannot be read', async () => {
     const collector = createBashOutputCollector();
     const missingSpool = join(process.cwd(), `missing-bash-spool-${Date.now()}.output`);
     collector.spoolPath = missingSpool;
     collector.chunks = [Buffer.from('captured-suffix', 'utf-8')];
     collector.memoryBytes = collector.chunks[0]?.length ?? 0;
 
-    const output = finishBashOutputCollector(collector).toString('utf-8');
+    const output = (await finishBashOutputCollector(collector)).toString('utf-8');
 
     expect(output).toContain(BASH_CAPTURE_INCOMPLETE_MARKER);
     expect(output).toContain(missingSpool);
     expect(output).toContain('captured-suffix');
-    expect(() => disposeBashOutputCollector(collector)).not.toThrow();
+    await disposeBashOutputCollector(collector);
   });
 
-  it('keeps accepting chunks after capture is promoted to a recovery artifact', () => {
+  it('keeps accepting chunks after capture is promoted to a recovery artifact', async () => {
     const collector = createBashOutputCollector();
     appendBashOutputChunk(collector, Buffer.from('before-deadline\n'));
-    const recoveryPath = startBashOutputRecovery(collector);
+    const recoveryPath = await startBashOutputRecovery(collector);
 
     appendBashOutputChunk(collector, Buffer.from('after-deadline\n'));
-    expect(finishBashOutputRecovery(collector)).toBe(true);
+    expect(await finishBashOutputRecovery(collector)).toBe(true);
 
     const recovered = readFileSync(recoveryPath, 'utf-8');
     expect(recovered).toContain('before-deadline');
     expect(recovered).toContain('after-deadline');
     expect(recovered).toContain(BASH_CAPTURE_COMPLETE_MARKER);
-    disposeBashOutputCollector(collector);
+    await disposeBashOutputCollector(collector);
     unlinkSync(recoveryPath);
   });
 
@@ -73,9 +83,9 @@ describe('Bash output collector', () => {
       configHome: explicitHome,
     });
     appendBashOutputChunk(collector, Buffer.from('0123456789abcdef0123456789'));
-    const recoveryPath = startBashOutputRecovery(collector);
-    expect(finishBashOutputRecovery(collector)).toBe(true);
-    disposeBashOutputCollector(collector);
+    const recoveryPath = await startBashOutputRecovery(collector);
+    expect(await finishBashOutputRecovery(collector)).toBe(true);
+    await disposeBashOutputCollector(collector);
 
     expect(path.dirname(recoveryPath)).toBe(join(explicitHome, 'tool-results', 'bash-capture'));
     await expect(readBashCaptureArtifact(recoveryPath)).resolves.toEqual({
@@ -95,9 +105,9 @@ describe('Bash output collector', () => {
       sessionId: 'sess-42',
     });
     appendBashOutputChunk(collector, Buffer.from('session-scoped-bash-payload'));
-    const recoveryPath = startBashOutputRecovery(collector);
-    expect(finishBashOutputRecovery(collector)).toBe(true);
-    disposeBashOutputCollector(collector);
+    const recoveryPath = await startBashOutputRecovery(collector);
+    expect(await finishBashOutputRecovery(collector)).toBe(true);
+    await disposeBashOutputCollector(collector);
 
     expect(path.dirname(recoveryPath)).toBe(join(explicitHome, 'tool-results', 'sess-42', 'bash-capture'));
     await expect(readBashCaptureArtifact(recoveryPath)).resolves.toEqual({
@@ -132,9 +142,9 @@ describe('Bash output collector', () => {
     const bodyWithLiteralMarker = `line-1\n[${BASH_CAPTURE_COMPLETE_MARKER}]\nline-2\n`;
     const collector = createBashOutputCollector({ configHome });
     appendBashOutputChunk(collector, Buffer.from(bodyWithLiteralMarker, 'utf-8'));
-    const artifactPath = startBashOutputRecovery(collector);
-    expect(finishBashOutputRecovery(collector)).toBe(true);
-    disposeBashOutputCollector(collector);
+    const artifactPath = await startBashOutputRecovery(collector);
+    expect(await finishBashOutputRecovery(collector)).toBe(true);
+    await disposeBashOutputCollector(collector);
 
     await expect(readBashCaptureArtifact(artifactPath)).resolves.toEqual({
       content: bodyWithLiteralMarker,
@@ -142,9 +152,9 @@ describe('Bash output collector', () => {
     });
 
     const emptyCollector = createBashOutputCollector({ configHome });
-    const emptyPath = startBashOutputRecovery(emptyCollector);
-    expect(finishBashOutputRecovery(emptyCollector)).toBe(true);
-    disposeBashOutputCollector(emptyCollector);
+    const emptyPath = await startBashOutputRecovery(emptyCollector);
+    expect(await finishBashOutputRecovery(emptyCollector)).toBe(true);
+    await disposeBashOutputCollector(emptyCollector);
 
     await expect(readBashCaptureArtifact(emptyPath)).resolves.toEqual({
       content: '',
@@ -162,14 +172,14 @@ describe('Bash output collector', () => {
       collector,
       Buffer.from(`partial\n[${BASH_CAPTURE_COMPLETE_MARKER}]\nstill-streaming`, 'utf-8'),
     );
-    const artifactPath = startBashOutputRecovery(collector);
+    const artifactPath = await startBashOutputRecovery(collector);
 
     await expect(readBashCaptureArtifact(artifactPath)).resolves.toEqual({
       content: `partial\n[${BASH_CAPTURE_COMPLETE_MARKER}]\nstill-streaming`,
       complete: false,
     });
 
-    disposeBashOutputCollector(collector);
+    await disposeBashOutputCollector(collector);
   });
 
   it('preserves valid multi-byte UTF-8 characters split across chunk boundaries without fallback', async () => {
@@ -187,9 +197,9 @@ describe('Bash output collector', () => {
     for (let index = 0; index < utf8Bytes.length; index += 1) {
       appendBashOutputChunk(collector, utf8Bytes.subarray(index, index + 1));
     }
-    const artifactPath = startBashOutputRecovery(collector);
-    expect(finishBashOutputRecovery(collector)).toBe(true);
-    disposeBashOutputCollector(collector);
+    const artifactPath = await startBashOutputRecovery(collector);
+    expect(await finishBashOutputRecovery(collector)).toBe(true);
+    await disposeBashOutputCollector(collector);
 
     const rawOnDisk = await fs.readFile(artifactPath, 'utf-8');
     expect(rawOnDisk).toBe(`${text}\n[${BASH_CAPTURE_COMPLETE_MARKER}]\n`);
@@ -232,9 +242,9 @@ describe('Bash output collector', () => {
       // Chunk 3: second byte of first GBK char + rest of GBK payload
       appendBashOutputChunk(collector, gbkBytes.subarray(65_536));
 
-      const artifactPath = startBashOutputRecovery(collector);
-      expect(finishBashOutputRecovery(collector)).toBe(true);
-      disposeBashOutputCollector(collector);
+      const artifactPath = await startBashOutputRecovery(collector);
+      expect(await finishBashOutputRecovery(collector)).toBe(true);
+      await disposeBashOutputCollector(collector);
 
       // File on disk must itself be valid UTF-8 (no U+FFFD replacement chars).
       const onDiskUtf8 = await fs.readFile(artifactPath, 'utf-8');
@@ -258,12 +268,12 @@ describe('Bash output collector', () => {
     const stderrCollector = createBashOutputCollector({ spoolThresholdBytes: 4, configHome });
     appendBashOutputChunk(stdoutCollector, Buffer.from('stdout-body-line\n', 'utf-8'));
     appendBashOutputChunk(stderrCollector, Buffer.from('stderr-body-line\n', 'utf-8'));
-    const stdoutPath = startBashOutputRecovery(stdoutCollector);
-    const stderrPath = startBashOutputRecovery(stderrCollector);
-    expect(finishBashOutputRecovery(stdoutCollector)).toBe(true);
-    expect(finishBashOutputRecovery(stderrCollector)).toBe(true);
-    disposeBashOutputCollector(stdoutCollector);
-    disposeBashOutputCollector(stderrCollector);
+    const stdoutPath = await startBashOutputRecovery(stdoutCollector);
+    const stderrPath = await startBashOutputRecovery(stderrCollector);
+    expect(await finishBashOutputRecovery(stdoutCollector)).toBe(true);
+    expect(await finishBashOutputRecovery(stderrCollector)).toBe(true);
+    await disposeBashOutputCollector(stdoutCollector);
+    await disposeBashOutputCollector(stderrCollector);
 
     const manifestPath = join(configHome, 'tool-results', 'bash-recovery-manifest-test.txt');
     await fs.writeFile(manifestPath, [

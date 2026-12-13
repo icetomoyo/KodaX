@@ -1,9 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
-import type { KodaXToolExecutionContext } from '../types.js';
-import type { ToolResult } from './types.js';
-
 export type BackgroundShellStatus = 'running' | 'done' | 'failed' | 'stopped';
 
 /** Maximum number of finished background commands retained in one Session. */
@@ -236,8 +233,8 @@ export async function backgroundShellEndNotice(end: BackgroundShellEnd): Promise
 /** `background_shells`: list this Session's background commands, or stop one. */
 export async function toolBackgroundShells(
   input: Record<string, unknown>,
-  ctx: KodaXToolExecutionContext,
-): Promise<ToolResult> {
+  ctx: { backgroundShells?: SessionBackgroundShells },
+): Promise<string> {
   const shells = ctx.backgroundShells;
   if (shells === undefined) {
     return '[Tool Error] background_shells is unavailable: background commands here end with the turn, so read their output files instead.';

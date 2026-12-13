@@ -133,6 +133,7 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
   const chargeControl = createScriptControlBudget(input.limits);
   let yielded = false;
   let stopped = false;
+  let detached = false;
   // Set once a leaf ends, suspends, or requests wrap-up of the Run: admitted calls drain, later ones are refused.
   let runControlled = false;
   let endRun: ScriptCellResult['endRun'];
@@ -281,6 +282,7 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
           }
           finally { invokeSettled = true; releasePause(); }
         }
+        if (detached) return;
         const control = takeRunControl(result);
         result = control.result;
         runControlled ||= control.closesCell;
@@ -313,8 +315,14 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
   try {
     const result = await outcome;
     await worker.terminate();
-    // Never report cancellation complete while a host tool can still mutate files.
-    await tail;
+    // Allow cooperative cleanup, then retain unresolved effects as unknown.
+    // A late completion must not publish receipts after cell.settled.
+    if (controller.signal.aborted) {
+      let grace: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([tail, new Promise<void>(resolve => { grace = setTimeout(resolve, 600); })]);
+      } finally { clearTimeout(grace); detached = true; }
+    } else await tail;
     receipts.sort((left, right) => left.id - right.id);
     const pendingCalls = started.filter(call => !receipts.some(receipt => receipt.id === call.id)).map(call => ({ ...call, status: 'unknown' as const }));
     return { ...(persistenceFailure === undefined ? result : { status: 'failed' as const, error: String(persistenceFailure) }),
@@ -330,6 +338,8 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
  * person reading a permission prompt: both pause the clock via ref-counted holds.
  */
 function createCellDeadline(timeoutMs: number, expire: () => void) {
+  // Preserve the one-hour foreground Bash / Host tool allowance, plus guest time.
+  const wallClock = setTimeout(expire, 3_600_000 + timeoutMs);
   let remaining = timeoutMs;
   let startedAt = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(expire, remaining);
@@ -356,7 +366,7 @@ function createCellDeadline(timeoutMs: number, expire: () => void) {
       try { return await wait(); }
       finally { leavePause(); }
     },
-    clear(): void { cleared = true; clearTimeout(timer); timer = undefined; },
+    clear(): void { clearTimeout(wallClock); cleared = true; clearTimeout(timer); timer = undefined; },
   };
 }
 

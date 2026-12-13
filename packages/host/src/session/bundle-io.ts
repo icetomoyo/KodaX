@@ -2,9 +2,10 @@ import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
 import { createHash } from 'node:crypto';
-import { type AgentActorSnapshot, emitKodaXDiagnostic, type KodaXExtensionSessionRecord, type KodaXSessionEntry, type KodaXSessionRuntimeInfo, reclaimStaleKodaXFileLock } from '@kodax-ai/agent';
+import { type AgentActorSnapshot, emitKodaXDiagnostic, type KodaXExtensionSessionRecord, type KodaXSessionEntry, type KodaXSessionRuntimeInfo, readProcessStartIdentity, reclaimStaleKodaXFileLock } from '@kodax-ai/agent';
 import { createSessionSourceRevision, createSessionSourceRevisionState, type SessionSourceRevisionState } from './source-revision.js';
 import { isRecord } from './json-guards.js';
+import { CoreConfigReadError, CoreConfigWriteConflictError, readCoreConfig, withConfigWriteLock } from '../common/core-config-lock.js';
 import {
   MAX_SESSION_LOCATION_HINT_BYTES,
   type PersistedExtensionRecordLine,
@@ -118,12 +119,11 @@ export function assertStableSessionReadBoundary(sessionsDir: string, id: string)
   const activePath = [
     sessionWriteLockPath(sessionsDir, id),
     sessionLocationTopologyLockPath(sessionsDir),
-    path.join(sessionsDir, '.migration-lock'),
-    path.join(sessionsDir, '.migration-journal.jsonl'),
   ].find((candidate) => fsSync.existsSync(candidate));
   if (activePath !== undefined) {
     throw writerActiveReadError(`Session data changed during the read boundary: ${activePath}`);
   }
+  assertSessionMigrationInactive(sessionsDir);
 }
 
 export async function prepareStableSessionReadBoundary(
@@ -142,15 +142,22 @@ export async function prepareStableSessionReadBoundary(
 }
 
 export function assertSessionMigrationInactive(sessionsDir: string): void {
-  const activePath = [
-    path.join(sessionsDir, '.migration-lock'),
-    path.join(sessionsDir, '.migration-journal.jsonl'),
-  ].find((candidate) => fsSync.existsSync(candidate));
-  if (activePath !== undefined) {
-    throw new SessionReadError(
-      'data_changed',
-      `Session layout migration is active: ${activePath}`,
-    );
+  const lock = path.join(sessionsDir, '.migration-lock');
+  const journal = path.join(sessionsDir, '.migration-journal.jsonl');
+  if (!fsSync.existsSync(lock) && !fsSync.existsSync(journal)) return;
+  const marker = path.join(sessionsDir, '.layout.json');
+  const conflict = () => writerActiveReadError(`Session layout migration is active or incomplete: ${sessionsDir}`);
+  try {
+    // v0.7.97 committed all moves before publishing the v3 marker. Only its
+    // journal and lock can still need cleanup; never replay a partial layout.
+    if (readCoreConfig(marker).version !== 3) throw conflict();
+    withConfigWriteLock(marker, lock, () => {
+      if (readCoreConfig(marker).version !== 3) throw conflict();
+      fsSync.rmSync(journal, { force: true });
+    }, { kind: 'owner-record', readProcessStartIdentity }); // v0.7.97 hashes the entire migration owner.
+  } catch (error) {
+    if (error instanceof CoreConfigWriteConflictError || error instanceof CoreConfigReadError) throw conflict();
+    throw error;
   }
 }
 

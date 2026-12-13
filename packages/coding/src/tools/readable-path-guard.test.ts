@@ -19,7 +19,7 @@ function shortNameOf(longPath: string): string {
 }
 
 describe('checkReadablePathEntry', () => {
-  windowsIt('checks the long-name target of a path spelled with an 8.3 short name', () => {
+  windowsIt('checks the long-name target of a path spelled with an 8.3 short name', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kodax-guard-short-'));
     try {
       const secretDir = path.join(root, 'protected-secrets-directory');
@@ -37,9 +37,9 @@ describe('checkReadablePathEntry', () => {
         },
       } as KodaXToolExecutionContext;
 
-      expect(checkReadablePathEntry(ctx, path.join(secretDir, 'key.txt'), 'file')).toBe(false);
-      expect(checkReadablePathEntry(ctx, path.join(short, 'key.txt'), 'file')).toBe(false);
-      expect(checkReadablePathEntry(ctx, path.join(root, 'other.txt'), 'file')).toBe(true);
+      expect(await checkReadablePathEntry(ctx, path.join(secretDir, 'key.txt'), 'file')).toBe(false);
+      expect(await checkReadablePathEntry(ctx, path.join(short, 'key.txt'), 'file')).toBe(false);
+      expect(await checkReadablePathEntry(ctx, path.join(root, 'other.txt'), 'file')).toBe(true);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

@@ -62,7 +62,7 @@ export function applySessionSettingsPatch(
   const defaults = capturedSessionDefaults(current);
   if (defaults !== undefined) {
     // Clearing a choice selects engine/provider defaults, never a peer's saved choice.
-    const cleared = new Set(['model', 'effort'].filter(key => patch[key as 'model' | 'effort'] === null));
+    const cleared = new Set<string>((['model', 'effort', 'planModeEffort'] as const).filter(key => patch[key] === null));
     withCapturedSessionDefaults(next, Object.fromEntries(Object.entries(defaults).filter(([key]) => !cleared.has(key))));
   }
   applyNullablePatch(next, 'repoIntelligenceMode', patch.repoIntelligenceMode);

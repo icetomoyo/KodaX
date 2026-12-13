@@ -17,7 +17,7 @@ import path from 'node:path';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
 
-import { assertNoGitInstallPrompt } from '@kodax-ai/agent';
+import { assertNoGitInstallPrompt, mayHaveGitWorktree } from '@kodax-ai/agent';
 
 import { loadInstructionFiles, formatAgentsForPrompt } from '../context/agents-loader.js';
 import { listConstructedAgents, type KodaXAgentScope } from '../construction/agent-resolver.js';
@@ -229,6 +229,7 @@ function buildSpecialistAgentsBlock(agentScope: KodaXAgentScope | undefined): st
 }
 
 async function getGitContext(cwd: string): Promise<string> {
+  if (!mayHaveGitWorktree(cwd)) return '';
   try {
     await assertNoGitInstallPrompt({ cwd });
     const { stdout: check } = await execAsync(
@@ -298,18 +299,20 @@ async function getProjectSnapshot(
   const ignoreExts = new Set(['.pyc', '.pyo', '.so', '.dll', '.exe', '.bin']);
   const lines = [`Project: ${path.basename(cwd)}`];
   let fileCount = 0;
+  let remainingEntries = 512;
 
   async function walk(dir: string, depth: number) {
-    if (depth > maxDepth || fileCount >= maxFiles) {
+    if (depth > maxDepth || fileCount >= maxFiles || remainingEntries <= 0) {
       return;
     }
 
     try {
-      const entries = await fs.readdir(dir, { withFileTypes: true });
+      const entries = await fs.opendir(dir);
       const dirs: string[] = [];
       const files: string[] = [];
 
-      for (const entry of entries) {
+      for await (const entry of entries) {
+        if (--remainingEntries < 0) break;
         if (
           entry.isDirectory() &&
           !ignoreDirs.has(entry.name) &&

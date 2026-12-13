@@ -43,6 +43,15 @@ describe('edit tool', () => {
     await expect(fs.readFile(filePath, 'utf8')).resolves.toContain('delta');
   });
 
+  it('rejects binary and oversized files before editing', async () => {
+    const file = path.join(tempDir, 'blocked.txt');
+    for (const body of ['abc\0def', 'abc' + 'x'.repeat(2 * 1024 * 1024)]) {
+      await fs.writeFile(file, body);
+      await expect(toolEdit({ path: file, old_string: 'abc', new_string: 'changed' }, ctx)).rejects.toThrow(/NUL|2 MiB/);
+      expect(await fs.readFile(file, 'utf8')).toBe(body);
+    }
+  });
+
   it('confirms an exact multiline replacement without echoing already supplied text', async () => {
     const filePath = path.join(tempDir, 'receipt.ts');
     await fs.writeFile(filePath, 'before\nconst a = 1;\nconst b = 2;\nafter\n');

@@ -16,7 +16,6 @@ import {
   isManagedRunShellReference,
   markRunTerminal,
   resultFromStatus,
-  saveRunStatusSafely,
   statusFromRecord,
 } from './run-state.js';
 import { fullSideLineage } from './session-admission.js';
@@ -101,7 +100,7 @@ export function createRunLaunch(deps: Pick<RuntimeRunServiceDeps,
     unknownActorSettlementResult,
   } = owners.actors;
 
-  const launchRecord = (record: RuntimeRunRecord): void => {
+  const launchRecord = async (record: RuntimeRunRecord): Promise<void> => {
     if (!record.start || deps.isClosed()) {
       cancelRun(record, "runtime closed", false);
       return;
@@ -122,15 +121,16 @@ export function createRunLaunch(deps: Pick<RuntimeRunServiceDeps,
     }
     activeRunBySession.set(record.sessionId, record.runId);
     const startedStatus = statusFromRecord(record);
-    const authoritative = saveRunStatusSafely(
-      deps.bus,
-      deps.persistence,
-      record,
-      startedStatus,
-    );
-    if (authoritative === undefined) {
-      releaseActiveRun(record);
-      throw new Error(`Failed to persist running Runtime run: ${record.runId}`);
+    let authoritative;
+    try { authoritative = await deps.persistence.admitRunStatus(startedStatus, record.independentActorRef); }
+    catch (error) { releaseActiveRun(record); throw error; }
+    if (record.terminalEmitted) return;
+    if (record.abortController?.signal.aborted || record.stop) {
+      markRunTerminal(deps.bus, deps.persistence, record, 'cancelled', {
+        code: 'cancelled', effectOutcome: 'none', message: 'Cancelled before execution.',
+      });
+      await finishRun(record, resultFromStatus(statusFromRecord(record)));
+      return;
     }
     if (authoritative !== startedStatus) {
       applyAuthoritativeRunStatus(record, authoritative);
@@ -213,7 +213,7 @@ export function createRunLaunch(deps: Pick<RuntimeRunServiceDeps,
           record.stage = stage;
           record.stageChangedAt = new Date().toISOString();
         }
-        owners.queue.publishRunUpdate(record);
+        owners.queue.publishProgress(record);
       },
       onStage: (stage, activeSubtaskCount) => {
         if (
@@ -244,7 +244,7 @@ export function createRunLaunch(deps: Pick<RuntimeRunServiceDeps,
         } else {
           record.activeSubtaskCount = activeSubtaskCount;
         }
-        owners.queue.publishRunUpdate(record);
+        owners.queue.publishProgress(record);
       },
       onMidTurnUserMessages: (queuedMessageIds, queuedMessageEntryIds) => {
         outputInputId = owners.queue.deliverInterruptInputs(record, queuedMessageIds, queuedMessageEntryIds) ?? outputInputId;

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -202,6 +203,32 @@ export function isProtectedAgentHomeMutationTarget(
     && !isAutoWritableAgentHomePath(canonicalTarget, canonicalHome);
 }
 
+// A scan may share canonical home paths, never candidate decisions or a
+// previous scan's snapshot. Only guards we created can opt into rg traversal.
+const scanHomes = new AsyncLocalStorage<readonly string[]>();
+const credentialGuards = new WeakMap<(file: string) => void, () => boolean>();
+
+export function createCredentialReadGuard(executionCwd: string, restricted: () => boolean,
+  policy?: (candidate: string) => void): (candidate: string) => void {
+  const guard = (candidate: string) => {
+    policy?.(candidate);
+    if (restricted() && isAgentHomeCredentialPath(candidate, executionCwd)) {
+      throw new Error('KodaX credentials are readable by tools only under Full Access.');
+    }
+  };
+  if (!policy) credentialGuards.set(guard, restricted);
+  return guard;
+}
+
+export function credentialGuardRestriction(guard?: (file: string) => void): (() => boolean) | undefined {
+  return guard && credentialGuards.get(guard);
+}
+
+export function withCredentialSearchRoots<T>(run: (homes: readonly string[]) => T): T {
+  const homes = [...new Set(activeAgentHomes().flatMap(home => [home, canonicalizeAgentHomePolicyPath(home) ?? home]))];
+  return scanHomes.run(homes, run, homes);
+}
+
 /** The process agent home and every agent home an open in-process Runtime loads from. */
 function activeAgentHomes(): string[] {
   try {
@@ -218,6 +245,9 @@ function activeAgentHomes(): string[] {
 export function isAgentHomeCredentialPath(targetPath: string, executionCwd = process.cwd()): boolean {
   const lexicalTarget = path.resolve(executionCwd, expandHome(targetPath));
   const canonicalTarget = canonicalizeAgentHomePolicyPath(targetPath, executionCwd);
+  const homes = scanHomes.getStore();
+  if (homes) return homes.some(home => isCredentialRelativePath(normalizedRelative(lexicalTarget, home))
+    || (canonicalTarget !== undefined && isCredentialRelativePath(normalizedRelative(canonicalTarget, home))));
   return activeAgentHomes().some((agentHome) => {
     const lexicalHome = path.resolve(agentHome);
     const canonicalHome = canonicalizeAgentHomePolicyPath(agentHome) ?? lexicalHome;

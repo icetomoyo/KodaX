@@ -1,3 +1,5 @@
+import { readBoundedText } from './bounded-text.js';
+import { checkReadablePathEntry } from './readable-path-guard.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -18,20 +20,21 @@ const MAX_BUNDLE_PATHS = 64;
 const BUNDLE_GIT_CONCURRENCY = 4;
 const GIT_TIMEOUT_MS = 10000;
 
-async function runGit(args: string[], cwd: string): Promise<string> {
+async function runGit(args: string[], cwd: string, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
   await assertNoGitInstallPrompt({ cwd });
   const result = await execFileAsync('git', args, {
     cwd,
-    timeout: GIT_TIMEOUT_MS,
+    timeout: GIT_TIMEOUT_MS, signal,
     windowsHide: true,
     maxBuffer: 8 * 1024 * 1024,
   });
   return result.stdout.toString();
 }
 
-async function resolveWorkspaceRoot(baseDir: string): Promise<string> {
+async function resolveWorkspaceRoot(baseDir: string, signal?: AbortSignal): Promise<string> {
   try {
-    const stdout = await runGit(['rev-parse', '--show-toplevel'], baseDir);
+    const stdout = await runGit(['rev-parse', '--show-toplevel'], baseDir, signal);
     const workspaceRoot = stdout.trim();
     if (!workspaceRoot) {
       throw new Error('git root not found');
@@ -144,6 +147,7 @@ function buildSyntheticAddedDiff(relativePath: string, fileContent: string): str
 }
 
 async function buildWorkspaceDiff(
+  ctx: KodaXToolExecutionContext,
   workspaceRoot: string,
   relativePath: string,
   contextLines: number,
@@ -153,16 +157,17 @@ async function buildWorkspaceDiff(
     ['diff', '--no-ext-diff', `--unified=${contextLines}`, '--', relativePath],
   ]) {
     try {
-      const diff = await runGit(args, workspaceRoot);
+      const diff = await runGit(args, workspaceRoot, ctx.abortSignal);
       if (diff.trim()) {
         return diff.trimEnd();
       }
     } catch {
+      ctx.abortSignal?.throwIfAborted();
       // Keep falling back so repos without HEAD can still expose worktree diffs.
     }
   }
 
-  const statusOutput = await runGit(['status', '--porcelain=v1', '--untracked-files=all', '--', relativePath], workspaceRoot);
+  const statusOutput = await runGit(['status', '--porcelain=v1', '--untracked-files=all', '--', relativePath], workspaceRoot, ctx.abortSignal);
   const normalizedStatus = statusOutput
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -173,11 +178,18 @@ async function buildWorkspaceDiff(
   }
 
   const absolutePath = path.join(workspaceRoot, relativePath);
-  const fileContent = await fs.readFile(absolutePath, 'utf8');
-  return buildSyntheticAddedDiff(relativePath, fileContent);
+  if (!await checkReadablePathEntry(ctx, absolutePath, 'file', { baseDir: workspaceRoot })) {
+    return '[SOURCE_INCOMPLETE: 1 untracked file denied by read policy.]';
+  }
+  try {
+    return buildSyntheticAddedDiff(relativePath, await readBoundedText(absolutePath));
+  } catch (error) {
+    return `[SOURCE_INCOMPLETE: 1 untracked file skipped. ${String(error)}]`;
+  }
 }
 
 async function buildCompareDiff(
+  ctx: KodaXToolExecutionContext,
   workspaceRoot: string,
   relativePath: string,
   baseRef: string,
@@ -189,7 +201,7 @@ async function buildCompareDiff(
     : `${baseRef.trim()}...HEAD`;
   const diff = await runGit(
     ['diff', '--no-ext-diff', `--unified=${contextLines}`, range, '--', relativePath],
-    workspaceRoot,
+    workspaceRoot, ctx.abortSignal,
   );
   return diff.trimEnd();
 }
@@ -309,7 +321,7 @@ export async function toolChangedDiff(
     }
     const targetPath = readOptionalString(input, 'target_path');
     const baseDir = await resolveTargetDirectory(resolveWorkspaceTargetPath(targetPath, ctx));
-    const workspaceRoot = await resolveWorkspaceRoot(baseDir);
+    const workspaceRoot = await resolveWorkspaceRoot(baseDir, ctx.abortSignal);
     const rawPath = readOptionalString(input, 'path');
     if (!rawPath) {
       throw new Error('path must be provided.');
@@ -322,8 +334,8 @@ export async function toolChangedDiff(
     const targetRef = readOptionalString(input, 'target_ref');
 
     const diff = baseRef
-      ? await buildCompareDiff(workspaceRoot, relativePath, baseRef, targetRef, contextLines)
-      : await buildWorkspaceDiff(workspaceRoot, relativePath, contextLines);
+      ? await buildCompareDiff(ctx, workspaceRoot, relativePath, baseRef, targetRef, contextLines)
+      : await buildWorkspaceDiff(ctx, workspaceRoot, relativePath, contextLines);
 
     return renderDiffSlice({
       diff,
@@ -355,7 +367,7 @@ async function readChangedDiffPaths(
   try {
     const targetPath = readOptionalString(input, 'target_path');
     const baseDir = await resolveTargetDirectory(resolveWorkspaceTargetPath(targetPath, ctx));
-    const workspaceRoot = await resolveWorkspaceRoot(baseDir);
+    const workspaceRoot = await resolveWorkspaceRoot(baseDir, ctx.abortSignal);
     const rawPaths = readStringArray(input, 'paths');
     if (rawPaths.length === 0) {
       throw new Error('paths must contain at least one changed file path.');
@@ -382,8 +394,8 @@ async function readChangedDiffPaths(
       const batch = uniquePaths.slice(index, index + BUNDLE_GIT_CONCURRENCY);
       sections.push(...await Promise.all(batch.map(async (relativePath) => {
         const diff = baseRef
-          ? await buildCompareDiff(workspaceRoot, relativePath, baseRef, targetRef, contextLines)
-          : await buildWorkspaceDiff(workspaceRoot, relativePath, contextLines);
+          ? await buildCompareDiff(ctx, workspaceRoot, relativePath, baseRef, targetRef, contextLines)
+          : await buildWorkspaceDiff(ctx, workspaceRoot, relativePath, contextLines);
         return renderBundleSection({
           diff,
           relativePath,

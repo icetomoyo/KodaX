@@ -13,7 +13,7 @@ import {
   type KodaXOptions,
   type KodaXExtensionRuntime,
 } from '@kodax-ai/coding';
-import { parseMcpIntegrationDocument, readExtensionsIntegration, readMcpIntegration } from './headless.js';
+import { readExtensionsIntegration, readMcpIntegration } from './headless.js';
 import { startIntegrationHotReload, type IntegrationHotReloadHandle } from './integration-hot-reload.js';
 import type { ClientStartupProgress } from '@kodax-ai/coding/client-contract';
 import { createClientStartupProgressReporter } from './client-startup-progress.js';
@@ -89,10 +89,9 @@ export async function createHostIntegrations(configHome: string, config: Record<
     },
     async createSession(sessionId, workspaceRoot, servers) {
       if (servers === undefined || Object.keys(servers).length === 0) return;
-      const validated = parseMcpIntegrationDocument({ version: 1, servers }).servers;
       const runtime = createExtensionRuntime();
       try {
-        await replaceConfiguredMcpCapabilityProvider(runtime, validated, {
+        await replaceConfiguredMcpCapabilityProvider(runtime, servers, {
           configHome,
           cacheDir: path.join(configHome, 'mcp-cache', 'sessions', encodeURIComponent(sessionId)),
           reverse: buildMcpReverseCapabilities({ cwd: workspaceRoot, enableElicitation: true }),

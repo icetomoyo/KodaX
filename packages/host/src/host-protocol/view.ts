@@ -118,6 +118,8 @@ export const LocalViewItem = ViewItem.extend({
 });
 
 const Run = z.object({
+  stage: z.string().optional(),
+  stageChangedAt: z.string().optional(),
   id: z.string(),
   phase: z.string(),
   provider: z.string(),
@@ -168,6 +170,12 @@ const ContextBudget = z.object({
 
 /** Progress of the latest Run. None of it is saved as conversation history. */
 const Activity = z.object({
+  state: z.string().optional(),
+  retryAt: z.number().optional(),
+  toolNames: z.array(z.string()).optional(),
+  parallelCount: z.number().optional(),
+  startedAt: z.number().optional(),
+  elapsedMs: z.number().optional(),
   runId: z.string(),
   reasoning: z.object({
     providerRequestId: z.string().optional(),

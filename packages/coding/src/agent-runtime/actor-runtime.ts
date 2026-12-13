@@ -17,7 +17,6 @@ import {
   type AgentIterationProgress,
   type AgentMailboxMessage,
   type AgentMetadataValue,
-  type AgentMutationOptions,
   type AgentSpawnInput,
   type AgentTaskSnapshot,
   type AgentTurn,
@@ -42,6 +41,11 @@ import {
 import { executeChildAgents, narrowAllowPrivateNetwork, narrowMaxBashTimeoutSeconds } from '../child-executor.js';
 import { loadGenerationCheckpoint, parseGenerationCheckpoint } from '../generation-checkpoint.js';
 import type {
+  ClientActorMutationOptions,
+  CodingActorCredentialAccessFactory,
+  CodingActorEnvironment,
+  CodingActorEnvironmentFactory,
+  KodaXActorSession,
   KodaXChildContextBundle,
   KodaXChildModelHint,
   KodaXManagedWorkBudget,
@@ -99,40 +103,16 @@ export interface CodingActorSessionOptions {
   readonly childrenOutliveRun?: boolean;
 }
 
-export interface CodingActorEnvironment {
-  readonly parentCtx: KodaXToolExecutionContext;
-  readonly options: KodaXOptions;
-  readonly signal?: AbortSignal;
-  readonly tools?: readonly string[];
-  readonly release?: (result?: AgentExecutionResult, error?: unknown) => void;
-  readonly run?: <T>(operation: () => Promise<T>) => Promise<T>;
-}
-export type CodingActorEnvironmentFactory = (input: AgentExecutionInput) => Promise<CodingActorEnvironment>;
-
-export interface CodingActorCredentialTarget {
-  readonly actorPath: string;
-  readonly turnId: string;
-  readonly providers: readonly string[];
-}
-
-export type CodingActorCredentialAccessFactory = (
-  target: CodingActorCredentialTarget,
-) => ProviderCredentialLeaseAccess;
+export type { CodingActorEnvironment, CodingActorEnvironmentFactory, CodingActorCredentialTarget, CodingActorCredentialAccessFactory } from '../types.js';
 
 type ActorFollowupHostOptions = NonNullable<
   Parameters<AgentActorController['followup']>[4]
 >;
 type ActorStartPlan = Parameters<NonNullable<ActorFollowupHostOptions['beforeLaunch']>>[0];
 type ActorFollowupTarget = Parameters<NonNullable<ActorFollowupHostOptions['validateTarget']>>[0];
-type ClientActorMutationOptions = AgentMutationOptions & {
-  readonly executionPrincipalId?: string;
-  readonly requestId?: string;
-  /** The credential is lent by the Session, not chosen by the caller: a child at work takes a follow-up without it. */
-  readonly credentialLent?: boolean;
-};
-
 /** One Runtime-owned Actor tree for one KodaX session. */
-export class CodingActorSession {
+export type CodingActorSession = KodaXActorSession;
+export const CodingActorSession: new (options?: CodingActorSessionOptions) => CodingActorSession = class CodingActorSession {
   private readonly controller: AgentActorController;
   private readonly turnExecutors = new Map<string, AgentTurnExecutor>();
   private readonly turnCredentialAccess = new Map<string, ProviderCredentialLeaseAccess>();
@@ -541,7 +521,7 @@ export class CodingActorSession {
     this.clientTurnOwners.clear();
     this.environment = undefined;
   }
-}
+};
 
 function runActorTurnInCredentialScope(
   scope: ProviderCredentialLeaseScope,

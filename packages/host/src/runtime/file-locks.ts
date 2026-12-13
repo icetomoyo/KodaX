@@ -14,19 +14,61 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 import { writeRuntimeTextAtomic } from './atomic-writes.js';
 
+const writers = new Map<string, Promise<void>>();
+
+export async function withRuntimeStatusFileLockAsync<T>(
+  file: string, operation: () => Promise<T>,
+): Promise<T> {
+  const previous = writers.get(file);
+  let done!: () => void;
+  const turn = new Promise<void>(resolve => { done = resolve; });
+  writers.set(file, turn);
+  try {
+    await previous;
+    const deadline = performance.now() + 2000;
+    let release: () => void;
+    for (let delay = 5;; delay = Math.min(100, delay * 2)) {
+      try { release = acquireRuntimeStatusLock(file); break; }
+      catch (error) {
+        if (!(error instanceof RuntimeStatusLockTimeoutError) || performance.now() >= deadline) throw error;
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+    try { return await operation(); }
+    finally { release(); }
+  } finally {
+    done();
+    if (writers.get(file) === turn) writers.delete(file);
+  }
+}
+
+// Legacy synchronous fences (including recovery and Stop) cannot yield. Fail
+// closed on contention instead of freezing every Session waiting for the owner.
 export function withRuntimeStatusFileLock<T>(
   statusFile: string,
   operation: () => T,
 ): T {
+  const release = acquireRuntimeStatusLock(statusFile);
+  let result: T;
+  try { result = operation(); }
+  catch (error) {
+    try { release(); }
+    catch (cleanup) { throw new AggregateError([error, cleanup], 'Runtime status operation and cleanup both failed'); }
+    throw error;
+  }
+  release();
+  return result;
+}
+
+function acquireRuntimeStatusLock(statusFile: string): () => void {
   const lockFile = `${statusFile}.lock`;
   const deadline = performance.now() + 2_000;
-  const waitCell = new Int32Array(new SharedArrayBuffer(4));
   const token = randomUUID();
   retryAbandonedRuntimeLockCleanup(lockFile);
   reconcileRuntimeStatusLockCandidates(lockFile, deadline);
   let acquired = !hasRuntimeStatusAcquisitionGateFiles(lockFile)
     && createRuntimeStatusLockFile(lockFile, token);
-  while (!acquired) {
+  if (!acquired) {
     try {
       acquired = withRuntimeStatusAcquisitionGate(lockFile, deadline, () => {
         if (fs.existsSync(lockFile)) {
@@ -60,46 +102,18 @@ export function withRuntimeStatusFileLock<T>(
       }
       throw error;
     }
-    if (acquired) break;
-    if (performance.now() >= deadline) {
-      throw new RuntimeStatusLockTimeoutError(lockFile);
+    if (!acquired) throw new RuntimeStatusLockTimeoutError(lockFile);
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    try { removeRuntimeStatusLockOwnedBy(lockFile, token); }
+    catch (error) {
+      rememberAbandonedRuntimeLockFile(lockFile, lockFile, token, 'blocking');
+      throw new RuntimeStatusLockCleanupError(error);
     }
-    Atomics.wait(waitCell, 0, 0, 10);
-  }
-  let operationCompleted = false;
-  let operationResult!: T;
-  let operationError: unknown;
-  try {
-    operationResult = operation();
-    operationCompleted = true;
-  } catch (error: unknown) {
-    operationError = error;
-  }
-  let cleanupError: unknown;
-  try {
-    removeRuntimeStatusLockOwnedBy(lockFile, token);
-  } catch (error: unknown) {
-    rememberAbandonedRuntimeLockFile(
-      lockFile,
-      lockFile,
-      token,
-      "blocking",
-    );
-    cleanupError = error;
-  }
-  if (!operationCompleted) {
-    if (cleanupError !== undefined) {
-      operationError = new AggregateError(
-        [operationError, cleanupError],
-        "Runtime status operation and lock cleanup both failed",
-      );
-    }
-    throw operationError;
-  }
-  if (cleanupError !== undefined) {
-    throw new RuntimeStatusLockCleanupError(cleanupError);
-  }
-  return operationResult;
+  };
 }
 
 let runtimeProcessStartIdentity: string | undefined;
@@ -240,7 +254,6 @@ function createRuntimeStatusLockFile(
       JSON.stringify(runtimeStatusLockRecord(token, ticket)),
       "utf-8",
     );
-    fs.fsyncSync(descriptor);
     fs.closeSync(descriptor);
     descriptor = undefined;
     try {
@@ -333,7 +346,6 @@ function createRuntimeStatusLockFileByExclusiveWrite(
       JSON.stringify(runtimeStatusLockRecord(token, ticket)),
       "utf-8",
     );
-    fs.fsyncSync(descriptor);
     fs.closeSync(descriptor);
     descriptor = undefined;
     return true;
@@ -450,8 +462,7 @@ function waitForRuntimeStatusGateTurn(
   token: string,
   deadline: number,
 ): void {
-  const waitCell = new Int32Array(new SharedArrayBuffer(4));
-  while (true) {
+  {
     let blocked = false;
     for (const choosing of runtimeStatusGateFiles(lockFile, "choosing")) {
       if (choosing === `${lockFile}.choosing.${token}`) continue;
@@ -471,10 +482,7 @@ function waitForRuntimeStatusGateTurn(
       if (!removeGoneRuntimeStatusGateFile(claim, deadline)) blocked = true;
     }
     if (!blocked) return;
-    if (performance.now() >= deadline) {
-      throw new RuntimeStatusLockTimeoutError(lockFile);
-    }
-    Atomics.wait(waitCell, 0, 0, 10);
+    throw new RuntimeStatusLockTimeoutError(lockFile);
   }
 }
 

@@ -1,3 +1,4 @@
+import { liveRuns } from './loop-delay.js';
 import { toClientConfig } from '../client-settings.js';
 import { resolveExecutionConfig } from '../execution-config.js';
 import type { ExecutionFactsStore } from '../execution-facts.js';
@@ -231,7 +232,7 @@ export function createHostFacade({
         const provider = effective.provider ?? options.defaultProvider ?? KODAX_DEFAULT_PROVIDER;
         const startedAt = new Date().toISOString();
         const record = recordFromPersistedStatus({ runId, sessionId, phase: 'running', startedAt, provider,
-          sessionOrder: persistence.nextSessionOrder(sessionId), origin: trusted.origin }, true);
+          sessionOrder: await persistence.nextSessionOrder(sessionId), origin: trusted.origin }, true);
         Object.assign(record, { actorSession: await actorRegistry.forSession(sessionId) });
         Object.assign(record, { hadProviderCredential: trusted.providerCredentialAccessFactory !== undefined });
         record.recoveryRequiresExtensionRuntime = trusted.actorExtensionRuntime !== undefined;
@@ -350,6 +351,7 @@ export function createHostFacade({
     close: closeRuntime,
   };
 
+  liveRuns.set(runtime.runs, runs);
   registerClientWorkCleanup(runtime, async principalId => {
     const reviews = [...(clientMemoryWork.get(principalId) ?? [])];
     for (const review of reviews) review.controller.abort(new Error('Client exit requested'));

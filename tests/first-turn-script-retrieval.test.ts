@@ -256,8 +256,8 @@ it('preserves native capacity fallback and the complete acquired evidence in its
   expect(baseline).toContain('SOURCE_INCOMPLETE');
   expect(await readFile(String(outputPath), 'utf8')).toBe(baseline);
   expect(await readFile(String(nativeOutputPath), 'utf8')).toBe(baseline);
-  expect(String(result.receipts[0]?.result.content).replaceAll(String(outputPath), '<ARTIFACT>'))
-    .toBe(String(native.toolResults[0]?.content).replaceAll(String(nativeOutputPath), '<ARTIFACT>'));
+  expect(result.receipts[0]?.result.content).toBe(baseline);
+  expect(native.toolResults[0]?.content).toContain('KODAX_RESULT_INCOMPLETE');
   // Display truncation keeps the acquired text, so the receipt outgrows one transfer and reaches the guest by reference.
   const sourceContent = result.receipts[0]?.result.sourceContent;
   expect(typeof sourceContent === 'string' && sourceContent.length > 400 * 1024).toBe(true);

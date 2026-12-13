@@ -15,7 +15,7 @@ import {
   assertTrustedTextMutationPolicy,
   type BackgroundShell,
   createSessionVisualObservationOwner,
-  isAgentHomeCredentialPath,
+  createCredentialReadGuard,
   type KodaXContextOptions,
   type KodaXEvents,
   type KodaXOptions,
@@ -311,13 +311,9 @@ export function buildRunOptions(input: {
       ...(input.repoIntelEngine ? { repoIntel: repoIntelQueryFor(input.repoIntelEngine, workspaceRoot) } : {}),
       // KodaX's own credentials stay out of read/glob/grep unless the user chose Full Access, as
       // the shell sandbox keeps them out of commands.
-      assertReadablePath: (candidate: string) => {
-        ownerSafeContext.assertReadablePath?.(candidate);
-        if (hostInfrastructure.normalizePermissionMode(record.permissionMode) !== 'full-access'
-          && isAgentHomeCredentialPath(candidate, executionCwd)) {
-          throw new Error('KodaX credentials are readable by tools only under Full Access.');
-        }
-      },
+      assertReadablePath: createCredentialReadGuard(executionCwd,
+        () => hostInfrastructure.normalizePermissionMode(record.permissionMode) !== 'full-access',
+        ownerSafeContext.assertReadablePath),
       runtimeRunId: record.runId,
       configHome: input.defaultConfigHome,
       shellSandbox: restrictedModeShellSandbox,

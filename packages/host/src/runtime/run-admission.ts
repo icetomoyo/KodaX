@@ -488,7 +488,7 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
     if (requiredAfterRun !== undefined) {
       assertContinuationTarget(requiredAfterRun, input.sessionId);
     }
-    const sessionOrder = recovery?.persisted.status.sessionOrder ?? deps.persistence.nextSessionOrder(input.sessionId);
+    const sessionOrder = recovery?.persisted.status.sessionOrder ?? await deps.persistence.nextSessionOrder(input.sessionId);
     const isQueued =
       requiredAfterRun !== undefined || activeRunBySession.has(input.sessionId)
       || stoppingSessions.has(input.sessionId);
@@ -740,9 +740,9 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
     }
     deps.runs.set(runId, record);
     if (isQueued) {
-      enqueue(record);
+      await enqueue(record);
     } else {
-      const launchFailure = startRecord(record);
+      const launchFailure = await startRecord(record);
       if (launchFailure !== undefined) throw launchFailure.error;
     }
     if (firstUserInputText !== undefined) deps.onFirstUserInputAccepted?.(input.sessionId, firstUserInputText);

@@ -287,7 +287,7 @@ export class SessionViewOwner {
       if (kind === 'thinking') openThinkingId = id;
       else endThinking();
       if (currentStream(meta)) {
-        activity({ streaming: kind === 'thinking' ? { kind, providerRequestId: meta.providerRequestId,
+        activity({ state: 'generating', retryAt: undefined, streaming: kind === 'thinking' ? { kind, providerRequestId: meta.providerRequestId,
           itemId: id, charCount: reduced.state.active.thinkingText.length } : undefined });
       }
     };
@@ -309,6 +309,15 @@ export class SessionViewOwner {
       state.activity = { ...base, runId, ...redactViewContent(update) };
       this.changed(sessionId);
     };
+    const executing = new Map<string, { name: string; startedAt: number }>();
+    const publishTools = () => {
+      const all = [...executing.values()];
+      const leaves = all.filter(tool => tool.name !== 'script_exec');
+      const active = leaves.length ? leaves : all;
+      activity({ state: active.length ? 'executing_tools' : 'preparing', streaming: undefined, retryAt: undefined,
+        toolNames: active.length ? [...new Set(active.map(tool => tool.name))] : undefined,
+        parallelCount: active.length || undefined, startedAt: active[0]?.startedAt });
+    };
     const childActivity = createChildActivityUpdater(activity);
     const currentStream = (meta?: KodaXActivityEventMeta): boolean => !streamEnded && isPrimary(meta)
       && state.activityRunId === runId && meta?.providerRequestId !== undefined
@@ -321,6 +330,18 @@ export class SessionViewOwner {
       getCostReport: costReport,
       ...notices,
       ...sessionActivityEvents(activity, notices),
+      onRetry(reason, attempt, max, meta) {
+        notices.onRetry?.(reason, attempt, max, meta);
+        if (isPrimary(meta)) activity({ state: 'waiting_model', streaming: undefined });
+      },
+      onProviderRateLimit(attempt, max, delay, meta) {
+        notices.onProviderRateLimit?.(attempt, max, delay, meta);
+        if (isPrimary(meta)) activity({ state: 'waiting_model', streaming: undefined, retryAt: Date.now() + delay });
+      },
+      onRetryAfter(payload, meta) {
+        notices.onRetryAfter?.(payload, meta);
+        if (isPrimary(meta)) activity({ state: 'waiting_model', streaming: undefined, retryAt: Date.now() + payload.waitMs });
+      },
       // Sandbox health outlives one Run; repeated observations stay silent.
       onToolSandboxObservation: ({ observation }) => {
         if (observation.state === 'not_selected') return;
@@ -349,7 +370,7 @@ export class SessionViewOwner {
         if (current.active?.providerRequestId !== segment.providerRequestId) {
           toolInputTexts.clear(); startedTools.clear(); streamEnded = false;
           if (startsOutput || !outputId) segmentInputId = inputSource?.();
-          activity({ streaming: undefined, reasoning: undefined });
+          activity({ state: 'waiting_model', retryAt: undefined, streaming: undefined, reasoning: undefined });
         }
         if (startsOutput && outputId) {
           // Any same-turn UI-only notices already buffered before this output
@@ -424,7 +445,7 @@ export class SessionViewOwner {
         const text = meta.toolId ? (toolInputTexts.get(meta.toolId) ?? '') + partialJson : undefined;
         if (meta.toolId && text !== undefined) toolInputTexts.set(meta.toolId, text);
         endThinking();
-        activity({ streaming: { kind: 'tool-input', providerRequestId: meta.providerRequestId, toolName,
+        activity({ state: 'tool_input', retryAt: undefined, streaming: { kind: 'tool-input', providerRequestId: meta.providerRequestId, toolName,
           ...(meta.toolId ? { callId: meta.toolId, charCount: text?.length } : {}) } });
       },
       onThinkingEnd: (text, meta) => {
@@ -449,7 +470,7 @@ export class SessionViewOwner {
         streamEnded = true;
         endThinking();
         toolInputTexts.clear(); startedTools.clear();
-        activity({ streaming: undefined });
+        activity({ state: 'preparing', streaming: undefined, retryAt: undefined });
         this.checkpoint(sessionId);
       },
       onToolUseStart: (tool, meta) => {
@@ -468,8 +489,13 @@ export class SessionViewOwner {
           tool: { assistantOutputId: outputId, callId: tool.id, name: tool.name, status: 'running', startedAt: timestamp,
             ...(tool.input ? { inputText: JSON.stringify(tool.input) } : {}) } });
       },
+      onToolExecutionEnd: (tool, meta) => {
+        if (isPrimary(meta) && executing.delete(tool.id)) publishTools();
+      },
       onToolExecutionStart: (tool, meta) => {
         if (!isPrimary(meta)) return;
+        executing.set(tool.id, { name: tool.name, startedAt: Date.now() });
+        publishTools();
         const item = state.items.find(item => item.id === toolItemId(tool.id));
         if (item?.tool) upsert({ ...item, sourceTurnId: meta?.turnId ?? item.sourceTurnId,
           tool: { ...item.tool, executionBegan: true } });
@@ -488,6 +514,7 @@ export class SessionViewOwner {
       },
       onToolResult: (result, meta) => {
         if (!isPrimary(meta)) { childActivity('tool', `${result.name} completed`, meta); return; }
+        if (executing.delete(result.id)) publishTools();
         const previous = state.items.find((item) => item.id === toolItemId(result.id));
         // Status comes from the executor's structured toolResult. The text-prefix
         // checks only interpret legacy history saved without that field.
@@ -823,7 +850,8 @@ export class SessionViewOwner {
       const costReport = state.costReport?.current?.();
       if (state.activityRunId && view.runs.some(run => run.runId === state.activityRunId && !STREAMING_RUN_PHASES.has(run.phase))) {
         state.toolInputTexts?.clear();
-        if (state.activity?.streaming) state.activity = { ...state.activity, streaming: undefined };
+        if (state.activity) state.activity = { ...state.activity, streaming: undefined, state: undefined,
+          retryAt: undefined, toolNames: undefined, parallelCount: undefined, startedAt: undefined, elapsedMs: undefined };
       }
       const streaming = state.activity?.streaming;
       if (state.activity && streaming?.kind === 'thinking') {
@@ -844,7 +872,14 @@ export class SessionViewOwner {
       }
       const { committedOutputIds: _committed, sideReceipts, ...publicView } = view;
       state.viewItems = [...items, ...(sideReceipts ?? []).slice(-8)];
-      state.view = { ...publicView, ...(state.activity ? { activity: { ...state.activity, ...(costReport ? { costReport } : {}) } } : {}),
+      const current = view.runs.find(run => run.phase === 'running') ?? view.runs.find(run => run.phase === 'queued');
+      const activity = current && current.runId !== state.activity?.runId ? { runId: current.runId } : state.activity;
+      const startedAt = activity?.startedAt;
+      state.view = { ...publicView, ...(activity ? { activity: {
+        ...(current?.runId === activity.runId ? { state: current.phase === 'queued' ? 'queued' as const
+          : state.activityRunId === current.runId ? 'preparing' as const : 'accepted' as const } : {}),
+        ...activity, ...(startedAt !== undefined ? { elapsedMs: Math.max(0, Date.now() - startedAt) } : {}),
+        ...(costReport ? { costReport } : {}) } } : {}),
         ...(state.sandbox ? { sandbox: state.sandbox } : {}), items: boundedViewItems(state.viewItems) };
       let itemBounded: ItemBoundedSessionView | undefined;
       for (const [listener, report] of state.listeners) {
@@ -1396,9 +1431,14 @@ export function persistSessionViewItems(items: readonly SessionViewItem[]): Koda
           icon: sidecar?.delivery === 'budget-exhausted' ? 'budget-exhausted' : sidecar?.verdict ?? item.icon } : {}) }];
     }
     if (!item.tool) return [];
+    // A Script leaf already has its complete receipt in the cell journal.
+    // Never replicate large results into every UI checkpoint.
+    const leaf = /^script_[0-9a-f-]{36}_\d+$/.test(item.tool.callId);
+    const output = leaf && item.text.length > ITEM_INPUT_UNITS
+      ? item.text.slice(0, ITEM_INPUT_UNITS) + '… [complete result in Script receipt]' : item.text;
     return [{ sourceRunId: item.sourceRunId, sourceTurnId: item.sourceTurnId, id: item.id, type: 'tool_group', timestamp: item.timestamp, afterInputId: item.afterInputId, tools: [{
       assistantOutputId: item.tool.assistantOutputId, executionBegan: item.tool.executionBegan, resultRecorded: item.tool.resultRecorded, id: item.tool.callId, name: item.tool.name, status: item.tool.status === 'running' || item.tool.status === 'awaiting_approval' ? 'cancelled' : item.tool.status,
-      output: item.text, preview: item.tool.inputText, startTime: item.tool.startedAt, endTime: item.tool.endedAt,
+      output, preview: leaf ? item.tool.inputText?.slice(0, ITEM_INPUT_UNITS) : item.tool.inputText, startTime: item.tool.startedAt, endTime: item.tool.endedAt,
     }] }];
   });
 }

@@ -38,27 +38,10 @@ function isInsideDirectory(target: string, directory: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !nodePath.isAbsolute(relative));
 }
 
-/**
- * The native call expands Windows 8.3 short names, which the JS walk keeps,
- * so policy sees the long name. Some filesystems reject the native call; the
- * JS walk then answers rather than failing closed on a readable path.
- */
-function realpathPreferNative(target: string): string {
-  try {
-    return nodeFs.realpathSync.native(target);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') throw error;
-    return nodeFs.realpathSync(target);
-  }
-}
-
-export function resolveRealBaseDir(baseDir: string): string {
+export async function resolveRealBaseDir(baseDir: string): Promise<string> {
   const resolved = nodePath.resolve(baseDir);
-  try {
-    return realpathPreferNative(resolved);
-  } catch {
-    return resolved;
-  }
+  try { return await nodeFs.promises.realpath(resolved); }
+  catch { return resolved; } // Unresolvable bases still require lexical and target checks.
 }
 
 export function hasReadablePathGuard(ctx: KodaXToolExecutionContext): boolean {
@@ -118,22 +101,22 @@ function checkSinglePathRaw(
   return verdict === undefined;
 }
 
-function resolveSymlinkTargetsToCheck(
+async function resolveSymlinkTargetsToCheck(
   resolvedPath: string,
   options?: ReadablePathCheckOptions,
-): { readonly deny: true } | { readonly deny: false; readonly extraPaths: readonly string[] } {
+): Promise<{ readonly deny: true } | { readonly deny: false; readonly extraPaths: readonly string[] }> {
   let realTarget: string;
   try {
-    realTarget = realpathPreferNative(resolvedPath);
+    realTarget = await nodeFs.promises.realpath(resolvedPath);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (code === 'ENOENT') {
       // Distinguish a genuinely missing path from a broken symlink pointing at a
       // protected target.
       try {
-        const lstat = nodeFs.lstatSync(resolvedPath);
+        const lstat = (await nodeFs.promises.lstat(resolvedPath));
         if (lstat.isSymbolicLink()) {
-          const linkRaw = nodeFs.readlinkSync(resolvedPath);
+          const linkRaw = await nodeFs.promises.readlink(resolvedPath);
           const linkTarget = nodePath.resolve(nodePath.dirname(resolvedPath), linkRaw);
           return {
             deny: false,
@@ -153,7 +136,7 @@ function resolveSymlinkTargetsToCheck(
   const extraPaths: string[] = [];
   let isDirectSymlink = false;
   try {
-    isDirectSymlink = nodeFs.lstatSync(resolvedPath).isSymbolicLink();
+    isDirectSymlink = (await nodeFs.promises.lstat(resolvedPath)).isSymbolicLink();
   } catch {
     // Ignore lstat failure here; realpath already succeeded.
   }
@@ -162,7 +145,7 @@ function resolveSymlinkTargetsToCheck(
   const realBaseDir = options?.realBaseDir
     ? nodePath.resolve(options.realBaseDir)
     : baseDir
-      ? resolveRealBaseDir(baseDir)
+      ? await resolveRealBaseDir(baseDir)
       : undefined;
 
   if (baseDir && realBaseDir && isInsideDirectory(resolvedPath, baseDir)) {
@@ -208,8 +191,7 @@ function checkExtraPaths(
 /**
  * Evaluate the active readable-path policy (both host `assertReadablePath` and
  * extension `path:read` hooks) for a concrete file or directory, including
- * resolved symlink targets. Preserves a zero-Promise sync fast-path when all
- * checks complete synchronously.
+ * resolved symlink targets. Unguarded reads avoid filesystem probes.
  */
 export function checkReadablePathEntry(
   ctx: KodaXToolExecutionContext,
@@ -224,9 +206,9 @@ export function checkReadablePathEntry(
   const resolvedPath = nodePath.resolve(candidate);
   const lexicalDecision = checkSinglePathRaw(ctx, resolvedPath, kind);
 
-  const continueAfterLexical = (allowed: boolean): boolean | Promise<boolean> => {
+  const continueAfterLexical = async (allowed: boolean): Promise<boolean> => {
     if (!allowed) return false;
-    const symlinkResolution = resolveSymlinkTargetsToCheck(resolvedPath, options);
+    const symlinkResolution = await resolveSymlinkTargetsToCheck(resolvedPath, options);
     if (symlinkResolution.deny) return false;
     if (symlinkResolution.extraPaths.length === 0) return true;
     return checkExtraPaths(ctx, symlinkResolution.extraPaths, 0, kind);

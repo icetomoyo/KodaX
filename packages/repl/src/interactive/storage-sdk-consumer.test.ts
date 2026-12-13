@@ -510,11 +510,10 @@ describe('v0.7.46 SDK-consumer footgun regression', () => {
       const gitRoot = '/cleanup/target';
 
       for (let i = 0; i < 15; i++) {
-        await writeMeta(`del-${i.toString().padStart(2, '0')}`, {
+        await storage.save(`del-${i.toString().padStart(2, '0')}`, {
           title: `s${i}`,
           gitRoot,
-          createdAt: new Date(2026, 0, i + 1).toISOString(),
-          activeMessageCount: 1,
+          messages: [{ role: 'user', content: 'hello' }],
         });
       }
 

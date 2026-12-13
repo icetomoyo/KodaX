@@ -5,6 +5,7 @@ import { DEFAULT_RUNTIME_TRANSCRIPT_PAGE_LIMIT, MAX_RUNTIME_TRANSCRIPT_PAGE_LIMI
 import { sessionReadOptionsFromBudget, yieldToRuntimeReadBudget } from './session-admission.js';
 import { canonicalizeRuntimeSessionSettingsPatch, canonicalJson } from './session-settings.js';
 import { buildSessionRuntimeInfo } from './session-summary.js';
+import { parseSessionMcpServers } from './session-mcp.js';
 import { decodeRuntimeTranscriptCursor, encodeRuntimeTranscriptCursor } from './transcript.js';
 import type {
   RuntimeConversationHistoryPageInput,
@@ -132,18 +133,11 @@ export function createSessionCreation(deps: Pick<RuntimeSessionServiceDeps,
       const sessionWorkspaceRoot = projectPath ?? gitRoot ?? process.cwd();
       await protectRuntimeWorkflowProject(sessionWorkspaceRoot);
       if (gitRoot !== sessionWorkspaceRoot) await protectRuntimeWorkflowProject(gitRoot);
-      await integrations.createSession(sessionId, sessionWorkspaceRoot, input.mcpServers);
-      ownsSessionResources = true;
-      if (
-        input.mcpServers !== undefined
-        && Object.keys(input.mcpServers).length > 0
-      ) {
-        sessionMcpStore.create(
-          sessionId,
-          sessionWorkspaceRoot,
-          input.mcpServers,
-          input.draft === true,
-        );
+      if (input.mcpServers !== undefined && Object.keys(input.mcpServers).length > 0) {
+        const servers = parseSessionMcpServers(input.mcpServers);
+        await integrations.createSession(sessionId, sessionWorkspaceRoot, servers);
+        ownsSessionResources = true;
+        sessionMcpStore.create(sessionId, sessionWorkspaceRoot, servers, input.draft === true);
         ownsSessionMcpConfig = true;
       }
       bus.prepareSessionEvents(sessionId);

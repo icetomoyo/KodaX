@@ -32,13 +32,13 @@ export function createRuntimeSessionSettingsOwner(
   // authoritative until both writes finish, including concurrent reads/updates.
   const pendingDraftSettings = new Set<string>();
 
-  const initialize = (sessionId: string, loaded: RuntimeVersionedValue<RuntimeSessionSettings>) => {
+  const initialize = async (sessionId: string, loaded: RuntimeVersionedValue<RuntimeSessionSettings>) => {
     if (SESSION_DEFAULTS_CAPTURED in loaded.value) return loaded;
     const { workMode: _workMode, toolMode: _toolMode, ...defaults } = withCanonicalAgentMode(
       parseRuntimeConfigSessionDefaults(readDefaults()));
     const initialized = { revision: loaded.revision,
       value: withCapturedSessionDefaults({ ...loaded.value }, defaults) };
-    if (!pendingDraftSettings.has(sessionId)) persistence.saveSessionSettingsVersioned(sessionId, initialized);
+    if (!pendingDraftSettings.has(sessionId)) await persistence.saveSessionSettingsVersioned(sessionId, initialized);
     return initialized;
   };
 
@@ -85,17 +85,17 @@ export function createRuntimeSessionSettingsOwner(
 
   return {
     persistCurrent(sessionId) {
-      return enqueue(sessionId, () => {
+      return enqueue(sessionId, async () => {
         if (!pendingDraftSettings.has(sessionId)) return;
         const value = current.get(sessionId);
-        if (value) persistence.saveSessionSettingsVersioned(sessionId, value);
+        if (value) await persistence.saveSessionSettingsVersioned(sessionId, value);
         pendingDraftSettings.delete(sessionId);
       });
     },
     read(sessionId) {
-      return enqueue(sessionId, () => {
+      return enqueue(sessionId, async () => {
         if (isDraft(sessionId)) pendingDraftSettings.add(sessionId);
-        const loaded = initialize(sessionId, savedOrDraft(sessionId));
+        const loaded = await initialize(sessionId, savedOrDraft(sessionId));
         current.set(sessionId, loaded);
         return loaded;
       });
@@ -109,7 +109,7 @@ export function createRuntimeSessionSettingsOwner(
     update(sessionId, patch, expectedRevision, validate) {
       return enqueue(sessionId, async () => {
         if (isDraft(sessionId)) pendingDraftSettings.add(sessionId);
-        const loaded = initialize(sessionId, savedOrDraft(sessionId));
+        const loaded = await initialize(sessionId, savedOrDraft(sessionId));
         const settings = applySessionSettingsPatch(loaded.value, patch);
         if (
           expectedRevision !== undefined &&
@@ -125,7 +125,7 @@ export function createRuntimeSessionSettingsOwner(
         validate(settings);
         if (patch.executionCwd !== undefined) await protectRuntimeWorkflowProject(settings.executionCwd);
         const updated = { revision: loaded.revision + 1, value: settings };
-        if (!pendingDraftSettings.has(sessionId)) persistence.saveSessionSettingsVersioned(sessionId, updated);
+        if (!pendingDraftSettings.has(sessionId)) await persistence.saveSessionSettingsVersioned(sessionId, updated);
         publish(sessionId, updated, patch);
         return updated;
       });

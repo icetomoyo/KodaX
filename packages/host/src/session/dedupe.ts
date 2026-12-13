@@ -4,6 +4,7 @@ import path from 'node:path';
 import { KODAX_SESSIONS_DIR } from '../common/utils.js';
 
 export type SessionDedupeSkipReason =
+  | 'legacy-flat'
   | 'managed-task-worker'
   | 'unreadable'
   | 'no-match'
@@ -308,6 +309,10 @@ export async function dedupeSessions(
       continue;
     }
 
+    if (parsed.isRunner && parsed.projectKey === undefined) {
+      skipped.push({ runnerId: parsed.id, path: parsed.filePath, reason: 'legacy-flat' });
+      continue;
+    }
     candidates.push(parsed);
   }
 

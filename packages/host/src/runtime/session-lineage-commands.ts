@@ -88,7 +88,7 @@ export function createSessionLineageCommands(deps: Pick<RuntimeSessionServiceDep
           const settings = await settingsOwner.read(parent);
           const { agentMode: _parentMode, ...sideSettings } = settings.value;
           // A side chat answers one question on the coding surface and makes its own tool-mode choice.
-          persistence.saveSessionSettingsVersioned(side.id, {
+          await persistence.saveSessionSettingsVersioned(side.id, {
             ...settings, value: { ...sideSettings, workMode: "coding", toolMode: "direct" },
           });
           persistence.sideChats.save(side);

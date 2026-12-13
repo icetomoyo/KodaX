@@ -113,6 +113,35 @@ async function acquireLock(
   abandonedOwner?: LockOwnerRecord,
 ): Promise<{ readonly handle: FileHandle; readonly token: string }> {
   const deadline = Date.now() + acquireTimeoutMs;
+  // A warm, empty queue has no predecessor. Try the same exclusive owner file
+  // once and advance `.queue`'s mtime so strict-read fences watching the queue
+  // directory still observe every acquisition. Contention and stale-owner
+  // recovery still require a ticket.
+  if (!abandonedOwner && !requireKnownOwner) {
+    const queuePath = `${lockPath}.queue`;
+    let idle = false;
+    try { idle = (await readdir(queuePath)).length === 0; }
+    catch (error) { if (!isFileError(error, 'ENOENT')) throw error; }
+    if (idle) {
+      let fast: { readonly handle: FileHandle; readonly token: string } | undefined;
+      try { fast = await createLock(lockPath, randomUUID()); }
+      catch (error) {
+        if (await classifyExistingLockContention(error, lockPath) === 'not_contended') throw error;
+      }
+      if (fast !== undefined) {
+        try {
+          const info = await stat(queuePath, { bigint: true });
+          const next = new Date(Math.max(Date.now(), Number(info.mtimeNs / 1_000_000n) + 1));
+          await utimes(queuePath, next, next);
+          return fast;
+        } catch (error) {
+          await fast.handle.close().catch(() => undefined);
+          await releaseLock(lockPath, fast.token).catch(() => undefined);
+          throw error;
+        }
+      }
+    }
+  }
   const ticket = await createLockTicket(lockPath, abandonedOwner);
   let acquired: { readonly handle: FileHandle; readonly token: string } | undefined;
   let missingAccessRetryUsed = false;

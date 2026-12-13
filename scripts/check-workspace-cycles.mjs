@@ -98,13 +98,17 @@ function dependencies(file) {
   for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles) recordLayer(file, fileName);
   const staticEdges = new Set();
   const sourceAst = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
-  for (const stmt of sourceAst.statements) {
-    if ((ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt))
-      && stmt.moduleSpecifier && ts.isStringLiteralLike(stmt.moduleSpecifier)) {
-      const target = resolveSource(file, stmt.moduleSpecifier.text);
+  function visitStatic(node) {
+    let specifier;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) specifier = node.moduleSpecifier;
+    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) specifier = node.argument.literal;
+    if (specifier && ts.isStringLiteralLike(specifier)) {
+      const target = resolveSource(file, specifier.text);
       if (target && target !== file) staticEdges.add(target);
     }
+    ts.forEachChild(node, visitStatic);
   }
+  visitStatic(sourceAst);
   const emitted = /\.[cm]?tsx?$/.test(file) ? ts.transpileModule(source, {
     fileName: file,
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },

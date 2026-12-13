@@ -85,6 +85,15 @@ describe('dedupeSessions', () => {
     expect(fs.existsSync(runnerPath)).toBe(true);
   });
 
+  it('leaves a legacy flat runner in place when applying deduplication', async () => {
+    await writeSession('project-a/canonical.jsonl', meta('canonical', { lineageVersion: 2 }));
+    const runner = await writeSession('runner-flat.jsonl', meta('runner-flat'));
+    const report = await dedupeSessions({ sessionsDir, apply: true });
+    expect(report.moved).toEqual([]);
+    expect(report.skipped).toContainEqual({ runnerId: 'runner-flat', path: runner, reason: 'legacy-flat' });
+    expect(fs.existsSync(runner)).toBe(true);
+  });
+
   it('moves a unique runner ghost to a hidden dedupe archive when apply is true', async () => {
     const canonicalPath = await writeSession('project-a/20260618_120000.jsonl', meta('20260618_120000', {
       lineageVersion: 2,

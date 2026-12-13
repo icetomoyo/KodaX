@@ -14,7 +14,7 @@ test('Script worker and internal client are included in npm and both release arc
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   assert.ok(pkg.files.includes('dist/script-worker.cjs'));
   const workflow = await readFile(join(root, '.github/workflows/release.yml'), 'utf8');
-  for (const name of ['script-cell.js', 'script-worker.cjs']) {
+  for (const name of ['script-cell.js', 'script-worker.cjs', 'search-worker.cjs']) {
     assert.ok(workflow.match(/sidecars=\(([\s\S]*?)\)/)?.[1].includes(name));
     assert.ok(workflow.match(/Compress-Archive -Path ([^\n]+?) -DestinationPath/)?.[1].split(',').includes(name));
   }
@@ -28,7 +28,7 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
     const packed = await exec(process.execPath, [npm, 'pack', '--ignore-scripts', '--json', '--pack-destination', directory],
       { cwd: root, windowsHide: true, timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
     const [manifest] = JSON.parse(packed.stdout);
-    for (const name of ['dist/script-cell.js', 'dist/script-worker.cjs']) assert.ok(manifest.files.some(file => file.path === name));
+    for (const name of ['dist/script-cell.js', 'dist/script-worker.cjs', 'dist/search-worker.cjs']) assert.ok(manifest.files.some(file => file.path === name));
     // MSYS GNU tar treats drive-letter arguments (C:/...) as remote tape specs;
     // keep both tar paths relative to the temp directory.
     await exec('tar', ['-xf', manifest.filename, '-C', '.'], { cwd: directory, windowsHide: true, timeout: 60_000 });
@@ -53,7 +53,7 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
       await symlink(join(root, 'node_modules', name), target, process.platform === 'win32' ? 'junction' : 'dir');
     }
     await writeFile(join(cwd, 'mode-probe.mjs'), `import assert from 'node:assert/strict';
-      import {allowAll,assertWorkModeAvailable,runManagedTask,awaitNoteWork,KODAX_TOOLS,getToolDefinition} from './dist/sdk-coding.js';
+      import {allowAll,executeTool,assertWorkModeAvailable,runManagedTask,awaitNoteWork,KODAX_TOOLS,getToolDefinition} from './dist/sdk-coding.js';
       import {KodaXBaseProvider,registerModelProvider} from './dist/sdk-llm.js';
       import {FileSessionStorage} from './dist/sdk-repl.js';
       import {writeFile} from 'node:fs/promises';
@@ -63,6 +63,10 @@ test('actual npm tarball runs Script in a clean directory and fails explicitly o
       try { await assertWorkModeAvailable({toolMode:'script'}); }
       catch(error) { process.stdout.write(JSON.stringify({ready:false,error:String(error)})); process.exit(0); }
       assert.equal(KODAX_TOOLS.find(t=>t.name==='glob').description,'Find file paths by glob.');
+      await writeFile('worker-probe.txt','packaged_search_ok');
+      const matches=await executeTool('grep',{path:'worker-probe.txt',pattern:'packaged_search_ok'},
+        {backups:new Map(),executionCwd:process.cwd()});
+      assert.match(matches,/worker-probe\.txt:1: packaged_search_ok/);
       let calls=0; let nativeCalls=0; let toolMode='script'; let scriptShell; let scriptQuestion;
       const originalSource='PACKED_SOURCE_VALUE';let hostCalls=0;
       const extensionRuntime={

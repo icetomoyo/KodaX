@@ -438,8 +438,20 @@ export class FileSessionStorage implements KodaXSessionStorage {
     fn: () => Promise<void>,
     observer?: SerializedWriteObserver,
   ): Promise<void> {
+    return this.withSessionLock(id, () => {
+      this.assertWritableSession(id);
+      return fn();
+    }, observer);
+  }
+
+  private withSessionLock(
+    id: string,
+    fn: () => Promise<void>,
+    observer?: SerializedWriteObserver,
+  ): Promise<void> {
     const prev = this.writeQueues.get(id) ?? Promise.resolve();
     const locked = async (): Promise<void> => {
+      const previousLocation = this.sessionLocations.get(id);
       observer?.onDequeued();
       observer?.beforeFileLock();
       try {
@@ -456,7 +468,11 @@ export class FileSessionStorage implements KodaXSessionStorage {
         observer?.onFileLockSettled();
       }
       this.refreshSelfVerifiedLocationTopology(id);
-      await this.persistSessionLocationHint(id);
+      // An in-place append changes neither the location nor its topology.
+      // Re-fsyncing an identical discovery hint on every receipt dominates short calls.
+      if (!previousLocation || previousLocation !== this.sessionLocations.get(id)) {
+        await this.persistSessionLocationHint(id);
+      }
     };
     const next = prev.then(locked, locked);
     this.writeQueues.set(id, next);
@@ -665,6 +681,10 @@ export class FileSessionStorage implements KodaXSessionStorage {
     projectCanonicalRoot?: string;
     filePath?: string;
     mainIdentity?: StableFileIdentity;
+    title?: string;
+    /** Private, reclaimable snapshot for the next mid-Run display checkpoint. */
+    checkpoint?: WeakRef<ResolvedSessionSnapshot>;
+    scriptAppend?: boolean;
     /** Display-history bytes appended since the last full write. */
     uiHistoryAppendBytes?: number;
   }>();
@@ -687,6 +707,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const prev = this.appendState.get(id);
     this.appendState.set(id, {
       appendRevision: randomUUID(),
+      title: data.title,
       lineageCount: data.lineage?.entries.length ?? prev?.lineageCount ?? 0,
       artifactCount: data.artifactLedger?.length ?? prev?.artifactCount ?? 0,
       extensionCount: data.extensionRecords?.length ?? prev?.extensionCount ?? 0,
@@ -739,13 +760,15 @@ export class FileSessionStorage implements KodaXSessionStorage {
 
   // ── FEATURE_219 path resolution ──
   // Legacy flat paths (pre-FEATURE_219 layout) are still read as a fallback
-  // and lazily superseded on the next write.
+  // and stay read-only.
   private legacyFlatPath(id: string): string {
     return path.join(this.sessionsDir, `${id}.jsonl`);
   }
 
-  private legacyFlatArchivePath(id: string): string {
-    return path.join(this.sessionsDir, `${id}.archive.jsonl`);
+  private assertWritableSession(id: string): void {
+    if (fsSync.existsSync(this.legacyFlatPath(id))) {
+      throw new SessionReadError('version_incompatible', `Legacy flat Session ${id} is read-only.`);
+    }
   }
 
   private projectDir(key: string): string {
@@ -1566,9 +1589,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         reportStorageDiagnostic('warn', `Unable to prepare the resume index for ${id}.`, error);
       }
     }
-    const legacy = this.legacyFlatPath(id);
-    const changesLocation = !fsSync.existsSync(targetPath)
-      || (legacy !== targetPath && fsSync.existsSync(legacy));
+    const changesLocation = !fsSync.existsSync(targetPath);
     const write = async (): Promise<void> => {
       try {
         canonicalObserver?.beginTiming('tempWrite');
@@ -1608,20 +1629,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
           canonicalObserver?.recordTiming('rename', elapsedMs(renameStartedAt));
         }
         canonicalObserver?.afterCommit();
-        // Lazy migrate-on-write: a legacy flat copy is now superseded by the
-        // per-project file. Remove it (and relocate its sidecar) so the locator
-        // never sees the same id in two places.
-        if (legacy !== targetPath && fsSync.existsSync(legacy)) {
-          await fs.unlink(legacy).catch(() => undefined);
-          const legacyArchive = this.legacyFlatArchivePath(id);
-          if (fsSync.existsSync(legacyArchive)) {
-            // Rename the legacy `.archive.jsonl` sidecar to `.islands.jsonl` (Phase 3).
-            await fs.rename(
-              legacyArchive,
-              path.join(projectDir, `${id}.islands.jsonl`),
-            ).catch(() => undefined);
-          }
-        }
       } finally {
         if (fsSync.existsSync(tempPath)) {
           await fs.unlink(tempPath).catch(() => undefined);
@@ -1669,6 +1676,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       );
     }
     const knownMainPaths = [targetPath];
+    const legacy = this.legacyFlatPath(id);
     if (legacy !== targetPath && fsSync.existsSync(legacy)) {
       knownMainPaths.push(legacy);
     }
@@ -1833,6 +1841,11 @@ export class FileSessionStorage implements KodaXSessionStorage {
       { ...merged, lineage: reconciledLineage },
       targetPath,
     );
+    const cache = this.appendState.get(id);
+    if (cache && persisted.extensionRecords?.at(-1)?.type === 'cell.started') {
+      cache.checkpoint = new WeakRef({ data: cloneSessionDataForRead(persisted), filePath: targetPath,
+        activeMessageCount: cache.activeMessageCount });
+    }
   }
 
   // ── Phase 1: Append-only hot path ──
@@ -2105,6 +2118,8 @@ export class FileSessionStorage implements KodaXSessionStorage {
       this.appendState.set(id, {
         ...cached,
         appendRevision: randomUUID(),
+        title: preparedDelta.title,
+        checkpoint: undefined,
         lineageCount: cached.lineageCount + newLineage.length,
         artifactCount: cached.artifactCount + newArtifacts.length,
         extensionCount: cached.extensionCount + newExtensions.length,
@@ -2205,7 +2220,11 @@ export class FileSessionStorage implements KodaXSessionStorage {
   ): Promise<boolean> {
     let found = false;
     await this.serializedWrite(id, async () => {
-      const existing = await this.readSession(id);
+      const cached = options.append ? this.appendState.get(id) : undefined;
+      const snapshot = cached?.checkpoint?.deref();
+      const identity = snapshot && await statStableFileIdentity(snapshot.filePath);
+      const existing = snapshot && identity && cached?.mainIdentity && sameStableFileIdentity(identity, cached.mainIdentity)
+        ? snapshot : await this.readSession(id);
       if (existing === null) return;
       found = true;
       const uiHistory = mutation(existing.data.uiHistory ?? [], existing.data);
@@ -2246,13 +2265,14 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const appended = `\n${JSON.stringify(record)}`;
     const appendBytes = (cached.uiHistoryAppendBytes ?? 0) + Buffer.byteLength(appended, 'utf8');
     if (appendBytes > UI_HISTORY_APPEND_LIMIT_BYTES) return false;
-    const priorBoundary = await readStableSessionBundleBoundarySnapshotAtPath(this.sessionsDir, id, filePath, true);
-    if (cached.bundleBoundaryRevision !== undefined && priorBoundary.revision !== cached.bundleBoundaryRevision) {
+    const priorBoundary = cached.bundleBoundaryRevision === undefined && cached.scriptAppend
+      ? undefined : await readStableSessionBundleBoundarySnapshotAtPath(this.sessionsDir, id, filePath, true);
+    if (cached.bundleBoundaryRevision !== undefined && priorBoundary?.revision !== cached.bundleBoundaryRevision) {
       return false;
     }
     await fs.appendFile(filePath, appended, 'utf-8');
     try {
-      await this.updateConversationCacheAfterAppend(
+      if (priorBoundary) await this.updateConversationCacheAfterAppend(
         id, filePath, priorBoundary, cached.activeEntryId, [], cached.activeEntryId ?? null, appended);
       const nextBoundary = cached.bundleBoundaryRevision === undefined
         ? undefined
@@ -2260,6 +2280,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       // The canonical tail is unchanged, so prepared append baselines stay valid.
       this.appendState.set(id, {
         ...cached,
+        checkpoint: new WeakRef({ ...existing, data: { ...existing.data, uiHistory: structuredClone([...next]) } }),
         presentationOnlyHistoryCount: countResumableSessionItems(0, next),
         bundleBoundaryRevision: nextBoundary?.revision,
         mainIdentity: await statStableFileIdentity(filePath) ?? undefined,
@@ -2276,6 +2297,38 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const incoming = structuredClone(records);
     let found = false;
     await this.serializedWrite(id, async () => {
+      const cached = this.appendState.get(id);
+      if (cached?.filePath && cached.mainIdentity && !this.isDraft(id)
+        && !hasTailIdCollision(incoming, cached.extensionRecordIds)
+        && incoming.every(record => record.extensionId === 'kodax.script')) {
+        const file = cached.filePath;
+        const current = await statStableFileIdentity(file);
+        if (current && sameStableFileIdentity(current, cached.mainIdentity)) {
+          const meta: PersistedMetaUpdateLine = { _type: 'meta_update', title: cached.title,
+            activeMessageCount: cached.activeMessageCount, lastMessageAt: cached.lastMessageAt,
+            scope: cached.scope, lineageIdentityFilterHash: cached.lineageIdentityFilterHash };
+          const lines = incoming.map(record => JSON.stringify(toExtensionRecordLine(record)));
+          lines.push(JSON.stringify(meta));
+          await fs.appendFile(file, '\n' + lines.join('\n'), 'utf8');
+          found = true;
+          // The old conversation manifest no longer matches the file witness.
+          // Readers rebuild it lazily. Never retry an already committed append.
+          cached.bundleBoundaryRevision = undefined;
+          cached.scriptAppend = true;
+          cached.mainIdentity = undefined;
+          cached.appendRevision = randomUUID();
+          cached.extensionCount += incoming.length;
+          for (const record of incoming) cached.extensionRecordIds.add(record.id);
+          const snapshot = cached.checkpoint?.deref();
+          if (snapshot) (snapshot.data.extensionRecords ??= []).push(...incoming);
+          try { cached.mainIdentity = await statStableFileIdentity(file) ?? undefined; }
+          catch (error) {
+            this.appendState.delete(id);
+            reportStorageDiagnostic('warn', `Unable to witness script append for ${id}.`, error);
+          }
+          return;
+        }
+      }
       const existing = await this.readSession(id);
       if (existing === null) return;
       found = true;
@@ -2850,6 +2903,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     if (mainPath === null) {
       throw new SessionReadError('data_changed', 'Session moved before page preparation');
     }
+    if (mainPath === this.legacyFlatPath(id)) return;
     await raceSessionRead(this.serializedWrite(id, async () => {
       throwIfSessionReadAborted(options.signal);
       const currentBoundary = await readStableSessionBundleBoundaryAtPath(
@@ -3041,7 +3095,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       }
     }
 
-    if (data.errorMetadata?.consecutiveErrors && data.errorMetadata.consecutiveErrors > 0) {
+    if (resolved.filePath !== this.legacyFlatPath(id) && data.errorMetadata?.consecutiveErrors && data.errorMetadata.consecutiveErrors > 0) {
       let current: SessionData | null = data;
       let recovered = false;
       await this.serializedWrite(id, async () => {
@@ -3434,7 +3488,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
   ): Promise<{ sessionId: string; data: SessionData } | null> {
     let result: { sessionId: string; data: SessionData } | null = null;
     // Serialize on the SOURCE session (the one being read)
-    await this.serializedWrite(id, async () => {
+    await this.withSessionLock(id, async () => {
       const resolved = await this.readSession(id);
       if (!resolved?.data.lineage) return;
       const historyBoundary = options?.historyBoundary;
@@ -3490,6 +3544,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       if (!lineage) return;
 
       const sessionId = options?.sessionId ?? await generateSessionId();
+      this.assertWritableSession(sessionId);
       if (hasVisualRecords && sessionId === id) throw new Error('Visual fork target Session already exists.');
       if (hasVisualRecords && await this.readSession(sessionId)) throw new Error('Visual fork target Session already exists.');
       const persistFork = async (): Promise<void> => {
@@ -3599,7 +3654,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const discoveryRoots = discovery ? [discovery.canonicalProjectRoot, ...discovery.compatibleRoots] : [];
     // FEATURE_219 — candidate files come from the CURRENT project's directory
     // (O(sessions-in-project), the whole point of the per-project layout) plus
-    // the legacy flat pool (compat until auto-migration empties it). When there
+    // the read-only legacy flat pool. When there
     // is no resolvable project root (rootless `kodax -c`), fall back to scanning
     // every project dir so the "show me everything" behavior is preserved.
     // Exclude `.archive.jsonl` island sidecars and the `archived/` subdir.
@@ -4202,9 +4257,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     id: string,
     expectedOwnerId?: string,
   ): Promise<void> {
-    // Locate the session anywhere (project dir / archived / legacy flat), then
-    // remove it together with its island sidecar (paired — never orphan a
-    // sidecar, ADR-038 §4). Also sweep a legacy flat copy if one lingers.
+    // Remove the project Session together with its island sidecar (ADR-038 §4).
     await this.serializedWrite(id, async () => {
       const resolved = await this.readSession(id);
       if (!resolved) {
@@ -4230,8 +4283,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
       };
       addTarget(located.replace(/\.jsonl$/, '.archive.jsonl'));
       addTarget(located.replace(/\.jsonl$/, '.islands.jsonl'));
-      addTarget(this.legacyFlatArchivePath(id));
-      addTarget(this.legacyFlatPath(id));
       const mediaDirectory = sessionVisualMediaDirectory(this.sessionsDir, id);
       addTarget(mediaDirectory);
       const earlierIndex = targets.indexOf(located);
@@ -4265,6 +4316,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const sessions = await this.list(currentGitRoot ?? undefined, {
       limit: Number.MAX_SAFE_INTEGER,
     });
+    for (const session of sessions) this.assertWritableSession(session.id);
     for (const session of sessions) {
       await this.delete(session.id);
     }
@@ -4336,16 +4388,11 @@ export class FileSessionStorage implements KodaXSessionStorage {
     };
     try {
       await fs.mkdir(this.sessionsDir, { recursive: true });
-      // FEATURE_219 — sweep the flat pool (legacy), every project dir, and each
-      // project's `archived/` subdir. One level of recursion is enough; the
+      // Sweep every project dir and its `archived/` subdir. The
       // layout is never deeper than `<key>/archived/<id>.jsonl`.
       const top = await fs.readdir(this.sessionsDir, { withFileTypes: true });
       for (const entry of top) {
         const entryPath = path.join(this.sessionsDir, entry.name);
-        if (entry.isFile()) {
-          await unlinkSessionIfOld(entryPath);
-          continue;
-        }
         if (!entry.isDirectory() || entry.name.startsWith('.')) {
           continue;
         }

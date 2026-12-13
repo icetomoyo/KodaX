@@ -88,6 +88,16 @@ jobs:
       - name: Build bundled SDK and Worker sidecars
         run: npm run build:bundle
 
+      - name: Multi-session Host latency and Script journal regression
+        if: matrix.gates
+        timeout-minutes: 8
+        env:
+          KODAX_HOST_STRESS: '1'
+        run: >-
+          node node_modules/vitest/vitest.mjs run --no-file-parallelism
+          packages/host/src/kodax-host.script-exec.test.ts packages/host/src/session/storage-append.test.ts
+          -t 'isolates five|persists 200|keeps append cost'
+
       - name: Bundled Provider credentials and daemon compaction
         if: matrix.suite == 'fast'
         timeout-minutes: 10
@@ -413,6 +423,16 @@ jobs:
           node node_modules/vitest/vitest.mjs run -c tests/config/vitest.system.config.ts
           src/kodax_cli.daemon-smoke.test.ts src/sdk-runtime.launcher.test.ts
           -t "does not become ready before initial A2A reconciliation completes|concurrent launchers refresh a real idle older Host|explicitly makes it persistent|A2A serving inside|self-stops"
+
+      - name: Multi-session Host latency and Script journal regression
+        if: matrix.gates
+        timeout-minutes: 8
+        env:
+          KODAX_HOST_STRESS: '1'
+        run: >-
+          node node_modules/vitest/vitest.mjs run --no-file-parallelism
+          packages/host/src/kodax-host.script-exec.test.ts packages/host/src/session/storage-append.test.ts
+          -t 'isolates five|persists 200|keeps append cost'
 
       - name: Bundled Provider credentials and daemon compaction
         timeout-minutes: 10

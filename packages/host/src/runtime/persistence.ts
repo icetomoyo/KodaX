@@ -6,11 +6,11 @@ import { parseSessionSchedules, type SessionSchedule } from '../session-schedule
 import { parseSessionWakeState, type SessionWakeState } from '../session-wake.js';
 import { SideChats } from '../side-chat.js';
 import { createRuntimeConflictError, normalizeError } from './errors.js';
-import { withRuntimeStatusFileLock, writeRuntimeJsonAtomic } from './file-locks.js';
+import { withRuntimeStatusFileLock, withRuntimeStatusFileLockAsync, writeRuntimeJsonAtomic, writeRuntimeJsonAtomicAsync } from './file-locks.js';
 import type { RuntimeGenerationRecovery, RuntimePersistence } from './internal-types.js';
 import { resolveRuntimeConfigHome, resolveRuntimeStateHome } from './paths.js';
 import { parseRuntimePermissionGrant } from './permission-grants.js';
-import { readPersistedRuntimeRunStatus } from './persisted-run-status.js';
+import { parsePersistedRuntimeRunStatus, readPersistedRuntimeRunStatus } from './persisted-run-status.js';
 import { runtimeCancellationFailureDetail } from './run-failure.js';
 import { hasPersistedBlockingShellCleanups, isActiveRunPhase, isTerminalRunPhase } from './run-state.js';
 import {
@@ -69,15 +69,14 @@ export function createRuntimePersistence(
   const sessionOrderFile = (sessionId: string): string =>
     path.join(sessionOrdersDir, `${encodeURIComponent(sessionId)}.json`);
 
-  const findMaxPersistedSessionOrder = (sessionId: string): number => {
+  const findMaxPersistedSessionOrder = async (sessionId: string): Promise<number> => {
     if (!fs.existsSync(runsDir)) return 0;
     let maxOrder = 0;
-    for (const entry of fs.readdirSync(runsDir, { withFileTypes: true })) {
+    for await (const entry of await fs.promises.opendir(runsDir)) {
       if (!entry.isDirectory()) continue;
       try {
-        const persisted = readPersistedRuntimeRunStatus(
-          path.join(runsDir, entry.name, "status.json"),
-        );
+        const raw = await fs.promises.readFile(path.join(runsDir, entry.name, 'status.json'), 'utf8');
+        const persisted = parsePersistedRuntimeRunStatus(JSON.parse(raw));
         if (persisted?.status.sessionId !== sessionId) continue;
         maxOrder = Math.max(
           maxOrder,
@@ -90,6 +89,53 @@ export function createRuntimePersistence(
     return maxOrder;
   };
   const { reader, finalizeRunStatusIndex, updateRunStatusIndex } = createRunStatusIndexStore(runtimeDir, runsDir, statusFile);
+  const prepareStatus = (file: string, ...[status, actor, expected]: Parameters<RuntimePersistence['saveRunStatus']>) => {
+    const existing = readPersistedRuntimeRunStatus(file);
+    if (expected && (!existing || existing.revision !== expected.revision
+      || existing.owner?.ownerId !== expected.owner?.ownerId
+      || existing.status.sessionId !== expected.status.sessionId
+      || existing.status.runId !== expected.status.runId
+      || !isDeepStrictEqual(existing.actor, expected.actor))) {
+      if (!existing) throw createRuntimeConflictError('Actor Run disappeared before settlement.', 0);
+      return { status: existing.status };
+    }
+    if (actor && existing?.actor && !isDeepStrictEqual(actor, existing.actor)) {
+      throw createRuntimeConflictError('Actor Run binding changed.', existing.revision);
+    }
+    if (hasPersistedBlockingShellCleanups(existing) && isTerminalRunPhase(status.phase)) {
+      return { status: existing!.status };
+    }
+    if (existing && isTerminalRunPhase(existing.status.phase)) {
+      return { status: existing.status };
+    }
+    if (
+      existing?.owner !== undefined
+      && existing.owner.ownerId !== runOwner.ownerId
+      && !isTerminalRunPhase(status.phase)
+    ) {
+      return { status: existing.status };
+    }
+    const value = {
+      ...status,
+      _runtime: {
+        revision: (existing?.revision ?? 0) + 1,
+        owner: runOwner,
+        ...((actor ?? existing?.actor) ? { actor: actor ?? existing?.actor } : {}),
+        ...(existing?.shellCleanups !== undefined ? { shellCleanups: existing.shellCleanups } : {}),
+      },
+    };
+    const publish = () => {
+      // Commit the canonical status first. Publish a new active Run once;
+      // nonterminal progress keeps the same index membership, and the first
+      // terminal transition removes it with one index update.
+      if (isTerminalRunPhase(status.phase)) {
+        finalizeRunStatusIndex(status);
+      } else if (existing === undefined) {
+        updateRunStatusIndex(status, false);
+      }
+    };
+    return { status, value, publish };
+  };
   return {
     ...reader,
     runtimeDir,
@@ -203,15 +249,15 @@ export function createRuntimePersistence(
       }
       return { pending, withdrawn };
     },
-    nextSessionOrder(sessionId) {
-      fs.mkdirSync(sessionOrdersDir, { recursive: true });
+    async nextSessionOrder(sessionId) {
+      await fs.promises.mkdir(sessionOrdersDir, { recursive: true });
       const file = sessionOrderFile(sessionId);
-      return withRuntimeStatusFileLock(file, () => {
+      return withRuntimeStatusFileLockAsync(file, async () => {
         let current: number | undefined;
         if (fs.existsSync(file)) {
           try {
             const parsed: unknown = JSON.parse(
-              fs.readFileSync(file, "utf-8"),
+              await fs.promises.readFile(file, "utf-8"),
             );
             if (
               typeof parsed === "number"
@@ -225,8 +271,8 @@ export function createRuntimePersistence(
           }
         }
         const next =
-          (current ?? findMaxPersistedSessionOrder(sessionId)) + 1;
-        writeRuntimeJsonAtomic(file, next);
+          (current ?? await findMaxPersistedSessionOrder(sessionId)) + 1;
+        await writeRuntimeJsonAtomicAsync(file, next);
         return next;
       });
     },
@@ -235,49 +281,38 @@ export function createRuntimePersistence(
       fs.mkdirSync(dir, { recursive: true });
       const file = statusFile(status.runId);
       return withRuntimeStatusFileLock(file, () => {
-        const existing = readPersistedRuntimeRunStatus(file);
-        if (expected && (!existing || existing.revision !== expected.revision
-          || existing.owner?.ownerId !== expected.owner?.ownerId
-          || existing.status.sessionId !== expected.status.sessionId
-          || existing.status.runId !== expected.status.runId
-          || !isDeepStrictEqual(existing.actor, expected.actor))) {
-          if (!existing) throw createRuntimeConflictError('Actor Run disappeared before settlement.', 0);
-          return existing.status;
+        const plan = prepareStatus(file, status, actor, expected);
+        if (plan.value) {
+          writeRuntimeJsonAtomic(file, plan.value);
+          plan.publish();
         }
-        if (actor && existing?.actor && !isDeepStrictEqual(actor, existing.actor)) {
-          throw createRuntimeConflictError('Actor Run binding changed.', existing.revision);
+        return plan.status;
+      });
+    },
+    async saveRunProgress(status) {
+      // Never hold a lock across fsync for progress. Stop, recovery and terminal
+      // fences take precedence over a pending update to an older revision.
+      const file = statusFile(status.runId);
+      const plan = prepareStatus(file, status);
+      const revision = plan.value?._runtime.revision;
+      if (!revision || revision === 1) return;
+      await writeRuntimeJsonAtomicAsync(file, plan.value, temporary => withRuntimeStatusFileLock(file, () => {
+        const current = readPersistedRuntimeRunStatus(file);
+        if (current?.revision !== revision - 1 || current.owner?.ownerId !== runOwner.ownerId) return false;
+        fs.renameSync(temporary, file);
+        return true;
+      }));
+    },
+    async admitRunStatus(status, actor) {
+      await fs.promises.mkdir(runDir(status.runId), { recursive: true });
+      const file = statusFile(status.runId);
+      return withRuntimeStatusFileLockAsync(file, async () => {
+        const plan = prepareStatus(file, status, actor);
+        if (plan.value) {
+          await writeRuntimeJsonAtomicAsync(file, plan.value);
+          plan.publish();
         }
-        if (hasPersistedBlockingShellCleanups(existing) && isTerminalRunPhase(status.phase)) {
-          return existing!.status;
-        }
-        if (existing && isTerminalRunPhase(existing.status.phase)) {
-          return existing.status;
-        }
-        if (
-          existing?.owner !== undefined
-          && existing.owner.ownerId !== runOwner.ownerId
-          && !isTerminalRunPhase(status.phase)
-        ) {
-          return existing.status;
-        }
-        writeRuntimeJsonAtomic(file, {
-          ...status,
-          _runtime: {
-            revision: (existing?.revision ?? 0) + 1,
-            owner: runOwner,
-            ...((actor ?? existing?.actor) ? { actor: actor ?? existing?.actor } : {}),
-            ...(existing?.shellCleanups !== undefined ? { shellCleanups: existing.shellCleanups } : {}),
-          },
-        });
-        // Commit the canonical status first. Publish a new active Run once;
-        // nonterminal progress keeps the same index membership, and the first
-        // terminal transition removes it with one index update.
-        if (isTerminalRunPhase(status.phase)) {
-          finalizeRunStatusIndex(status);
-        } else if (existing === undefined) {
-          updateRunStatusIndex(status, false);
-        }
-        return status;
+        return plan.status;
       });
     },
     saveGenerationRecovery(runId, recovery) {
@@ -496,10 +531,10 @@ export function createRuntimePersistence(
     loadSessionSettings(sessionId) {
       return this.loadSessionSettingsVersioned(sessionId).value;
     },
-    saveSessionSettingsVersioned(sessionId, settings) {
-      fs.mkdirSync(sessionSettingsDir, { recursive: true });
+    async saveSessionSettingsVersioned(sessionId, settings) {
+      await fs.promises.mkdir(sessionSettingsDir, { recursive: true });
       const file = sessionSettingsFile(sessionId);
-      writeRuntimeJsonAtomic(file, {
+      await writeRuntimeJsonAtomicAsync(file, {
         revision: settings.revision,
         value: serializeSessionSettings(settings.value),
         ...(SESSION_DEFAULTS_CAPTURED in settings.value ? { defaults: capturedSessionDefaults(settings.value) } : {}),
@@ -507,7 +542,7 @@ export function createRuntimePersistence(
     },
     saveSessionSettings(sessionId, settings) {
       const current = this.loadSessionSettingsVersioned(sessionId);
-      this.saveSessionSettingsVersioned(sessionId, {
+      return this.saveSessionSettingsVersioned(sessionId, {
         revision: current.revision + 1,
         value: settings,
       });

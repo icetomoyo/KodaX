@@ -26,11 +26,11 @@ export function createRunQueue(deps: Pick<RuntimeRunServiceDeps,
   const { finishRun, finishRunSettlementFailure, finishUnconfirmedRun } = owners.settlement;
   const { activeRunBySession, productQueue, queueBySession, stoppingSessions } = owners.inputState;
 
-  const startRecord = (
+  const startRecord = async (
     record: RuntimeRunRecord,
-  ): { readonly error: unknown } | undefined => {
+  ): Promise<{ readonly error: unknown } | undefined> => {
     try {
-      launchRecord(record);
+      await launchRecord(record);
       return undefined;
     } catch (error) {
       const failure = captureRunFailureFact(record, error);
@@ -64,20 +64,12 @@ export function createRunQueue(deps: Pick<RuntimeRunServiceDeps,
       drainNext(sessionId);
       return;
     }
-    startRecord(next);
+    void startRecord(next);
   };
 
-  const enqueue = (record: RuntimeRunRecord): void => {
+  const enqueue = async (record: RuntimeRunRecord): Promise<void> => {
     const status = statusFromRecord(record);
-    const authoritative = saveRunStatusSafely(
-      deps.bus,
-      deps.persistence,
-      record,
-      status,
-    );
-    if (authoritative === undefined) {
-      throw new Error(`Failed to persist queued Runtime run: ${record.runId}`);
-    }
+    const authoritative = await deps.persistence.admitRunStatus(status, record.independentActorRef);
     if (authoritative !== status) {
       applyAuthoritativeRunStatus(record, authoritative);
       throw createRuntimeConflictError(
@@ -94,6 +86,29 @@ export function createRunQueue(deps: Pick<RuntimeRunServiceDeps,
     });
     // The predecessor may finish while admission awaits storage or settings.
     drainNext(record.sessionId);
+  };
+
+  const progress = new WeakMap<RuntimeRunRecord, ReturnType<typeof statusFromRecord>>();
+  const publishProgress = (record: RuntimeRunRecord): void => {
+    const status = statusFromRecord(record);
+    const pending = progress.has(record);
+    progress.set(record, status);
+    const { sessionId, runId } = record;
+    const meta = { sessionId, runId, ...(record.turnId ? { turnId: record.turnId } : {}) };
+    deps.bus.emit('run.updated', status, meta);
+    if (pending) return;
+    void (async () => {
+      while (!record.terminalEmitted && !record.stop) {
+        const latest = progress.get(record)!;
+        try { await deps.persistence.saveRunProgress(latest); }
+        catch (error) {
+          deps.bus.emit('runtime.warning', { message: 'Run progress persistence failed: ' + String(error),
+            runId, phase: latest.phase }, meta);
+        }
+        if (latest === progress.get(record)) break;
+      }
+      progress.delete(record);
+    })();
   };
 
   const publishRunUpdate = (record: RuntimeRunRecord): boolean => {
@@ -185,5 +200,5 @@ export function createRunQueue(deps: Pick<RuntimeRunServiceDeps,
     publishRunUpdate(record);
     return delivered.at(-1)?.inputId;
   };
-  return { drainNext, publishRunUpdate, deliverInterruptInputs, enqueue, startRecord };
+  return { drainNext, publishProgress, publishRunUpdate, deliverInterruptInputs, enqueue, startRecord };
 }

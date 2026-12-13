@@ -802,6 +802,8 @@ export interface ClientSessionView {
     readonly provider: string;
     readonly model?: string;
     readonly error?: string;
+    readonly stage?: string;
+    readonly stageChangedAt?: string;
     readonly waiting?: ClientRunWaiting;
   }[];
 }
@@ -873,6 +875,13 @@ export interface ClientContextBudget {
 
 /** Display facts for the latest Run; worker context is distinct from parent context. */
 export interface ClientSessionActivity {
+  readonly state?: 'accepted' | 'queued' | 'preparing' | 'waiting_model' | 'generating' | 'tool_input' | 'executing_tools';
+  /** Epoch milliseconds. Clients can render a countdown without polling. */
+  readonly retryAt?: number;
+  readonly toolNames?: readonly string[];
+  readonly parallelCount?: number;
+  readonly startedAt?: number;
+  readonly elapsedMs?: number;
   /** Latest primary request's wire result; distinct from the selected Session effort. */
   readonly reasoning?: {
     readonly providerRequestId?: string;

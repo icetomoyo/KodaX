@@ -208,7 +208,7 @@ export function createHostSessionViews(deps: {
       ...backgroundShellsView(deps.runService.backgroundShells(sessionId).list()),
       interactions: await deps.interactions.list({ sessionId }),
       runs: currentRuns.filter((run) => !isTerminalRunPhase(run.phase) || run.runId === latest?.runId)
-        .map(({ runId, phase, provider, model, error, stop, contextRecovery }) => ({ runId, phase, provider, model, error,
+        .map(({ runId, phase, stage, stageChangedAt, provider, model, error, stop, contextRecovery }) => ({ runId, phase, stage, stageChangedAt, provider, model, error,
           ...(isTerminalRunPhase(phase) || stop !== undefined ? {} : { waiting: contextWaiting(contextRecovery) }) })) };
   }, async (sessionId, runIds, items) => {
     // Mid-Run checkpoints append a delta; the checkpoint after the last Run

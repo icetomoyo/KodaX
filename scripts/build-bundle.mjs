@@ -617,6 +617,7 @@ log(`  OK dist/constructed-handler-worker.js (${(constructedHandlerWorkerBytes /
 for (const [source, output, format] of [
   ['cell', 'script-cell.js', 'esm'],
   ['worker', 'script-worker.cjs', 'cjs'],
+  ['../../tools/search-worker', 'search-worker.cjs', 'cjs'],
 ]) {
   await build({
     entryPoints: [path.join(repoRoot, `packages/coding/dist/agent-runtime/script/${source}.js`)],

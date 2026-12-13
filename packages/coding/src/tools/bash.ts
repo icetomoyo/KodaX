@@ -323,9 +323,9 @@ function directShellEnvironment(
   return result;
 }
 
-function startStreamRecovery(collector: BashOutputCollector): StreamRecovery {
+async function startStreamRecovery(collector: BashOutputCollector): Promise<StreamRecovery> {
   try {
-    return { path: startBashOutputRecovery(collector) };
+    return { path: await startBashOutputRecovery(collector) };
   } catch (error) {
     return {
       path: collector.spoolPath,
@@ -334,25 +334,25 @@ function startStreamRecovery(collector: BashOutputCollector): StreamRecovery {
   }
 }
 
-function startForegroundOutputRecovery(
+async function startForegroundOutputRecovery(
   stdout: BashOutputCollector,
   stderr: BashOutputCollector,
-): ForegroundOutputRecovery {
+): Promise<ForegroundOutputRecovery> {
   return {
-    stdout: startStreamRecovery(stdout),
-    stderr: startStreamRecovery(stderr),
+    stdout: await startStreamRecovery(stdout),
+    stderr: await startStreamRecovery(stderr),
   };
 }
 
-function finishForegroundOutputRecovery(
+async function finishForegroundOutputRecovery(
   recovery: ForegroundOutputRecovery,
   stdout: BashOutputCollector,
   stderr: BashOutputCollector,
-): void {
-  if (recovery.stdout.path) finishBashOutputRecovery(stdout);
-  else disposeBashOutputCollector(stdout);
-  if (recovery.stderr.path) finishBashOutputRecovery(stderr);
-  else disposeBashOutputCollector(stderr);
+): Promise<void> {
+  if (recovery.stdout.path) await finishBashOutputRecovery(stdout);
+  else await disposeBashOutputCollector(stdout);
+  if (recovery.stderr.path) await finishBashOutputRecovery(stderr);
+  else await disposeBashOutputCollector(stderr);
 }
 
 /**
@@ -407,9 +407,9 @@ async function buildGuaranteedOversizeResult(
   const exceedsPolicy = totalBytes > policy.maxBytes || totalLines > policy.maxLines;
   if (!exceedsPolicy && !exceedsCapacity) return undefined;
 
-  const recovery = startForegroundOutputRecovery(stdout, stderr);
+  const recovery = await startForegroundOutputRecovery(stdout, stderr);
   if (!recovery.stdout.path || !recovery.stderr.path) {
-    finishForegroundOutputRecovery(recovery, stdout, stderr);
+    await finishForegroundOutputRecovery(recovery, stdout, stderr);
     const availablePath = recovery.stdout.path ?? recovery.stderr.path;
     return {
       content: [
@@ -423,8 +423,8 @@ async function buildGuaranteedOversizeResult(
       ...(availablePath !== undefined ? { outputPath: availablePath } : {}),
     };
   }
-  const stdoutComplete = finishBashOutputRecovery(stdout);
-  const stderrComplete = finishBashOutputRecovery(stderr);
+  const stdoutComplete = await finishBashOutputRecovery(stdout);
+  const stderrComplete = await finishBashOutputRecovery(stderr);
   const completion = stdoutComplete && stderrComplete
     ? 'Both artifacts are sealed with KODAX_CAPTURE_COMPLETE.'
     : 'At least one artifact could not be sealed; inspect its tail before relying on completeness.';
@@ -498,8 +498,8 @@ function killChildProcessTreeBestEffort(
     .catch(() => {});
 }
 
-function decodeCollector(collector: BashOutputCollector): BashOutputDecodeResult {
-  const buffer = finishBashOutputCollector(collector);
+async function decodeCollector(collector: BashOutputCollector): Promise<BashOutputDecodeResult> {
+  const buffer = await finishBashOutputCollector(collector);
   try {
     return decodeBashOutputBuffer(buffer);
   } finally {
@@ -1404,8 +1404,11 @@ async function executePreparedShellCommand(
   const stdout = createBashOutputCollector(collectorOptions);
   const stderr = createBashOutputCollector(collectorOptions);
   const disposeCollectors = (): void => {
-    disposeBashOutputCollector(stdout);
-    disposeBashOutputCollector(stderr);
+    for (const collector of [stdout, stderr]) {
+      void disposeBashOutputCollector(collector).catch(error => emitKodaXDiagnostic({
+        source: 'coding:bash', level: 'warn', message: 'Bash capture cleanup failed: ' + String(error),
+      }));
+    }
   };
   let proc: ManagedChildProcess;
   let settlement: Promise<ChildProcessSettlement>;
@@ -1414,8 +1417,8 @@ async function executePreparedShellCommand(
     ({ proc, settlement, unregister: unregisterManagedChild } = await spawnManagedCommand(
       'bash',
       (spawned) => {
-        spawned.stdout?.on('data', (chunk: Buffer) => appendBashOutputChunk(stdout, chunk));
-        spawned.stderr?.on('data', (chunk: Buffer) => appendBashOutputChunk(stderr, chunk));
+        spawned.stdout?.on('data', (chunk: Buffer) => appendBashOutputChunk(stdout, chunk, spawned.stdout ?? undefined));
+        spawned.stderr?.on('data', (chunk: Buffer) => appendBashOutputChunk(stderr, chunk, spawned.stderr ?? undefined));
       },
     ));
   } catch (error) {
@@ -1549,9 +1552,9 @@ async function executePreparedShellCommand(
       });
     };
 
-    const decodePartialOutput = (): string => {
-      const partialStdout = decodeCollector(stdout).text;
-      const partialStderr = decodeCollector(stderr).text;
+    const decodePartialOutput = async (): Promise<string> => {
+      const partialStdout = (await decodeCollector(stdout)).text;
+      const partialStderr = (await decodeCollector(stderr)).text;
       let partial = partialStdout;
       if (partialStderr) {
         partial += `${partial ? '\n' : ''}[stderr]\n${partialStderr}`;
@@ -1615,8 +1618,9 @@ async function executePreparedShellCommand(
 
       const lifecycleWarnings: string[] = [];
       if (!streamsClosed && !closeObserved) {
-        const recovery = startForegroundOutputRecovery(stdout, stderr);
-        stoppedOutputRecovery = recovery;
+        const recovery = await startForegroundOutputRecovery(stdout, stderr);
+        if (closeObserved) await finishForegroundOutputRecovery(recovery, stdout, stderr);
+        else stoppedOutputRecovery = recovery;
         const recoveryPath = recovery.stdout.path ?? recovery.stderr.path;
         settle(bashResult(buildRecoveryResult(reason, recovery, lifecycleWarnings), {
           isError: true,
@@ -1635,7 +1639,7 @@ async function executePreparedShellCommand(
 
       let partial: string;
       try {
-        partial = decodePartialOutput();
+        partial = await decodePartialOutput();
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         disposeCollectors();
@@ -1658,7 +1662,7 @@ async function executePreparedShellCommand(
       stopReason = reason;
       foregroundStopRequested = true;
       if (timer) clearTimeout(timer);
-      void settleStoppedCommand(reason).catch((error: unknown) => {
+      void settleStoppedCommand(reason).catch(async (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
         const hasStderr = stderr.totalBytes > 0;
         if (foregroundCommandRegistered) {
@@ -1668,7 +1672,7 @@ async function executePreparedShellCommand(
             `Root exit code: ${proc.exitCode ?? 'not observed'}; signal: ${proc.signalCode ?? 'none'}; cleanup attempts: ${cleanupRetryCount + 1}.`,
           ];
           if (!closeObserved) {
-            stoppedOutputRecovery = startForegroundOutputRecovery(stdout, stderr);
+            stoppedOutputRecovery = await startForegroundOutputRecovery(stdout, stderr);
             const recoveryPath = stoppedOutputRecovery.stdout.path ?? stoppedOutputRecovery.stderr.path;
             settle(bashResult(buildRecoveryResult(reason, stoppedOutputRecovery, warnings), {
               isError: true,
@@ -1679,7 +1683,7 @@ async function executePreparedShellCommand(
             }));
           } else {
             let partial: string;
-            try { partial = decodePartialOutput(); }
+            try { partial = await decodePartialOutput(); }
             catch (captureError: unknown) {
               partial = `[warn] Partial output unavailable: ${sandboxLifecycleErrorDetail(captureError)}`;
             } finally { disposeCollectors(); }
@@ -1690,8 +1694,9 @@ async function executePreparedShellCommand(
           return;
         }
         if (!closeObserved) {
-          const recovery = startForegroundOutputRecovery(stdout, stderr);
-          stoppedOutputRecovery = recovery;
+          const recovery = await startForegroundOutputRecovery(stdout, stderr);
+          if (closeObserved) await finishForegroundOutputRecovery(recovery, stdout, stderr);
+          else stoppedOutputRecovery = recovery;
           const recoveryPath = recovery.stdout.path ?? recovery.stderr.path;
           settle(bashResult(buildRecoveryResult(reason, recovery, [
             `[warn] Failed to settle stopped command: ${message}`,
@@ -1791,7 +1796,7 @@ async function executePreparedShellCommand(
           if (stopReason && stoppedOutputRecovery) {
             const recovery = stoppedOutputRecovery;
             stoppedOutputRecovery = undefined;
-            finishForegroundOutputRecovery(recovery, stdout, stderr);
+            await finishForegroundOutputRecovery(recovery, stdout, stderr);
           }
           await finishForeground();
           if (stopReason) {
@@ -1813,7 +1818,7 @@ async function executePreparedShellCommand(
             const hasStderr = stderr.totalBytes > 0;
             let capturedProcessOutput = '';
             try {
-              capturedProcessOutput = decodePartialOutput();
+              capturedProcessOutput = await decodePartialOutput();
             } catch (error: unknown) {
               const captureDetail = error instanceof Error ? error.message : String(error);
               capturedProcessOutput = `[warn] Captured sandbox process output could not be decoded: ${captureDetail}`;
@@ -1854,8 +1859,8 @@ async function executePreparedShellCommand(
             }));
             return;
           }
-          stdoutDecoded = decodeCollector(stdout);
-          stderrDecoded = decodeCollector(stderr);
+          stdoutDecoded = await decodeCollector(stdout);
+          stderrDecoded = await decodeCollector(stderr);
           const { stdout: stdoutText, stderr: stderrText } = filterBashOutputBodies({
             stdout: stdoutDecoded.text,
             stderr: stderrDecoded.text,
@@ -1908,8 +1913,8 @@ async function executePreparedShellCommand(
                 captured = oversized.content;
                 outputPath = oversized.outputPath;
               } else {
-                const stdoutText = stdoutDecoded?.text ?? decodeCollector(stdout).text;
-                const stderrText = stderrDecoded?.text ?? decodeCollector(stderr).text;
+                const stdoutText = stdoutDecoded?.text ?? (await decodeCollector(stdout)).text;
+                const stderrText = stderrDecoded?.text ?? (await decodeCollector(stderr)).text;
                 if (stdoutText) captured += `\n${stdoutText}`;
                 if (stderrText) captured += `\n[stderr]\n${stderrText}`;
               }
@@ -1931,8 +1936,8 @@ async function executePreparedShellCommand(
             ));
             return;
           }
-          const stdoutText = stdoutDecoded?.text ?? decodeCollector(stdout).text;
-          const stderrText = stderrDecoded?.text ?? decodeCollector(stderr).text;
+          const stdoutText = stdoutDecoded?.text ?? (await decodeCollector(stdout)).text;
+          const stderrText = stderrDecoded?.text ?? (await decodeCollector(stderr)).text;
           let out = `Command: ${command}\nExit: ${code}\n${stdoutText}`;
           if (stderrText) {
             out += `\n[stderr]\n${stderrText}`;

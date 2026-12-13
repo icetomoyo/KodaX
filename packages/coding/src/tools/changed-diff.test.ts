@@ -24,6 +24,15 @@ describe('toolChangedDiff', () => {
     }
   });
 
+  it('skips binary untracked files before creating the synthetic diff', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'kodax-changed-diff-'));
+    initGitRepo(tempDir);
+    writeFileSync(join(tempDir, 'data.bin'), 'hidden\0payload');
+    const result = await toolChangedDiff({ path: 'data.bin' }, { backups: new Map(), executionCwd: tempDir });
+    expect(result).toContain('SOURCE_INCOMPLETE');
+    expect(result).not.toContain('payload');
+  });
+
   it('paginates the current workspace diff for a specific file', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'kodax-changed-diff-'));
     initGitRepo(tempDir);

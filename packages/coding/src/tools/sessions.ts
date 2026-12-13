@@ -1,6 +1,3 @@
-import type { KodaXToolExecutionContext } from '../types.js';
-import type { ToolResult } from './types.js';
-
 /** Another Session on the same Host, as the model sees it. */
 export interface KodaXSessionPeer {
   readonly id: string;
@@ -23,7 +20,7 @@ export interface KodaXSessionMessages {
 const UNAVAILABLE = '[Tool Error] Messages between Sessions are unavailable here: no Host keeps this Session.';
 
 /** `list_sessions`: the other Sessions this one can send a message to. */
-export async function toolListSessions(_input: Record<string, unknown>, ctx: KodaXToolExecutionContext): Promise<ToolResult> {
+export async function toolListSessions(_input: Record<string, unknown>, ctx: { sessionMessages?: KodaXSessionMessages }): Promise<string> {
   if (ctx.sessionMessages === undefined) return UNAVAILABLE;
   const peers = await ctx.sessionMessages.list();
   if (peers.length === 0) return 'There are no other Sessions on this Host.';
@@ -35,7 +32,7 @@ export async function toolListSessions(_input: Record<string, unknown>, ctx: Kod
 }
 
 /** `send_session_message`: send one message to another Session of this Host. */
-export async function toolSendSessionMessage(input: Record<string, unknown>, ctx: KodaXToolExecutionContext): Promise<ToolResult> {
+export async function toolSendSessionMessage(input: Record<string, unknown>, ctx: { sessionMessages?: KodaXSessionMessages }): Promise<string> {
   if (ctx.sessionMessages === undefined) return UNAVAILABLE;
   if (typeof input.session_id !== 'string' || input.session_id === '') {
     return '[Tool Error] session_id is required. Call list_sessions to find it.';

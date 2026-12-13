@@ -311,7 +311,7 @@ export async function persistToolOutput(
 
   await withFileMutation(filePath, async () => {
     await fs.mkdir(outputDir, { recursive: true });
-    await fs.writeFile(filePath, content, 'utf-8');
+    await fs.writeFile(filePath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   });
 
   // Recovery artifacts are canonical evidence referenced by conversation

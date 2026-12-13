@@ -3,7 +3,8 @@
  */
 
 import type { KodaXToolDefinition, KodaXToolResultContentItem } from '@kodax-ai/llm';
-import type { KodaXToolExecutionContext } from '../types.js';
+import type { KodaXHandoffRequest, KodaXToolExecutionContext } from '../types.js';
+export type { KodaXHandoffRequest } from '../types.js';
 
 /**
  * Progress yield from a streaming (async generator) tool.
@@ -27,18 +28,6 @@ export interface ToolProgress {
  * `c:/Works/claudecode/src/tools/FileReadTool/FileReadTool.ts:866-891`.
  */
 export type ToolResult = string | readonly KodaXToolResultContentItem[];
-
-/**
- * Declarative human takeover request emitted by a tool result or `tool:before`
- * policy hook (FEATURE_326). The Host settles the current atomic tool batch and
- * suspends the Run in `waiting: { kind: 'handoff' }` until a person responds.
- */
-export interface KodaXHandoffRequest {
-  readonly reason: string;
-  readonly instructions?: string;
-  readonly category?: string;
-  readonly target?: string;
-}
 
 /**
  * Structured return envelope for in-process tools (e.g. `api.registerTool`)

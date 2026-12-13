@@ -233,7 +233,7 @@ export async function writeCurrentCheckpoint(args: {
     const surface = getManagedTaskSurface(options);
     const workspaceRoot = getManagedTaskWorkspaceRoot(options, surface);
     const workspaceDir = path.join(workspaceRoot, managedTask.contract.taskId);
-    const gitCommit = (await getGitHeadCommit(options.context?.gitRoot)) ?? 'unknown';
+    const gitCommit = (await getGitHeadCommit(options.context?.gitRoot || options.context?.executionCwd)) ?? 'unknown';
     const sessionId = getCheckpointSessionId(options);
     const checkpoint: ManagedTaskCheckpoint = {
       version: 1,

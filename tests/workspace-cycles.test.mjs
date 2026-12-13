@@ -5,6 +5,23 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 
+test('detects inline import types without treating deferred value imports as static', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'kodax-inline-cycles-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, 'packages/coding');
+  mkdirSync(path.join(dir, 'src'), { recursive: true });
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: '@kodax-ai/coding' }));
+  writeFileSync(path.join(dir, 'src/types.ts'), "export interface Context { run: import('./tool.js').Run }");
+  const tool = path.join(dir, 'src/tool.ts');
+  const check = () => spawnSync(process.execPath, [path.resolve('scripts/check-workspace-cycles.mjs')], { cwd: root, encoding: 'utf8' });
+  writeFileSync(tool, "import type { Context } from './types.js'; export type Run = (ctx: Context) => void;");
+  const cycle = check();
+  assert.equal(cycle.status, 1);
+  assert.match(cycle.stderr, /\[static\/type\]/);
+  writeFileSync(tool, "export const load = () => import('./types.js');");
+  assert.equal(check().status, 0);
+});
+
 test('checks manifest and eager import cycles across workspace and published SDK entries', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'kodax-cycles-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

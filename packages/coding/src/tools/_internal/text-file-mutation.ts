@@ -1,3 +1,4 @@
+import { checkEditTarget } from '../bounded-text.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -196,7 +197,7 @@ function mutationToolCall(request: TextFileMutationRequest) {
  * rereads, and commits only when CAS still matches. The local path queue is a
  * test-only fallback when no Runtime host is bound.
  */
-export function withTextFileMutation<T>(
+export async function withTextFileMutation<T>(
   filePath: string,
   toolName: TextFileMutationRequest['toolName'],
   toolInput: Readonly<Record<string, unknown>>,
@@ -214,6 +215,10 @@ export function withTextFileMutation<T>(
     [], ctx.resolveShellPermissionMode?.() === 'full-access',
     approvedRequest,
   );
+  if (toolName === 'edit' || toolName === 'multi_edit') {
+    ctx.abortSignal?.throwIfAborted();
+    await checkEditTarget(filePath);
+  }
   if (trustedHost !== undefined) {
     return trustedHost.snapshot({
       path: filePath,

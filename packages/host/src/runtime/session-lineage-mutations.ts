@@ -95,7 +95,7 @@ export function createSessionLineageMutations(deps: Pick<RuntimeSessionServiceDe
   ): Promise<void> {
     const settings = await settingsOwner.read(sourceSessionId);
     await protectRuntimeWorkflowProject(settings.value.executionCwd);
-    persistence.saveSessionSettingsVersioned(sessionId, settings);
+    await persistence.saveSessionSettingsVersioned(sessionId, settings);
     const notice = await manager.appendClientNotice(sessionId, {
       content: `${verb} from session ${sourceSessionId}.`,
       source: "session-derivation",

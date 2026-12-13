@@ -63,7 +63,7 @@ export function createScriptModelSession(run: ScriptModelRun) {
     const pending = new Map(cell.events.flatMap(event => 'call' in event && !settled.has(event.call.id) ? [[event.call.id, event.call] as const] : []));
     const pendingCalls = [...pending.values()].map(call => ({ ...call, status: cell.finished ? 'unknown' as const : 'pending' as const }));
     return { ...(result && reportOnce(cell, result)), cellId: cell.id, status: result?.status ?? (cell.controller.signal.aborted ? 'cancelling' : 'running'),
-      cleanupComplete: cell.finished, cursor: cell.events.length,
+      cleanupComplete: cell.finished && pendingCalls.length === 0, cursor: cell.events.length,
       receipts: events.flatMap(event => 'receipt' in event ? [event.receipt] : []),
       outputs: events.flatMap(event => 'output' in event ? [event.output] : []),
       ...(pendingCalls.length ? { pendingCalls } : {}),

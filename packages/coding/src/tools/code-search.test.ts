@@ -1,5 +1,4 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -52,6 +51,16 @@ describe('toolCodeSearch', () => {
     expect(await toolCodeSearch({ query: 'cache-store', path: tempDir }, ctx)).toContain('cache-store.ts');
     expect(await toolGlob({ pattern: '**/*cache-store*', path: tempDir }, ctx)).toContain('cache-store.ts');
     expect(await toolGrep({ pattern: 'ttl', path: tempDir, ignore_case: true }, ctx)).toContain('export const TTL');
+  });
+
+  it('applies read policy before returning filename or content matches', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'kodax-code-search-'));
+    writeFileSync(join(tempDir, 'secret.ts'), 'secret bytes');
+    const result = await toolCodeSearch({ query: 'secret' }, {
+      backups: new Map(), executionCwd: tempDir,
+      assertReadablePath: () => { throw new Error('denied'); },
+    });
+    expect(result).not.toMatch(/secret\.ts|secret bytes/);
   });
 
   it('uses provider-backed code search when requested', async () => {
@@ -167,8 +176,7 @@ describe('toolCodeSearch', () => {
 
   it('marks the source incomplete when a candidate cannot be read', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'kodax-code-search-'));
-    writeFileSync(join(tempDir, 'unreadable.ts'), 'const target = true;\n', 'utf-8');
-    vi.spyOn(fs, 'readFile').mockRejectedValueOnce(new Error('access denied'));
+    writeFileSync(join(tempDir, 'unreadable.ts'), 'const target = true;\0', 'utf-8');
 
     const result = await toolCodeSearch({
       query: 'target',

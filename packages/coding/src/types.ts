@@ -9,7 +9,7 @@
 
 // FEATURE_221: SDK consumers inject their own product manual topics.
 import type { KodaXManualTopicId, KodaXManualTopicInput } from './self-knowledge/types.js';
-import type { CacheWarmingMode, KodaXReasoningResolution } from '@kodax-ai/llm';
+import type { CacheWarmingMode, KodaXReasoningResolution, ProviderCredentialLeaseAccess } from '@kodax-ai/llm';
 import type { KodaXTimeoutConfig } from './timeouts.js';
 import type { ExtensionExecutionScope, ExtensionToolResult } from './extensions/execution-contract.js';
 import type { RuntimeContextBudgetSnapshot } from './agent-runtime/context-budget.js';
@@ -103,6 +103,12 @@ import type {
   ISkillRegistry,
   AgentExecutorPlaneBinding,
   AgentActorClient,
+  AgentControllerHealth,
+  AgentExecutionInput,
+  AgentMutationOptions,
+  AgentSpawnInput,
+  AgentTurnRef,
+  AgentFollowupResult,
   AgentExecutionResult,
   AgentTurnExecutor,
 } from '@kodax-ai/agent';
@@ -153,6 +159,14 @@ export interface ToolResultRecovery {
   project(messages: readonly KodaXMessage[]): KodaXMessage[];
   available(): boolean;
   clear(): void;
+}
+
+/** Human takeover requested by a tool or policy hook after the atomic tool batch. */
+export interface KodaXHandoffRequest {
+  readonly reason: string;
+  readonly instructions?: string;
+  readonly category?: string;
+  readonly target?: string;
 }
 
 // Re-export all types from @kodax-ai/agent
@@ -648,7 +662,7 @@ export interface KodaXEvents {
   registerGenerationWait?: (wake: () => void) => () => void;
   isGenerationSuspensionRequested?: () => boolean;
   /** Declarative human takeover requested by a tool result or `tool:before` policy hook (FEATURE_326). */
-  onHandoffRequested?: (request: import('./tools/types.js').KodaXHandoffRequest) => void;
+  onHandoffRequested?: (request: KodaXHandoffRequest) => void;
   /** Canonical, post-commit compaction fact. Legacy callbacks are projections. */
   onContextCompactionFinished?: (
     event: KodaXContextCompactionFinishedEvent,
@@ -1577,6 +1591,59 @@ export interface KodaXActorHost {
   waitForAgentCapacity(signal?: AbortSignal): Promise<boolean>;
 }
 
+export interface CodingActorEnvironment {
+  readonly parentCtx: KodaXToolExecutionContext;
+  readonly options: KodaXOptions;
+  readonly signal?: AbortSignal;
+  readonly tools?: readonly string[];
+  readonly release?: (result?: AgentExecutionResult, error?: unknown) => void;
+  readonly run?: <T>(operation: () => Promise<T>) => Promise<T>;
+}
+export type CodingActorEnvironmentFactory = (input: AgentExecutionInput) => Promise<CodingActorEnvironment>;
+
+export interface CodingActorCredentialTarget {
+  readonly actorPath: string;
+  readonly turnId: string;
+  readonly providers: readonly string[];
+}
+
+export type CodingActorCredentialAccessFactory = (
+  target: CodingActorCredentialTarget,
+) => ProviderCredentialLeaseAccess;
+
+export type ClientActorMutationOptions = AgentMutationOptions & {
+  readonly executionPrincipalId?: string;
+  readonly requestId?: string;
+  /** The credential is lent by the Session, not chosen by the caller: a child at work takes a follow-up without it. */
+  readonly credentialLent?: boolean;
+};
+
+/** Actor Session operations exposed through the Runtime context and its public constructor. */
+export interface KodaXActorSession extends KodaXActorHost {
+  initialize(): Promise<void>;
+  attach(parentCtx: KodaXToolExecutionContext, options: KodaXOptions, callerPath?: string): AgentActorClient;
+  rootControl(): AgentActorClient;
+  resumeCheckpointTurn(actorPath: string, turnId: string): Promise<AgentTurnRef>;
+  resumeGenerationChildren(runId: string, parentPath?: string): Promise<void>;
+  spawnRoot(input: AgentSpawnInput, options?: ClientActorMutationOptions,
+    credentialAccess?: CodingActorCredentialAccessFactory, environment?: CodingActorEnvironmentFactory): Promise<AgentTurnRef>;
+  followupRoot(actorPath: string, objective: string, options?: ClientActorMutationOptions,
+    credentialAccess?: CodingActorCredentialAccessFactory, environment?: CodingActorEnvironmentFactory): Promise<AgentFollowupResult>;
+  health(): AgentControllerHealth;
+  independentTurnIds(): ReadonlySet<string>;
+  quiesceClient(principalId: string): Promise<{
+    readonly turns: readonly Pick<AgentTurnRef, 'actorPath' | 'turnId'>[];
+    readonly unsettledTurnIds: readonly string[];
+  }>;
+  ownerId(): string | undefined;
+  ownsDurableFence(): boolean;
+  waitForWorkflowExecutors(runId: string, signal: AbortSignal): Promise<void>;
+  close(reason?: string): Promise<void>;
+  quiesceTurn(turnId: string, reason?: string): Promise<void>;
+  quiesce(reason?: string, preservedTurnIds?: ReadonlySet<string>): Promise<void>;
+  disposeAfterStoreRemoval(reason?: string): void;
+}
+
 export interface KodaXManagedWorkBudget {
   totalBudget: number;
   spentBudget: number;
@@ -1920,7 +1987,7 @@ export interface KodaXContextOptions {
   /** Trusted host operations that are intentionally absent from model-facing clients. */
   actorHost?: KodaXActorHost;
   /** Runtime-owned session Actor tree; attached when a root run builds its tool context. */
-  actorSession?: import('./agent-runtime/actor-runtime.js').CodingActorSession;
+  actorSession?: KodaXActorSession;
   /**
    * Runtime-owned admission window for interrupt input targeted at the active
    * run. Its presence opts the managed Runner into consuming already-accepted
@@ -2777,7 +2844,10 @@ export interface KodaXToolExecutionContext {
   visualSource?: import('@kodax-ai/agent/media').VisualObservationSource;
   visualObservationOwner?: import('@kodax-ai/agent/media').VisualObservationOwner;
   reserveVisualOutput?: (tokens: number) => import('@kodax-ai/agent/media').VisualOutputReservation;
-  visualOutputReservations?: ReturnType<typeof import('./task-engine/visual-output-reservations.js').createVisualOutputReservations>;
+  visualOutputReservations?: {
+    reserve(transcript: readonly KodaXMessage[], capacity: number, tokens: number): import('@kodax-ai/agent/media').VisualOutputReservation;
+    settle(transcript: readonly KodaXMessage[]): void;
+  };
   admitVisualObservation?: (bytes: Buffer, input: {
     validation: import('@kodax-ai/llm').ImageValidation; sourceKey: string; mediaType: string;
     source?: import('@kodax-ai/agent/media').VisualObservationSource; sourceVersion?: string; sampledAt?: string; signal?: AbortSignal;
@@ -2793,7 +2863,7 @@ export interface KodaXToolExecutionContext {
   configHome?: string;
   runtimeRunId?: string;
   /** Declarative human takeover sink forwarded from KodaXEvents (FEATURE_326). */
-  onHandoffRequested?: (request: import('./tools/types.js').KodaXHandoffRequest) => void;
+  onHandoffRequested?: (request: KodaXHandoffRequest) => void;
   extensionExecution?: ExtensionExecutionScope;
   /** Host callback re-entering the complete tool/guardrail dispatch route. */
   invokeCheckedTool?: (name: string, input: Record<string, unknown>, caller?: import('@kodax-ai/agent').RunnerToolContext) => Promise<ExtensionToolResult>;
@@ -2894,6 +2964,8 @@ export interface KodaXToolExecutionContext {
   registerShellCleanup?: KodaXEvents['registerShellCleanup'];
   /** Fail-closed host policy applied to every concrete file a read tool opens. */
   assertReadablePath?: (candidate: string) => void;
+  /** Internal read policy for scans without custom restrictions or hooks. */
+  credentialOnlySearch?: () => boolean;
   /**
    * Fail-closed read-path guard (sync fast-path or async) composing
    * `assertReadablePath` with active extension `path:read` hooks for both

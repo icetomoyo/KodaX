@@ -1,6 +1,3 @@
-import type { KodaXToolExecutionContext } from '../types.js';
-import type { ToolResult } from './types.js';
-
 /** A schedule of the Session, as the model and clients see it. */
 export interface KodaXSessionScheduleInfo {
   readonly id: string;
@@ -27,7 +24,7 @@ const UNAVAILABLE = '[Tool Error] Schedules are unavailable here: no Host keeps 
 const when = (next: number): string => new Date(next).toString();
 
 /** `schedule`: start a turn of this Session later, once or on a cron. */
-export async function toolSchedule(input: Record<string, unknown>, ctx: KodaXToolExecutionContext): Promise<ToolResult> {
+export async function toolSchedule(input: Record<string, unknown>, ctx: { schedules?: KodaXSessionSchedules }): Promise<string> {
   if (ctx.schedules === undefined) return UNAVAILABLE;
   if (typeof input.prompt !== 'string') return '[Tool Error] prompt is required: what you will do when it fires.';
   if (input.cron !== undefined && typeof input.cron !== 'string') return '[Tool Error] cron must be a string.';
@@ -45,7 +42,7 @@ export async function toolSchedule(input: Record<string, unknown>, ctx: KodaXToo
 }
 
 /** `schedules`: list this Session's schedules, or delete one. */
-export async function toolSchedules(input: Record<string, unknown>, ctx: KodaXToolExecutionContext): Promise<ToolResult> {
+export async function toolSchedules(input: Record<string, unknown>, ctx: { schedules?: KodaXSessionSchedules }): Promise<string> {
   if (ctx.schedules === undefined) return UNAVAILABLE;
   if (input.delete !== undefined) {
     if (typeof input.delete !== 'string' || !ctx.schedules.delete(input.delete)) {

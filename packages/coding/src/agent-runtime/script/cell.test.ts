@@ -592,3 +592,15 @@ it('explains unavailable or non-scriptCallable tools on tools[name]() while pres
     sameRef: true,
   });
 });
+
+it('bounds cancellation even when an admitted leaf ignores abort', async () => {
+  const controller = new AbortController();
+  let release!: () => void;
+  const late = new Promise<{ content: string }>(resolve => { release = () => resolve({ content: 'late' }); });
+  const result = await runScriptCell({ limits, toolNames: ['read'], code: 'await read({});', signal: controller.signal,
+    invoke: async () => { controller.abort(); setTimeout(release, 1200); return late; } });
+  expect(result.status).toBe('cancelled');
+  expect(result.pendingCalls).toHaveLength(1);
+  release();
+  expect(result.receipts).toHaveLength(0);
+});

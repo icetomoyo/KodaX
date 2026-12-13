@@ -1,3 +1,4 @@
+import { withToolBudget } from './tool-budget.js';
 /**
  * Tool dispatch — CAP-024 + CAP-025 + CAP-077 + CAP-078 + CAP-079
  *
@@ -947,6 +948,50 @@ async function executePreparedToolCall(
   input: RunToolDispatchInput,
   call: RunnerToolCall,
 ): Promise<ToolResult> {
+  const parents = [input.abortSignal, input.ctx.abortSignal].filter((value): value is AbortSignal => !!value);
+  const signal = AbortSignal.any(parents);
+  const bridge = resolveToolBridgeTarget(call);
+  const name = bridge?.ok ? bridge.call.name : call.name;
+  let entered = false;
+  try {
+    return await withToolBudget(input.ctx, name, signal, !!input.nested, async () => {
+      entered = true;
+      const controller = new AbortController();
+      const leaf = AbortSignal.any([signal, controller.signal]);
+      const timeout = ['grep', 'glob', 'code_search'].includes(name) ? 30_000
+        : ['read', 'edit', 'multi_edit', 'changed_diff', 'changed_diff_bundle'].includes(name) ? 60_000 : 3_660_000;
+      let timer: NodeJS.Timeout | undefined;
+      let onCancel!: () => void;
+      const expired = new Promise<string>(resolve => {
+        onCancel = () => {
+          clearTimeout(timer);
+          // Cooperative tools return their own receipt during cancellation.
+          // Script detaches first and records an unknown effect for stuck calls.
+          timer = setTimeout(() => resolve(CANCELLED_TOOL_RESULT_MESSAGE), 750);
+        };
+        signal.addEventListener('abort', onCancel, { once: true });
+        timer = setTimeout(() => {
+          controller.abort(new Error('Tool deadline exceeded.'));
+          resolve('[Tool Error] ' + name + ' timed out. Effects may be incomplete.');
+        }, timeout);
+      });
+      try {
+        return await Promise.race([expired, executeAdmittedTool({
+          ...input, abortSignal: leaf, ctx: { ...input.ctx, abortSignal: leaf },
+          guardrailContext: input.guardrailContext && { ...input.guardrailContext, abortSignal: leaf },
+        }, call)]);
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onCancel);
+      }
+    });
+  } catch (error) {
+    if (!entered && signal.aborted) return CANCELLED_TOOL_RESULT_MESSAGE;
+    throw error;
+  }
+}
+
+async function executeAdmittedTool(input: RunToolDispatchInput, call: RunnerToolCall): Promise<ToolResult> {
   const authorize = input.ctx.authorizeShellHostExecution;
   const ctx = {
     ...input.ctx,
