@@ -89,6 +89,8 @@
       "types": "./dist/artifacts/dist/kodax.d.ts",
       "import": "./dist/artifacts/dist/kodax.js"
     },
+    "./protocol/contract.json": "./dist/host-protocol.contract.json",
+    "./protocol/conformance.json": "./dist/host-protocol.conformance.json",
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -250,6 +252,8 @@
     "dist/chunks",
     "dist/provider-capabilities.json",
     "dist/manual-topics.json",
+    "dist/host-protocol.contract.json",
+    "dist/host-protocol.conformance.json",
     "dist/static-text.json",
     "dist/windows-native-scripts.json",
     "dist/windows-effect-job-programs.json",

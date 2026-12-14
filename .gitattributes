@@ -21,5 +21,6 @@ packages/repl/src/interactive/auto-mode-bootstrap.ts text eol=lf
 packages/repl/src/interactive/auto-mode-bootstrap.test.ts text eol=lf
 *.snap text eol=lf
 packages/host/src/host-protocol/host-protocol.contract.json text eol=lf
+packages/host/src/host-protocol/host-protocol.conformance.json text eol=lf
 scripts/kodax-bin.cjs text eol=lf
 packages/coding/src/prompts/expected/*.md text eol=lf

@@ -13,7 +13,14 @@ test('builds every published JS and type entry from the same manifest', () => {
     ...Object.fromEntries(modules.map(name => ['./' + name, 'sdk-' + name])),
     ...Object.fromEntries(artifacts.map(name => [name === 'index' ? './artifacts' : './artifacts/' + name, 'artifacts/dist/' + name])),
   };
-  assert.deepEqual(Object.keys(pkg.exports).sort(), [...Object.keys(expected), './package.json'].sort());
+  const protocol = ['contract', 'conformance'];
+  const data = protocol.map(name => `./protocol/${name}.json`);
+  assert.deepEqual(Object.keys(pkg.exports).sort(), [...Object.keys(expected), ...data, './package.json'].sort());
+  for (const name of protocol) {
+    const file = `dist/host-protocol.${name}.json`;
+    assert.equal(pkg.exports[`./protocol/${name}.json`], './' + file);
+    assert.ok(pkg.files.includes(file));
+  }
   for (const [subpath, name] of Object.entries(expected)) {
     assert.deepEqual(pkg.exports[subpath], { import: `./dist/${name}.js`, types: `./dist/${name}.d.ts` });
   }
@@ -28,6 +35,7 @@ test('rejects type/JS drift and duplicate or escaping entry targets', () => {
   for (const exports of [
     { './client': { ...valid, types: './dist/sdk-runtime.d.ts' } },
     { './client': valid, './second': valid },
+    { './protocol/contract.json': './dist/host-protocol.conformance.json' },
     { './client': { ...valid, import: '../../other.js' } },
   ]) assert.throws(() => sdkEntriesFromPackage({ exports }), /Invalid or duplicate SDK export/);
 });

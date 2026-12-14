@@ -3,6 +3,8 @@ export function sdkEntriesFromPackage(pkg) {
   const entries = {};
   for (const [subpath, target] of Object.entries(pkg.exports)) {
     if (subpath === './package.json' && target === './package.json') continue;
+    const protocol = /^\.\/protocol\/(contract|conformance)\.json$/.exec(subpath);
+    if (protocol && target === `./dist/host-protocol.${protocol[1]}.json`) continue;
     // Artifacts is built and staged as an independent package, outside the root SDK bundle.
     if (/^\.\/artifacts(?:\/|$)/.test(subpath)
       && /^\.\/dist\/artifacts\/dist\/[a-z-]+\.js$/.test(target?.import)

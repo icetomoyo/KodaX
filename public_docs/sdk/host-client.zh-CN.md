@@ -4,6 +4,8 @@
 
 相关指南：选择入口和安装见[概览](overview.zh-CN.md)；每个方法的参数和结果见 [Host 协议参考](host-protocol-reference.md)；运行 Host 见[运行 KodaX Host](../deployment/host.zh-CN.md)；向 Host 出借密钥或工具的后端见[平台后端](host-platform.zh-CN.md)；在你自己的进程里运行 Agent 见[进程内](in-process.zh-CN.md)和[可选模块](optional-modules.zh-CN.md)。
 
+使用其他语言实现客户端时，见 [Host 协议规范和一致性测试夹具](host-protocol-spec.zh-CN.md)。
+
 ## 选择入口
 
 | 你想要 | 用 | 从 |

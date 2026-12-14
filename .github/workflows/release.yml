@@ -425,6 +425,18 @@ jobs:
         shell: bash
         run: sha256sum kodax-ai-kodax-*.tgz > kodax-ai-kodax-npm.sha256
 
+      - name: Stage Host protocol assets
+        shell: bash
+        run: |
+          prefix=$(node -p 'const {protocol, revision} = require("./dist/host-protocol.contract.json"); "kodax-host-protocol-v" + protocol.split("/")[1] + "-rev" + revision')
+          for kind in contract conformance; do
+            file="host-protocol.$kind.json"
+            asset="$prefix.$kind.json"
+            tar -xOf kodax-ai-kodax-*.tgz "package/dist/$file" > "$asset"
+            cmp "$asset" "packages/host/src/host-protocol/$file"
+            sha256sum "$asset" > "$asset.sha256"
+          done
+
       - name: Upload universal npm package
         uses: actions/upload-artifact@v6
         with:
@@ -432,6 +444,8 @@ jobs:
           path: |
             kodax-ai-kodax-*.tgz
             kodax-ai-kodax-npm.sha256
+            kodax-host-protocol-*.json
+            kodax-host-protocol-*.json.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -479,7 +493,8 @@ jobs:
         run: |
           cd dist/release
           ls -la
-          # Collect per-archive .sha256 lines into a single SHA256SUMS file
+          sha256sum --check kodax-host-protocol-*.contract.json.sha256 kodax-host-protocol-*.conformance.json.sha256
+          # Collect per-asset .sha256 lines into a single SHA256SUMS file
           : > SHA256SUMS
           for f in *.sha256; do
             cat "$f" >> SHA256SUMS
@@ -528,6 +543,7 @@ jobs:
             dist/release/*.tar.gz
             dist/release/*.zip
             dist/release/*.tgz
+            dist/release/kodax-host-protocol-*.json
             dist/release/*.sha256
             dist/release/SHA256SUMS
           body: ${{ steps.notes.outputs.body }}

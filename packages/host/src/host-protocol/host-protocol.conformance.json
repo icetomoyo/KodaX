@@ -1,0 +1,443 @@
+{
+  "protocol": "kodax/2",
+  "revision": 8,
+  "codec": [
+    {
+      "name": "string id",
+      "frame": "{\"jsonrpc\":\"2.0\",\"id\":\"p1\",\"method\":\"ping\",\"params\":{}}",
+      "expected": {"kind":"request","id":"p1"}
+    },
+    {
+      "name": "integer id",
+      "frame": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"ping\"}",
+      "expected": {"kind":"request","id":0}
+    },
+    {
+      "name": "notification",
+      "frame": "{\"jsonrpc\":\"2.0\",\"method\":\"request.cancel\",\"params\":{\"id\":0}}",
+      "expected": {"kind":"notification"}
+    },
+    {
+      "name": "success",
+      "frame": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}",
+      "expected": {"kind":"success","id":1}
+    },
+    {
+      "name": "failure",
+      "frame": "{\"jsonrpc\":\"2.0\",\"id\":\"p1\",\"error\":{\"code\":-32010,\"message\":\"Timeout\",\"data\":{\"kodaxCode\":\"timeout\",\"reason\":\"deadline\",\"retryable\":true}}}",
+      "expected": {"kind":"failure","id":"p1","kodaxCode":"timeout","retryable":true,"reason":"deadline"}
+    },
+    {
+      "name": "null id on failure",
+      "frame": "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Invalid JSON\",\"data\":{\"kodaxCode\":\"invalid_params\",\"reason\":\"parse_error\",\"retryable\":false}}}",
+      "expected": {"kind":"failure","id":null,"kodaxCode":"invalid_params","retryable":false,"reason":"parse_error"}
+    },
+    {
+      "name": "unknown error",
+      "frame": "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32013,\"message\":\"New\",\"data\":{\"kodaxCode\":\"new_code\",\"retryable\":true}}}",
+      "expected": {"kind":"failure","id":2,"kodaxCode":"internal","retryable":false,"reason":"unknown_error_code:new_code"}
+    },
+    {
+      "name": "null request id",
+      "frame": "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}",
+      "expected": {"kind":"invalid","id":null,"code":-32600}
+    },
+    {
+      "name": "null success id",
+      "frame": "{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{}}",
+      "expected": {"kind":"invalid","id":null,"code":-32600}
+    },
+    {
+      "name": "empty id",
+      "frame": "{\"jsonrpc\":\"2.0\",\"id\":\"\",\"method\":\"ping\"}",
+      "expected": {"kind":"invalid","id":null,"code":-32600}
+    },
+    {
+      "name": "fractional id",
+      "frame": "{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"ping\"}",
+      "expected": {"kind":"invalid","id":null,"code":-32600}
+    },
+    {
+      "name": "unsafe integer id",
+      "frame": "{\"jsonrpc\":\"2.0\",\"id\":9007199254740992,\"method\":\"ping\"}",
+      "expected": {"kind":"invalid","id":null,"code":-32600}
+    },
+    {
+      "name": "batch",
+      "frame": "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]",
+      "expected": {"kind":"invalid","id":null,"code":-32600}
+    },
+    {
+      "name": "positional params",
+      "frame": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\",\"params\":[]}",
+      "expected": {"kind":"invalid","id":3,"code":-32600}
+    },
+    {
+      "name": "broken JSON",
+      "frame": "{\"jsonrpc\":",
+      "expected": {"kind":"invalid","id":null,"code":-32700}
+    }
+  ],
+  "viewSync": [
+    {
+      "name": "put at tail",
+      "view": {"items":[{"id":"a","text":"A"}]},
+      "ops": [{"op":"item.put","item":{"id":"b","text":"B"}}],
+      "expected": {"view":{"items":[{"id":"a","text":"A"},{"id":"b","text":"B"}]}}
+    },
+    {
+      "name": "insert before",
+      "view": {"items":[{"id":"a","text":"A"},{"id":"c","text":"C"}]},
+      "ops": [{"op":"item.put","item":{"id":"b","text":"B"},"before":"c"}],
+      "expected": {"view":{"items":[{"id":"a","text":"A"},{"id":"b","text":"B"},{"id":"c","text":"C"}]}}
+    },
+    {
+      "name": "replace in place",
+      "view": {"items":[{"id":"a","text":"A"},{"id":"b","text":"B"},{"id":"c","text":"C"}]},
+      "ops": [{"op":"item.put","item":{"id":"a","text":"updated"},"before":"b"}],
+      "expected": {"view":{"items":[{"id":"a","text":"updated"},{"id":"b","text":"B"},{"id":"c","text":"C"}]}}
+    },
+    {
+      "name": "move to tail",
+      "view": {"items":[{"id":"a","text":"A"},{"id":"b","text":"B"},{"id":"c","text":"C"}]},
+      "ops": [{"op":"item.put","item":{"id":"a","text":"updated"}}],
+      "expected": {"view":{"items":[{"id":"b","text":"B"},{"id":"c","text":"C"},{"id":"a","text":"updated"}]}}
+    },
+    {
+      "name": "move before",
+      "view": {"items":[{"id":"a","text":"A"},{"id":"b","text":"B"},{"id":"c","text":"C"}]},
+      "ops": [{"op":"item.put","item":{"id":"c","text":"C"},"before":"a"}],
+      "expected": {"view":{"items":[{"id":"c","text":"C"},{"id":"a","text":"A"},{"id":"b","text":"B"}]}}
+    },
+    {
+      "name": "remove",
+      "view": {"items":[{"id":"a","text":"A"},{"id":"b","text":"B"},{"id":"c","text":"C"}]},
+      "ops": [{"op":"item.remove","id":"b"}],
+      "expected": {"view":{"items":[{"id":"a","text":"A"},{"id":"c","text":"C"}]}}
+    },
+    {
+      "name": "append ASCII",
+      "view": {"items":[{"id":"a","text":"A","textTotal":10}]},
+      "ops": [{"op":"item.append","id":"a","field":"text","text":"ok"}],
+      "expected": {"view":{"items":[{"id":"a","text":"Aok","textTotal":12}]}}
+    },
+    {
+      "name": "append CJK",
+      "view": {"items":[{"id":"a","text":"A","textTotal":10}]},
+      "ops": [{"op":"item.append","id":"a","field":"text","text":"好"}],
+      "expected": {"view":{"items":[{"id":"a","text":"A好","textTotal":11}]}}
+    },
+    {
+      "name": "append surrogate pair",
+      "view": {"items":[{"id":"a","text":"A","textTotal":10}]},
+      "ops": [{"op":"item.append","id":"a","field":"text","text":"😀"}],
+      "expected": {"view":{"items":[{"id":"a","text":"A😀","textTotal":12}]}}
+    },
+    {
+      "name": "append without total",
+      "view": {"items":[{"id":"a","text":"A"}]},
+      "ops": [{"op":"item.append","id":"a","field":"text","text":"x好😀"}],
+      "expected": {"view":{"items":[{"id":"a","text":"Ax好😀"}]}}
+    },
+    {
+      "name": "set adds, replaces, deletes and preserves unknown keys",
+      "view": {"items":[],"status":"old","obsolete":false,"extra":{"x":1}},
+      "ops": [{"op":"set","key":"new","value":null},{"op":"set","key":"status","value":"ok"},{"op":"set","key":"obsolete"}],
+      "expected": {"view":{"items":[],"status":"ok","new":null,"extra":{"x":1}}}
+    },
+    {
+      "name": "set items",
+      "view": {"items":[{"id":"a","text":"A"}]},
+      "ops": [{"op":"set","key":"items","value":[]}],
+      "expected": {"resync":"unknown_op"}
+    },
+    {
+      "name": "unknown operation",
+      "view": {"items":[{"id":"a","text":"A"}]},
+      "ops": [{"op":"item.rename"}],
+      "expected": {"resync":"unknown_op"}
+    },
+    {
+      "name": "missing append target",
+      "view": {"items":[{"id":"a","text":"A"}]},
+      "ops": [{"op":"item.append","id":"b","field":"text","text":"x"}],
+      "expected": {"resync":"missing_item"}
+    },
+    {
+      "name": "missing remove target",
+      "view": {"items":[{"id":"a","text":"A"}]},
+      "ops": [{"op":"item.remove","id":"b"}],
+      "expected": {"resync":"missing_item"}
+    },
+    {
+      "name": "missing anchor",
+      "view": {"items":[{"id":"a","text":"A"}]},
+      "ops": [{"op":"item.put","item":{"id":"b","text":"B"},"before":"c"}],
+      "expected": {"resync":"missing_item"}
+    },
+    {
+      "name": "self anchor removed first",
+      "view": {"items":[{"id":"a","text":"A"}]},
+      "ops": [{"op":"item.put","item":{"id":"a","text":"updated"},"before":"a"}],
+      "expected": {"resync":"missing_item"}
+    },
+    {
+      "name": "atomic failure in middle",
+      "view": {"items":[{"id":"a","text":"A","textTotal":10},{"id":"b","text":"B"}]},
+      "ops": [{"op":"item.append","id":"a","field":"text","text":"😀"},{"op":"set","key":"x","value":2},{"op":"item.remove","id":"b"},{"op":"item.remove","id":"c"},{"op":"item.put","item":{"id":"c","text":"C"}}],
+      "expected": {"resync":"missing_item"}
+    },
+    {
+      "name": "next",
+      "current": {"epoch":"e1","seq":4},
+      "patch": {"epoch":"e1","seq":5},
+      "expected": "apply"
+    },
+    {
+      "name": "gap",
+      "current": {"epoch":"e1","seq":4},
+      "patch": {"epoch":"e1","seq":6},
+      "expected": "resync"
+    },
+    {
+      "name": "duplicate",
+      "current": {"epoch":"e1","seq":4},
+      "patch": {"epoch":"e1","seq":4},
+      "expected": "resync"
+    },
+    {
+      "name": "epoch switch",
+      "current": {"epoch":"e1","seq":4},
+      "patch": {"epoch":"e2","seq":5},
+      "expected": "resync"
+    }
+  ],
+  "closeCodes": [
+    {
+      "code": 4400,
+      "expected": {"action":"stop","kodaxCode":"invalid_state","retryable":false}
+    },
+    {
+      "code": 4401,
+      "expected": {"action":"reconnect","kodaxCode":"unauthorized","retryable":true}
+    },
+    {
+      "code": 4403,
+      "expected": {"action":"stop","kodaxCode":"unauthorized","retryable":false}
+    },
+    {
+      "code": 4408,
+      "expected": {"action":"reconnect","kodaxCode":"timeout","retryable":true}
+    },
+    {
+      "code": 4409,
+      "expected": {"action":"stop","kodaxCode":"conflict","retryable":false}
+    },
+    {
+      "code": 4429,
+      "expected": {"action":"back_off","kodaxCode":"overloaded","retryable":true}
+    },
+    {
+      "code": 4503,
+      "expected": {"action":"back_off","kodaxCode":"unavailable","retryable":true}
+    },
+    {
+      "code": 1006,
+      "expected": {"action":"reconnect","kodaxCode":"unavailable","retryable":true}
+    }
+  ],
+  "wireSamples": [
+    {
+      "name": "initialize",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":"kodax/2","revision":8,"client":{"name":"Viewer","version":"1","instanceId":"viewer_1"}}},
+      "expected": "accept"
+    },
+    {
+      "name": "initialize strict input",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":"kodax/2","revision":8,"client":{"name":"Viewer","version":"1","instanceId":"viewer_1"},"extra":1}},
+      "expected": "reject"
+    },
+    {
+      "name": "initialize open result at multiple depths",
+      "responseTo": "initialize",
+      "frame": {"jsonrpc":"2.0","id":1,"result":{"protocol":"kodax/2","revision":8,"role":"service","subject":"service:app","host":{"id":"h","version":"0.8.0","extra":1},"methods":["ping"],"features":[],"locks":[],"limits":{"maxFrameBytes":8388608,"extra":true},"extra":1}},
+      "expected": "accept"
+    },
+    {
+      "name": "initialize wrong result type",
+      "responseTo": "initialize",
+      "frame": {"jsonrpc":"2.0","id":1,"result":{"protocol":"kodax/2","revision":"8","role":"service","subject":"service:app","host":{"id":"h","version":"0.8.0","extra":1},"methods":["ping"],"features":[],"locks":[],"limits":{"maxFrameBytes":8388608,"extra":true},"extra":1}},
+      "expected": "reject"
+    },
+    {
+      "name": "lease.register",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.register","params":{"requestId":"lease1","kind":"host_tool","tools":[{"name":"render","description":"Render a view","inputSchema":{"type":"object"},"sideEffect":"none","timeoutMs":5000}]}},
+      "expected": "accept"
+    },
+    {
+      "name": "lease.register strict tool",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.register","params":{"requestId":"lease1","kind":"host_tool","tools":[{"name":"render","description":"Render a view","inputSchema":{"type":"object"},"sideEffect":"none","timeoutMs":5000,"extra":true}]}},
+      "expected": "reject"
+    },
+    {
+      "name": "rev 7 text",
+      "revision": 7,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish1","kind":"host_tool","callId":"call1","result":{"content":"Done"}}},
+      "expected": "accept"
+    },
+    {
+      "name": "rev 8 multimodal",
+      "revision": 8,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish1","kind":"host_tool","callId":"call1","result":{"content":[{"type":"text","text":"Preview"},{"type":"image","blobId":"preview1","mediaType":"image/png","retention":{"slot":"preview","keepLatest":2,"evictAt":3,"label":"Preview"}}]}}},
+      "expected": "accept"
+    },
+    {
+      "name": "rev 7 rejects blocks",
+      "revision": 7,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish1","kind":"host_tool","callId":"call1","result":{"content":[{"type":"text","text":"Preview"},{"type":"image","blobId":"preview1","mediaType":"image/png","retention":{"slot":"preview","keepLatest":2,"evictAt":3,"label":"Preview"}}]}}},
+      "expected": "host_tool_blocks_unsupported"
+    },
+    {
+      "name": "inline image without blobId",
+      "revision": 8,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish1","kind":"host_tool","callId":"call1","result":{"content":[{"type":"image","data":"YWJj"}]}}},
+      "expected": "reject"
+    },
+    {
+      "name": "evictAt below keepLatest",
+      "revision": 8,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish1","kind":"host_tool","callId":"call1","result":{"content":[{"type":"image","blobId":"preview1","mediaType":"image/png","retention":{"slot":"preview","keepLatest":2,"evictAt":1,"label":"Preview"}}]}}},
+      "expected": "reject"
+    },
+    {
+      "name": "empty content array",
+      "revision": 8,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish1","kind":"host_tool","callId":"call1","result":{"content":[]}}},
+      "expected": "reject"
+    },
+    {
+      "name": "lease.request open fields",
+      "frame": {"jsonrpc":"2.0","method":"lease.request","params":{"callId":"call1","leaseId":"lease1","kind":"host_tool","toolCallId":"render1","tool":"render","runId":"run1","sessionId":"session1","input":{},"sideEffect":"none","extra":1}},
+      "expected": "accept"
+    },
+    {
+      "name": "lease.request invalid input",
+      "frame": {"jsonrpc":"2.0","method":"lease.request","params":{"callId":"call1","leaseId":"lease1","kind":"host_tool","toolCallId":"render1","tool":"render","runId":"run1","sessionId":"session1","input":[],"sideEffect":"none","extra":1}},
+      "expected": "reject"
+    },
+    {
+      "name": "lease.cancel",
+      "frame": {"jsonrpc":"2.0","method":"lease.cancel","params":{"callId":"call1","leaseId":"lease1","reason":"timeout"}},
+      "expected": "accept"
+    },
+    {
+      "name": "lease.cancel unknown reason",
+      "frame": {"jsonrpc":"2.0","method":"lease.cancel","params":{"callId":"call1","leaseId":"lease1","reason":"later"}},
+      "expected": "reject"
+    },
+    {
+      "name": "blob.begin",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"blob.begin","params":{"requestId":"upload1","sessionId":"session1","mediaType":"text/plain","byteLength":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}},
+      "expected": "accept"
+    },
+    {
+      "name": "blob.begin short hash",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"blob.begin","params":{"requestId":"upload1","sessionId":"session1","mediaType":"text/plain","byteLength":3,"sha256":"abc"}},
+      "expected": "reject"
+    },
+    {
+      "name": "blob.begin result",
+      "responseTo": "blob.begin",
+      "frame": {"jsonrpc":"2.0","id":1,"result":{"blobId":"b1","received":0}},
+      "expected": "accept"
+    },
+    {
+      "name": "blob.write",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"blob.write","params":{"requestId":"chunk1","sessionId":"session1","blobId":"b1","offset":0,"data":"YWJj"}},
+      "expected": "accept"
+    },
+    {
+      "name": "blob.write bad base64",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"blob.write","params":{"requestId":"chunk1","sessionId":"session1","blobId":"b1","offset":0,"data":"!!"}},
+      "expected": "reject"
+    },
+    {
+      "name": "blob.write result",
+      "responseTo": "blob.write",
+      "frame": {"jsonrpc":"2.0","id":1,"result":{"received":3}},
+      "expected": "accept"
+    },
+    {
+      "name": "blob.commit",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"blob.commit","params":{"requestId":"commit1","sessionId":"session1","blobId":"b1"}},
+      "expected": "accept"
+    },
+    {
+      "name": "blob.commit empty id",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"blob.commit","params":{"requestId":"commit1","sessionId":"session1","blobId":""}},
+      "expected": "reject"
+    },
+    {
+      "name": "blob.commit result",
+      "responseTo": "blob.commit",
+      "frame": {"jsonrpc":"2.0","id":1,"result":{"blob":{"blobId":"b1","mediaType":"text/plain","byteLength":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}},
+      "expected": "accept"
+    },
+    {
+      "name": "blob.read",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"blob.read","params":{"sessionId":"session1","blobId":"b1"}},
+      "expected": "accept"
+    },
+    {
+      "name": "blob.read empty cursor",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"blob.read","params":{"sessionId":"session1","blobId":"b1","cursor":""}},
+      "expected": "reject"
+    },
+    {
+      "name": "blob.read result",
+      "responseTo": "blob.read",
+      "frame": {"jsonrpc":"2.0","id":1,"result":{"data":"YWJj","mediaType":"text/plain","byteLength":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}},
+      "expected": "accept"
+    },
+    {
+      "name": "view.patch open fields at multiple depths",
+      "frame": {"jsonrpc":"2.0","method":"view.patch","params":{"subscriptionId":"sub1","epoch":"e1","seq":2,"ops":[{"op":"item.append","id":"a","field":"text","text":"好😀","extra":1}],"extra":true}},
+      "expected": "accept"
+    },
+    {
+      "name": "view.patch negative position",
+      "frame": {"jsonrpc":"2.0","method":"view.patch","params":{"subscriptionId":"sub1","epoch":"e1","seq":-1,"ops":[{"op":"item.append","id":"a","field":"text","text":"好😀","extra":1}],"extra":true}},
+      "expected": "reject"
+    },
+    {
+      "name": "view.reset",
+      "frame": {"jsonrpc":"2.0","method":"view.reset","params":{"subscriptionId":"sub1","epoch":"e1","seq":2,"snapshot":{"items":[],"sessions":[],"runs":[],"interactions":[],"extra":1}}},
+      "expected": "accept"
+    },
+    {
+      "name": "view.reset incomplete snapshot",
+      "frame": {"jsonrpc":"2.0","method":"view.reset","params":{"subscriptionId":"sub1","epoch":"e1","seq":2,"snapshot":{}}},
+      "expected": "reject"
+    },
+    {
+      "name": "view.closed",
+      "frame": {"jsonrpc":"2.0","method":"view.closed","params":{"subscriptionId":"sub1","reason":"not_found"}},
+      "expected": "accept"
+    },
+    {
+      "name": "view.closed null reason",
+      "frame": {"jsonrpc":"2.0","method":"view.closed","params":{"subscriptionId":"sub1","reason":null}},
+      "expected": "reject"
+    },
+    {
+      "name": "host.draining open fields",
+      "frame": {"jsonrpc":"2.0","method":"host.draining","params":{"extra":true}},
+      "expected": "accept"
+    },
+    {
+      "name": "host.draining invalid metadata",
+      "frame": {"jsonrpc":"2.0","method":"host.draining","params":{"_meta":false}},
+      "expected": "reject"
+    }
+  ]
+}

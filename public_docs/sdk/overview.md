@@ -12,6 +12,7 @@ Electron app must do. The other guides take it from there:
 | [Platform backends](host-platform.md) | Run a backend next to a Host that lends keys and tools, starts agents, manages memory, or speaks A2A or ACP. |
 | [Run KodaX in your process](in-process.md) | Call the agent, sessions, prompts, models, MCP, Skills or workflows as libraries inside your own process. |
 | [Optional modules](optional-modules.md) | Need artifact rendering, the standalone sandbox, or media input. |
+| [Host protocol specification](host-protocol-spec.md) | Implement a v2 client in another language and run the conformance fixtures. |
 | [Host protocol reference](host-protocol-reference.md) | Need every v2 method with its params and result. |
 
 To run a Host for other people, see [Run a KodaX Host](../deployment/host.md).

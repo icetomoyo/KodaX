@@ -9,6 +9,8 @@ Related guides: [Overview](overview.md) for choosing an entry, the
 [Run a KodaX Host](../deployment/host.md), [Platform backends](host-platform.md), and
 [In-process](in-process.md) and [Optional modules](optional-modules.md) for agents in your process.
 
+For other languages, use the [Host protocol specification and conformance fixtures](host-protocol-spec.md).
+
 ## Choose an entry
 
 | You want to | Use | From |

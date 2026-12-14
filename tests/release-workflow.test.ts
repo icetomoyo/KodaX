@@ -176,6 +176,33 @@ describe('GitHub release workflow', () => {
     expect(steps.some(step => step.run?.includes('--artifacts'))).toBe(false);
   });
 
+  it('stages both Host protocol files from the npm candidate and publishes their checksums', () => {
+    const { jobs } = parse(readFileSync(resolve('.github/workflows/release.yml'), 'utf8')) as ReleaseWorkflow;
+    const steps = jobs?.['npm-package']?.steps ?? [];
+    const stage = steps.findIndex(step => step.name === 'Stage Host protocol assets');
+    const upload = steps.findIndex(step => step.name === 'Upload universal npm package');
+    expect(stage).toBeGreaterThan(steps.findIndex(step => step.name === 'Hash npm package'));
+    expect(upload).toBeGreaterThan(stage);
+    const script = steps[stage]?.run;
+    expect(script).toContain('for kind in contract conformance');
+    expect(script).toContain('tar -xOf kodax-ai-kodax-*.tgz "package/dist/$file"');
+    expect(script).toContain('cmp "$asset" "packages/host/src/host-protocol/$file"');
+    expect(script).toContain('sha256sum "$asset" > "$asset.sha256"');
+    const paths = steps[upload]?.with?.path;
+    expect(paths).toContain('kodax-host-protocol-*.json\n');
+    expect(paths).toContain('kodax-host-protocol-*.json.sha256');
+    const release = jobs?.release?.steps ?? [];
+    const sums = release.findIndex(step => step.name === 'Aggregate SHA256SUMS');
+    const publish = release.findIndex(step => step.name === 'Create GitHub Release');
+    expect(publish).toBeGreaterThan(sums);
+    expect(release[sums]?.run).toContain('sha256sum --check kodax-host-protocol-*.contract.json.sha256 kodax-host-protocol-*.conformance.json.sha256');
+    expect(release[sums]?.run).toContain('for f in *.sha256');
+    const files = release[publish]?.with?.files;
+    expect(files).toContain('dist/release/kodax-host-protocol-*.json');
+    expect(files).toContain('dist/release/*.sha256');
+    expect(files).toContain('dist/release/SHA256SUMS');
+  });
+
   it('publishes the exact Sidecar-audited npm tarball', () => {
     const source = readFileSync(resolve('scripts/release.mjs'), 'utf8');
 

@@ -6,10 +6,37 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
+import { auditRuntimeTarball } from '../scripts/audit-runtime-tarball.mjs';
 
 const exec = promisify(execFile);
 const workflow = await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
 const required = ['provider-capabilities.json', 'manual-topics.json', 'static-text.json', 'windows-native-scripts.json', 'windows-effect-job-programs.json', 'generated-config-templates.json'];
+
+test('Host protocol JSON exports resolve to the exact source bytes', async () => {
+  for (const kind of ['contract', 'conformance']) {
+    const file = `host-protocol.${kind}.json`;
+    const url = import.meta.resolve(`@kodax-ai/kodax/protocol/${kind}.json`);
+    assert.equal(url, new URL('../dist/' + file, import.meta.url).href);
+    const source = await readFile(new URL('../packages/host/src/host-protocol/' + file, import.meta.url));
+    assert.ok(source.equals(await readFile(new URL(url))), `Built ${file} differs from source`);
+  }
+});
+
+test('the npm tarball audit rejects a misdirected Host protocol export', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-protocol-'));
+  try {
+    const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+    pkg.exports['./protocol/contract.json'] = './dist/host-protocol.conformance.json';
+    const builtin = path.join(root, 'package/dist/builtin/visual-review');
+    await mkdir(builtin, { recursive: true });
+    await writeFile(path.join(builtin, 'SKILL.md'), 'fixture');
+    await writeFile(path.join(root, 'package/package.json'), JSON.stringify(pkg));
+    await exec('tar', ['-czf', 'broken.tgz', 'package'], { cwd: root, windowsHide: true });
+    assert.throws(() => auditRuntimeTarball(path.join(root, 'broken.tgz')), /invalid.*protocol\/contract.json/i);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test('the actual npm pack inventory includes runtime data sidecars and lazy history modules', async () => {
   const npm = [process.env.npm_execpath,
@@ -21,7 +48,7 @@ test('the actual npm pack inventory includes runtime data sidecars and lazy hist
     { cwd: path.resolve(import.meta.dirname, '..'), windowsHide: true, timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
   const [manifest] = JSON.parse(packed.stdout);
   const files = new Set(manifest.files.map(entry => entry.path));
-  for (const name of [...required, 'client-history.js', 'history-turn.js', 'acp_server.js', 'integration-cli.js', 'sdk-a2a.js', 'host-rpc-protocol.js']) {
+  for (const name of [...required, 'host-protocol.contract.json', 'host-protocol.conformance.json', 'client-history.js', 'history-turn.js', 'acp_server.js', 'integration-cli.js', 'sdk-a2a.js', 'host-rpc-protocol.js']) {
     assert.ok(files.has(`dist/${name}`), `npm package omitted ${name}`);
   }
 });

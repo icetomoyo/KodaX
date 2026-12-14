@@ -11,6 +11,7 @@
 | [平台后端](host-platform.zh-CN.md) | 要在 Host 旁边运行后端，出借密钥和工具、启动 Agent、管理记忆，或者对接 A2A、ACP。 |
 | [在你的进程里运行 KodaX](in-process.zh-CN.md) | 要在自己的进程里把 Agent、会话、提示词、模型、MCP、Skill 或工作流当作库来调用。 |
 | [可选模块](optional-modules.zh-CN.md) | 需要文件渲染、独立沙箱或媒体输入。 |
+| [Host 协议规范](host-protocol-spec.zh-CN.md) | 使用其他语言实现 v2 客户端并运行一致性测试。 |
 | [Host 协议参考](host-protocol-reference.md) | 需要每个 v2 方法的参数和结果。 |
 
 要为别人运行 Host，见 [运行 KodaX Host](../deployment/host.zh-CN.md)。

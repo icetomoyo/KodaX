@@ -33,6 +33,13 @@ export function auditRuntimeTarball(tarballPath, options = {}) {
     archiveEntries.some(entry => entry.startsWith('package/dist/sdk-experimental-memory.'))) {
     throw new Error('Tarball contains the retired experimental-memory SDK entry.');
   }
+  for (const kind of ['contract', 'conformance']) {
+    const subpath = `./protocol/${kind}.json`;
+    const file = `dist/host-protocol.${kind}.json`;
+    if (pkg.exports?.[subpath] !== `./${file}`) throw new Error(`Missing or invalid Host protocol export: ${subpath}`);
+    if (!archiveEntries.includes(`package/${file}`)) throw new Error(`Tarball is missing required entry: package/${file}`);
+    JSON.parse(runTar(['-xOf', tarPath, `package/${file}`]));
+  }
   const artifactEntries = [
     'package/dist/artifacts/dist/runtime-entry.js',
     'package/dist/artifacts/dist/docx.browser.js',
