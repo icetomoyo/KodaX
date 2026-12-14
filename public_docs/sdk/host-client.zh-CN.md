@@ -53,6 +53,16 @@ const host = await ensureKodaXHostClient({
 
 `onStartupProgress` 接收启动器的阶段：`checking`、`starting`、`upgrading`、`waiting`（带 `reason`：`connected_clients`、`host_starting` 或 `host_stopping`）、`initializing`（带 `phase`：`modules`、`extensions`、`runtime`、`recovery`、`mcp`、`sessions`、`a2a` 或 `listener`）、`connecting` 和 `ready`。`ready` 表示客户端可以用了，不表示已经画出了什么。回调不会被等待，它抛出的错误会被忽略。客户端重启 Host 时，它会再次被调用。
 
+### 通过 stdio 连接共享 Host
+
+任意语言编写的桌面应用都可以和 CLI、Space 共用用户的提供商、凭据、技能与会话。用独立管道启动 `kodax host connect --stdio`。探测支持情况时运行 `kodax host connect --help`，确认退出码为 0 且用法行包含 `kodax host connect`。这不会启动 Host。部分旧版只显示命令组帮助。
+
+- 默认使用 `KODAX_HOME` 或用户的默认数据根。传 `--home <dir>` 时使用 `<dir>/.kodax`。`--timeout-ms` 限制启动时间，默认 60000 毫秒。`-m`/`--provider`、`--model`、`--user-input-timeout-ms` 与 `--exit-when-idle` 只影响本次新启动的 Host。
+- 每行发送一帧 UTF-8 JSON-RPC。先发送 `kodax/2` 的 `initialize`，省略 `auth`，桥接进程负责 IPC 鉴权。从 stdout 读取帧，同时读取 stderr 诊断。错误和退出码见 [stdio 绑定](host-protocol-reference.md#the-stdio-binding)。
+- 为每个并发窗口分配独立的 `(instanceId, instanceSecret)`，仅在同一窗口重连时复用。同时使用同一对身份会让新连接替换旧连接（`4409 replaced`）。
+- 关闭 stdin 即可断开，共享 Host 继续运行。断线后需重新启动桥接进程、握手、恢复订阅，并用 `lease.resume` 恢复保留的租约。结果未知的命令要先核对执行情况再决定是否重发。
+- Windows 上直接启动可执行文件，或用 Node 运行包内的 `scripts/kodax-bin.cjs`，避免 `cmd.exe /C kodax.cmd`。建议不套 Job Object。如果使用 Job，必须启用 `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`，否则应用退出时带有 `KILL_ON_JOB_CLOSE` 的 Job 可能一并结束共享 Host。
+
 ### 网络上的 Host
 
 ```ts

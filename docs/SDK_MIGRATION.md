@@ -316,6 +316,10 @@ Space 可信 Main 使用的 `KodaXClientHostAuthorization` 和 `RuntimeExecution
 | `device.list` | 新增 |
 | `device.revoke` | 新增 |
 
+## 从独占 stdio 切换到共享 Host（未发布）
+
+非 Node 应用要复用 CLI 和 Space 的配置与会话时，改用 `kodax host connect --stdio`。沿用 `serve --stdio` 不带 `auth` 的握手与每行一帧的协议。关闭 stdin 即可断开，切勿在窗口关闭时调用 `host.stop`。多窗口身份和 Windows 进程约束见[共享 Host 接入指南](../public_docs/sdk/host-client.zh-CN.md#通过-stdio-连接共享-host)。
+
 ## 自己的 Host（未发布）
 
 只影响想让 Agent 只归自己应用所有的嵌入方。新增两个入口，旧入口不变（ADR-094）：

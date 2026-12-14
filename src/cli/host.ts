@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import fsSync from 'fs';
 import os from 'node:os';
 import path from 'path';
-import { launchLocalHost } from '@kodax-ai/host/internal/host-launcher';
+import { ensureLocalHostEndpoint, launchLocalHost } from '@kodax-ai/host/internal/host-launcher';
+import { bridgeHostStdio } from '@kodax-ai/host/internal/runtime-daemon/host-stdio-bridge';
 import {
   isRuntimeDaemonOwnerPidAlive,
   isRuntimeDaemonPidAlive,
@@ -45,7 +46,7 @@ import { version } from '../cli-version.js';
 import { delay, normalizeCliError } from './util.js';
 import { HELP_DAEMON_HOME } from './root.js';
 import { serveDaemonCommand } from './host-serve.js';
-import { serveHostOverStdio } from './host-serve-stdio.js';
+import { sendStdoutToStderr, serveHostOverStdio } from './host-serve-stdio.js';
 
 function resolveDefaultRuntimeDaemonHomeDir(): string {
   return os.homedir();
@@ -984,6 +985,45 @@ function configureHostCommandGroup(daemonCommand: Command, name: string): Comman
         });
       },
     );
+
+  daemonCommand
+    .command('connect')
+    .description('Connect to the shared local Host, starting it if needed')
+    .requiredOption('--stdio', 'Exchange one JSON frame per line on stdin/stdout')
+    .option('--home <dir>', HELP_DAEMON_HOME)
+    .option('-m, --provider <name>', 'Default provider for hosted runs')
+    .option('--model <name>', 'Default model for hosted runs')
+    .option('--timeout-ms <n>', 'Milliseconds to wait for the Host to become ready', parseOptionalNonNegativeInt)
+    .option('--user-input-timeout-ms <n>', 'Ordinary-question timeout in milliseconds', parseOptionalNonNegativeInt)
+    .option('--exit-when-idle', 'Let a Host started here exit when idle after its clients leave')
+    .action(async (localOptions: {
+      home?: string;
+      provider?: string;
+      model?: string;
+      timeoutMs?: number;
+      userInputTimeoutMs?: number;
+      exitWhenIdle?: boolean;
+    }, command: Command) => {
+      sendStdoutToStderr();
+      const options = mergeCommandOptionsWithGlobals(localOptions, command);
+      const cancellation = createDaemonStartupCancellation();
+      const code = await bridgeHostStdio({
+        input: process.stdin,
+        output: process.stdout,
+        stderr: process.stderr,
+        signal: cancellation.signal,
+        startupTimeoutMs: options.timeoutMs,
+        ensureEndpoint: budget => ensureLocalHostEndpoint({
+          ...budget,
+          homeDir: options.home,
+          defaultProvider: options.provider,
+          defaultModel: options.model,
+          userInputTimeoutMs: options.userInputTimeoutMs,
+          exitWhenIdle: options.exitWhenIdle,
+        }),
+      }).finally(cancellation.close);
+      process.exit(code);
+    });
 
   daemonCommand
     .command('serve')

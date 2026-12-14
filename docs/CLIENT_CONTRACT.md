@@ -108,6 +108,10 @@ Host owner 实际销毁视图服务时，先停止新的读取、刷新和监听
 
 启动历史进程恢复由取得独占 Owner 和 Session 存储所有权的共享 Host 在就绪前执行；连接客户端不重复扫描。退出收尾仅处理本进程精确注册的子进程，保留 Job、supervisor、实际退出及持久化清理结果的验证。私有 embedded Runtime 和被动 connect 不执行共享 Host 的全局恢复。预检对已认领且验证过 admission 的 Actor 使用现场控制器，其余读取规范 Actor 元数据；仍覆盖全部 admitted、未归档 Session，保留并发写入、文件身份和 Owner 检查，忙时持久化不妨碍读取现场状态。恢复列表索引不构成空闲证明。
 
+### 通过 stdio 连接本机共享 Host（v2，未发布）
+
+`kodax host connect --stdio` 复用本机启动器查找或启动共享 Host，父进程以 `owner` 身份发送不带 `auth` 的 `kodax/2` 握手。每个并发窗口使用独立的 `(instanceId, instanceSecret)`。stdin EOF 只断开此连接，桥接进程不会自动停止共享 Host、重连或重放请求。Windows 上直接启动程序，避免 `cmd.exe /C kodax.cmd`，不套 Job 或启用 `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`。详见[接入指南](../public_docs/sdk/host-client.zh-CN.md#通过-stdio-连接共享-host)和[协议参考](../public_docs/sdk/host-protocol-reference.md#the-stdio-binding)。
+
 ### 自己的 Host（v2，未发布）
 
 应用独占 Agent 时运行只服务自己的 Host（ADR-094）。它就是 `kodax host serve` 的 Host，v2 契约全部适用；下面只列不同之处。用法见 [A Host of your own](../public_docs/sdk/host-client.md#a-host-of-your-own)。

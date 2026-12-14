@@ -66,7 +66,7 @@ export async function serveHostOverStdio(input: {
   process.exit(process.exitCode ?? 0);
 }
 
-function sendStdoutToStderr(): void {
+export function sendStdoutToStderr(): void {
   const toStderr = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
   process.stdout.write = toStderr;
 }

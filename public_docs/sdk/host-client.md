@@ -72,6 +72,29 @@ also manage the Host itself, with methods such as `host.get`, `host.preflight` a
 `connecting` and `ready`. `ready` means the client can be used, not that anything is drawn. The
 callback is not awaited and its errors are ignored. It runs again when the client restarts the Host.
 
+### Shared Host over stdio
+
+A desktop app in any language can share the user's providers, credentials, Skills and Sessions with
+the CLI and Space. Spawn `kodax host connect --stdio` with private pipes. To check support without
+starting a Host, run `kodax host connect --help` and check for exit 0 and a usage line naming
+`kodax host connect`. Some older builds show only group help.
+
+- The bridge uses `KODAX_HOME` or the default user data root. `--home <dir>` selects `<dir>/.kodax`.
+  `--timeout-ms` limits startup (default 60000). `-m`/`--provider`, `--model`,
+  `--user-input-timeout-ms` and `--exit-when-idle` affect only a Host this bridge starts.
+- Send one UTF-8 JSON-RPC frame per line. Start with `initialize` for `kodax/2` without `auth`.
+  The bridge handles IPC credentials. Read stdout for frames and drain stderr for diagnostics.
+  See the [stdio binding](host-protocol-reference.md#the-stdio-binding) for errors and exit codes.
+- Give each concurrent window its own `(instanceId, instanceSecret)`. Reuse a pair only when
+  reconnecting the same window. A second connection with that pair replaces the first (`4409 replaced`).
+- Close stdin to disconnect. The bridge leaves the shared Host running. If the link breaks, spawn a
+  new bridge, initialize again, restore subscriptions and call `lease.resume` for retained leases.
+  Check what happened before repeating commands with an unknown outcome.
+- On Windows invoke the executable directly or run Node with the package's `scripts/kodax-bin.cjs`.
+  Avoid `cmd.exe /C kodax.cmd`. Leave the child outside a Job Object or enable
+  `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`. Otherwise a Job with `KILL_ON_JOB_CLOSE` can kill the
+  shared Host when the app exits.
+
 ### A Host on the network
 
 ```ts
