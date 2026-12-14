@@ -622,17 +622,14 @@ describe('protocol revision 6/7 backward compatibility', () => {
     }) as { lease: { id: string; tools: Array<Record<string, unknown>> } };
     expect(lease.tools[0]?.timeoutMs).toBeUndefined();
 
-    legacy.onNotification((notification) => {
-      if (notification.method !== 'lease.request') return;
-      const params = notification.params as { kind?: string; callId?: string; input?: Record<string, unknown> };
-      if (params.kind === 'host_tool' && typeof params.callId === 'string') {
-        void legacy.call('lease.complete', {
-          requestId: createRequestId(),
-          kind: 'host_tool',
-          callId: params.callId,
-          result: { content: `rev6-value:${String(params.input?.key)}` },
-        });
-      }
+    const requested = new Promise<{ callId: string; key: unknown }>((resolve) => {
+      legacy.onNotification((notification) => {
+        if (notification.method !== 'lease.request') return;
+        const params = notification.params as { kind?: string; callId?: string; input?: Record<string, unknown> };
+        if (params.kind === 'host_tool' && typeof params.callId === 'string') {
+          resolve({ callId: params.callId, key: params.input?.key });
+        }
+      });
     });
 
     const { input } = await legacy.call('input.submit', {
@@ -641,6 +638,16 @@ describe('protocol revision 6/7 backward compatibility', () => {
       text: 'Lookup alpha',
       leases: { hostTools: lease.id },
     }) as { input: { runId: string } };
+
+    const { callId, key } = await requested;
+    await expect(legacy.call('lease.complete', {
+      requestId: createRequestId(), kind: 'host_tool', callId,
+      result: { content: [{ type: 'text', text: 'rev8 only' }] },
+    })).rejects.toMatchObject({ data: { kodaxCode: 'invalid_params', reason: 'host_tool_blocks_unsupported' } });
+    await legacy.call('lease.complete', {
+      requestId: createRequestId(), kind: 'host_tool', callId,
+      result: { content: `rev6-value:${String(key)}` },
+    });
 
     const { run } = await legacy.call('run.wait', { runId: input.runId, timeoutMs: 10_000 }) as {
       run: { outcome?: { status?: string; code?: string; finalText?: string } };

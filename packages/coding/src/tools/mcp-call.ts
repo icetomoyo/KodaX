@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
-import { normalizeMcpCapabilityId } from '@kodax-ai/agent';
-import { getVisualImageAdmission } from '@kodax-ai/agent/media';
+import { emitKodaXDiagnostic, normalizeMcpCapabilityId } from '@kodax-ai/agent';
+import { getVisualImageAdmission, type VisualOutputReservation } from '@kodax-ai/agent/media';
 import { validateImageBytesInRun, type CapabilityResult, type CapabilityExecuteOptions, type KodaXToolResultContentItem } from '@kodax-ai/llm';
 import type { KodaXToolExecutionContext } from '../types.js';
 import type { CapabilityRuntimeContract } from '../extensions/runtime-contract.js';
@@ -89,14 +89,15 @@ export async function admitRunToolImages(
       continue;
     }
     const sourceKey = item.retention?.slot.trim() || `host_tool:${tool}`;
-    const bytes = await readFile(item.path, { signal: ctx.abortSignal });
-    const validation = await validateImageBytesInRun(bytes);
-    if (validation.status === 'invalid') {
-      content.push({ type: 'text', text: '[Tool image unavailable: this image cannot be decoded.]' });
-      continue;
-    }
-    const reservation = admission.reserve(1, sourceKey);
+    let reservation: VisualOutputReservation | undefined;
     try {
+      const bytes = await readFile(item.path, { signal: ctx.abortSignal });
+      const validation = await validateImageBytesInRun(bytes);
+      if (validation.status === 'invalid') {
+        content.push({ type: 'text', text: '[Tool image unavailable: this image cannot be decoded.]' });
+        continue;
+      }
+      reservation = admission.reserve(1, sourceKey);
       const admitted = await admission.admit(bytes, item.mediaType ?? 'image/png', validation, sourceKey, imageOrdinal);
       for (const block of admitted) {
         // Preserve the prepared image's identity in the Run's WeakMap.
@@ -104,8 +105,15 @@ export async function admitRunToolImages(
         content.push(block);
       }
     } catch (error) {
-      reservation.cancel();
-      throw error;
+      reservation?.cancel();
+      ctx.abortSignal?.throwIfAborted();
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+      // The tool has already completed. Keep its result and never expose a storage path.
+      emitKodaXDiagnostic({
+        source: 'coding:rolling-image-retention', level: 'warn',
+        message: 'Tool image admission failed.', detail: { tool, imageOrdinal },
+      });
+      content.push({ type: 'text', text: '[Tool image unavailable.]' });
     }
   }
   return { ...result, content };

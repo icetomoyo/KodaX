@@ -478,6 +478,28 @@ describe('leased host_tool images (FEATURE_342)', () => {
     }]);
   }, 30_000);
 
+  it('keeps endRun, neighboring images and text when a later image cannot be pinned', async () => {
+    const { client, sessionId, sessionsDir, upload, execute } = await fixture('direct');
+    const first = await upload(await makeDistinctPng(12, 23, 34));
+    const bytes = await makeDistinctPng(45, 56, 67);
+    const blocked = await upload(bytes);
+    const last = await upload(await makeDistinctPng(78, 89, 90));
+    // A damaged snapshot at the expected digest prevents only the second pin.
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    await writeFile(path.join(sessionVisualMediaDirectory(sessionsDir, sessionId), hash), 'corrupt');
+    const turns = await execute((_, turn) => turn === 1 ? { name: 'render_frame', input: {} } : undefined,
+      () => ({
+        content: [first, { type: 'text', text: 'Render saved' }, blocked, last],
+        structuredContent: { width: 1234 }, endRun: { reason: 'saved' },
+      }));
+    expect(turns).toHaveLength(1);
+    const { items } = await client.call('history.read', { sessionId, limit: 20 });
+    const result = items.find(item => item.tool?.name === 'render_frame');
+    expect(result?.attachments).toHaveLength(2);
+    expect(JSON.stringify(result)).toMatch(/Render saved.*image unavailable.*1234/i);
+    expect(JSON.stringify(result)).not.toContain(hash);
+  }, 30_000);
+
   it('admits the same leased image through the mcp_call alias', async () => {
     const { leaseId, upload, execute } = await fixture('direct', true);
     const frame = await upload(await makeDistinctPng(50, 80, 120));

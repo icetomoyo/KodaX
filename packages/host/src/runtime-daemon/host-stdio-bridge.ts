@@ -9,6 +9,7 @@ import {
   isRuntimeDaemonTransportError,
   RUNTIME_DAEMON_CLOSE_FLUSH_MS,
   RUNTIME_DAEMON_MAX_FRAME_BYTES,
+  RUNTIME_DAEMON_STARTUP_TIMEOUT_MS,
 } from './transport.js';
 
 interface HostStdioBridgeOptions {
@@ -24,7 +25,7 @@ interface HostStdioBridgeOptions {
 /** One stdio client owns one IPC connection. Only initialize needs translation. */
 export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1> {
   const { input, output } = options;
-  const deadline = Date.now() + (options.startupTimeoutMs ?? 60_000);
+  const deadline = Date.now() + (options.startupTimeoutMs ?? RUNTIME_DAEMON_STARTUP_TIMEOUT_MS);
   let mayRetry = true;
   const controller = new AbortController();
   let state: 'starting' | 'handshaking' | 'passthrough' | 'closed' = 'starting';
@@ -32,7 +33,8 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
   let token: string | undefined;
   const buffered: string[] = [];
   let bufferedBytes = 0;
-  let pending: HostRpcRequest | undefined;
+  // Keep one size per request. A client may pipeline a corrected initialize with the same id.
+  const pending = new Map<HostRpcRequest['id'], number[]>();
 
   let opening: Promise<void> | undefined;
   let flush: NodeJS.Timeout | undefined;
@@ -40,7 +42,8 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
     function finish(code: 0 | 1): void {
       if (state === 'closed') return;
       state = 'closed';
-      token = pending = undefined;
+      token = undefined;
+      pending.clear();
       options.signal?.removeEventListener('abort', onAbort);
       controller.abort();
       clearTimeout(flush);
@@ -71,6 +74,7 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
     }
 
     function send(line: string): void {
+      if (mayRetry) buffered.length = 0;
       mayRetry = false;
       // CLI redirects stray stdout writes to stderr.
       if (!Writable.prototype.write.call(output, line + '\n', 'utf8', undefined)) socket?.pause();
@@ -90,25 +94,34 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
       refuse(null, new HostProtocolError('limit_exceeded', 'Frame exceeds the 8 MiB limit.', { reason: 'invalid_frame' }));
     }
 
-    function forward(line: string): void {
-      if (state === 'closed') return;
-      if (state !== 'passthrough') {
-        const frame = parseHostRpcFrame(line);
-        if ((frame.kind === 'request' || frame.kind === 'notification') && frame.message.method === 'initialize'
-            && frame.message.params && Object.hasOwn(frame.message.params, 'auth')) {
-          const id = frame.kind === 'request' ? frame.message.id : null;
-          return refuse(id, new HostProtocolError('unauthorized', 'Stdio cannot supply credentials.', {
-            reason: 'unsupported_auth_scheme',
-          }));
-        }
-        if (frame.kind === 'request' && frame.message.method === 'initialize') {
-          pending ??= frame.message;
-          if (socket) {
-            line = JSON.stringify({ ...frame.message, params: { ...frame.message.params, auth: { scheme: 'ipc', token } } });
-            if (Buffer.byteLength(line) > RUNTIME_DAEMON_MAX_FRAME_BYTES) return invalidFrame();
-          }
-        }
+    function handshakeRequest(line: string): string | void {
+      const frame = parseHostRpcFrame(line);
+      if ((frame.kind !== 'request' && frame.kind !== 'notification') || frame.message.method !== 'initialize') return line;
+      if (frame.message.params && Object.hasOwn(frame.message.params, 'auth')) {
+        const id = frame.kind === 'request' ? frame.message.id : null;
+        return refuse(id, new HostProtocolError('unauthorized', 'Stdio cannot supply credentials.', {
+          reason: 'unsupported_auth_scheme',
+        }));
       }
+      if (frame.kind !== 'request') return line;
+      const size = Buffer.byteLength(line);
+      const sizes = pending.get(frame.message.id);
+      if (sizes) sizes.push(size);
+      else pending.set(frame.message.id, [size]);
+      if (!socket) return line;
+      bufferedBytes += size;
+      if (bufferedBytes > RUNTIME_DAEMON_MAX_FRAME_BYTES) return invalidFrame();
+      // Replay only unauthenticated initialize frames, in their original order.
+      if (mayRetry) buffered.push(line);
+      const authenticated = JSON.stringify({ ...frame.message, params: { ...frame.message.params, auth: { scheme: 'ipc', token } } });
+      if (Buffer.byteLength(authenticated) > RUNTIME_DAEMON_MAX_FRAME_BYTES) return invalidFrame();
+      return authenticated;
+    }
+
+    function forward(raw: string): void {
+      if (state === 'closed') return;
+      const line = state === 'passthrough' ? raw : handshakeRequest(raw);
+      if (line === undefined) return;
       if (!socket) {
         // Pause as soon as we have an initialize. The current chunk can contain more lines.
         bufferedBytes += Buffer.byteLength(line);
@@ -116,7 +129,7 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
           return refuse(null, new HostProtocolError('limit_exceeded', 'Startup input is full.', { reason: 'invalid_frame' }));
         }
         buffered.push(line);
-        if (pending || bufferedBytes >= input.readableHighWaterMark) input.pause();
+        if (pending.size || bufferedBytes >= input.readableHighWaterMark) input.pause();
         return;
       }
       if (!socket.write(line + '\n')) input.pause();
@@ -148,13 +161,12 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
     }
 
     // Before the first visible reply, the endpoint may have rotated. Only
-    // retain the unauthenticated initialize, never an operation whose outcome is unknown.
+    // replay unauthenticated initializes, never an operation whose outcome is unknown.
     function retry(): boolean {
       if (!mayRetry || Date.now() >= deadline || state === 'closed') return false;
       mayRetry = false;
       clearTimeout(flush);
       input.pause();
-      if (socket && pending) buffered.unshift(JSON.stringify(pending));
       socket?.destroy();
       socket = token = undefined;
       state = 'starting';
@@ -162,33 +174,43 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
       return true;
     }
 
+    function handshakeReply(line: string, hostId: string): void {
+      const frame = parseHostRpcFrame(line);
+      if (frame.kind === 'failure' && frame.message.id !== null && pending.has(frame.message.id)
+          && frame.message.error.data?.kodaxCode === 'unauthorized') {
+        if (!retry()) launchFailed(new HostProtocolError('unauthorized', 'IPC authentication failed.', {
+          reason: 'invalid_token',
+        }), frame.message.id);
+        return;
+      }
+      if (token !== undefined && line.includes(token)) return launchFailed(new Error('Invalid handshake response.'));
+      if (frame.kind !== 'failure' && frame.kind !== 'success') return send(line);
+      const id = frame.message.id;
+      if (id === null) return send(line);
+      const sizes = pending.get(id);
+      if (!sizes) return send(line);
+      if (frame.kind === 'failure') {
+        bufferedBytes -= sizes.shift()!;
+        if (!sizes.length) pending.delete(id);
+        return send(line);
+      }
+      const host = frame.message.result.host;
+      if (!host || typeof host !== 'object' || !('id' in host) || host.id !== hostId) {
+        if (!retry()) launchFailed(new HostProtocolError('unavailable', 'Host changed.', { reason: 'host_unhealthy' }), id);
+        return;
+      }
+      token = undefined;
+      pending.clear();
+      state = 'passthrough';
+      send(line);
+    }
+
     function attach(link: Socket, hostId: string): void {
       socket = link;
       state = 'handshaking';
       const downstream = createRuntimeDaemonLineParser(line => {
         if (socket !== link || state === 'closed') return;
-        const reflectsCredential = token !== undefined && line.includes(token);
-        if (state === 'handshaking' && pending) {
-          const frame = parseHostRpcFrame(line);
-          if (frame.kind === 'failure' && frame.message.id === pending.id) {
-            if (frame.message.error.data?.kodaxCode === 'unauthorized') {
-              if (!retry()) launchFailed(new HostProtocolError('unauthorized', 'IPC authentication failed.', {
-                reason: 'invalid_token',
-              }));
-              return;
-            }
-            pending = undefined;
-          } else if (frame.kind === 'success' && frame.message.id === pending.id) {
-            const host = frame.message.result.host;
-            if (!host || typeof host !== 'object' || !('id' in host) || host.id !== hostId) {
-              if (!retry()) launchFailed(new HostProtocolError('unavailable', 'Host changed.', { reason: 'host_unhealthy' }));
-              return;
-            }
-            token = pending = undefined;
-            state = 'passthrough';
-          }
-        }
-        if (reflectsCredential) return launchFailed(new Error('Invalid handshake response.'));
+        if (state === 'handshaking') return handshakeReply(line, hostId);
         send(line);
       });
       link.on('error', () => { if (socket === link) linkFailed(); });
@@ -201,8 +223,9 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
         consume(downstream);
         if (socket === link) finish(0);
       });
-      for (const line of buffered.splice(0)) forward(line);
       bufferedBytes = 0;
+      pending.clear();
+      for (const line of buffered.splice(0)) forward(line);
       if (input.readableEnded) endInput();
       else if (!link.destroyed && !link.writableNeedDrain) input.resume();
     }
@@ -225,7 +248,7 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
       else attach(link, target.hostId);
     }
 
-    function launchFailed(error: unknown): void {
+    function launchFailed(error: unknown, id = pending.keys().next().value): void {
       if (state === 'closed') return;
       if (error instanceof Error && 'code' in error &&
           (error.code === 'ECONNREFUSED' || error.code === 'ENOENT') && retry()) return;
@@ -234,7 +257,7 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
       const reason = cause?.reason ?? 'connect_failed';
       const message = `Cannot reach the local Host (${reason}).`;
       options.stderr.write(`[Error] ${message}\n`);
-      if (pending) refuse(pending.id, new HostProtocolError(cause?.kodaxCode ?? 'unavailable', message, {
+      if (id !== undefined) refuse(id, new HostProtocolError(cause?.kodaxCode ?? 'unavailable', message, {
         reason, retryable: cause?.retryable,
       }));
       else finish(1);

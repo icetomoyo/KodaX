@@ -34,7 +34,7 @@ import {
   type RuntimeDaemonLockOwner,
   type RuntimeDaemonProbedHost,
 } from './runtime-daemon/state.js';
-import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
+import { dialRuntimeDaemonHostRpc, RUNTIME_DAEMON_STARTUP_TIMEOUT_MS } from './runtime-daemon/transport.js';
 import { compareSemanticVersions } from './semantic-version.js';
 
 export interface EnsureLocalHostEndpointOptions {
@@ -155,7 +155,7 @@ async function withLocalHost<T extends LocalHostEndpoint | LaunchedLocalHost>(
 ): Promise<T> {
   const launch: Launch = {
     options,
-    deadline: Date.now() + (options.startupTimeoutMs ?? 60_000),
+    deadline: Date.now() + (options.startupTimeoutMs ?? RUNTIME_DAEMON_STARTUP_TIMEOUT_MS),
     ...hostLocation(options.homeDir),
     progress: createClientStartupProgressReporter(options.onStartupProgress),
   };

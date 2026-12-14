@@ -17,6 +17,14 @@ export const MAX_HOST_TOOL_IMAGE_BLOCKS = 8;
 export const MAX_HOST_TOOL_IMAGE_BYTES = 10 * 1024 * 1024;
 export const HOST_TOOL_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
 
+export function requireHostToolBlocks(revision: number): void {
+  if (revision < 8) {
+    throw new HostProtocolError('invalid_params', 'Host tool result blocks require protocol revision 8.', {
+      reason: 'host_tool_blocks_unsupported',
+    });
+  }
+}
+
 /**
  * The longest answer to a `host_tool_review` request, in characters. It lives
  * here, not beside the lease schemas, so a client can use it without loading

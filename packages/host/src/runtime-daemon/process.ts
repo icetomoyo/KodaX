@@ -49,6 +49,7 @@ import {
 } from "./state.js";
 import {
   defaultRuntimeDaemonEndpoint,
+  RUNTIME_DAEMON_STARTUP_TIMEOUT_MS,
   type RuntimeDaemonEndpoint,
 } from "./transport.js";
 import { spawnWindowsJobContainedProcess, WindowsJobStartupCleanupError } from "./windows-job-supervisor.js";
@@ -359,7 +360,7 @@ async function admitRuntimeDaemonStartup<T>(
   const configHome = path.resolve(options.configHome ?? path.join(options.homeDir ?? os.homedir(), '.kodax'));
   const paths = resolveRuntimeDaemonPathsFromConfigHome(configHome, options.profile ?? 'default');
   const key = cleanupKey(paths);
-  const deadline = Date.now() + (options.startupTimeoutMs ?? 60_000);
+  const deadline = Date.now() + (options.startupTimeoutMs ?? RUNTIME_DAEMON_STARTUP_TIMEOUT_MS);
   const previous = startupAdmissions.get(key);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let expired = false;
@@ -399,7 +400,7 @@ async function ensureSerializedRuntimeDaemonProcess(
   options: RuntimeDaemonProcessLeaseOptions,
   observe: RuntimeDaemonHealthObserver,
 ): Promise<RuntimeDaemonEnsuredProcess> {
-  const startupDeadline = Date.now() + (options.startupTimeoutMs ?? 60_000);
+  const startupDeadline = Date.now() + (options.startupTimeoutMs ?? RUNTIME_DAEMON_STARTUP_TIMEOUT_MS);
   if (
     options.orphanExitMs !== undefined
     && (!Number.isSafeInteger(options.orphanExitMs) || options.orphanExitMs <= 0)
@@ -518,7 +519,7 @@ export async function waitForHealthyDaemonStartup(
   options: RuntimeDaemonProcessLeaseOptions,
   child: RuntimeDaemonStartupProcess,
   observe: RuntimeDaemonHealthObserver = observeRuntimeDaemonHealth,
-  deadline = Date.now() + (options.startupTimeoutMs ?? 60_000),
+  deadline = Date.now() + (options.startupTimeoutMs ?? RUNTIME_DAEMON_STARTUP_TIMEOUT_MS),
 ): Promise<
   RuntimeDaemonHealthObservation & {
     readonly state: NonNullable<RuntimeDaemonHealthObservation["state"]>;
@@ -597,7 +598,7 @@ export async function waitForReadyRuntimeDaemonOwner(
   options: RuntimeDaemonProcessLeaseOptions,
   initial: RuntimeDaemonHealthObservation,
   observe: RuntimeDaemonHealthObserver = observeRuntimeDaemonHealth,
-  deadline = Date.now() + (options.startupTimeoutMs ?? 60_000),
+  deadline = Date.now() + (options.startupTimeoutMs ?? RUNTIME_DAEMON_STARTUP_TIMEOUT_MS),
 ): Promise<
   RuntimeDaemonHealthObservation & {
     readonly state: NonNullable<RuntimeDaemonHealthObservation["state"]>;

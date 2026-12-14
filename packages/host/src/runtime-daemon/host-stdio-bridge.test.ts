@@ -107,6 +107,47 @@ it('forwards malformed and early frames unchanged, and only authenticates a retr
   expect(JSON.parse(received[3]!)).toMatchObject({ id: 'retry', params: { auth: { scheme: 'ipc', token } } });
 });
 
+it.each(['retry', 0])('enters transparent forwarding after pipelined initialize retry %s succeeds', async retryId => {
+  const io = streams();
+  const received: string[] = [];
+  const rejected = '{"jsonrpc":"2.0","id":0,"error":{"code":-32602,"message":"invalid params"}}';
+  const accepted = JSON.stringify(hostRpcSuccess(retryId, { host: { id: hostId } }));
+  const target = await listen((line, socket) => {
+    received.push(line);
+    if (received.length === 3) socket.write(rejected + '\n' + accepted + '\n');
+    if (received.length === 4) socket.end();
+  });
+  const done = bridgeHostStdio({ ...io, ensureEndpoint: async () => target });
+  const ping = ' { "jsonrpc":"2.0", "method":"ping", "id":3 }';
+  io.input.write(JSON.stringify(hostRpcRequest(0, 'initialize', {})) + '\n' + ping + '\n'
+    + JSON.stringify({ ...init, id: retryId }) + '\n');
+  await expect.poll(() => io.lines).toEqual([rejected, accepted]);
+  const raw = ' ' + JSON.stringify(init);
+  io.input.write(raw + '\n');
+  expect(await done).toBe(0);
+  expect(received[1]).toBe(ping);
+  expect(JSON.parse(received[2]!)).toMatchObject({ id: retryId, params: { auth: { token } } });
+  expect(received[3]).toBe(raw);
+});
+
+it('bounds outstanding initialize frames to 8 MiB even when they reuse an id', async () => {
+  const io = streams();
+  let received = 0;
+  const target = await listen((_line, socket) => {
+    if (++received === 2) socket.end();
+  });
+  const done = bridgeHostStdio({ ...io, ensureEndpoint: async () => target });
+  const frame = JSON.stringify(hostRpcRequest(0, 'initialize', { _meta: 'x'.repeat(4 * 1024 * 1024) })) + '\n';
+  io.input.write(frame);
+  await expect.poll(() => received).toBe(1);
+  io.input.write(frame);
+  expect(await done).toBe(1);
+  expect(received).toBe(1);
+  expect(JSON.parse(io.lines[0]!)).toMatchObject({
+    id: null, error: { data: { kodaxCode: 'limit_exceeded', reason: 'invalid_frame' } },
+  });
+});
+
 it.each(['home_private', 'host_too_old', 'host_busy', 'startup_timeout'])(
   'bounds startup input and reports %s on the buffered initialize without echoing launch errors',
   async reason => {

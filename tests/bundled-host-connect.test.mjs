@@ -147,6 +147,22 @@ async function beginImage(bridge, sessionId, name) {
   return { bytes, params, blobId };
 }
 
+async function uploadImage(bridge, { bytes, blobId, params: { sessionId } },
+  { signal, chunkSize = 512 * 1024, afterWrite } = {}) {
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    signal?.throwIfAborted();
+    const chunk = bytes.subarray(offset, offset + chunkSize);
+    const { received } = await bridge.call('blob.write', {
+      requestId: randomUUID(), sessionId, blobId, offset, data: chunk.toString('base64'),
+    });
+    assert.equal(received, offset + chunk.length);
+    await afterWrite?.(received);
+  }
+  signal?.throwIfAborted();
+  await bridge.call('blob.commit', { requestId: randomUUID(), sessionId, blobId });
+  return blobId;
+}
+
 test('lease.cancel interrupts an upload after the first chunk over shared stdio', { timeout: 90_000 }, async t => {
   const { home, connect } = await fixture(t);
   const bridge = connect('-m', 'openai', '--model', 'gpt-4o');
@@ -159,18 +175,29 @@ test('lease.cancel interrupts an upload after the first chunk over shared stdio'
   ]);
   assert.equal(call.kind, 'host_tool');
   assert.equal(call.runId, run.id);
-  const { bytes, blobId, params } = await beginImage(bridge, sessionId, 'valid-png.png');
-  const { received } = await bridge.call('blob.write', {
-    requestId: randomUUID(), sessionId, blobId, offset: 0, data: bytes.subarray(0, 32).toString('base64'),
+  const image = await beginImage(bridge, sessionId, 'valid-png.png');
+  const { blobId, params } = image;
+  const upload = new AbortController();
+  const firstChunk = Promise.withResolvers();
+  const cancelled = once(bridge.notifications, 'lease.cancel', { signal: AbortSignal.timeout(5000) })
+    .then(([notice]) => {
+      assert.equal(notice.callId, call.callId);
+      assert.equal(notice.leaseId, hostTools);
+      assert.equal(notice.reason, 'run_stopped');
+      upload.abort(notice);
+    });
+  const uploading = uploadImage(bridge, image, {
+    signal: upload.signal, chunkSize: 32,
+    afterWrite(received) {
+      firstChunk.resolve(received);
+      return cancelled;
+    },
   });
-  assert.equal(received, 32);
-  const [[notice]] = await Promise.all([
-    once(bridge.notifications, 'lease.cancel', { signal: AbortSignal.timeout(5000) }),
+  assert.equal(await Promise.race([firstChunk.promise, uploading]), 32);
+  await Promise.all([
+    assert.rejects(uploading, error => error === upload.signal.reason),
     bridge.call('run.stop', { requestId: randomUUID(), runId: run.id }),
   ]);
-  assert.equal(notice.callId, call.callId);
-  assert.equal(notice.leaseId, hostTools);
-  assert.equal(notice.reason, 'run_stopped');
   assert.equal((await bridge.call('run.wait', { runId: run.id, timeoutMs: 10_000 })).run.stop.confirmed, true);
   assert.deepEqual(await bridge.call('blob.begin', { requestId: randomUUID(), ...params }), { blobId, received: 32 });
 });
@@ -225,10 +252,7 @@ test('concurrent preview uploads fold and reopen over one shared stdio connectio
   });
 
   async function upload(name) {
-    const { bytes, blobId } = await beginImage(bridge, sessionId, name);
-    await bridge.call('blob.write', { requestId: randomUUID(), sessionId, blobId, offset: 0, data: bytes.toString('base64') });
-    await bridge.call('blob.commit', { requestId: randomUUID(), sessionId, blobId });
-    return blobId;
+    return uploadImage(bridge, await beginImage(bridge, sessionId, name));
   }
   async function answerRequests() {
     let frames;

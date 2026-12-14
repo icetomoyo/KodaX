@@ -8,7 +8,7 @@
 import type { z } from 'zod/v4';
 
 import type { HostRpcClient } from './client.js';
-import { HostProtocolError, MAX_HOST_TOOL_REVIEW_FACTS_LENGTH } from './codec.js';
+import { HostProtocolError, MAX_HOST_TOOL_REVIEW_FACTS_LENGTH, requireHostToolBlocks } from './codec.js';
 import type {
   HostCredentialRequest, HostLeaseCancel, HostLeaseCancelReason, HostLeaseRequest, HostToolCall, HostToolResult, HostToolReviewRequest,
 } from './lease.js';
@@ -416,11 +416,9 @@ function createHostLink(options: KodaXHostClientOptions, lifetime: AbortControll
     const ends = ENDS_CLIENT.has(method);
     for (;;) {
       const link = await connection(callOptions.signal);
-      if (method === 'lease.complete' && params?.kind === 'host_tool' && link.handshake.revision < 8
+      if (method === 'lease.complete' && params?.kind === 'host_tool'
         && Array.isArray((params.result as HostToolResult | undefined)?.content)) {
-        throw new HostProtocolError('invalid_params', 'Host tool result blocks require protocol revision 8.', {
-          reason: 'host_tool_blocks_unsupported',
-        });
+        requireHostToolBlocks(link.handshake.revision);
       }
       if (ends) leaving = true;
       try {

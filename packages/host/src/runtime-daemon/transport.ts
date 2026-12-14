@@ -55,6 +55,7 @@ export interface RuntimeDaemonSocketServer {
 }
 
 export const RUNTIME_DAEMON_MAX_FRAME_BYTES = 8 * 1024 * 1024;
+export const RUNTIME_DAEMON_STARTUP_TIMEOUT_MS = 60_000;
 /**
  * A client that stops reading must not grow the Host without bound. Past this
  * many queued bytes the Host closes the connection; the client reconnects and

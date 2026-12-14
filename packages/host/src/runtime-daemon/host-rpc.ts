@@ -12,6 +12,7 @@ import type { HostCloseReason } from '../host-protocol/close.js';
 import type { HostIncident } from '../host-protocol/codec.js';
 import {
   HOST_TOOL_IMAGE_TYPES, HostProtocolError, hostRpcNotification, MAX_HOST_TOOL_IMAGE_BLOCKS, MAX_HOST_TOOL_IMAGE_BYTES, newHostIncident,
+  requireHostToolBlocks,
 } from '../host-protocol/codec.js';
 import type { HostLeaseCancel, HostLeaseRequest } from '../host-protocol/lease.js';
 import type { HostInitializeParams, HostLimits, HostMethodName, HostParams } from '../host-protocol/methods.js';
@@ -85,6 +86,7 @@ const DEVICE_HANDLERS: { readonly [Method in DeviceMethod]: (params: HostParams<
 
 /** What a handler knows about the connection it serves. */
 interface HostCaller {
+  readonly revision: number;
   /** Who the connection acts for. A `requestId` means one intent of this subject. */
   readonly subject: string;
   /** Whether the connection is on the Host's own machine, so it may name Host paths. */
@@ -2158,6 +2160,7 @@ async function completeHostTool(
     return bridge.completeHostTool({ invocationId, result: { ...result, content: result.content } });
   }
 
+  requireHostToolBlocks(caller.revision);
   if (result.content.filter(block => block.type === 'image').length > MAX_HOST_TOOL_IMAGE_BLOCKS) {
     throw new HostProtocolError('invalid_params', `A host tool may return at most ${MAX_HOST_TOOL_IMAGE_BLOCKS} images.`, {
       reason: 'too_many_images',
@@ -2376,7 +2379,7 @@ export function createRuntimeDaemonHostRpcPeer(
     send: options.send,
     disconnect: options.disconnect,
     onInternalError,
-    admit: async ({ client, auth, purpose, lifecycle }) => {
+    admit: async ({ client, auth, purpose, lifecycle, revision }) => {
       const access = await admitCredential(auth);
       let credential = access.credential;
       const { role } = access;
@@ -2473,6 +2476,7 @@ export function createRuntimeDaemonHostRpcPeer(
       const { identity, memory } = options.dispatcher.runtime;
       const notes = memory?.notes.bind(memory);
       const caller: Omit<HostCaller, 'afterAnswer' | 'signal' | 'engine'> = {
+        revision,
         subject,
         local: runtimeRoleHasPlane(role, 'local'),
         service: role === 'service',
