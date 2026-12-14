@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 
-import { requireLeaseAnswer } from '../runtime-daemon/host-rpc.js';
 import { HOST_CLOSE_CODES, hostLinkEnd } from './close.js';
 import { HOST_PROTOCOL, HOST_PROTOCOL_REVISION, hostProtocolErrorFrom, parseHostRpcFrame, requireHostToolBlocks } from './codec.js';
 import { SERVER_NOTIFICATIONS } from './contract.js';
+import { requireLeaseAnswer } from './lease-answer.js';
 import { HOST_METHODS, type HostMethodRegistry } from './methods.js';
 import { applyViewOps, viewPatchStep, type SyncView, type ViewOp, type ViewPosition } from './view-sync.js';
 
@@ -70,7 +70,29 @@ it.each(fixtures.closeCodes)('close | $code', ({ code, expected }) => {
 
 const methods: HostMethodRegistry = HOST_METHODS;
 
-it.each(fixtures.wireSamples)('wire | $name', ({ frame, responseTo, revision, expected }) => {
+function verifyLeaseCompleteSample(params: unknown, { revision, expected }: (typeof fixtures.wireSamples)[number]) {
+  const result = HOST_METHODS['lease.complete'].params.safeParse(params);
+  if (!result.success) {
+    expect(expected).toBe('reject');
+    return;
+  }
+
+  const check = () => {
+    requireLeaseAnswer(result.data);
+    if (result.data.kind === 'host_tool' && Array.isArray(result.data.result?.content)) {
+      requireHostToolBlocks(revision ?? fixtures.revision);
+    }
+  };
+  if (expected === 'answer_required' || expected === 'host_tool_blocks_unsupported') {
+    expect(check).toThrow(expect.objectContaining({ kodaxCode: 'invalid_params', reason: expected }));
+    return;
+  }
+  check();
+  expect(expected).toBe('accept');
+}
+
+it.each(fixtures.wireSamples)('wire | $name', sample => {
+  const { frame, responseTo, expected } = sample;
   const parsed = parseHostRpcFrame(JSON.stringify(frame));
   let valid: boolean;
   if (parsed.kind === 'success' && responseTo) {
@@ -80,25 +102,8 @@ it.each(fixtures.wireSamples)('wire | $name', ({ frame, responseTo, revision, ex
     valid = SERVER_NOTIFICATIONS[method as keyof typeof SERVER_NOTIFICATIONS].params.safeParse(params).success;
   } else if (parsed.kind === 'request') {
     const { method, params } = parsed.message;
-    if (method === 'lease.complete') {
-      const result = HOST_METHODS[method].params.safeParse(params);
-      if (result.success) {
-        const check = () => {
-          requireLeaseAnswer(result.data);
-          if (result.data.kind === 'host_tool' && Array.isArray(result.data.result?.content)) {
-            requireHostToolBlocks(revision ?? fixtures.revision);
-          }
-        };
-        if (expected === 'answer_required' || expected === 'host_tool_blocks_unsupported') {
-          expect(check).toThrow(expect.objectContaining({ kodaxCode: 'invalid_params', reason: expected }));
-          return;
-        }
-        check();
-      }
-      valid = result.success;
-    } else {
-      valid = methods[method]!.params.safeParse(params).success;
-    }
+    if (method === 'lease.complete') return verifyLeaseCompleteSample(params, sample);
+    valid = methods[method]!.params.safeParse(params).success;
   } else {
     throw new Error('Wire samples must have a valid request, notification or success envelope.');
   }

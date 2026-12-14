@@ -42,16 +42,52 @@ function outputSchema(schema: z.ZodType) {
   return { ...z.toJSONSchema(schema), $comment: OUTPUT_COMMENT };
 }
 
-export function hostProtocolContract() {
-  const methods = hostMethodContract();
-  for (const { result, localResult } of Object.values(methods)) {
-    if (result) result.$comment = OUTPUT_COMMENT;
-    if (localResult) localResult.$comment = OUTPUT_COMMENT;
-  }
+function annotatedMethods() {
+  return Object.fromEntries(Object.entries(hostMethodContract()).map(([name, method]) => [name, {
+    ...method,
+    ...(method.result && { result: { ...method.result, $comment: OUTPUT_COMMENT } }),
+    ...(method.localResult && { localResult: { ...method.localResult, $comment: OUTPUT_COMMENT } }),
+  }]));
+}
 
+function protocolLimits() {
+  return {
+    maxRpcIdUnits: MAX_RPC_ID_UNITS,
+    maxFrameBytes: RUNTIME_DAEMON_MAX_FRAME_BYTES,
+    maxHttpMessagesBodyBytes: maxHttpMessagesBodyBytes(RUNTIME_DAEMON_MAX_FRAME_BYTES),
+    maxOutboundBytes: RUNTIME_DAEMON_MAX_OUTBOUND_BYTES,
+    idleTimeoutMs: IDLE_TIMEOUT_MS,
+    initializeTimeoutMs: INITIALIZE_TIMEOUT_MS,
+    preInitializeFrameChars: PRE_INITIALIZE_FRAME_CHARS,
+    ...HOST_BLOB_LIMITS,
+    unusedBlobMs: UNUSED_BLOB_MS,
+    sessionViewItemLimit: SESSION_VIEW_ITEM_LIMIT,
+    defaultHostToolMaxResultBytes: DEFAULT_HOST_TOOL_MAX_RESULT_BYTES,
+    defaultReverseCallTimeoutMs: DEFAULT_REVERSE_CALL_TIMEOUT_MS,
+    maxHostToolInvocationStates: MAX_HOST_TOOL_INVOCATION_STATES,
+    maxHostToolContentBlocks: MAX_HOST_TOOL_CONTENT_BLOCKS,
+    maxHostToolImageBlocks: MAX_HOST_TOOL_IMAGE_BLOCKS,
+    maxHostToolImageBytes: MAX_HOST_TOOL_IMAGE_BYTES,
+    maxHostToolReviewFactsLength: MAX_HOST_TOOL_REVIEW_FACTS_LENGTH,
+    minHostToolTimeoutMs: MIN_HOST_TOOL_TIMEOUT_MS,
+    maxHostToolTimeoutMs: MAX_HOST_TOOL_TIMEOUT_MS,
+  } as const;
+}
+
+function viewSyncContract() {
   const patch = SERVER_NOTIFICATIONS['view.patch'];
   const ops = [...patch.params.options, ...patch.localParams.options].map(schema => schema.shape.ops.element);
+  return {
+    opSchema: outputSchema(z.union(ops)),
+    resyncReasons: VIEW_RESYNC_REASONS,
+    itemTextUnits: ITEM_TEXT_UNITS,
+    itemTextStep: ITEM_TEXT_STEP,
+    itemInputUnits: ITEM_INPUT_UNITS,
+    actorItemTextUnits: ACTOR_ITEM_TEXT_UNITS,
+  } as const;
+}
 
+export function hostProtocolContract() {
   return {
     $schema: 'https://json-schema.org/draft/2020-12/schema',
     contractFormat: 1,
@@ -65,27 +101,7 @@ export function hostProtocolContract() {
       },
       parseErrorCode: RPC_PARSE_ERROR, invalidRequestCode: RPC_INVALID_REQUEST,
     },
-    limits: {
-      maxRpcIdUnits: MAX_RPC_ID_UNITS,
-      maxFrameBytes: RUNTIME_DAEMON_MAX_FRAME_BYTES,
-      maxHttpMessagesBodyBytes: maxHttpMessagesBodyBytes(RUNTIME_DAEMON_MAX_FRAME_BYTES),
-      maxOutboundBytes: RUNTIME_DAEMON_MAX_OUTBOUND_BYTES,
-      idleTimeoutMs: IDLE_TIMEOUT_MS,
-      initializeTimeoutMs: INITIALIZE_TIMEOUT_MS,
-      preInitializeFrameChars: PRE_INITIALIZE_FRAME_CHARS,
-      ...HOST_BLOB_LIMITS,
-      unusedBlobMs: UNUSED_BLOB_MS,
-      sessionViewItemLimit: SESSION_VIEW_ITEM_LIMIT,
-      defaultHostToolMaxResultBytes: DEFAULT_HOST_TOOL_MAX_RESULT_BYTES,
-      defaultReverseCallTimeoutMs: DEFAULT_REVERSE_CALL_TIMEOUT_MS,
-      maxHostToolInvocationStates: MAX_HOST_TOOL_INVOCATION_STATES,
-      maxHostToolContentBlocks: MAX_HOST_TOOL_CONTENT_BLOCKS,
-      maxHostToolImageBlocks: MAX_HOST_TOOL_IMAGE_BLOCKS,
-      maxHostToolImageBytes: MAX_HOST_TOOL_IMAGE_BYTES,
-      maxHostToolReviewFactsLength: MAX_HOST_TOOL_REVIEW_FACTS_LENGTH,
-      minHostToolTimeoutMs: MIN_HOST_TOOL_TIMEOUT_MS,
-      maxHostToolTimeoutMs: MAX_HOST_TOOL_TIMEOUT_MS,
-    },
+    limits: protocolLimits(),
     transports: {
       websocketPath: HOST_WEBSOCKET_PATH,
       eventsPath: HOST_EVENTS_PATH,
@@ -109,19 +125,12 @@ export function hostProtocolContract() {
       outputObjectsOpenForClients: true,
       textOffsetsEncoding: 'utf16',
     },
-    methods,
+    methods: annotatedMethods(),
     notifications: Object.fromEntries(Object.entries(SERVER_NOTIFICATIONS).map(([name, spec]) => [name, {
       direction: 'server_to_client' as const,
       params: outputSchema(spec.params),
       ...('localParams' in spec ? { localParams: outputSchema(spec.localParams) } : {}),
     }])),
-    viewSync: {
-      opSchema: outputSchema(z.union(ops)),
-      resyncReasons: VIEW_RESYNC_REASONS,
-      itemTextUnits: ITEM_TEXT_UNITS,
-      itemTextStep: ITEM_TEXT_STEP,
-      itemInputUnits: ITEM_INPUT_UNITS,
-      actorItemTextUnits: ACTOR_ITEM_TEXT_UNITS,
-    },
+    viewSync: viewSyncContract(),
   } as const;
 }
