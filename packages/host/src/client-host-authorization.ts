@@ -2,6 +2,7 @@
 import type {
   ClientCommandInput, ClientReviewInput, ClientSubmitInput, ClientToolInvocationInput, ClientWorkflowStartInput,
 } from '@kodax-ai/coding/client-contract';
+import type { KodaXToolResultImageItem, KodaXToolResultTextItem } from '@kodax-ai/llm';
 import type { AgentSpawnInput, KodaXJsonValue } from '@kodax-ai/agent';
 import type {
   KodaXAgentProfile, KodaXPromptSpec, KodaXTaskVerificationContract, KodaXToolVisibilityMeta, KodaXToolVisibilityPolicy,
@@ -197,7 +198,7 @@ export interface RuntimeHostToolInvocation {
 }
 
 export interface RuntimeHostToolResult {
-  readonly content: string;
+  readonly content: string | (KodaXToolResultTextItem | KodaXToolResultImageItem)[];
   readonly structuredContent?: unknown;
   /** The tool ran and failed: the model reads `content` as the error. */
   readonly isError?: boolean;

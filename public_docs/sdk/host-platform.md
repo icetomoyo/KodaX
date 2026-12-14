@@ -255,8 +255,8 @@ the Session policy.
   `endRun: { reason? }` (to finish the Run cleanly once the tool batch settles, without
   another model call) or `handoff: { reason, instructions?, category?, target? }` (to
   suspend the Run for human takeover).
-- A result may be at most 1 MiB. The Host's `KODAX_HOST_TOOL_MAX_RESULT_BYTES` changes
-  that.
+- The JSON result limit defaults to 1 MiB (`KODAX_HOST_TOOL_MAX_RESULT_BYTES`).
+  Uploaded image bytes do not count toward it. The frame limit still applies.
 - A call answered with an error reaches the model as a call whose outcome is unknown.
   What your handler throws goes to `onError`. The Host is told only
   `host_tool_unavailable` or `host_tool_failed`.
@@ -273,6 +273,50 @@ Nothing is offered unless it is named:
 
 An in-process library without an approval callback denies tools that change state.
 [In-process](in-process.md) covers it.
+
+### Return images from a lent tool
+
+Use a string for `content` on every revision. When `host.handshake.revision >= 8`, you
+can also return 1–32 ordered text and image blocks, including up to 8 images. Each
+image must be a PNG, JPEG, WebP or GIF of at most 10 MiB. The optional `mediaType`
+must match the upload.
+
+For a renderer, implement `uploadPng` with the [chunked upload](host-client.md#images-and-attachments)
+through `blob.commit` and return `blob.blobId`. Use the call's Session and pass
+`{ signal }` as the third argument to each `host.call` so cancellation can stop the upload.
+
+```ts
+host.answerToolCalls(async (call, { signal }) => {
+  const { text, png, width, height } = await renderer.preview(call.input, { signal });
+  const structuredContent = { width, height };
+  if (host.handshake.revision < 8) return { content: text, structuredContent };
+  const blobId = await uploadPng(call.sessionId, png, signal);
+  return {
+    content: [
+      { type: 'text', text },
+      { type: 'image', blobId, retention: { slot: 'viewport', keepLatest: 2, evictAt: 2 } },
+    ],
+    structuredContent,
+  };
+});
+```
+
+On the wire, send this result in `lease.complete` with the original `callId`.
+Only committed upload IDs (`b_…`) from this Session work. Local paths, inline bytes
+and view attachment IDs (`a_…`) are invalid. Keep reading notifications and processing
+replies while `run.wait` is pending. Stop uploading on a matching `lease.cancel`.
+
+The Host stores admitted images in Session `.media` even without `retention`.
+A corrupt image becomes an unavailable notice. Other blocks and `structuredContent`
+remain available to Script. Read a view attachment with `blob.read` using its own ID.
+
+With `retention`, the Host folds older images in the same `slot` into text when
+their count exceeds `evictAt` (1–128), keeping `keepLatest` (1–64) images. The
+default threshold is `max(2 * keepLatest, keepLatest + 2)`. Set it equal to
+`keepLatest` for a strict window as above. Smaller thresholds are invalid.
+Use nonblank names of up to 128 characters for `slot` and the optional `label`.
+Folding changes the model request only. The model can reopen a frame with
+`visual_inspect` using the folded marker's `observationId`.
 
 ### Tell the Auto reviewer what a call acts on
 

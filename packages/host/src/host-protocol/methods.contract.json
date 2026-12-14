@@ -31640,7 +31640,95 @@
               "type": "object",
               "properties": {
                 "content": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "minItems": 1,
+                      "maxItems": 32,
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "text"
+                              },
+                              "text": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "image"
+                              },
+                              "blobId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024
+                              },
+                              "mediaType": {
+                                "type": "string",
+                                "enum": [
+                                  "image/png",
+                                  "image/jpeg",
+                                  "image/webp",
+                                  "image/gif"
+                                ]
+                              },
+                              "retention": {
+                                "type": "object",
+                                "properties": {
+                                  "slot": {
+                                    "type": "string",
+                                    "maxLength": 128,
+                                    "pattern": "\\S"
+                                  },
+                                  "keepLatest": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 64
+                                  },
+                                  "evictAt": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 128
+                                  },
+                                  "label": {
+                                    "type": "string",
+                                    "maxLength": 128,
+                                    "pattern": "\\S"
+                                  }
+                                },
+                                "required": [
+                                  "slot",
+                                  "keepLatest"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "blobId"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    }
+                  ]
                 },
                 "structuredContent": {},
                 "isError": {

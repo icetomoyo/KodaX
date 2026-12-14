@@ -25,7 +25,7 @@ import {
   MAX_HOST_TOOL_TIMEOUT_MS,
   MIN_HOST_TOOL_TIMEOUT_MS,
 } from '../host-protocol/codec.js';
-import type { HostLeaseCancel, HostLeaseCancelReason, HostLeaseRequest } from '../host-protocol/lease.js';
+import type { HostLeaseCancel, HostLeaseCancelReason, HostLeaseRequest, HostToolResult } from '../host-protocol/lease.js';
 import type { RuntimeDaemonErrorCode } from './host-errors.js';
 
 /**
@@ -63,6 +63,7 @@ interface PendingCredential {
 }
 
 interface PendingHostTool {
+  readonly sessionId: string;
   readonly invocationId: string;
   readonly toolName: string;
   readonly resolve: (result: RuntimeHostToolResult) => void;
@@ -147,9 +148,12 @@ export interface RuntimeDaemonReverseBridge {
   peekHostTools(leaseId: string): RuntimeHostToolLease | undefined;
   revokeHostTools(leaseId: string): boolean;
   retireLeases(): void;
+  peekPendingHostTool(invocationId: string): { readonly sessionId: string } | undefined;
   completeHostTool(input: {
     readonly invocationId: string;
     readonly result?: RuntimeHostToolResult;
+    /** Charge the client's JSON before the Host expands blob references into local paths. */
+    readonly wireResult?: HostToolResult;
     readonly error?: string;
   }): boolean;
   /** Answers one `host_tool_review` request; `false` when it had ended already. */
@@ -555,6 +559,7 @@ export function createRuntimeDaemonReverseBridge(
         ? undefined
         : () => input.signal?.removeEventListener('abort', onAbort);
       pendingHostTools.set(invocationId, {
+        sessionId: input.sessionId,
         invocationId,
         toolName: input.descriptor.name,
         resolve,
@@ -865,18 +870,22 @@ export function createRuntimeDaemonReverseBridge(
       }
       return existed;
     },
+    peekPendingHostTool(invocationId) {
+      const pending = pendingHostTools.get(invocationId);
+      return pending && { sessionId: pending.sessionId };
+    },
     completeHostTool(input) {
       const pending = pendingHostTools.get(input.invocationId);
       if (!pending) return false;
       if (input.result !== undefined) {
-        if (typeof input.result.content !== 'string') {
-          throw bridgeError('invalid_params', 'Host tool result content must be a string.');
+        if (typeof input.result.content !== 'string' && !Array.isArray(input.result.content)) {
+          throw bridgeError('invalid_params', 'Host tool result content must be a string or content blocks.');
         }
         if (input.result.isError !== undefined && typeof input.result.isError !== 'boolean') {
           throw bridgeError('invalid_params', 'Host tool result isError must be a boolean.');
         }
         assertHostToolRunControl(input.result);
-        assertJsonByteLimit(input.result, limits.maxResultBytes, 'Host tool result');
+        assertJsonByteLimit(input.wireResult ?? input.result, limits.maxResultBytes, 'Host tool result');
       }
       pendingHostTools.delete(input.invocationId);
       clearTimeout(pending.timer);

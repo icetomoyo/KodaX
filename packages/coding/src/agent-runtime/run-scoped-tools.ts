@@ -24,6 +24,7 @@ import type {
   RunScopedToolDefinition,
 } from '../extensions/runtime-contract.js';
 import { mcpExecuteOptions } from '../tools/mcp-call.js';
+import { admitRunToolImages } from '../tools/tool-image-admission.js';
 import { renderRetrievalResult } from '../tools/retrieval.js';
 import { renderCapabilityToolResult } from '../tools/capability-result.js';
 import type { LocalToolDefinition, StructuredToolResult, ToolResult } from '../tools/types.js';
@@ -127,8 +128,9 @@ export async function executeRunScopedTool(
         } : {}),
       },
     );
+    const admitted = await admitRunToolImages(ctx, definition.name, result);
     return {
-      content: renderRunScopedContent(ctx, definition, result),
+      content: renderRunScopedContent(ctx, definition, admitted),
       ...(result.endRun ? { endRun: result.endRun } : {}),
       ...(result.handoff ? { handoff: result.handoff } : {}),
     };

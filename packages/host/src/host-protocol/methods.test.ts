@@ -138,6 +138,24 @@ describe('host method definitions', () => {
     });
   });
 
+  it('accepts bounded mixed host tool blocks and refuses paths, unknown fields and invalid retention', () => {
+    const accepts = (content: unknown) => HOST_METHODS['lease.complete'].params.safeParse({
+      requestId: 'r', kind: 'host_tool', callId: 'call', result: { content },
+    }).success;
+    const text = { type: 'text', text: 'frame' };
+    const image = { type: 'image', blobId: 'b_' + '1'.repeat(64) };
+    const retention = { slot: 'screen', keepLatest: 64, evictAt: 128, label: 'preview' };
+    expect(accepts([...Array(31).fill(text), { ...image, mediaType: 'image/webp', retention }])).toBe(true);
+    for (const invalid of [
+      [], Array(33).fill(text), [{ ...text, path: 'file.png' }], [{ ...image, path: 'file.png' }],
+      [{ ...image, mediaType: 'image/svg+xml' }], [{ ...image, type: 'video' }], [{ ...image, blobId: '' }],
+    ]) expect(accepts(invalid)).toBe(false);
+    for (const patch of [
+      { slot: ' ' }, { slot: 'x'.repeat(129) }, { label: ' ' }, { label: 'x'.repeat(129) }, { extra: true },
+      { keepLatest: 0 }, { keepLatest: 65 }, { keepLatest: 1.5 }, { evictAt: 63 }, { evictAt: 129 },
+    ]) expect(accepts([{ ...image, retention: { ...retention, ...patch } }])).toBe(false);
+  });
+
   // FEATURE_334 D03: a client may defer low-frequency lent tools out of tools[].
   describe('what a lease says about deferred loading', () => {
     const tool = { name: 'archive_ticket', description: 'Archive a ticket.', inputSchema: { type: 'object' }, sideEffect: 'non_idempotent' as const };

@@ -2055,7 +2055,18 @@ async function runManagedTaskViaRunnerInner(
     scriptLeaves,
     async (code, caller, scope) => withScriptCells({
       options: { ...options, abortSignal: caller.abortSignal }, sessionId: resolvedSessionId,
-      runId: scriptRunId!, ctx: baseCtx, state: runtimeSessionState,
+      runId: scriptRunId!, state: runtimeSessionState,
+      ctx: {
+        ...baseCtx,
+        // Script leaves share the current Runner batch, including after script_wait resumes a cell.
+        ...(baseCtx.visualOutputReservations ? {
+          reserveVisualOutput: (tokens: number) => {
+            const transcript = caller.transcript ?? runnerInput;
+            const capacity = baseCtx.resolveToolResultCapacityTokens?.(transcript) ?? 0;
+            return baseCtx.visualOutputReservations!.reserve(transcript, capacity, tokens);
+          },
+        } : {}),
+      },
       messages: [...caller.transcript ?? runnerInput], agent: caller.agent, toolObserver: scriptLeafObserver,
       save: () => persistManagedBoundary(caller.transcript ?? runnerInput),
     }, SCRIPT_MODEL_LIMITS, runCell => runCell(code), scope), createScriptReceiptReader(runtimeSessionState, baseCtx),

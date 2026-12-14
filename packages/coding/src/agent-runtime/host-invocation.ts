@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Agent, RunnerToolObserver } from '@kodax-ai/agent';
 import type { KodaXOptions, KodaXToolExecutionContext } from '../types.js';
-import type { KodaXMessage } from '@kodax-ai/llm';
+import { withPreparedImageHistory, type KodaXMessage } from '@kodax-ai/llm';
+import { createVisualOutputReservations } from '../task-engine/visual-output-reservations.js';
 import { listTools } from '../tools/registry.js';
 import { bindActiveExtensionExecutionRuntime, getActiveExtensionRuntime, withExtensionRuntimeContext } from '../extensions/runtime.js';
 import { buildRuntimeSessionState, type RuntimeSessionState } from './runtime-session-state.js';
@@ -62,7 +63,13 @@ export function withHostInvocation<T>(original: KodaXOptions, prompt: string, ex
           messages, title: resumed.title || prompt.slice(0, 80), gitRoot: options.context?.gitRoot ?? undefined, runtimeSessionState: state,
         });
       };
-      return await execute({ options, sessionId, runId, ctx, state, messages, save });
+      // Explicit invocations share one batch. No model request further limits its output.
+      if (ctx.visualObservationOwner) {
+        const reservations = createVisualOutputReservations();
+        ctx.reserveVisualOutput = tokens => reservations.reserve(messages, Infinity, tokens);
+      }
+      return await withPreparedImageHistory(() => execute({ options, sessionId, runId, ctx, state, messages, save }),
+        options.abortSignal);
     } catch (error: unknown) {
       failure = error;
       throw error;

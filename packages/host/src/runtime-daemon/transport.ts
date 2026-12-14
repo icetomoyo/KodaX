@@ -55,6 +55,7 @@ export interface RuntimeDaemonSocketServer {
 }
 
 export const RUNTIME_DAEMON_MAX_FRAME_BYTES = 8 * 1024 * 1024;
+export const RUNTIME_DAEMON_STARTUP_TIMEOUT_MS = 60_000;
 /**
  * A client that stops reading must not grow the Host without bound. Past this
  * many queued bytes the Host closes the connection; the client reconnects and
@@ -159,14 +160,28 @@ export function createRuntimeDaemonLineParser(
   };
 }
 
+interface RuntimeDaemonConnectOptions {
+  readonly connectTimeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+/** Connect to local IPC without sending frames or installing a protocol parser. */
+export async function connectRuntimeDaemonSocket(
+  endpoint: RuntimeDaemonEndpoint,
+  options: RuntimeDaemonConnectOptions = {},
+): Promise<net.Socket> {
+  const socket = net.createConnection(endpoint.path);
+  await waitForConnect(socket, options.connectTimeoutMs, options.signal);
+  return socket;
+}
+
 /** Opens the link a v2 client speaks over the local endpoint. */
 export function dialRuntimeDaemonHostRpc(
   endpoint: RuntimeDaemonEndpoint,
-  options: { readonly connectTimeoutMs?: number; readonly signal?: AbortSignal } = {},
+  options: RuntimeDaemonConnectOptions = {},
 ): HostRpcDial {
   return async (events) => {
-    const socket = net.createConnection(endpoint.path);
-    await waitForConnect(socket, options.connectTimeoutMs, options.signal);
+    const socket = await connectRuntimeDaemonSocket(endpoint, options);
     const parser = createRuntimeDaemonLineParser(events.frame);
     const drop = (message: string, error: Error): void => {
       emitKodaXDiagnostic({
@@ -451,7 +466,7 @@ function unixSocketAcceptsConnections(socketPath: string): Promise<boolean> {
 }
 
 /** How long a closing server waits for one client to read what is already queued for it. */
-const RUNTIME_DAEMON_CLOSE_FLUSH_MS = 2_000;
+export const RUNTIME_DAEMON_CLOSE_FLUSH_MS = 2_000;
 
 /** Ends a connection once its queued frames are flushed, or at the bound for a client that stopped reading. */
 function endSocketAfterFlush(socket: net.Socket): Promise<void> {

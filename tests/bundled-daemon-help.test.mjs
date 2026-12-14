@@ -13,7 +13,7 @@ import { waitForRuntimeDaemonShutdown } from '../dist/sdk-runtime.js';
 
 const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../dist/kodax_cli.js', import.meta.url));
-const names = ['start', 'stop', 'restart', 'logs', 'serve', 'status'];
+const names = ['connect', 'start', 'stop', 'restart', 'logs', 'serve', 'status'];
 
 test('informational commands remain available with corrupt core config and preserve all files', { timeout: 90_000 }, async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-bundle-invalid-config-'));
@@ -47,7 +47,7 @@ test('informational commands remain available with corrupt core config and prese
 function run(homeDir, args) {
   return execute(process.execPath, [cli, ...args], {
     cwd: homeDir, windowsHide: true, timeout: 10_000, maxBuffer: 1024 * 1024,
-    env: { ...process.env, KODAX_HOME: path.join(homeDir, '.kodax'), FORCE_COLOR: '0', KODAX_TRACING: '1' },
+    env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir, KODAX_HOME: path.join(homeDir, '.kodax'), FORCE_COLOR: '0', KODAX_TRACING: '1' },
   });
 }
 
@@ -83,6 +83,10 @@ test('daemon group and every leaf help leave an absent Host and its files untouc
     await mkdir(configHome);
     await writeFile(path.join(configHome, 'config.json'), '{"provider":"help-fixture-not-configured"}\n');
     const before = await files(configHome);
+    for (const args of [[], ['--stdio', '--timeout-ms', '-1'], ['--stdio', '--user-input-timeout-ms', 'bad']]) {
+      await assert.rejects(run(homeDir, ['host', 'connect', ...args]), { code: 2, stdout: '' });
+      assert.deepEqual(await files(configHome), before);
+    }
     for (const name of names) for (const flag of ['--help', '-h']) {
       const { stdout } = await run(homeDir, ['host', name, '--home', homeDir, flag]);
       assert.match(stdout, new RegExp(`Usage: kodax host ${name}`));

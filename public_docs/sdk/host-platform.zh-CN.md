@@ -167,7 +167,7 @@ host.answerToolCalls(async (call, { signal }) => ({
 - `timeoutMs`（revision 7，可选整数，`1_000`–`3_600_000` 毫秒）为单个工具覆盖 Host 默认反向调用超时（`KODAX_REVERSE_CALL_TIMEOUT_MS`，默认 60 秒），让长耗时业务工具可超过 60 秒运行而不拉高全局超时。`timeoutMs` 参与 `lease.register` 幂等校验：复用同一 `requestId` 但修改 `timeoutMs` 会报 `conflict`。
 - **取消通知（`lease.cancel` 与 `AbortSignal`，revision 7）**：当 Host 因父 Run 停止（`run_stopped`）、单工具超时（`timeout`）或租约撤销（`lease_revoked`）不再等待在途 `host_tool` 调用时，会尽力发送单向通知 `lease.cancel { callId, leaseId, reason }`。`KodaXHostClient` 会中止 `answerToolCalls((call, { signal }) => ...)` 第二参数传入的 `signal`（断连或客户端关闭时同样中止），并在中止后抑制晚到的 `lease.complete`。既有单参回调（`answerToolCalls((call) => ...)`）保持完全兼容。
 - `content` 是模型读到的内容。可选的 `structuredContent` 的结构在 `outputSchema` 里描述。处理函数还可返回 `endRun: { reason? }`（当前工具批次结算后正常结束 Run，不再采样模型）或 `handoff: { reason, instructions?, category?, target? }`（挂起 Run 等待人工接管）。
-- 结果最大 1 MiB。Host 的 `KODAX_HOST_TOOL_MAX_RESULT_BYTES` 可以改这个值。
+- JSON 结果默认上限为 1 MiB（`KODAX_HOST_TOOL_MAX_RESULT_BYTES`）。已上传的图片字节不计入该上限，协议帧大小限制仍然适用。
 - 回答为错误的调用，在模型看来是结果未知的调用。处理函数抛出的错误交给 `onError`。Host 只收到 `host_tool_unavailable` 或 `host_tool_failed`。
 
 不点名就不提供：
@@ -178,6 +178,34 @@ host.answerToolCalls(async (call, { signal }) => ({
 - 在 `reject` 的 Session 里，需要审批的工具调用不会运行。模型会被告知没有人可以问。
 
 进程内的库没有审批回调时，会拒绝改变状态的工具。详见[进程内](in-process.zh-CN.md)。
+
+### 出借工具返回图片
+
+所有协议版本都支持字符串 `content`。当 `host.handshake.revision >= 8` 时，还可以按顺序返回 1–32 个图文块，其中最多 8 张图片。每张图片限 PNG、JPEG、WebP 或 GIF，最大 10 MiB。可选的 `mediaType` 必须与上传时声明的类型一致。
+
+下面以渲染预览为例。`uploadPng` 按[分块上传示例](host-client.zh-CN.md#图片和附件)执行到 `blob.commit`，返回 `blob.blobId`。上传时使用本次调用的 Session，并把 `{ signal }` 作为每次 `host.call` 的第三个参数，以便响应取消。
+
+```ts
+host.answerToolCalls(async (call, { signal }) => {
+  const { text, png, width, height } = await renderer.preview(call.input, { signal });
+  const structuredContent = { width, height };
+  if (host.handshake.revision < 8) return { content: text, structuredContent };
+  const blobId = await uploadPng(call.sessionId, png, signal);
+  return {
+    content: [
+      { type: 'text', text },
+      { type: 'image', blobId, retention: { slot: 'viewport', keepLatest: 2, evictAt: 2 } },
+    ],
+    structuredContent,
+  };
+});
+```
+
+直接使用协议时，把上述返回值放入 `lease.complete` 的 `result`，沿用原来的 `callId`。图片只接受当前 Session 已提交的上传 ID（`b_…`）。本地路径、内联字节和视图附件 ID（`a_…`）均无效。等待 `run.wait` 时保持读取通知、处理响应，收到匹配的 `lease.cancel` 就停止上传。
+
+即使省略 `retention`，Host 也会把通过校验的图片保存到 Session 的 `.media`。损坏的图片会替换为不可用提示，脚本仍能读取其余块和 `structuredContent`。读取视图附件时，用该附件自己的 ID 调用 `blob.read`。
+
+设置 `retention` 后，同一 `slot` 的图片数超过 `evictAt`（1–128）时，Host 只保留最近 `keepLatest`（1–64）张图片，把较早的帧折叠成文字。阈值默认为 `max(2 * keepLatest, keepLatest + 2)`，不能小于 `keepLatest`。如上例所示，两者相等即为严格滑窗。`slot` 和可选的 `label` 均不得为空白，最长 128 个字符。折叠只影响模型请求，模型可用占位文字中的 `observationId` 调用 `visual_inspect` 回看。
 
 ### 告诉 Auto 审查者调用作用于什么
 

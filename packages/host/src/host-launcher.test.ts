@@ -3,6 +3,7 @@
  * Host of a home, and each failure carries a reason. The process layer is
  * faked; the files of the home are real.
  */
+import { once } from 'node:events';
 import * as fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +22,7 @@ import {
   type RuntimeDaemonPaths,
   type RuntimeDaemonProbedHost,
 } from './runtime-daemon/state.js';
+import { connectRuntimeDaemonSocket, createRuntimeDaemonSocketServer, defaultRuntimeDaemonEndpoint } from './runtime-daemon/transport.js';
 
 const mocks = vi.hoisted(() => ({
   ensure: vi.fn(),
@@ -44,7 +46,7 @@ vi.mock('./runtime-daemon/transport.js', async (importOriginal) => ({
   dialRuntimeDaemonHostRpc: mocks.dial,
 }));
 
-const { launchLocalHost } = await import('./host-launcher.js');
+const { ensureLocalHostEndpoint, launchLocalHost } = await import('./host-launcher.js');
 
 const CLIENT = { name: 'my-app', version: '1.0.0', instanceId: 'app-instance-1' };
 const OLDER_BUILD = { origin: '/install/a', fingerprint: 'a-old' };
@@ -65,6 +67,70 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const dir of roots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('ensureLocalHostEndpoint', () => {
+  it('returns the already running Host and its IPC credential without opening a logical client', async () => {
+    const host = fakeHost('host-running');
+    mocks.ensure.mockResolvedValueOnce(ensured(probed('host-running')));
+    mocks.dial.mockReturnValue(host.dial);
+    await expect(ensureLocalHostEndpoint({ homeDir })).resolves.toEqual({
+      endpoint: { kind: 'pipe', path: 'fake-host-running' },
+      token: 'token-1', hostId: 'host-running', profile: 'default', paths,
+    });
+    expect(host.calls).toEqual([]);
+  });
+
+  it('returns the replacement socket and fresh token after an idle upgrade, leaving the handshake to the caller', async () => {
+    const older = fakeHost('host-old', { preflight: idlePreflight(writeLock('host-old')) });
+    const endpoint = defaultRuntimeDaemonEndpoint('default', homeDir);
+    const frames: string[] = [];
+    const server = await createRuntimeDaemonSocketServer({
+      endpoint,
+      createHostRpcPeer: () => ({ receive: frame => { frames.push(frame); }, close() {} }),
+    });
+    try {
+      mocks.ensure
+        .mockResolvedValueOnce(ensured(probed('host-old', { version: '0.1.0', build: OLDER_BUILD })))
+        .mockImplementationOnce(async () => {
+          writeRuntimeDaemonToken(paths, 'token-2');
+          return { ...ensured(probed('host-new'), { ownsHost: true }), endpoint };
+        });
+      mocks.dial.mockReturnValueOnce(older.dial);
+      const target = await ensureLocalHostEndpoint({ homeDir });
+      expect(older.calls).toEqual(['initialize kodax-host-launcher client token-1 -', 'host.preflight', 'host.stop']);
+      expect(target).toMatchObject({ hostId: 'host-new', token: 'token-2' });
+      const socket = await connectRuntimeDaemonSocket(target.endpoint);
+      const closed = once(socket, 'close');
+      socket.end('{"method":"initialize"}\n');
+      await closed;
+      expect(frames).toEqual(['{"method":"initialize"}']);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('reports a private home without attempting a client handshake', async () => {
+    mocks.ensure.mockRejectedValueOnce(Object.assign(new Error('Private Host.'), {
+      code: 'daemon_startup_failed', reason: 'home_private',
+    }));
+    await expect(ensureLocalHostEndpoint({ homeDir }))
+      .rejects.toMatchObject({ kodaxCode: 'unavailable', reason: 'home_private', retryable: false });
+    expect(mocks.dial).not.toHaveBeenCalled();
+  });
+
+  it.each([['host_too_old', false], ['host_busy', true]] as const)(
+    'preserves a %s refusal from the older Host without stopping it', async (reason, retryable) => {
+      writeLock('host-old');
+      const older = fakeHost('host-old', { preflight: new HostProtocolError('unavailable', 'Cannot proceed.', { reason, retryable }) });
+      mocks.ensure.mockResolvedValueOnce(ensured(probed('host-old', { version: '0.1.0', build: OLDER_BUILD })));
+      mocks.dial.mockReturnValueOnce(older.dial);
+      await expect(ensureLocalHostEndpoint({ homeDir }))
+        .rejects.toMatchObject({ kodaxCode: 'unavailable', reason, retryable });
+      expect(older.calls).toEqual(['initialize kodax-host-launcher client token-1 -', 'host.preflight']);
+      expect(older.closed).toBe(true);
+    },
+  );
 });
 
 describe('launchLocalHost', () => {
@@ -235,7 +301,7 @@ function idlePreflight(lock: RuntimeDaemonLockOwner): Readonly<Record<string, un
  * also records the client name, purpose, token and lifecycle.
  */
 function fakeHost(id: string, options: {
-  readonly preflight?: Readonly<Record<string, unknown>>;
+  readonly preflight?: Readonly<Record<string, unknown>> | HostProtocolError;
   readonly onPreflight?: () => void;
 } = {}): {
   readonly dial: HostRpcDial; readonly calls: string[]; readonly closed: boolean;
@@ -267,7 +333,9 @@ function fakeHost(id: string, options: {
           reply(hostRpcFailure(requestId, new HostProtocolError('invalid_params', `${method} params break the contract.`)));
         } else if (method === 'host.preflight' && options.preflight !== undefined) {
           options.onPreflight?.();
-          reply({ jsonrpc: '2.0', id: requestId, result: options.preflight });
+          reply(options.preflight instanceof HostProtocolError
+            ? hostRpcFailure(requestId, options.preflight)
+            : { jsonrpc: '2.0', id: requestId, result: options.preflight });
         } else if (method === 'host.stop') {
           reply({ jsonrpc: '2.0', id: requestId, result: {} });
         } else {

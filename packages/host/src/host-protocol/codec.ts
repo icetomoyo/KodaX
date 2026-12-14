@@ -9,7 +9,21 @@ export const HOST_PROTOCOL = 'kodax/2';
  * of the two sides' revisions, so raise it only together with the change that
  * needs it.
  */
-export const HOST_PROTOCOL_REVISION = 7;
+export const HOST_PROTOCOL_REVISION = 8;
+
+/** Bounds for one revision 8 host tool result. Image bytes travel separately via blob.*. */
+export const MAX_HOST_TOOL_CONTENT_BLOCKS = 32;
+export const MAX_HOST_TOOL_IMAGE_BLOCKS = 8;
+export const MAX_HOST_TOOL_IMAGE_BYTES = 10 * 1024 * 1024;
+export const HOST_TOOL_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
+
+export function requireHostToolBlocks(revision: number): void {
+  if (revision < 8) {
+    throw new HostProtocolError('invalid_params', 'Host tool result blocks require protocol revision 8.', {
+      reason: 'host_tool_blocks_unsupported',
+    });
+  }
+}
 
 /**
  * The longest answer to a `host_tool_review` request, in characters. It lives

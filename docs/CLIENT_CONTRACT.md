@@ -108,6 +108,10 @@ Host owner 实际销毁视图服务时，先停止新的读取、刷新和监听
 
 启动历史进程恢复由取得独占 Owner 和 Session 存储所有权的共享 Host 在就绪前执行；连接客户端不重复扫描。退出收尾仅处理本进程精确注册的子进程，保留 Job、supervisor、实际退出及持久化清理结果的验证。私有 embedded Runtime 和被动 connect 不执行共享 Host 的全局恢复。预检对已认领且验证过 admission 的 Actor 使用现场控制器，其余读取规范 Actor 元数据；仍覆盖全部 admitted、未归档 Session，保留并发写入、文件身份和 Owner 检查，忙时持久化不妨碍读取现场状态。恢复列表索引不构成空闲证明。
 
+### 通过 stdio 连接本机共享 Host（v2，未发布）
+
+`kodax host connect --stdio` 复用本机启动器查找或启动共享 Host，父进程以 `owner` 身份发送不带 `auth` 的 `kodax/2` 握手。每个并发窗口使用独立的 `(instanceId, instanceSecret)`。stdin EOF 只断开此连接，桥接进程不会自动停止共享 Host、重连或重放请求。Windows 上直接启动程序，避免 `cmd.exe /C kodax.cmd`，不套 Job 或启用 `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`。详见[接入指南](../public_docs/sdk/host-client.zh-CN.md#通过-stdio-连接共享-host)和[协议参考](../public_docs/sdk/host-protocol-reference.md#the-stdio-binding)。
+
 ### 自己的 Host（v2，未发布）
 
 应用独占 Agent 时运行只服务自己的 Host（ADR-094）。它就是 `kodax host serve` 的 Host，v2 契约全部适用；下面只列不同之处。用法见 [A Host of your own](../public_docs/sdk/host-client.md#a-host-of-your-own)。
@@ -348,6 +352,24 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
 - **`lease.request`（`kind: 'host_tool'`）可选 `toolCallId?: string`**：不透明调用关联 id，与同一次调用在 `tool:before` / `tool:after` 和 `permission.toolCallId` 中看到的字符串相同；经 `tool_call` 桥接调用时格式为 `<outerId>:<toolName>`。客户端只做相等比较，不解析其内部结构；`callId` 仍是 `lease.complete` 的键。无模型调用 id 时（如内部调用）可省略该字段；`host_tool_review` 与 `lease.call.get` 不添加 `toolCallId`。
 - **协议版本不变**：上述协议字段直接并入尚未发布的 `HOST_PROTOCOL_REVISION = 6`，不递增 revision。
 - **出借工具发现收口**：删除运行上下文中的 Host 目录段，`host` 能力提供者不再响应 `mcp_search`；仅绑定出借工具、没有真实 MCP 服务器的 Run 不再暴露 `mcp_search` / `mcp_describe` / `mcp_call`，出借工具统一经 `tool_search` 发现。
+
+### 出借工具的图文结果（FEATURE_342，协议 revision 8）
+
+`lease.complete`（`kind: 'host_tool'`）的 `result.content` 继续支持字符串。仅在握手 `revision >= 8` 时发送 1–32 个有序块，每个块为 `{ type: 'text', text }` 或 `{ type: 'image', blobId, mediaType?, retention? }`。最多 8 张图，单图不超过 10 MiB。默认 1 MiB 的结果上限只计算 JSON，上传字节另计。详见[出借工具返回图片](../public_docs/sdk/host-platform.zh-CN.md#出借工具返回图片)。
+
+1. 客户端在 `lease.request` 指定的 Session 内用 `blob.begin/write/commit` 上传图片。用原 `callId` 回答，图片只引用已提交的 `b_…`。等待 `run.wait` 时必须继续处理通知和上传响应。收到匹配的 `lease.cancel` 后停止上传。
+2. Host 根据待结算调用的 `sessionId` 校验归属、提交状态、MIME 和大小。允许 `image/png`、`image/jpeg`、`image/webp`、`image/gif`。超时、已取消或已完成的调用返回 `already_settled`，无需再查图片。
+3. 结算后由 Run 解码，损坏图片仅替换该块为不可用提示。Run 在 `script_exec` 投影前将通过准入的图片固定到 Session `.media` 并登记 `observationId`，保留同行文字、其他图片和 `structuredContent`。无 `retention` 时也持久化，上传缓存过期及 `session.fork` 后仍可用视图附件 ID 调用 `blob.read`。
+4. `retention: { slot, keepLatest, evictAt?, label? }` 中的 `slot` 和 `label` 均为非空白字符串，最长 128 字符。`keepLatest` 为 1–64 的整数，`evictAt` 为 `keepLatest` 到 128 的整数，默认 `max(keepLatest * 2, keepLatest + 2)`。同槽位图片数超过阈值时，模型请求只保留最近 `keepLatest` 张图片，规范历史保持不变。折叠标记里的 `observationId` 可供 `visual_inspect` 回看。
+
+| 拒收条件 | `kodaxCode` | `reason` |
+|---|---|---|
+| 跨 Session、缺失、未提交或使用附件 ID（`a_…`） | `not_found` | `blob_not_found` |
+| 上传的 MIME 不在允许范围内 | `invalid_params` | `attachment_not_image` |
+| 块中指定的 `mediaType` 与上传声明不符 | `invalid_params` | `attachment_media_type_mismatch` |
+| 图片超过 8 张 | `invalid_params` | `too_many_images` |
+| 单张图片超过 10 MiB | `limit_exceeded` | `blob_too_large` |
+| 非法块、块数或保留参数 | `invalid_params` | — |
 
 ## 身份、状态与事实权威
 

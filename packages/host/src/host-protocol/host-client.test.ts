@@ -627,6 +627,22 @@ describe('answering the Host for a call of a leased tool', () => {
     });
   });
 
+  it('keeps blocks off a pre-revision 8 link and answers an incompatible handler without leaving the Host waiting', async () => {
+    const sequence = hostSequence(() => ({ status: 'accepted' }));
+    const onError = vi.fn();
+    const host = await client(sequence.open, onError);
+    const result = { content: [{ type: 'image' as const, blobId: 'b_' + '1'.repeat(64) }] };
+    await expect(host.call('lease.complete', {
+      requestId: createRequestId(), kind: 'host_tool', callId: call.callId, result,
+    })).rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+    host.answerToolCalls(() => result);
+    sequence.latest().notify('lease.request', call);
+    await vi.waitFor(() => expect(answers(sequence.latest())).toEqual([{
+      requestId: expect.any(String), kind: 'host_tool', callId: call.callId, error: 'host_tool_failed',
+    }]));
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ kodaxCode: 'invalid_params' }));
+  });
+
   it('aborts the tool handler signal on lease.cancel and suppresses redundant lease.complete', async () => {
     const onError = vi.fn();
     const sequence = hostSequence(() => ({ status: 'accepted' }));
