@@ -31,7 +31,7 @@ export const HOST_BLOB_LIMITS: HostBlobLimits = {
 };
 
 /** An upload nobody wrote to, or a blob nobody used, for this long was given up on. */
-const UNUSED_BLOB_MS = 24 * 60 * 60 * 1000;
+export const UNUSED_BLOB_MS = 24 * 60 * 60 * 1000;
 const BLOB_ID = /^b_([a-f0-9]{64})$/;
 const BLOB_FILE = /^([a-f0-9]{64})(?:\.part)?$/;
 

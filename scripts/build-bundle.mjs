@@ -672,6 +672,9 @@ log(`Copying provider-capabilities.json → ${path.relative(repoRoot, capJsonDst
 cpSync(capJsonSrc, capJsonDst);
 cpSync(path.join(repoRoot, 'packages/coding/src/self-knowledge/manual-topics.json'), path.join(distDir, 'manual-topics.json'));
 cpSync(path.join(repoRoot, 'packages/coding/src/prompts/static-text.json'), path.join(distDir, 'static-text.json'));
+for (const file of ['host-protocol.contract.json', 'host-protocol.conformance.json']) {
+  cpSync(path.join(repoRoot, 'packages/host/src/host-protocol', file), path.join(distDir, file));
+}
 cpSync(path.join(repoRoot, 'packages/host/src/windows-native-scripts.json'), path.join(distDir, 'windows-native-scripts.json'));
 cpSync(path.join(repoRoot, 'packages/agent/src/runtime/windows-effect-job-programs.json'), path.join(distDir, 'windows-effect-job-programs.json'));
 cpSync(path.join(repoRoot, 'packages/host/src/common/generated-config-templates.json'), path.join(distDir, 'generated-config-templates.json'));

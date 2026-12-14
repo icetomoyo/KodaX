@@ -14,6 +14,7 @@ import {
   HOST_TOOL_IMAGE_TYPES, HostProtocolError, hostRpcNotification, MAX_HOST_TOOL_IMAGE_BLOCKS, MAX_HOST_TOOL_IMAGE_BYTES, newHostIncident,
   requireHostToolBlocks,
 } from '../host-protocol/codec.js';
+import { requireLeaseAnswer } from '../host-protocol/lease-answer.js';
 import type { HostLeaseCancel, HostLeaseRequest } from '../host-protocol/lease.js';
 import type { HostInitializeParams, HostLimits, HostMethodName, HostParams } from '../host-protocol/methods.js';
 import type {
@@ -173,13 +174,7 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
   },
   'lease.complete': async (params, caller) => {
     const { engine } = caller;
-    const answer = params.kind === 'credential' ? params.credential
-      : params.kind === 'host_tool' ? params.result : params.facts;
-    if ((answer === undefined) === (params.error === undefined)) {
-      throw new HostProtocolError('invalid_params', 'An answer carries the error or what was asked for, and not both.', {
-        reason: 'answer_required',
-      });
-    }
+    requireLeaseAnswer(params);
     const ok = params.kind === 'credential'
       ? await engine('credential.supply', (_host, { reverseBridge }) => reverseBridge.supplyCredential(
         defined({ requestId: params.callId, credential: params.credential, error: params.error })))

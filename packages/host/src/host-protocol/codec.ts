@@ -40,7 +40,7 @@ export const MAX_HOST_TOOL_TIMEOUT_MS = 3_600_000;
  * What a client should do about a failure. The set is closed: a new code needs
  * a new revision. `rpc` is the JSON-RPC error code that carries it.
  */
-const ERROR_CODES = {
+export const ERROR_CODES = {
   invalid_params: { rpc: -32602, retryable: false },
   method_not_found: { rpc: -32601, retryable: false },
   internal: { rpc: -32603, retryable: false },
@@ -63,8 +63,8 @@ export type HostErrorCode = keyof typeof ERROR_CODES;
 export const HOST_ERROR_CODES = Object.keys(ERROR_CODES) as readonly HostErrorCode[];
 
 /** JSON-RPC codes for a frame that is not a usable message at all. */
-const RPC_PARSE_ERROR = -32700;
-const RPC_INVALID_REQUEST = -32600;
+export const RPC_PARSE_ERROR = -32700;
+export const RPC_INVALID_REQUEST = -32600;
 
 export interface HostErrorData {
   readonly kodaxCode: HostErrorCode;
@@ -76,6 +76,7 @@ export interface HostErrorData {
   readonly incidentId?: string;
 }
 
+export const MAX_RPC_ID_UNITS = 128;
 export type HostRpcId = string | number;
 
 /** One failure the client is not shown. The client gets `incidentId`; the Host log keeps it with what went wrong. */
@@ -285,7 +286,7 @@ function invalid(id: HostRpcId | null, message: string, reason: string, rpcCode 
 
 function isHostRpcId(value: unknown): value is HostRpcId {
   return typeof value === 'string'
-    ? value.length > 0 && value.length <= 128
+    ? value.length > 0 && value.length <= MAX_RPC_ID_UNITS
     : typeof value === 'number' && Number.isSafeInteger(value);
 }
 

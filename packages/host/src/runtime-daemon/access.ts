@@ -13,7 +13,7 @@ export type RuntimeConnectionRole = 'owner' | 'user' | 'service';
  */
 export type RuntimeMethodPlane = 'data' | 'settings' | 'trusted' | 'local';
 
-const ROLE_PLANES: Readonly<Record<RuntimeConnectionRole, ReadonlySet<RuntimeMethodPlane>>> = {
+export const ROLE_PLANES: Readonly<Record<RuntimeConnectionRole, ReadonlySet<RuntimeMethodPlane>>> = {
   owner: new Set<RuntimeMethodPlane>(['data', 'settings', 'trusted', 'local']),
   user: new Set<RuntimeMethodPlane>(['data', 'settings']),
   service: new Set<RuntimeMethodPlane>(['data', 'trusted']),
@@ -28,7 +28,7 @@ export function runtimeRoleHasPlane(role: RuntimeConnectionRole | undefined, pla
 const REGISTRATION_REFUSAL = "External Agent registrations stay with the owner on the Host's machine.";
 
 /** Methods a role may not call although it reaches their plane, each with why. */
-const ROLE_REFUSALS: Readonly<Record<RuntimeConnectionRole, Readonly<Record<string, string>>>> = {
+export const ROLE_REFUSALS: Readonly<Record<RuntimeConnectionRole, Readonly<Record<string, string>>>> = {
   owner: {},
   user: Object.fromEntries([
     'agent.registration.list', 'agent.registration.upsert', 'agent.registration.setEnabled', 'agent.registration.remove',

@@ -37,11 +37,11 @@ export type RuntimeDaemonReverseCall =
 
 export type RuntimeDaemonReverseCallSink = (call: RuntimeDaemonReverseCall) => void;
 
-const DEFAULT_REVERSE_CALL_TIMEOUT_MS = 60_000;
-const DEFAULT_HOST_TOOL_MAX_RESULT_BYTES = 1_048_576;
+export const DEFAULT_REVERSE_CALL_TIMEOUT_MS = 60_000;
+export const DEFAULT_HOST_TOOL_MAX_RESULT_BYTES = 1_048_576;
 const MAX_HOST_TOOLS_PER_LEASE = 64;
 const MAX_HOST_TOOL_TEXT_LENGTH = 4_096;
-const MAX_HOST_TOOL_INVOCATION_STATES = 1_000;
+export const MAX_HOST_TOOL_INVOCATION_STATES = 1_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const HOST_TOOL_LEASE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 interface CredentialLeaseRecord extends RuntimeCredentialLease {

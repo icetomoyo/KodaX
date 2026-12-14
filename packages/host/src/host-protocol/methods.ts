@@ -12,7 +12,7 @@ import { CATALOG_METHODS } from './catalog.js';
 import { CONFIG_METHODS } from './config.js';
 import { DEVICE_METHODS } from './device.js';
 import { EXTENSION_METHODS } from './extension.js';
-import { HOST_PROTOCOL } from './codec.js';
+import { HOST_PROTOCOL, MAX_RPC_ID_UNITS } from './codec.js';
 import { HISTORY_METHODS } from './history.js';
 import { HOST_ADMIN_METHODS } from './host.js';
 import { INTERACTION_METHODS } from './interaction.js';
@@ -31,7 +31,7 @@ import { WORKSPACE_METHODS } from './workspace.js';
 export { hostCommandParams, hostList, hostParams, hostResult } from './schema.js';
 export type { HostMethodRegistry, HostMethodSpec, HostPrimitive } from './schema.js';
 
-const RpcId = z.union([z.string().min(1).max(128), z.int()]);
+export const RpcId = z.union([z.string().min(1).max(MAX_RPC_ID_UNITS), z.int()]);
 
 const InitializeParams = hostParams({
   protocol: z.literal(HOST_PROTOCOL),
@@ -179,7 +179,7 @@ export type HostLocalResult<Method extends HostMethodName> =
   SpecOf<Method> extends { readonly localResult: infer Schema } ? SchemaOutput<Schema> : HostResult<Method>;
 
 /** The whole contract as plain data: what the drift test records and what other languages generate from. */
-export function hostMethodContract(): Record<string, unknown> {
+export function hostMethodContract() {
   return Object.fromEntries(Object.entries(HOST_METHODS as HostMethodRegistry).map(([name, spec]) => [name, {
     primitive: spec.primitive,
     ...(spec.resend !== undefined ? { resend: spec.resend } : {}),

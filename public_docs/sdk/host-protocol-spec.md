@@ -1,0 +1,186 @@
+# Implementing a KodaX Host protocol v2 client
+
+These rules apply to `kodax/2` revision 8. For integration choices see the
+[SDK overview](overview.md). For a TypeScript implementation see the
+[Host client guide](host-client.md). The generated
+[method reference](host-protocol-reference.md) lists the request and reply fields.
+
+## Pin the contract and run the fixtures
+
+Use both files from one package version or one
+[GitHub Release tag](https://github.com/icetomoyo/KodaX/releases).
+Verify each download with its `.sha256` file or the release `SHA256SUMS`.
+
+| npm export | Release asset |
+|---|---|
+| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev8.contract.json` |
+| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev8.conformance.json` |
+
+Read the contract as a directory of JSON Schema 2020-12 fragments.
+`contractFormat` versions this directory independently of the wire revision.
+Check that `protocol` and `revision` match across the two files. Run each row
+in the four fixture arrays independently and compare with `expected`.
+
+- `codec` contains raw frame strings, including broken JSON. Compare the
+  envelope kind and the indicated id, error code or decoded error fields.
+- `viewSync` tests either a position (`current`, `patch`) or an atomic
+  operation list (`view`, `ops`). Use a generic view, preserve the original,
+  and compare the complete result, including unknown keys.
+- `closeCodes` maps each numeric code to an action and a client error.
+- `wireSamples` contains decoded frames. Check the envelope first. Select
+  the schema by method or by `responseTo` for a success. Check request
+  parameters strictly and decode Host outputs tolerantly. `reject` means
+  Host Zod validation failed, including retention checks absent from the
+  generated schema. After validation check for `answer_required` and
+  `host_tool_blocks_unsupported` as described below. Use the row's
+  `revision` when supplied. `accept` covers only these fixture checks.
+  No live Session, blob store, credential or access check is implied.
+
+## Connect and negotiate
+
+Send one UTF-8 JSON-RPC 2.0 object per frame. Send `initialize` first and
+wait for its success. Stay within `preInitializeFrameChars` and
+`initializeTimeoutMs`. Offer your highest revision and use the lower of
+the two peers' revisions. Use the returned `methods`, `locks` and `limits`
+on each connection. Check `restricted` parameter paths against the role's
+planes. Probe and startup connections have only `access.probeMethods`.
+
+- Over WebSocket use `/v2`. For HTTP fallback, POST an empty body to
+  `/v2/events`. Read the SSE `open` event's `stream`. POST that name followed
+  by LF and one or more LF-separated frames to `/v2/messages`, one POST at
+  a time. Limit each frame to `maxFrameBytes` and the entire UTF-8 body
+  including stream name and separators to `maxFrameBytes` + 64 bytes
+  (default `maxHttpMessagesBodyBytes`). An oversized body gets HTTP 413.
+  Read frames from `message` events and close codes from `close`.
+- For stdio send one line per frame terminated by LF. Omit `auth`. Read
+  stdout for frames and drain stderr separately. EOF ends the connection
+  without a close code. An oversized line ends the link.
+- `kodax host connect --stdio` finds or starts a shared Host and handles
+  IPC authentication. Closing stdin detaches this client. The bridge
+  forwards `host.draining` and never reconnects or replays calls.
+- `kodax host serve --stdio --home <dir>` runs a private Host exclusively
+  on `<dir>/.kodax`. Closing stdin starts shutdown. See the
+  [stdio binding](host-protocol-reference.md#the-stdio-binding) for exit codes.
+
+Reuse `instanceId` and `instanceSecret` across reconnects. Give concurrent
+clients separate pairs. A new connection with the same pair replaces the old
+one. Renew an expiring credential with `auth.renew` before `expiresAt` using
+the same subject and role. If `limits.idleTimeoutMs` is present, send `ping`
+during quiet periods. The SDK checks every third of the interval and pings
+if it has sent nothing in that period.
+
+## Decode and retry
+
+Use a safe integer or a string of 1–128 UTF-16 code units (`maxRpcIdUnits`)
+as each outstanding request's `id`. JSON Schema `maxLength` counts code points.
+Check Host string limits in UTF-16 units too, including `preInitializeFrameChars`.
+An id of 65 😀 characters takes 130 units and fails with `-32600`.
+Preserve its type in replies. Omit it for notifications, which get no reply.
+Only failures may carry `id: null`. Malformed JSON gets `-32700`. Batches
+and positional parameters get `-32600`. A success carries an object result.
+
+Send only declared method parameters. The Host rejects unknown fields
+on strict input objects. Output schemas describe what this Host emits.
+Clients **must accept extra fields at every depth** in `result`, `localResult`,
+error data and server notification `params` or `localParams`, even where
+a schema says `additionalProperties: false`. Continue checking known fields.
+Use local variants for the local plane when supplied.
+
+Branch on `error.data.kodaxCode`. Treat an unknown code as `internal` with
+`retryable: false` and reason `unknown_error_code:<code>`. Show `reason` and
+`incidentId` for diagnosis. Honor `retryAfterMs` when retrying.
+
+A command's `requestId` identifies one intent across connections. Use a new
+one for each new intent. `request.cancel` names the outstanding RPC `id`.
+After link loss, queries can be repeated. Retry `resend: auto` commands
+with unchanged parameters and the same `requestId`. A reply can reflect
+current state. Reusing an id for a different intent can give `conflict`.
+For `noResendCommands` that may have arrived, surface `unknown_outcome`
+and reconcile by reading state. After sending an `endsClientCommands`
+command, a lost link ends the client. A refusal leaves it usable.
+
+On `host.draining` start no work and continue reading until disconnect.
+Follow the matching `closeCodes` entry’s `action` on network closure. `stop` ends recovery,
+`reconnect` opens a new link (refresh credentials first for 4401), and
+`back_off` delays the first attempt. Unknown codes such as 1006 mean
+`reconnect` with retryable `unavailable`. Reinitialize on each new link.
+
+## Synchronize a view
+
+Choose a fresh `subscriptionId` before `view.subscribe`. Buffer matching
+`view.patch` notifications until the snapshot arrives. Install its view,
+`epoch` and `seq`, then replay buffered patches in arrival order. Ignore
+messages for obsolete links or subscriptions. `view.reset` replaces the
+snapshot and position. `view.closed` ends the subscription.
+
+Apply a patch only for the same epoch and exactly `seq + 1`. Apply its
+operations in order to a working copy. Publish the copy and advance the
+position together only after all operations succeed.
+
+- `item.put` first removes an existing item with the same id. Insert the
+  entire replacement immediately before `before`, or last if omitted.
+  To update in place, name the following item if there is one.
+- `item.remove` removes the named item.
+- `item.append` appends to `text` only. Increase `textTotal` by the appended
+  length only if the total was already present.
+- `set` replaces a top-level key. An absent `value` deletes the key.
+  JSON `null` sets it to null. Preserve unfamiliar keys and item fields.
+
+A missing target or anchor gives `missing_item`. An unknown operation,
+an unsupported append field or `set` on `items` gives `unknown_op`.
+On either failure, a gap, repeat or epoch change, discard the patch,
+keep the old copy intact and resubscribe for a fresh snapshot. Unsubscribe
+the old id when possible. Resubscribe after reconnecting as well.
+
+Count text lengths and offsets in **UTF-16 code units**. `A` and `好` each
+add one, `😀` adds two. `ViewItem.textTotal` counts the full text when
+`text` is a suffix. Its start is the total minus the suffix length.
+`ToolCall.inputTotal` counts the full input when `inputText` is a prefix.
+For Session views, `viewSync.itemTextUnits` caps the suffix at 6144 units.
+The start advances in `itemTextStep` increments (3072), adjusted to avoid
+splitting surrogate pairs. Tool input prefixes use `itemInputUnits` (2048).
+Actor text uses a separate suffix of up to `actorItemTextUnits` (32768).
+Accept a whole item replacement when the displayed window moves.
+
+## Resume leases and upload blobs
+
+A reconnecting holder calls `lease.resume` for each lease. Without an
+instance secret, leases end with the connection. Register again on
+`not_found`, including after a Host restart. A waiting tool call can be
+delivered on resume. A sent call lost in flight can have state `unknown`.
+Check `lease.call.get` and reconcile side effects before considering a new
+call. `not_sent` means it never went out. The Host keeps up to
+`maxHostToolInvocationStates` recent tool call records.
+
+Answer `lease.request` with `lease.complete` using `callId`. Send exactly one
+of `error` or the answer for that kind — `credential` for `credential`,
+`result` for `host_tool`, or `facts` for `host_tool_review`. The handler
+checks this after Zod validation. Both or neither yield `invalid_params`
+with reason `answer_required`. A tool that ran and failed returns
+`result.isError`. Sending `error` instead reports an
+unknown outcome. Stop work on a matching best-effort `lease.cancel` and
+suppress a late completion. `already_settled` ends the exchange.
+
+The default reverse call timeout is 60000 ms (`defaultReverseCallTimeoutMs`).
+A tool can specify `timeoutMs`. The Host measures the whole wire `result`
+as compact JSON in UTF-8, excluding uploaded blob bytes. The default limit
+is 1 MiB (`defaultHostToolMaxResultBytes`). Host settings can override both defaults.
+
+Revision 7 accepts a string for tool `result.content`. Blocks require
+revision 8 or later (`host_tool_blocks_unsupported` on older revisions).
+Respect the block, image count and image
+size limits. Each image needs a committed `blobId` in the call's Session.
+An explicit `mediaType` must match the upload. For a retention slot,
+check `evictAt >= keepLatest` whenever `evictAt` is present. The generated
+JSON Schema omits both this comparison and the answer exclusivity rule.
+
+1. Hash the original bytes with SHA-256. Send the lowercase hex digest,
+   media type and byte length to `blob.begin`. Equal bytes in one Session
+   share a blob. Keep the returned opaque `blobId`.
+2. Resume at `received` **bytes**. Send base64 chunks up to
+   `blobChunkBytes` decoded bytes with `blob.write`. Advance to the returned
+   `received`. Repeat a lost write unchanged. Never skip ahead.
+3. When `received` equals `byteLength`, even immediately after begin, call
+   `blob.commit`. A hash mismatch discards the upload.
+4. For `blob.read`, follow `nextCursor` until absent. Verify the whole
+   length and digest. Restart from the beginning on `resync_required`.

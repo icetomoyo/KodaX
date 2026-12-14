@@ -41,6 +41,10 @@ const DISCONNECT_GRACE_MS = 30_000;
 /** Room in a posted body for the stream's name and the line after it. */
 const MAX_STREAM_NAME_BYTES = 64;
 
+export function maxHttpMessagesBodyBytes(maxFrameBytes: number): number {
+  return maxFrameBytes + MAX_STREAM_NAME_BYTES;
+}
+
 export interface HostNetworkTransport {
   send(frame: string): void;
   /** Hangs up after what was already sent, with the close code for `reason`. */
@@ -255,7 +259,7 @@ export async function startHostNetworkListener(options: HostNetworkListenerOptio
     const { origin } = request.headers;
     let body: string | undefined;
     try {
-      body = await readRequestBody(request, options.maxFrameBytes + MAX_STREAM_NAME_BYTES);
+      body = await readRequestBody(request, maxHttpMessagesBodyBytes(options.maxFrameBytes));
     } catch {
       // The client went away mid-request; there is no one to answer.
       response.destroy();
