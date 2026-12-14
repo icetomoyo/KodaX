@@ -353,6 +353,24 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
 - **协议版本不变**：上述协议字段直接并入尚未发布的 `HOST_PROTOCOL_REVISION = 6`，不递增 revision。
 - **出借工具发现收口**：删除运行上下文中的 Host 目录段，`host` 能力提供者不再响应 `mcp_search`；仅绑定出借工具、没有真实 MCP 服务器的 Run 不再暴露 `mcp_search` / `mcp_describe` / `mcp_call`，出借工具统一经 `tool_search` 发现。
 
+### 出借工具的图文结果（FEATURE_342，协议 revision 8）
+
+`lease.complete`（`kind: 'host_tool'`）的 `result.content` 继续支持字符串。仅在握手 `revision >= 8` 时发送 1–32 个有序块，每个块为 `{ type: 'text', text }` 或 `{ type: 'image', blobId, mediaType?, retention? }`。最多 8 张图，单图不超过 10 MiB。默认 1 MiB 的结果上限只计算 JSON，上传字节另计。详见[出借工具返回图片](../public_docs/sdk/host-platform.zh-CN.md#出借工具返回图片)。
+
+1. 客户端在 `lease.request` 指定的 Session 内用 `blob.begin/write/commit` 上传图片。用原 `callId` 回答，图片只引用已提交的 `b_…`。等待 `run.wait` 时必须继续处理通知和上传响应。收到匹配的 `lease.cancel` 后停止上传。
+2. Host 根据待结算调用的 `sessionId` 校验归属、提交状态、MIME 和大小。允许 `image/png`、`image/jpeg`、`image/webp`、`image/gif`。超时、已取消或已完成的调用返回 `already_settled`，无需再查图片。
+3. 结算后由 Run 解码，损坏图片仅替换该块为不可用提示。Run 在 `script_exec` 投影前将通过准入的图片固定到 Session `.media` 并登记 `observationId`，保留同行文字、其他图片和 `structuredContent`。无 `retention` 时也持久化，上传缓存过期及 `session.fork` 后仍可用视图附件 ID 调用 `blob.read`。
+4. `retention: { slot, keepLatest, evictAt?, label? }` 中的 `slot` 和 `label` 均为非空白字符串，最长 128 字符。`keepLatest` 为 1–64 的整数，`evictAt` 为 `keepLatest` 到 128 的整数，默认 `max(keepLatest * 2, keepLatest + 2)`。同槽位图片数超过阈值时，模型请求只保留最近 `keepLatest` 张图片，规范历史保持不变。折叠标记里的 `observationId` 可供 `visual_inspect` 回看。
+
+| 拒收条件 | `kodaxCode` | `reason` |
+|---|---|---|
+| 跨 Session、缺失、未提交或使用附件 ID（`a_…`） | `not_found` | `blob_not_found` |
+| 上传的 MIME 不在允许范围内 | `invalid_params` | `attachment_not_image` |
+| 块中指定的 `mediaType` 与上传声明不符 | `invalid_params` | `attachment_media_type_mismatch` |
+| 图片超过 8 张 | `invalid_params` | `too_many_images` |
+| 单张图片超过 10 MiB | `limit_exceeded` | `blob_too_large` |
+| 非法块、块数或保留参数 | `invalid_params` | — |
+
 ## 身份、状态与事实权威
 
 普通提问由 Host 默认无限等待，允许用户明确跳过，不设置 `required` 作答约束。
