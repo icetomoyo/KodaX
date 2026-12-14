@@ -159,14 +159,28 @@ export function createRuntimeDaemonLineParser(
   };
 }
 
+interface RuntimeDaemonConnectOptions {
+  readonly connectTimeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+/** Connect to local IPC without sending frames or installing a protocol parser. */
+export async function connectRuntimeDaemonSocket(
+  endpoint: RuntimeDaemonEndpoint,
+  options: RuntimeDaemonConnectOptions = {},
+): Promise<net.Socket> {
+  const socket = net.createConnection(endpoint.path);
+  await waitForConnect(socket, options.connectTimeoutMs, options.signal);
+  return socket;
+}
+
 /** Opens the link a v2 client speaks over the local endpoint. */
 export function dialRuntimeDaemonHostRpc(
   endpoint: RuntimeDaemonEndpoint,
-  options: { readonly connectTimeoutMs?: number; readonly signal?: AbortSignal } = {},
+  options: RuntimeDaemonConnectOptions = {},
 ): HostRpcDial {
   return async (events) => {
-    const socket = net.createConnection(endpoint.path);
-    await waitForConnect(socket, options.connectTimeoutMs, options.signal);
+    const socket = await connectRuntimeDaemonSocket(endpoint, options);
     const parser = createRuntimeDaemonLineParser(events.frame);
     const drop = (message: string, error: Error): void => {
       emitKodaXDiagnostic({

@@ -37,9 +37,7 @@ import {
 import { dialRuntimeDaemonHostRpc } from './runtime-daemon/transport.js';
 import { compareSemanticVersions } from './semantic-version.js';
 
-export interface LaunchLocalHostOptions {
-  /** Who connects once the Host runs. */
-  readonly client: HostRpcClientOptions['client'];
+export interface EnsureLocalHostEndpointOptions {
   /** Base directory containing .kodax, matching CLI --home. */
   readonly homeDir?: string;
   /** Used only by a Host this call starts. */
@@ -51,10 +49,21 @@ export interface LaunchLocalHostOptions {
   readonly signal?: AbortSignal;
   /** A Host this call starts stops about 30 seconds after its last client leaves. */
   readonly exitWhenIdle?: boolean;
+  readonly onStartupProgress?: (progress: ClientStartupProgress) => void | Promise<void>;
+}
+
+export interface LaunchLocalHostOptions extends EnsureLocalHostEndpointOptions {
+  /** Who connects once the Host runs. */
+  readonly client: HostRpcClientOptions['client'];
   /** The client asks the Host to keep running after it leaves. */
   readonly persistent?: boolean;
-  readonly onStartupProgress?: (progress: ClientStartupProgress) => void | Promise<void>;
   readonly onError?: (error: unknown) => void;
+}
+
+export interface LocalHostEndpoint extends Pick<RuntimeDaemonEnsuredProcess, 'endpoint' | 'paths'> {
+  readonly token: string;
+  readonly hostId: string;
+  readonly profile: string;
 }
 
 export interface LaunchedLocalHost {
@@ -118,8 +127,32 @@ export function chooseReplacement(input: {
   return { kind: 'use' };
 }
 
-/** Starts the Host of the home when none runs, replaces an idle older one, and connects the client to it. */
-export async function launchLocalHost(options: LaunchLocalHostOptions): Promise<LaunchedLocalHost> {
+/** Resolve a healthy Host without registering a client. The caller must verify hostId when it connects. */
+export function ensureLocalHostEndpoint(options: EnsureLocalHostEndpointOptions): Promise<LocalHostEndpoint> {
+  return withLocalHost(options, async target => target);
+}
+
+/** Keep the startup gate until the client's handshake confirms the selected Host. */
+export function launchLocalHost(options: LaunchLocalHostOptions): Promise<LaunchedLocalHost> {
+  return withLocalHost(options, async (target, launch, persistent) => {
+    launch.progress({ stage: 'connecting' });
+    const rpc = await connectHostRpc(dialRuntimeDaemonHostRpc(target.endpoint), {
+      client: options.client,
+      auth: { scheme: 'ipc', token: target.token },
+      ...(persistent ? { lifecycle: 'persistent' as const } : {}),
+      handshakeTimeoutMs: remaining(launch),
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    });
+    return { rpc, profile: target.profile };
+  });
+}
+
+type UseEndpoint<T> = (target: LocalHostEndpoint, launch: Launch, persistent: boolean) => Promise<T>;
+
+async function withLocalHost<T extends LocalHostEndpoint | LaunchedLocalHost>(
+  options: EnsureLocalHostEndpointOptions & { readonly persistent?: boolean },
+  use: UseEndpoint<T>,
+): Promise<T> {
   const launch: Launch = {
     options,
     deadline: Date.now() + (options.startupTimeoutMs ?? 60_000),
@@ -129,7 +162,7 @@ export async function launchLocalHost(options: LaunchLocalHostOptions): Promise<
   try {
     const release = await acquireStartupGate(launch);
     try {
-      return await launchAdmitted(launch);
+      return await launchAdmitted(launch, use, options.persistent === true);
     } finally {
       release();
     }
@@ -139,7 +172,7 @@ export async function launchLocalHost(options: LaunchLocalHostOptions): Promise<
 }
 
 interface Launch {
-  readonly options: LaunchLocalHostOptions;
+  readonly options: EnsureLocalHostEndpointOptions;
   readonly deadline: number;
   readonly homeDir: string;
   readonly configHome: string;
@@ -166,8 +199,9 @@ async function acquireStartupGate(launch: Launch): Promise<() => void> {
   }
 }
 
-async function launchAdmitted(launch: Launch): Promise<LaunchedLocalHost> {
-  let persistent = launch.options.persistent === true;
+async function launchAdmitted<T extends LocalHostEndpoint | LaunchedLocalHost>(
+  launch: Launch, use: UseEndpoint<T>, persistent: boolean,
+): Promise<T> {
   let replacements = 0;
   let contention = 0;
   for (;;) {
@@ -195,12 +229,20 @@ async function launchAdmitted(launch: Launch): Promise<LaunchedLocalHost> {
       if (step.kind === 'refuse') throw refusal(step.reason, found);
     }
     if (found.build?.fingerprint !== LOCAL_RUNTIME_BUILD.fingerprint) reportCompatibleHost(found);
-    const rpc = await connectClient(launch, ensured, persistent);
+    const { endpoint, paths } = ensured;
+    const token = readRuntimeDaemonToken(paths);
+    if (token === undefined) {
+      throw new HostProtocolError('unavailable', 'The Host of this home published no local credential.', {
+        reason: 'connect_failed', retryable: false,
+      });
+    }
+    const result = await use({ endpoint, paths, token, hostId: found.id, profile: paths.profile }, launch, persistent);
+    const rpc = 'rpc' in result ? result.rpc : undefined;
     if (await sameHostStillServes(launch, rpc, found, shared)) {
       launch.progress({ stage: 'ready' });
-      return { rpc, profile: ensured.paths.profile };
+      return result;
     }
-    rpc.close();
+    rpc?.close();
   }
 }
 
@@ -265,37 +307,19 @@ function localBuild(): LocalHostBuild {
   };
 }
 
-/** Connects the client to the Host the launcher settled on. */
-async function connectClient(launch: Launch, ensured: RuntimeDaemonEnsuredProcess, persistent: boolean): Promise<HostRpcClient> {
-  const token = readRuntimeDaemonToken(ensured.paths);
-  if (token === undefined) {
-    throw new HostProtocolError('unavailable', 'The Host of this home published no local credential.', {
-      reason: 'connect_failed', retryable: false,
-    });
-  }
-  launch.progress({ stage: 'connecting' });
-  return connectHostRpc(dialRuntimeDaemonHostRpc(ensured.endpoint), {
-    client: launch.options.client,
-    auth: { scheme: 'ipc', token },
-    ...(persistent ? { lifecycle: 'persistent' as const } : {}),
-    handshakeTimeoutMs: remaining(launch),
-    ...(launch.options.onError !== undefined ? { onError: launch.options.onError } : {}),
-  });
-}
-
-/** The client reached the Host the launcher decided about, and that Host still owns the Sessions. */
+/** Any connected client reached the selected Host and that Host still owns the Sessions. */
 async function sameHostStillServes(
   launch: Launch,
-  rpc: HostRpcClient,
+  rpc: HostRpcClient | undefined,
   found: RuntimeDaemonProbedHost,
   shared: SharedHost,
 ): Promise<boolean> {
-  if (rpc.handshake.host.id !== found.id) return false;
+  if (rpc && rpc.handshake.host.id !== found.id) return false;
   if (shared === undefined) return true;
   try {
     return (await waitForSessionStorageHost(launch))?.owner.runtimeId === found.id;
   } catch (error: unknown) {
-    rpc.close();
+    rpc?.close();
     throw error;
   }
 }
