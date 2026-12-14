@@ -1,4 +1,5 @@
-import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readdir, rm, unlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Jimp } from 'jimp';
@@ -12,7 +13,10 @@ import {
 } from '@kodax-ai/llm';
 import { NATIVE_PROVIDER_CAPABILITY_PROFILE } from '../../llm/src/providers/capability-profile.js';
 import { createKodaXHost } from './kodax-host.js';
-import { createRequestId } from './host-protocol/host-client.js';
+import { createRequestId, type HostToolHandler } from './host-protocol/host-client.js';
+import { createMcpTestServerFixture } from '@kodax-ai/agent';
+import { sessionVisualMediaDirectory } from '@kodax-ai/agent/media';
+import { createHostBlobStore } from './runtime-daemon/host-blobs.js';
 
 function countToolResultImages(messages: readonly KodaXMessage[]): number {
   let count = 0;
@@ -340,5 +344,196 @@ describe('createKodaXHost rolling image retention & .media auto-pinning (FEATURE
     expect(run.outcome?.status).toBe('completed');
     expect(pinnedObsId).toMatch(/^obs_[a-f0-9-]{36}$/);
     expect(obsCountAfterReturn).toBe(1);
+  }, 30_000);
+});
+
+describe('leased host_tool images (FEATURE_342)', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    clearRuntimeModelProviders();
+    vi.unstubAllEnvs();
+    while (cleanups.length > 0) await cleanups.pop()?.();
+  });
+
+  function resultItems(messages: readonly KodaXMessage[]): KodaXToolResultContentItem[] {
+    const items: KodaXToolResultContentItem[] = [];
+    for (const message of messages) {
+      if (typeof message.content === 'string') continue;
+      for (const block of message.content) {
+        if (block.type !== 'tool_result') continue;
+        if (typeof block.content === 'string') items.push({ type: 'text', text: block.content });
+        else items.push(...block.content);
+      }
+    }
+    return items;
+  }
+
+  async function fixture(toolMode: 'direct' | 'script', withMcp = false) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-lease-images-'));
+    cleanups.push(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+    const home = path.join(root, '.kodax');
+    const turns: (readonly KodaXMessage[])[] = [];
+    type Next = (messages: readonly KodaXMessage[], turn: number) => { name: string; input: Record<string, unknown> } | undefined;
+    let next: Next;
+    vi.stubEnv('KODAX_LEASE_IMAGES_KEY', 'offline');
+    registerModelProvider('lease-images', () => {
+      const provider = createCustomProvider({
+        name: 'lease-images', protocol: 'openai', model: 'fixture', baseUrl: 'https://lease-images.invalid',
+        apiKeyEnv: 'KODAX_LEASE_IMAGES_KEY', imageInput: true, capabilityProfile: { ...NATIVE_PROVIDER_CAPABILITY_PROFILE },
+      });
+      provider.stream = async (messages, tools) => {
+        if (!tools?.some(tool => tool.name === (toolMode === 'direct' ? 'render_frame' : 'script_exec'))) {
+          return { textBlocks: [{ type: 'text', text: '{"isStuck":false}' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+        }
+        const turn = turns.push(messages);
+        const call = next(messages, turn);
+        return call
+          ? { textBlocks: [], thinkingBlocks: [], toolBlocks: [{ type: 'tool_use', id: `call-${turn}`, ...call }], stopReason: 'tool_use' }
+          : { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+      };
+      return provider;
+    });
+    const host = await createKodaXHost({ home, defaultProvider: 'lease-images', defaultModel: 'fixture' });
+    cleanups.push(() => host.close());
+    const client = await host.connect({ client: { name: 'lease-images-test', version: '1' } });
+    cleanups.push(() => client.close());
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(), kind: 'host_tool',
+      tools: [{ name: 'render_frame', description: 'Render a frame', inputSchema: { type: 'object' }, sideEffect: 'none' }],
+    });
+    const mcp = withMcp ? await createMcpTestServerFixture(root) : undefined;
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(), projectRoot: root,
+      ...(mcp ? { mcpServers: { [mcp.serverId]: { ...mcp.servers[mcp.serverId] } } } : {}),
+    });
+    const sessionId = session.id;
+    await client.call('session.settings.update', {
+      requestId: createRequestId(), sessionId, patch: { workMode: 'coding', permissionMode: 'full-access', toolMode },
+    });
+    async function upload(bytes: Buffer) {
+      const { blobId } = await client.call('blob.begin', {
+        requestId: createRequestId(), sessionId, mediaType: 'image/png', byteLength: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      });
+      await client.call('blob.write', { requestId: createRequestId(), sessionId, blobId, offset: 0, data: bytes.toString('base64') });
+      await client.call('blob.commit', { requestId: createRequestId(), sessionId, blobId });
+      return { type: 'image' as const, blobId };
+    }
+    async function execute(plan: Next, handler: HostToolHandler) {
+      next = plan;
+      client.answerToolCalls(handler);
+      const { input } = await client.call('input.submit', {
+        requestId: createRequestId(), sessionId, text: 'Render a frame.', leases: { hostTools: lease.id },
+      });
+      const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 20_000 });
+      expect(run.outcome?.status, JSON.stringify(run.outcome)).toBe('completed');
+      return turns;
+    }
+    return { client, sessionId, leaseId: lease.id, sessionsDir: path.join(home, 'sessions'), upload, execute };
+  }
+
+  it('keeps the prefix stable until the slot folds and looks back at the first frame via visual_inspect', async () => {
+    const { client, sessionId, upload, execute } = await fixture('direct');
+    let index = 0;
+    const turns = await execute((messages, turn) => {
+      if (turn <= 3) return { name: 'render_frame', input: {} };
+      const [observationId] = findFoldedObservationIds(messages);
+      if (turn === 4 && observationId) return { name: 'visual_inspect', input: {
+        question: 'Inspect the first frame', views: [{ label: 'original', observationId }],
+      } };
+    }, async () => ({ content: [{
+      ...await upload(await makeDistinctPng(++index * 40, 120, 50)),
+      retention: { slot: 'viewport', keepLatest: 2, evictAt: 2, label: `view-${index}` },
+    }] }));
+    expect(turns.map(countToolResultImages)).toEqual([0, 1, 2, 2, 3]);
+    const first = resultItems(turns[1]!);
+    expect(resultItems(turns[2]!).slice(0, first.length)).toEqual(first);
+    expect(findFoldedObservationIds(turns[3]!)).toEqual([first.find(item => item.type === 'image')?.observationId]);
+    expect(JSON.stringify(resultItems(turns[3]!))).toContain('view-1');
+    const { items } = await client.call('history.read', { sessionId, limit: 50 });
+    expect(items.filter(item => item.tool?.name === 'render_frame' && item.attachments?.length === 1)).toHaveLength(3);
+  }, 30_000);
+
+  it('preserves typed Script data, neighboring text and the slotted image when a PNG cannot be decoded', async () => {
+    const { upload, execute } = await fixture('script');
+    const bytes = await makeDistinctPng(50, 80, 119);
+    const bad = await upload(bytes.subarray(0, 33)); // PNG header with no pixel data
+    const good = await upload(bytes);
+    const code = `const r = await tools.render_frame({});
+      return [r.data.value.width * r.data.value.height, r.text()];`;
+    const turns = await execute((_, turn) => turn === 1 ? { name: 'script_exec', input: { code } } : undefined,
+      () => ({
+        content: [
+          { type: 'text', text: 'render saved' }, bad, { type: 'text', text: 'preview follows' },
+          { ...good, retention: { slot: 'viewport', keepLatest: 1 } },
+        ],
+        structuredContent: { width: 27, height: 43 },
+      }));
+    const items = resultItems(turns[1]!);
+    const text = items.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    expect(text).toMatch(/1161.*render saved.*image unavailable.*preview follows/is);
+    expect(items.filter(item => item.type === 'image')).toMatchObject([{
+      observationId: expect.stringMatching(/^obs_/), retention: { slot: 'viewport', keepLatest: 1 },
+    }]);
+  }, 30_000);
+
+  it('admits the same leased image through the mcp_call alias', async () => {
+    const { leaseId, upload, execute } = await fixture('direct', true);
+    const frame = await upload(await makeDistinctPng(50, 80, 120));
+    const turns = await execute((_, turn) => turn === 1 ? {
+      name: 'mcp_call', input: { id: `host:${leaseId}:render_frame`, args: {} },
+    } : undefined, () => ({ content: [frame] }));
+    const items = resultItems(turns[1]!);
+    expect(items.filter(item => item.type === 'image'), JSON.stringify(items))
+      .toMatchObject([{ observationId: expect.stringMatching(/^obs_/) }]);
+    expect(items.some(item => item.type === 'text' && item.text.includes('source=host_tool:render_frame'))).toBe(true);
+  }, 30_000);
+
+  it('keeps an image returned by a leased tool invoked explicitly by run.startTool', async () => {
+    const { client, sessionId, leaseId, upload } = await fixture('direct');
+    const frame = await upload(await makeDistinctPng(41, 62, 73));
+    client.answerToolCalls(() => ({ content: [frame] }));
+    const { run } = await client.call('run.startTool', {
+      requestId: createRequestId(), sessionId, tool: 'render_frame', input: {}, text: 'Render', leases: { hostTools: leaseId },
+    });
+    const done = await client.call('run.wait', { runId: run.id, timeoutMs: 20_000 });
+    const { items } = await client.call('history.read', { sessionId, limit: 20 });
+    const result = items.find(item => item.tool?.name === 'render_frame');
+    expect(done.run.outcome?.status, JSON.stringify(result)).toBe('completed');
+    expect(result?.attachments).toHaveLength(1);
+  }, 30_000);
+
+  it('keeps unslotted ViewItem attachments readable after upload expiry and forking away from the original Session', async () => {
+    const { client, sessionId, sessionsDir, upload, execute } = await fixture('direct');
+    const bytes = await makeDistinctPng(40, 120, 50);
+    const frame = await upload(bytes);
+    const turns = await execute((_, turn) => turn === 1 ? { name: 'render_frame', input: {} } : undefined,
+      () => ({ content: [frame] }));
+    expect(resultItems(turns[1]!).filter(item => item.type === 'image')).toMatchObject([{
+      observationId: expect.stringMatching(/^obs_/),
+      path: path.join(sessionVisualMediaDirectory(sessionsDir, sessionId), createHash('sha256').update(bytes).digest('hex')),
+    }]);
+
+    const uploads = path.join(sessionVisualMediaDirectory(sessionsDir, sessionId), 'blobs');
+    const dayAgo = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    for (const file of await readdir(uploads)) await utimes(path.join(uploads, file), dayAgo, dayAgo);
+    expect(await createHostBlobStore({ sessionsDir }).sweep()).toBe(1);
+    await expect(client.call('blob.read', { sessionId, blobId: frame.blobId })).rejects.toMatchObject({ reason: 'blob_not_found' });
+
+    async function checkAttachment(owner: string) {
+      let blobId: string | undefined;
+      const observation = await client.observeSession(owner, { onView(view) {
+        blobId = view.items.find(item => item.tool?.name === 'render_frame')?.attachments?.[0]?.blobId;
+      } });
+      observation.close();
+      expect(blobId).toMatch(/^a_/);
+      expect(await client.call('blob.read', { sessionId: owner, blobId: blobId! }))
+        .toMatchObject({ mediaType: 'image/png', data: bytes.toString('base64') });
+    }
+    await checkAttachment(sessionId);
+    const fork = await client.call('session.fork', { requestId: createRequestId(), sessionId });
+    await client.call('session.delete', { requestId: createRequestId(), sessionId });
+    await checkAttachment(fork.session.id);
   }, 30_000);
 });
