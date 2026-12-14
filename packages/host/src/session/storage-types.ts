@@ -53,6 +53,7 @@ export interface PersistedExtensionRecordLine extends KodaXExtensionSessionRecor
 }
 
 export interface PersistedLineageEntryLine {
+  pendingSnapshot?: true;
   _type: 'lineage_entry';
   entry: KodaXSessionEntry;
 }
@@ -508,6 +509,7 @@ export function normalizeKodaXSessionUiHistory(value: unknown): KodaXSessionUiHi
 }
 
 export interface PersistedSessionSnapshot {
+  hasUiHistoryUpdate?: true;
   meta?: PersistedSessionMeta;
   legacyMessages: KodaXMessage[];
   lineageEntries: KodaXSessionEntry[];
@@ -519,6 +521,7 @@ export interface PersistedSessionSnapshot {
 }
 
 export interface ResolvedSessionSnapshot {
+  hasUiHistoryUpdate?: true;
   data: SessionData;
   createdAt?: string;
   filePath: string;

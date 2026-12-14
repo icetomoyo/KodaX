@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { createHash } from 'node:crypto';
+import { isPendingSnapshot, isTornSnapshotLine } from './snapshot-tail.js';
 import { latestSessionMessageAt, validSessionTimestamp } from './session-recency.js';
 import { countActiveLineageMessages, createSessionLineage, getSessionLineagePath, getSessionMessagesFromLineage, type KodaXExtensionSessionRecord, type KodaXMessage, type KodaXSessionArtifactLedgerEntry, type KodaXSessionEntry, type KodaXSessionLineage, type KodaXSessionRuntimeInfo, type KodaXSessionScope } from '@kodax-ai/agent';
 import type { SessionData } from './memory-storage.js';
@@ -829,6 +830,7 @@ export function buildSessionData(
   return {
     createdAt: snapshot.meta?.createdAt,
     filePath,
+    hasUiHistoryUpdate: snapshot.hasUiHistoryUpdate,
     ...(snapshot.mainIdentity !== undefined ? { mainIdentity: snapshot.mainIdentity } : {}),
     activeMessageCount: messages.length,
     ...(snapshot.meta?.lineageIdentityFilterHash !== undefined
@@ -976,6 +978,8 @@ export async function readPersistedSessionFile(
   };
 
   const lines = trimmedContent.split('\n');
+  // A snapshot batch becomes visible only at its matching meta_update.
+  const pending: KodaXSessionEntry[] = [];
   for (let index = 0; index < lines.length; index += 1) {
     if (lines[index]!.trim().length === 0) {
       continue;
@@ -997,6 +1001,21 @@ export async function readPersistedSessionFile(
         continue;
       }
 
+      if (isPendingSnapshot(parsed) && isPersistedLineageEntryLine(parsed)) {
+        pending.push(parsed.entry);
+        continue;
+      }
+      if (pending.length > 0) {
+        if (isPersistedMetaUpdateLine(parsed) && parsed.activeEntryId === pending.at(-1)!.id) {
+          for (const entry of pending) snapshot.lineageEntries.push(entry);
+        } else if (strict) {
+          throw new SessionReadError('data_corrupt', 'Missing or mismatched Session snapshot commit.');
+        } else {
+          snapshot.malformedCount += 1;
+        }
+        pending.length = 0;
+      }
+
       // meta_update: white-list merge into existing meta (append-only hot path support)
       if (isPersistedMetaUpdateLine(parsed)) {
         if (snapshot.meta) {
@@ -1005,9 +1024,11 @@ export async function readPersistedSessionFile(
           if (parsed.activeEntryId !== undefined) snapshot.meta.activeEntryId = parsed.activeEntryId;
           if (parsed.activeMessageCount !== undefined) snapshot.meta.activeMessageCount = parsed.activeMessageCount;
           if (parsed.uiHistory !== undefined) {
+            snapshot.hasUiHistoryUpdate = true;
             snapshot.meta.uiHistory = normalizeKodaXSessionUiHistory(parsed.uiHistory);
           }
           if (parsed.uiHistoryTail !== undefined) {
+            snapshot.hasUiHistoryUpdate = true;
             snapshot.meta.uiHistory = foldUiHistoryDelta(snapshot.meta.uiHistory, parsed);
           }
           if (parsed.scope !== undefined) snapshot.meta.scope = parsed.scope as KodaXSessionScope;
@@ -1055,6 +1076,11 @@ export async function readPersistedSessionFile(
       snapshot.malformedCount += 1;
     } catch (error: unknown) {
       if (error instanceof SessionReadError) throw error;
+      if (error instanceof SyntaxError && index === lines.length - 1 && snapshot.meta
+        && isTornSnapshotLine(lines[index]!, pending.length > 0, !!snapshot.meta.lineageIdentityFilterHash)) {
+        delete snapshot.mainIdentity;
+        break;
+      }
       if (strict) {
         throw new SessionReadError(
           'data_corrupt',
@@ -1065,6 +1091,8 @@ export async function readPersistedSessionFile(
     }
   }
 
+  // Never authorize an append over uncommitted or malformed bytes.
+  if (pending.length || snapshot.malformedCount) delete snapshot.mainIdentity;
   return snapshot;
 }
 
