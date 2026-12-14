@@ -32,18 +32,26 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
   let socket: Socket | undefined;
   let token: string | undefined;
   const buffered: string[] = [];
-  let bufferedBytes = 0;
+  let startupBufferedBytes = 0;
   // Keep one size per request. A client may pipeline a corrected initialize with the same id.
   const pending = new Map<HostRpcRequest['id'], number[]>();
+  let pendingInitializeBytes = 0;
 
   let opening: Promise<void> | undefined;
   let flush: NodeJS.Timeout | undefined;
   return new Promise(resolve => {
+    function clearPending(): void {
+      pending.clear();
+      pendingInitializeBytes = 0;
+    }
+
     function finish(code: 0 | 1): void {
       if (state === 'closed') return;
       state = 'closed';
       token = undefined;
-      pending.clear();
+      buffered.length = 0;
+      startupBufferedBytes = 0;
+      clearPending();
       options.signal?.removeEventListener('abort', onAbort);
       controller.abort();
       clearTimeout(flush);
@@ -109,8 +117,8 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
       if (sizes) sizes.push(size);
       else pending.set(frame.message.id, [size]);
       if (!socket) return line;
-      bufferedBytes += size;
-      if (bufferedBytes > RUNTIME_DAEMON_MAX_FRAME_BYTES) return invalidFrame();
+      pendingInitializeBytes += size;
+      if (pendingInitializeBytes > RUNTIME_DAEMON_MAX_FRAME_BYTES) return invalidFrame();
       // Replay only unauthenticated initialize frames, in their original order.
       if (mayRetry) buffered.push(line);
       const authenticated = JSON.stringify({ ...frame.message, params: { ...frame.message.params, auth: { scheme: 'ipc', token } } });
@@ -124,12 +132,12 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
       if (line === undefined) return;
       if (!socket) {
         // Pause as soon as we have an initialize. The current chunk can contain more lines.
-        bufferedBytes += Buffer.byteLength(line);
-        if (bufferedBytes > RUNTIME_DAEMON_MAX_FRAME_BYTES) {
+        startupBufferedBytes += Buffer.byteLength(line);
+        if (startupBufferedBytes > RUNTIME_DAEMON_MAX_FRAME_BYTES) {
           return refuse(null, new HostProtocolError('limit_exceeded', 'Startup input is full.', { reason: 'invalid_frame' }));
         }
         buffered.push(line);
-        if (pending.size || bufferedBytes >= input.readableHighWaterMark) input.pause();
+        if (pending.size || startupBufferedBytes >= input.readableHighWaterMark) input.pause();
         return;
       }
       if (!socket.write(line + '\n')) input.pause();
@@ -168,6 +176,11 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
       clearTimeout(flush);
       input.pause();
       socket?.destroy();
+      if (socket) {
+        // After a dial, only pending initializes remain buffered for replay.
+        startupBufferedBytes = pendingInitializeBytes;
+        pendingInitializeBytes = 0;
+      }
       socket = token = undefined;
       state = 'starting';
       opening = open().catch(launchFailed);
@@ -190,7 +203,7 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
       const sizes = pending.get(id);
       if (!sizes) return send(line);
       if (frame.kind === 'failure') {
-        bufferedBytes -= sizes.shift()!;
+        pendingInitializeBytes -= sizes.shift()!;
         if (!sizes.length) pending.delete(id);
         return send(line);
       }
@@ -200,7 +213,7 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
         return;
       }
       token = undefined;
-      pending.clear();
+      clearPending();
       state = 'passthrough';
       send(line);
     }
@@ -223,8 +236,8 @@ export function bridgeHostStdio(options: HostStdioBridgeOptions): Promise<0 | 1>
         consume(downstream);
         if (socket === link) finish(0);
       });
-      bufferedBytes = 0;
-      pending.clear();
+      startupBufferedBytes = 0;
+      clearPending();
       for (const line of buffered.splice(0)) forward(line);
       if (input.readableEnded) endInput();
       else if (!link.destroyed && !link.writableNeedDrain) input.resume();

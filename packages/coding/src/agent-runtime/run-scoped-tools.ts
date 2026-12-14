@@ -23,7 +23,8 @@ import type {
   ExtensionRuntimeContract,
   RunScopedToolDefinition,
 } from '../extensions/runtime-contract.js';
-import { admitRunToolImages, mcpExecuteOptions } from '../tools/mcp-call.js';
+import { mcpExecuteOptions } from '../tools/mcp-call.js';
+import { admitRunToolImages } from '../tools/tool-image-admission.js';
 import { renderRetrievalResult } from '../tools/retrieval.js';
 import { renderCapabilityToolResult } from '../tools/capability-result.js';
 import type { LocalToolDefinition, StructuredToolResult, ToolResult } from '../tools/types.js';

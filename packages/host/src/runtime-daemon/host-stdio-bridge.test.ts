@@ -130,6 +130,28 @@ it.each(['retry', 0])('enters transparent forwarding after pipelined initialize 
   expect(received[3]).toBe(raw);
 });
 
+it('releases only the oldest initialize size when a reused id is rejected', async () => {
+  const io = streams();
+  let received = 0;
+  const rejected = '{"jsonrpc":"2.0","id":0,"error":{"code":-32602,"message":"invalid params"}}';
+  const target = await listen((_line, socket) => {
+    if (++received === 2) socket.write(rejected + '\n');
+    if (received === 4) socket.end();
+  });
+  const done = bridgeHostStdio({ ...io, ensureEndpoint: async () => target });
+  const frame = (mib: number) =>
+    JSON.stringify(hostRpcRequest(0, 'initialize', { _meta: 'x'.repeat(mib * 1024 * 1024) })) + '\n';
+  io.input.write(frame(5) + frame(1));
+  await expect.poll(() => io.lines).toEqual([rejected]);
+  // The 1 MiB frame is still pending. Another 4 MiB fits, but a further 3 MiB plus headers does not.
+  io.input.write(frame(4));
+  await expect.poll(() => received).toBe(3);
+  io.input.write(frame(3));
+  expect(await done).toBe(1);
+  expect(received).toBe(3);
+  expect(JSON.parse(io.lines[1]!)).toMatchObject({ id: null, error: { data: { kodaxCode: 'limit_exceeded' } } });
+});
+
 it('bounds outstanding initialize frames to 8 MiB even when they reuse an id', async () => {
   const io = streams();
   let received = 0;
