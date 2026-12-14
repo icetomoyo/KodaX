@@ -465,7 +465,7 @@ function unixSocketAcceptsConnections(socketPath: string): Promise<boolean> {
 }
 
 /** How long a closing server waits for one client to read what is already queued for it. */
-const RUNTIME_DAEMON_CLOSE_FLUSH_MS = 2_000;
+export const RUNTIME_DAEMON_CLOSE_FLUSH_MS = 2_000;
 
 /** Ends a connection once its queued frames are flushed, or at the bound for a client that stopped reading. */
 function endSocketAfterFlush(socket: net.Socket): Promise<void> {
