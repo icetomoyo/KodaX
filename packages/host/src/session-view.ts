@@ -27,7 +27,7 @@ import {
 import { readItemImage } from './session-view-image.js';
 import { readSavedToolOutput, type SavedToolOutputBoundary } from './tool-output-reader.js';
 
-const SESSION_VIEW_ITEM_LIMIT = 150;
+export const SESSION_VIEW_ITEM_LIMIT = 150;
 /** Each checkpoint reads the whole Session before saving its display history, so a busy Run saves at most this often. */
 const CHECKPOINT_SPACING_MS = 500;
 
@@ -35,14 +35,14 @@ const CHECKPOINT_SPACING_MS = 500;
  * A text longer than this is shown as its end. With the input cap it keeps the
  * fullest view inside one frame even when every unit of text is escaped in JSON.
  */
-const ITEM_TEXT_UNITS = 6144;
+export const ITEM_TEXT_UNITS = 6144;
 /**
  * A cut text starts on a multiple of this. While the text grows its start
  * moves seldom, so what it gains in between reaches a client as an append.
  */
-const ITEM_TEXT_STEP = ITEM_TEXT_UNITS / 2;
+export const ITEM_TEXT_STEP = ITEM_TEXT_UNITS / 2;
 /** A tool input longer than this is shown as its start. */
-const ITEM_INPUT_UNITS = 2048;
+export const ITEM_INPUT_UNITS = 2048;
 
 /** Run phases in which a Run may still add to what the view shows. */
 export const STREAMING_RUN_PHASES: ReadonlySet<string> = new Set(['queued', 'running', 'recovering', 'waiting_agent', 'waiting_permission', 'waiting_user_input']);

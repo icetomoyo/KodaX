@@ -43,7 +43,7 @@ import {
 import { createHostWebHandler, deviceCookie, readDeviceCookie } from './web.js';
 
 /** A network socket the Host hears nothing on for this long is closed. Clients ping well inside it. */
-const IDLE_TIMEOUT_MS = 60_000;
+export const IDLE_TIMEOUT_MS = 60_000;
 /** Fields read once when the Host starts. */
 const RESTART_FIELDS = ['listen', 'workspaceRoot', 'webRoot'] as const;
 /** Where A2A answers on the Host's port: its JSON-RPC endpoint and its public Agent Card. */

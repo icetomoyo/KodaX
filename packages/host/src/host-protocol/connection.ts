@@ -24,14 +24,14 @@ import { HOST_METHODS, type HostInitializeParams, type HostLimits, type HostMeth
 import type { HostMethodSpec } from './schema.js';
 
 /** A connection that has not finished the handshake by then is hung up on. */
-const INITIALIZE_TIMEOUT_MS = 10_000;
+export const INITIALIZE_TIMEOUT_MS = 10_000;
 /** A handshake is small. Larger frames wait until the client has proved who it is. */
-const PRE_INITIALIZE_FRAME_CHARS = 16 * 1024;
+export const PRE_INITIALIZE_FRAME_CHARS = 16 * 1024;
 /** How many validation problems one error message names. */
 const REPORTED_ISSUES = 5;
 
 /** What a probe or startup connection may call: whether the Host is up and could stop. */
-const PROBE_METHODS: ReadonlySet<string> = new Set(['ping', 'host.get', 'host.preflight']);
+export const PROBE_METHODS: ReadonlySet<string> = new Set(['ping', 'host.get', 'host.preflight']);
 
 export interface HostAdmissionRequest {
   readonly client: HostInitializeParams['client'];

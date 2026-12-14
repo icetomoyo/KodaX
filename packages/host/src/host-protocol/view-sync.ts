@@ -33,7 +33,8 @@ export type ViewOp<Item extends SyncItem = SyncItem> =
  * code does not know; `missing_item` is an operation naming an item the copy
  * does not hold. Either way the client subscribes again.
  */
-export type ViewResyncReason = 'unknown_op' | 'missing_item';
+export const VIEW_RESYNC_REASONS = ['unknown_op', 'missing_item'] as const;
+export type ViewResyncReason = typeof VIEW_RESYNC_REASONS[number];
 
 export type ViewApplyResult<View> =
   | { readonly view: View; readonly resync?: undefined }
