@@ -30,9 +30,10 @@ in the four fixture arrays independently and compare with `expected`.
 - `wireSamples` contains decoded frames. Check the envelope first. Select
   the schema by method or by `responseTo` for a success. Check request
   parameters strictly and decode Host outputs tolerantly. `reject` means
-  schema failure. `host_tool_blocks_unsupported` means the shape passes
-  but the negotiated revision forbids blocks. Use the row's `revision`
-  when supplied. `accept` covers shape and this revision check only.
+  Host Zod validation failed, including retention checks absent from the
+  generated schema. After validation check for `answer_required` and
+  `host_tool_blocks_unsupported` as described below. Use the row's
+  `revision` when supplied. `accept` covers only these fixture checks.
   No live Session, blob store, credential or access check is implied.
 
 ## Connect and negotiate
@@ -47,7 +48,10 @@ planes. Probe and startup connections have only `access.probeMethods`.
 - Over WebSocket use `/v2`. For HTTP fallback, POST an empty body to
   `/v2/events`. Read the SSE `open` event's `stream`. POST that name followed
   by LF and one or more LF-separated frames to `/v2/messages`, one POST at
-  a time. Read frames from `message` events and close codes from `close`.
+  a time. Limit each frame to `maxFrameBytes` and the entire UTF-8 body
+  including stream name and separators to `maxFrameBytes` + 64 bytes
+  (default `maxHttpMessagesBodyBytes`). An oversized body gets HTTP 413.
+  Read frames from `message` events and close codes from `close`.
 - For stdio send one line per frame terminated by LF. Omit `auth`. Read
   stdout for frames and drain stderr separately. EOF ends the connection
   without a close code. An oversized line ends the link.
@@ -67,7 +71,10 @@ if it has sent nothing in that period.
 
 ## Decode and retry
 
-Use a nonempty string or safe integer `id` for each outstanding request.
+Use a safe integer or a string of 1–128 UTF-16 code units (`maxRpcIdUnits`)
+as each outstanding request's `id`. JSON Schema `maxLength` counts code points.
+Check Host string limits in UTF-16 units too, including `preInitializeFrameChars`.
+An id of 65 😀 characters takes 130 units and fails with `-32600`.
 Preserve its type in replies. Omit it for notifications, which get no reply.
 Only failures may carry `id: null`. Malformed JSON gets `-32700`. Batches
 and positional parameters get `-32600`. A success carries an object result.
@@ -129,8 +136,11 @@ Count text lengths and offsets in **UTF-16 code units**. `A` and `好` each
 add one, `😀` adds two. `ViewItem.textTotal` counts the full text when
 `text` is a suffix. Its start is the total minus the suffix length.
 `ToolCall.inputTotal` counts the full input when `inputText` is a prefix.
-Use `viewSync` bounds and avoid splitting surrogate pairs. Accept a whole
-item replacement when the displayed window moves.
+For Session views, `viewSync.itemTextUnits` caps the suffix at 6144 units.
+The start advances in `itemTextStep` increments (3072), adjusted to avoid
+splitting surrogate pairs. Tool input prefixes use `itemInputUnits` (2048).
+Actor text uses a separate suffix of up to `actorItemTextUnits` (32768).
+Accept a whole item replacement when the displayed window moves.
 
 ## Resume leases and upload blobs
 
@@ -139,18 +149,30 @@ instance secret, leases end with the connection. Register again on
 `not_found`, including after a Host restart. A waiting tool call can be
 delivered on resume. A sent call lost in flight can have state `unknown`.
 Check `lease.call.get` and reconcile side effects before considering a new
-call. `not_sent` means it never went out.
+call. `not_sent` means it never went out. The Host keeps up to
+`maxHostToolInvocationStates` recent tool call records.
 
-Answer `lease.request` with `lease.complete` using `callId`. A tool that
-ran and failed returns `result.isError`. Sending `error` instead reports an
+Answer `lease.request` with `lease.complete` using `callId`. Send exactly one
+of `error` or the answer for that kind — `credential` for `credential`,
+`result` for `host_tool`, or `facts` for `host_tool_review`. The handler
+checks this after Zod validation. Both or neither yield `invalid_params`
+with reason `answer_required`. A tool that ran and failed returns
+`result.isError`. Sending `error` instead reports an
 unknown outcome. Stop work on a matching best-effort `lease.cancel` and
 suppress a late completion. `already_settled` ends the exchange.
 
-Revision 7 accepts a string for tool `result.content`. Revision 8 also
-accepts text and image blocks. Respect the block, image count and image
+The default reverse call timeout is 60000 ms (`defaultReverseCallTimeoutMs`).
+A tool can specify `timeoutMs`. The Host measures the whole wire `result`
+as compact JSON in UTF-8, excluding uploaded blob bytes. The default limit
+is 1 MiB (`defaultHostToolMaxResultBytes`). Host settings can override both defaults.
+
+Revision 7 accepts a string for tool `result.content`. Blocks require
+revision 8 or later (`host_tool_blocks_unsupported` on older revisions).
+Respect the block, image count and image
 size limits. Each image needs a committed `blobId` in the call's Session.
 An explicit `mediaType` must match the upload. For a retention slot,
-`evictAt` must be at least `keepLatest` when present.
+check `evictAt >= keepLatest` whenever `evictAt` is present. The generated
+JSON Schema omits both this comparison and the answer exclusivity rule.
 
 1. Hash the original bytes with SHA-256. Send the lowercase hex digest,
    media type and byte length to `blob.begin`. Equal bytes in one Session

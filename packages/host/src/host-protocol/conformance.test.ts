@@ -1,12 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 
+import { requireLeaseAnswer } from '../runtime-daemon/host-rpc.js';
 import { HOST_CLOSE_CODES, hostLinkEnd } from './close.js';
 import { HOST_PROTOCOL, HOST_PROTOCOL_REVISION, hostProtocolErrorFrom, parseHostRpcFrame, requireHostToolBlocks } from './codec.js';
-import { HOST_NOTIFICATIONS } from './host.js';
-import { LEASE_NOTIFICATIONS } from './lease.js';
+import { SERVER_NOTIFICATIONS } from './contract.js';
 import { HOST_METHODS, type HostMethodRegistry } from './methods.js';
-import { VIEW_NOTIFICATIONS } from './view.js';
 import { applyViewOps, viewPatchStep, type SyncView, type ViewOp, type ViewPosition } from './view-sync.js';
 
 const fixtures: {
@@ -23,13 +22,18 @@ const fixtures: {
     frame: object;
     responseTo?: string;
     revision?: number;
-    expected: 'accept' | 'reject' | 'host_tool_blocks_unsupported';
+    expected: 'accept' | 'reject' | 'answer_required' | 'host_tool_blocks_unsupported';
   }[];
 } = JSON.parse(readFileSync(new URL('./host-protocol.conformance.json', import.meta.url), 'utf8'));
 
 it('targets the current protocol revision', () => {
   expect(fixtures.protocol).toBe(HOST_PROTOCOL);
   expect(fixtures.revision).toBe(HOST_PROTOCOL_REVISION);
+});
+
+it('rejects a string id of 65 supplementary code points in the shared fixtures', () => {
+  const sample = fixtures.codec.find(({ frame }) => frame.includes('😀'.repeat(65)));
+  expect(sample?.expected).toEqual({ kind: 'invalid', id: null, code: -32600 });
 });
 
 it.each(fixtures.codec)('codec | $name', ({ frame, expected }) => {
@@ -65,7 +69,6 @@ it.each(fixtures.closeCodes)('close | $code', ({ code, expected }) => {
 });
 
 const methods: HostMethodRegistry = HOST_METHODS;
-const notifications = { ...VIEW_NOTIFICATIONS, ...LEASE_NOTIFICATIONS, ...HOST_NOTIFICATIONS };
 
 it.each(fixtures.wireSamples)('wire | $name', ({ frame, responseTo, revision, expected }) => {
   const parsed = parseHostRpcFrame(JSON.stringify(frame));
@@ -74,14 +77,19 @@ it.each(fixtures.wireSamples)('wire | $name', ({ frame, responseTo, revision, ex
     valid = methods[responseTo]!.result!.safeParse(parsed.message.result).success;
   } else if (parsed.kind === 'notification') {
     const { method, params } = parsed.message;
-    valid = notifications[method as keyof typeof notifications].params.safeParse(params).success;
+    valid = SERVER_NOTIFICATIONS[method as keyof typeof SERVER_NOTIFICATIONS].params.safeParse(params).success;
   } else if (parsed.kind === 'request') {
     const { method, params } = parsed.message;
     if (method === 'lease.complete') {
       const result = HOST_METHODS[method].params.safeParse(params);
-      if (result.success && result.data.kind === 'host_tool' && Array.isArray(result.data.result?.content)) {
-        const check = () => requireHostToolBlocks(revision ?? fixtures.revision);
-        if (expected === 'host_tool_blocks_unsupported') {
+      if (result.success) {
+        const check = () => {
+          requireLeaseAnswer(result.data);
+          if (result.data.kind === 'host_tool' && Array.isArray(result.data.result?.content)) {
+            requireHostToolBlocks(revision ?? fixtures.revision);
+          }
+        };
+        if (expected === 'answer_required' || expected === 'host_tool_blocks_unsupported') {
           expect(check).toThrow(expect.objectContaining({ kodaxCode: 'invalid_params', reason: expected }));
           return;
         }

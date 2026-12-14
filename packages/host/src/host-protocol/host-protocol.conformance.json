@@ -8,6 +8,11 @@
       "expected": {"kind":"request","id":"p1"}
     },
     {
+      "name": "id with 65 emoji exceeds 128 UTF-16 units",
+      "frame": "{\"jsonrpc\":\"2.0\",\"id\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"method\":\"ping\"}",
+      "expected": {"kind":"invalid","id":null,"code":-32600}
+    },
+    {
       "name": "integer id",
       "frame": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"ping\"}",
       "expected": {"kind":"request","id":0}
@@ -278,6 +283,41 @@
       "name": "lease.register strict tool",
       "frame": {"jsonrpc":"2.0","id":1,"method":"lease.register","params":{"requestId":"lease1","kind":"host_tool","tools":[{"name":"render","description":"Render a view","inputSchema":{"type":"object"},"sideEffect":"none","timeoutMs":5000,"extra":true}]}},
       "expected": "reject"
+    },
+    {
+      "name": "missing tool result or error",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish1","kind":"host_tool","callId":"call1"}},
+      "expected": "answer_required"
+    },
+    {
+      "name": "tool result and error",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish1","kind":"host_tool","callId":"call1","result":{"content":"Done"},"error":"failed"}},
+      "expected": "answer_required"
+    },
+    {
+      "name": "credential answer",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish1","kind":"credential","callId":"call1","credential":"example"}},
+      "expected": "accept"
+    },
+    {
+      "name": "credential and error",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish1","kind":"credential","callId":"call1","credential":"example","error":"failed"}},
+      "expected": "answer_required"
+    },
+    {
+      "name": "review facts",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish1","kind":"host_tool_review","callId":"call1","facts":"read item"}},
+      "expected": "accept"
+    },
+    {
+      "name": "review missing facts or error",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish1","kind":"host_tool_review","callId":"call1"}},
+      "expected": "answer_required"
+    },
+    {
+      "name": "review error",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish1","kind":"host_tool_review","callId":"call1","error":"unavailable"}},
+      "expected": "accept"
     },
     {
       "name": "rev 7 text",

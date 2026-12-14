@@ -173,13 +173,7 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
   },
   'lease.complete': async (params, caller) => {
     const { engine } = caller;
-    const answer = params.kind === 'credential' ? params.credential
-      : params.kind === 'host_tool' ? params.result : params.facts;
-    if ((answer === undefined) === (params.error === undefined)) {
-      throw new HostProtocolError('invalid_params', 'An answer carries the error or what was asked for, and not both.', {
-        reason: 'answer_required',
-      });
-    }
+    requireLeaseAnswer(params);
     const ok = params.kind === 'credential'
       ? await engine('credential.supply', (_host, { reverseBridge }) => reverseBridge.supplyCredential(
         defined({ requestId: params.callId, credential: params.credential, error: params.error })))
@@ -2145,6 +2139,16 @@ function registerCredential(
     const held = heldLease(bridge, requestId);
     if (held === undefined || !sameLease(held, wanted)) throw requestIdReused();
     return toLease(held);
+  }
+}
+
+export function requireLeaseAnswer(params: HostParams<'lease.complete'>): void {
+  const answer = params.kind === 'credential' ? params.credential
+    : params.kind === 'host_tool' ? params.result : params.facts;
+  if ((answer === undefined) === (params.error === undefined)) {
+    throw new HostProtocolError('invalid_params', 'An answer carries the error or what was asked for, and not both.', {
+      reason: 'answer_required',
+    });
   }
 }
 

@@ -76,6 +76,7 @@ export interface HostErrorData {
   readonly incidentId?: string;
 }
 
+export const MAX_RPC_ID_UNITS = 128;
 export type HostRpcId = string | number;
 
 /** One failure the client is not shown. The client gets `incidentId`; the Host log keeps it with what went wrong. */
@@ -285,7 +286,7 @@ function invalid(id: HostRpcId | null, message: string, reason: string, rpcCode 
 
 function isHostRpcId(value: unknown): value is HostRpcId {
   return typeof value === 'string'
-    ? value.length > 0 && value.length <= 128
+    ? value.length > 0 && value.length <= MAX_RPC_ID_UNITS
     : typeof value === 'number' && Number.isSafeInteger(value);
 }
 

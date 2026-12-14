@@ -24,9 +24,10 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
   使用通用视图，保留原对象，比较包含未知键在内的完整结果。
 - `closeCodes` 给出每个数字关闭码对应的动作和客户端错误。
 - `wireSamples` 提供已解码的帧。先检查信封，再按方法名或成功帧的 `responseTo`
-  选择 Schema。严格校验请求参数，宽容读取 Host 输出。`reject` 表示结构校验失败。
-  `host_tool_blocks_unsupported` 表示结构正确，但协商修订版不支持内容块。
-  样例指定 `revision` 时以它为准。`accept` 只涉及结构和这项版本检查，
+  选择 Schema。严格校验请求参数，宽容读取 Host 输出。`reject` 表示 Host 的
+  Zod 校验失败，包括生成的 Schema 中缺失的保留策略检查。校验通过后按下文检查
+  `answer_required` 和 `host_tool_blocks_unsupported`。
+  样例指定 `revision` 时以它为准。`accept` 只涉及这些夹具检查，
   不依赖实际会话、blob 存储、凭据或授权。
 
 ## 连接与协商
@@ -39,8 +40,10 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
 
 - WebSocket 路径为 `/v2`。使用 HTTP 回退时，向 `/v2/events` 发送空 POST，
   读取 SSE `open` 事件的 `stream`。向 `/v2/messages` 按顺序逐次 POST，
-  正文为流名称、LF 和一帧或多帧，帧之间用 LF 分隔。`message` 事件带帧，
-  `close` 事件带关闭码。
+  正文为流名称、LF 和一帧或多帧，帧之间用 LF 分隔。每帧最多 `maxFrameBytes`
+  字节，整个 UTF-8 正文含流名称和分隔符最多 `maxFrameBytes` + 64 字节
+  （默认值见 `maxHttpMessagesBodyBytes`），正文超限返回 HTTP 413。
+  `message` 事件带帧，`close` 事件带关闭码。
 - stdio 每帧一行，以 LF 结尾，省略 `auth`。从 stdout 读帧，同时单独读取 stderr。
   stdout 的 EOF 表示连接结束，没有关闭码。超长行会断开连接。
 - `kodax host connect --stdio` 查找或启动共享 Host，并处理 IPC 认证。
@@ -55,7 +58,10 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
 
 ## 解码与重发
 
-每个待答请求使用独立的非空字符串或安全整数 `id`，回复保留其类型。通知省略
+每个待答请求使用独立的安全整数或长度为 1–128 个 UTF-16 代码单元的字符串
+作为 `id`（见 `maxRpcIdUnits`）。JSON Schema 的 `maxLength` 按码点计数。
+还须按 UTF-16 代码单元检查 Host 的字符串上限，包括 `preInitializeFrameChars`。
+由 65 个 😀 组成的 id 占 130 个单元，返回 `-32600`。回复保留 id 类型。通知省略
 `id`，不应答。只有失败帧可带 `id: null`。JSON 解析失败返回 `-32700`，
 批量数组和位置参数返回 `-32600`。成功帧的结果是对象。
 
@@ -106,23 +112,37 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
 文本长度与偏移以 **UTF-16 代码单元**计。`A` 和 `好` 各占一个，`😀` 占两个。
 `ViewItem.textTotal` 存在时表示全文长度，`text` 是后缀，其起点为总长减后缀长度。
 `ToolCall.inputTotal` 存在时表示完整输入长度，`inputText` 是前缀。
-遵守 `viewSync` 的窗口上限，避免截断代理对。窗口移动时应接受整项替换。
+Session 视图的文本后缀最多为 `viewSync.itemTextUnits`（6144）个单元，起点按
+`itemTextStep`（3072）步进，并调整边界以避开代理对。工具输入前缀上限为
+`itemInputUnits`（2048）。Actor 文本后缀单独使用 `actorItemTextUnits`（32768）
+作为上限。窗口移动时应接受整项替换。
 
 ## 恢复租约和上传 blob
 
 重连后持有方逐个调用 `lease.resume`。没有实例密钥时租约随连接结束。
 收到 `not_found` 时重新注册，包括 Host 重启的情况。等待中的工具调用可在恢复后送达。
 已送达而失联的调用可能进入 `unknown`。先用 `lease.call.get` 查询并核对副作用，
-再考虑发起新调用。`not_sent` 表示从未发出。
+再考虑发起新调用。`not_sent` 表示从未发出。Host 最多保留最近
+`maxHostToolInvocationStates` 条工具调用记录。
 
-用 `callId` 关联 `lease.request` 和 `lease.complete`。工具已执行但失败时返回
+用 `callId` 关联 `lease.request` 和 `lease.complete`。每次回复必须在 `error`
+与该类型的答案字段之间二选一。`credential` 类型用 `credential` 字段，
+`host_tool` 用 `result`，`host_tool_review` 用 `facts`。Host 在 Zod 校验后
+检查此规则，两者都发或都不发会返回 `invalid_params`，原因为 `answer_required`。
+工具已执行但失败时返回
 `result.isError`。返回 `error` 表示结果未知。`lease.cancel` 尽力送达，
 收到后停止匹配的工作并抑制迟到的完成通知。`already_settled` 表示调用已经结束。
 
-修订版 7 的工具 `result.content` 使用字符串。修订版 8 还支持文本和图片块。
+反向调用默认超时为 60000 毫秒（`defaultReverseCallTimeoutMs`），工具可单独设
+`timeoutMs`。Host 按线上整个 `result` 的紧凑 JSON 计算 UTF-8 字节数，
+不含单独上传的 blob 字节。默认上限为 1 MiB（`defaultHostToolMaxResultBytes`）。
+Host 设置可覆盖这两个默认值。
+
+修订版 7 的工具 `result.content` 使用字符串。文本和图片块要求修订版 8 或更高，
+低版本返回 `host_tool_blocks_unsupported`。
 遵守内容块数、图片数和图片大小限制。每张图应使用在该调用所属会话中已提交的
 `blobId`。显式 `mediaType` 须与上传类型一致。保留策略的 `evictAt` 若存在，
-须大于等于 `keepLatest`。
+须大于等于 `keepLatest`。生成的 JSON Schema 未包含这项比较和答案互斥规则。
 
 1. 对原始字节计算 SHA-256，以小写十六进制摘要、媒体类型和字节数调用
    `blob.begin`。同一会话内相同字节去重。保留返回的 `blobId`，不要解析它。

@@ -11,7 +11,7 @@ it('describes the revision 8 envelope and all client methods, including multimod
     contractFormat: 1, protocol: 'kodax/2', revision: 8,
     envelope: {
       jsonrpc: '2.0', batches: false, positionalParams: false, parseErrorCode: -32700, invalidRequestCode: -32600,
-      rpcId: { anyOf: [{ type: 'string', minLength: 1, maxLength: 128 }, { type: 'integer' }] },
+      rpcId: { $comment: expect.stringContaining('UTF-16'), anyOf: [{ type: 'string', minLength: 1, maxLength: 128 }, { type: 'integer' }] },
     },
   });
   const { methods } = contract;
@@ -39,7 +39,7 @@ it('separates all six Host notifications and includes shared and local view oper
   }
   expect(contract.viewSync).toMatchObject({
     resyncReasons: ['unknown_op', 'missing_item'],
-    itemTextUnits: 6144, itemTextStep: 3072, itemInputUnits: 2048,
+    itemTextUnits: 6144, itemTextStep: 3072, itemInputUnits: 2048, actorItemTextUnits: 32768,
   });
   const operations = JSON.stringify(contract.viewSync.opSchema);
   for (const op of ['item.put', 'item.remove', 'item.append', 'set']) {
@@ -75,6 +75,8 @@ it('publishes transport defaults, access rules and client lifecycle semantics', 
   expect(contract.limits).toMatchObject({
     maxFrameBytes: 8388608, idleTimeoutMs: 60000, initializeTimeoutMs: 10000, preInitializeFrameChars: 16384,
     blobChunkBytes: 524288, maxBlobBytes: 33554432, blobQuotaBytes: 1073741824,
+    maxRpcIdUnits: 128, maxHttpMessagesBodyBytes: 8388672,
+    defaultHostToolMaxResultBytes: 1048576, defaultReverseCallTimeoutMs: 60000, maxHostToolInvocationStates: 1000,
     maxHostToolContentBlocks: 32, maxHostToolImageBlocks: 8, maxHostToolImageBytes: 10485760,
     maxHostToolReviewFactsLength: 1024, minHostToolTimeoutMs: 1000, maxHostToolTimeoutMs: 3600000,
   });

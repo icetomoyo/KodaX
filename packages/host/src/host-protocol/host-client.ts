@@ -28,7 +28,7 @@ const MAX_RECONNECT_DELAY_MS = 30_000;
 const FIRST_RECONNECT_DELAY_MS = 500;
 
 /** After these the Host ends this client's link on purpose, so it is not opened again. */
-export const ENDS_CLIENT = new Set<string>(['client.exit.request', 'host.stop']);
+export const ENDS_CLIENT: ReadonlySet<string> = new Set(['client.exit.request', 'host.stop']);
 
 type Spec<Method extends HostMethodName> = (typeof HOST_METHODS)[Method];
 

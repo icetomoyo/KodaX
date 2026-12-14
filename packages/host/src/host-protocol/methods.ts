@@ -12,7 +12,7 @@ import { CATALOG_METHODS } from './catalog.js';
 import { CONFIG_METHODS } from './config.js';
 import { DEVICE_METHODS } from './device.js';
 import { EXTENSION_METHODS } from './extension.js';
-import { HOST_PROTOCOL } from './codec.js';
+import { HOST_PROTOCOL, MAX_RPC_ID_UNITS } from './codec.js';
 import { HISTORY_METHODS } from './history.js';
 import { HOST_ADMIN_METHODS } from './host.js';
 import { INTERACTION_METHODS } from './interaction.js';
@@ -31,7 +31,7 @@ import { WORKSPACE_METHODS } from './workspace.js';
 export { hostCommandParams, hostList, hostParams, hostResult } from './schema.js';
 export type { HostMethodRegistry, HostMethodSpec, HostPrimitive } from './schema.js';
 
-export const RpcId = z.union([z.string().min(1).max(128), z.int()]);
+export const RpcId = z.union([z.string().min(1).max(MAX_RPC_ID_UNITS), z.int()]);
 
 const InitializeParams = hostParams({
   protocol: z.literal(HOST_PROTOCOL),

@@ -20,13 +20,16 @@
           "minimum": -9007199254740991,
           "maximum": 9007199254740991
         }
-      ]
+      ],
+      "$comment": "Also enforce limits.maxRpcIdUnits in UTF-16 code units. JSON Schema maxLength counts code points."
     },
     "parseErrorCode": -32700,
     "invalidRequestCode": -32600
   },
   "limits": {
+    "maxRpcIdUnits": 128,
     "maxFrameBytes": 8388608,
+    "maxHttpMessagesBodyBytes": 8388672,
     "maxOutboundBytes": 67108864,
     "idleTimeoutMs": 60000,
     "initializeTimeoutMs": 10000,
@@ -36,6 +39,9 @@
     "blobQuotaBytes": 1073741824,
     "unusedBlobMs": 86400000,
     "sessionViewItemLimit": 150,
+    "defaultHostToolMaxResultBytes": 1048576,
+    "defaultReverseCallTimeoutMs": 60000,
+    "maxHostToolInvocationStates": 1000,
     "maxHostToolContentBlocks": 32,
     "maxHostToolImageBlocks": 8,
     "maxHostToolImageBytes": 10485760,
@@ -50984,6 +50990,7 @@
     ],
     "itemTextUnits": 6144,
     "itemTextStep": 3072,
-    "itemInputUnits": 2048
+    "itemInputUnits": 2048,
+    "actorItemTextUnits": 32768
   }
 }

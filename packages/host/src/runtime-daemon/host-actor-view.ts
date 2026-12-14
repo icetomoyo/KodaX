@@ -17,7 +17,7 @@ import type { HostViewSubscription } from './host-view.js';
 type View = SyncView<SyncItem>;
 
 const WAIT_STEP_MS = 1500;
-const MAX_ITEM_TEXT_LEN = 32_768;
+export const MAX_ITEM_TEXT_LEN = 32_768;
 
 function utcMs(value: string | undefined): number {
   if (!value) return Date.now();
