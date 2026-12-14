@@ -10,7 +10,9 @@ import {
 
 import type { HostCloseReason } from '../host-protocol/close.js';
 import type { HostIncident } from '../host-protocol/codec.js';
-import { HostProtocolError, hostRpcNotification, newHostIncident } from '../host-protocol/codec.js';
+import {
+  HOST_TOOL_IMAGE_TYPES, HostProtocolError, hostRpcNotification, MAX_HOST_TOOL_IMAGE_BLOCKS, MAX_HOST_TOOL_IMAGE_BYTES, newHostIncident,
+} from '../host-protocol/codec.js';
 import type { HostLeaseCancel, HostLeaseRequest } from '../host-protocol/lease.js';
 import type { HostInitializeParams, HostLimits, HostMethodName, HostParams } from '../host-protocol/methods.js';
 import type {
@@ -31,7 +33,7 @@ import type {
   RuntimeTranscriptSearchInput, RuntimeRunResult,
 } from '../runtime/types.js';
 import type {
-  RuntimeCredentialLease, RuntimeHostToolInvocationStatus, RuntimeHostToolLease,
+  RuntimeCredentialLease, RuntimeHostToolInvocationStatus, RuntimeHostToolLease, RuntimeHostToolResult,
 } from '../client-host-authorization.js';
 import type { HostDeviceRegistry } from '../host-server/devices.js';
 import type { HostBlobStore } from './host-blobs.js';
@@ -167,7 +169,8 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
       : engine('host_tool.revoke', (_host, { reverseBridge }) => reverseBridge.revokeHostTools(leaseId)));
     return {};
   },
-  'lease.complete': async (params, { engine }) => {
+  'lease.complete': async (params, caller) => {
+    const { engine } = caller;
     const answer = params.kind === 'credential' ? params.credential
       : params.kind === 'host_tool' ? params.result : params.facts;
     if ((answer === undefined) === (params.error === undefined)) {
@@ -179,8 +182,7 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
       ? await engine('credential.supply', (_host, { reverseBridge }) => reverseBridge.supplyCredential(
         defined({ requestId: params.callId, credential: params.credential, error: params.error })))
       : params.kind === 'host_tool'
-        ? await engine('host_tool.complete', (_host, { reverseBridge }) => reverseBridge.completeHostTool(
-          defined({ invocationId: params.callId, result: params.result, error: params.error })))
+        ? await engine('host_tool.complete', (_host, { reverseBridge }) => completeHostTool(params, caller, reverseBridge))
         // A review answer is a tool lease answer on the same plane; it has no v1 method of its own.
         : await engine('host_tool.complete', (_host, { reverseBridge }) => reverseBridge.completeHostToolReview(
           defined({ callId: params.callId, facts: params.facts, error: params.error })));
@@ -2142,6 +2144,50 @@ function registerCredential(
     if (held === undefined || !sameLease(held, wanted)) throw requestIdReused();
     return toLease(held);
   }
+}
+
+async function completeHostTool(
+  { callId: invocationId, result, error }: Extract<HostParams<'lease.complete'>, { kind: 'host_tool' }>,
+  caller: HostCaller,
+  bridge: RuntimeDaemonReverseBridge,
+): Promise<boolean> {
+  const pending = bridge.peekPendingHostTool(invocationId);
+  if (!pending) return false;
+  if (!result) return bridge.completeHostTool(defined({ invocationId, error }));
+  if (typeof result.content === 'string') {
+    return bridge.completeHostTool({ invocationId, result: { ...result, content: result.content } });
+  }
+
+  if (result.content.filter(block => block.type === 'image').length > MAX_HOST_TOOL_IMAGE_BLOCKS) {
+    throw new HostProtocolError('invalid_params', `A host tool may return at most ${MAX_HOST_TOOL_IMAGE_BLOCKS} images.`, {
+      reason: 'too_many_images',
+    });
+  }
+  // Only metadata belongs under the reverse-call timer. The Run validates and pins the pixels.
+  let content: RuntimeHostToolResult['content'];
+  try {
+    content = await Promise.all(result.content.map(async (block) => {
+      if (block.type === 'text') return block;
+      const { path, mediaType, byteLength } = await requireBlobs(caller).file(pending.sessionId, block.blobId);
+      if (!HOST_TOOL_IMAGE_TYPES.some(type => type === mediaType)) {
+        throw new HostProtocolError('invalid_params', 'Unsupported host tool image type.', { reason: 'attachment_not_image' });
+      }
+      if (block.mediaType !== undefined && block.mediaType !== mediaType) {
+        throw new HostProtocolError('invalid_params', 'The image type differs from the upload.', { reason: 'attachment_media_type_mismatch' });
+      }
+      if (byteLength > MAX_HOST_TOOL_IMAGE_BYTES) {
+        throw new HostProtocolError('limit_exceeded', `A host tool image may hold at most ${MAX_HOST_TOOL_IMAGE_BYTES} bytes.`, {
+          reason: 'blob_too_large',
+        });
+      }
+      return defined({ type: 'image' as const, path, mediaType, retention: block.retention });
+    }));
+  } catch (error: unknown) {
+    // Cancellation, timeout or another answer can win even when the lookup fails.
+    if (!bridge.peekPendingHostTool(invocationId)) return false;
+    throw error;
+  }
+  return bridge.completeHostTool({ invocationId, result: { ...result, content }, wireResult: result });
 }
 
 function registerHostTools(

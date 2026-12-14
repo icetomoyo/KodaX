@@ -16,7 +16,7 @@ export type {
   KodaXHostClient, KodaXHostClientOptions, HostAnswerScope, HostCallableMethod, HostCallParams, HostCallResult,
   HostCallOptions, HostConnectionState, HostSessionObserver, HostSessionObservation, HostSessionView, HostViewChange,
   HostDocumentObserver, HostDocumentView, HostLeaseHandler, HostCredentialRequest, HostToolHandler, HostToolCall,
-  HostToolCallContext, HostToolResult, HostLeaseCancel, HostLeaseCancelReason,
+  HostToolCallContext, HostToolContentBlock, HostToolImageRetention, HostToolResult, HostLeaseCancel, HostLeaseCancelReason,
   HostToolReviewHandler, HostToolReviewRequest,
 } from '@kodax-ai/host/host-client';
 export { HostProtocolError, type HostErrorCode } from '@kodax-ai/host/host-protocol';

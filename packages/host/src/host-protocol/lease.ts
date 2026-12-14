@@ -33,11 +33,13 @@
 import { z } from 'zod/v4';
 
 import {
+  HOST_TOOL_IMAGE_TYPES,
+  MAX_HOST_TOOL_CONTENT_BLOCKS,
   MAX_HOST_TOOL_REVIEW_FACTS_LENGTH,
   MAX_HOST_TOOL_TIMEOUT_MS,
   MIN_HOST_TOOL_TIMEOUT_MS,
 } from './codec.js';
-import { HostId, hostCommandParams, hostParams, hostResult, type HostMethodRegistry } from './schema.js';
+import { BlobId, HostId, hostCommandParams, hostParams, hostResult, type HostMethodRegistry } from './schema.js';
 
 const Kind = z.enum(['credential', 'host_tool']);
 
@@ -82,10 +84,33 @@ const HostTool = z.strictObject({
   timeoutMs: z.int().min(MIN_HOST_TOOL_TIMEOUT_MS).max(MAX_HOST_TOOL_TIMEOUT_MS).optional(),
 });
 
+const HostToolImageRetention = z.strictObject({
+  /** The stream whose older images may fold into text. */
+  slot: z.string().regex(/\S/).max(128),
+  keepLatest: z.int().min(1).max(64),
+  /** Fold above this count. Must be at least `keepLatest`. */
+  evictAt: z.int().min(1).max(128).optional(),
+  label: z.string().regex(/\S/).max(128).optional(),
+}).refine(({ keepLatest, evictAt }) => evictAt === undefined || evictAt >= keepLatest);
+export type HostToolImageRetention = z.input<typeof HostToolImageRetention>;
+
+const HostToolContentBlock = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('text'), text: z.string() }),
+  z.strictObject({
+    type: z.literal('image'),
+    /** An image up to 10 MiB committed with `blob.commit` in the call's Session. */
+    blobId: BlobId,
+    /** When supplied, must match the type declared in `blob.begin`. */
+    mediaType: z.enum(HOST_TOOL_IMAGE_TYPES).optional(),
+    retention: HostToolImageRetention.optional(),
+  }),
+]);
+export type HostToolContentBlock = z.input<typeof HostToolContentBlock>;
+
 /** What one call of a lent tool returned. */
 const HostToolResult = z.strictObject({
-  /** What the model reads. */
-  content: z.string(),
+  /** What the model reads. Revision 8 adds up to 32 blocks, including at most 8 images. */
+  content: z.union([z.string(), z.array(HostToolContentBlock).min(1).max(MAX_HOST_TOOL_CONTENT_BLOCKS)]),
   /** Data for the application, shaped by the tool's `outputSchema`. */
   structuredContent: z.unknown().optional(),
   /** The tool ran and failed: the model reads `content` as the error. */

@@ -68,6 +68,9 @@ export function hostList<Item extends z.ZodType>(item: Item) {
 /** An id the Host or a client chose: a Session, a Run, an input, a request. */
 export const HostId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 
+/** Opaque. Only the Session that holds the blob knows it. */
+export const BlobId = z.string().min(1).max(1024);
+
 /** A path on the Host's own machine. Only appears in params and results the owner exchanges. */
 export const HostPath = z.string().min(1).max(4096);
 

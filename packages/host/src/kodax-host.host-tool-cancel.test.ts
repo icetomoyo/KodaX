@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +26,7 @@ import {
   createKodaXHostClient,
   createRequestId,
   type HostToolCall,
+  type HostToolContentBlock,
   type KodaXHostClient,
 } from './host-protocol/host-client.js';
 import { createKodaXHost, openKodaXHost } from './kodax-host.js';
@@ -145,7 +146,14 @@ describe.each(['memory', 'stdio'] as const)('host_tool per-tool timeoutMs and le
       patch: { permissionMode: 'full-access', provider: providerName, model: 'fixture', toolMode: 'direct' },
     });
 
-    return { client, sessionId: session.id, observedResults };
+    return { client, sessionId: session.id, observedResults, rootDir };
+  }
+
+  function answerWithMissingBlob(client: KodaXHostClient<'local'>, callId: string) {
+    return client.call('lease.complete', {
+      requestId: createRequestId(), kind: 'host_tool', callId,
+      result: { content: [{ type: 'image', blobId: 'b_' + '0'.repeat(64) }] },
+    });
   }
 
   it('honors per-tool timeoutMs over default timeout and checks timeoutMs in lease.register idempotency', async () => {
@@ -252,6 +260,7 @@ describe.each(['memory', 'stdio'] as const)('host_tool per-tool timeoutMs and le
 
     await vi.waitFor(() => expect(capturedSignal?.aborted).toBe(true), { timeout: 8_000, interval: 25 });
     expect(capturedSignal?.reason).toMatchObject({ kodaxCode: 'cancelled', reason: 'run_stopped' });
+    await expect(answerWithMissingBlob(client, startedCall!.callId)).resolves.toEqual({ status: 'already_settled' });
 
     const { run } = await client.call('run.wait', { runId, timeoutMs: 10_000 });
     expect(run.stop?.confirmed).toBe(true);
@@ -294,6 +303,7 @@ describe.each(['memory', 'stdio'] as const)('host_tool per-tool timeoutMs and le
 
     await vi.waitFor(() => expect(capturedSignal?.aborted).toBe(true), { timeout: 8_000, interval: 25 });
     expect(capturedSignal?.reason).toMatchObject({ kodaxCode: 'cancelled', reason: 'timeout' });
+    await expect(answerWithMissingBlob(client, startedCall!.callId)).resolves.toEqual({ status: 'already_settled' });
 
     const { run } = await client.call('run.wait', { runId, timeoutMs: 10_000 });
     expect(run.outcome?.status).toBe('completed');
@@ -336,11 +346,12 @@ describe.each(['memory', 'stdio'] as const)('host_tool per-tool timeoutMs and le
     await vi.waitFor(() => expect(startedCall).toBeDefined(), { timeout: 8_000, interval: 25 });
     expect(capturedSignal?.aborted).toBe(false);
 
-    await client.call('lease.revoke', {
-      requestId: createRequestId(),
-      kind: 'host_tool',
-      leaseId: lease.id,
-    });
+    // Start the lookup and revoke without yielding. Revocation wins before the filesystem responds.
+    const [reply] = await Promise.all([
+      answerWithMissingBlob(client, startedCall!.callId),
+      client.call('lease.revoke', { requestId: createRequestId(), kind: 'host_tool', leaseId: lease.id }),
+    ]);
+    expect(reply).toEqual({ status: 'already_settled' });
 
     await vi.waitFor(() => expect(capturedSignal?.aborted).toBe(true), { timeout: 8_000, interval: 25 });
     expect(capturedSignal?.reason).toMatchObject({ kodaxCode: 'cancelled', reason: 'lease_revoked' });
@@ -349,6 +360,75 @@ describe.each(['memory', 'stdio'] as const)('host_tool per-tool timeoutMs and le
     expect(run.outcome?.status).toBe('completed');
     const { call } = await client.call('lease.call.get', { callId: startedCall!.callId });
     expect(call.state).toBe('unknown');
+  }, 30_000);
+
+  it('settles a mixed revision 8 answer within its wire budget and ignores a late missing blob', async () => {
+    vi.stubEnv('KODAX_HOST_TOOL_MAX_RESULT_BYTES', '1024');
+    const { client, sessionId, rootDir, observedResults } = await startFixture('render_frame');
+    expect(client.handshake.revision).toBe(8);
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(), kind: 'host_tool',
+      tools: [{ name: 'render_frame', description: 'Render a frame', inputSchema: { type: 'object' }, sideEffect: 'none' }],
+    });
+    const upload = async (owner: string, bytes: Buffer, mediaType: string, commit = true) => {
+      const { blobId } = await client.call('blob.begin', {
+        requestId: createRequestId(), sessionId: owner, mediaType, byteLength: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      });
+      const chunk = 512 * 1024;
+      for (let offset = 0; offset < bytes.length; offset += chunk) {
+        await client.call('blob.write', {
+          requestId: createRequestId(), sessionId: owner, blobId, offset,
+          data: bytes.subarray(offset, offset + chunk).toString('base64'),
+        });
+      }
+      if (commit) await client.call('blob.commit', { requestId: createRequestId(), sessionId: owner, blobId });
+      return { type: 'image' as const, blobId };
+    };
+
+    // Stage one checks the declared type and actual length, never decodes the pixels.
+    const frame = await upload(sessionId, Buffer.alloc(10 * 1024 * 1024), 'image/png');
+    const { session: other } = await client.call('session.create', { requestId: createRequestId(), projectRoot: rootDir });
+    const jpeg = await upload(sessionId, Buffer.from('jpeg'), 'image/jpeg');
+    const gif = await upload(sessionId, Buffer.from('gif'), 'image/gif');
+    const webp = await upload(sessionId, Buffer.from('webp'), 'image/webp');
+    const missing = { type: 'image' as const, blobId: 'b_' + '0'.repeat(64) };
+    const attempts: [HostToolContentBlock[], string, string][] = [
+      [[jpeg, await upload(other.id, Buffer.from('foreign'), 'image/png')], 'not_found', 'blob_not_found'],
+      [[await upload(sessionId, Buffer.from('part'), 'image/png', false)], 'not_found', 'blob_not_found'],
+      [[missing], 'not_found', 'blob_not_found'],
+      [[{ type: 'image', blobId: 'a_shot~0' }], 'not_found', 'blob_not_found'],
+      [[{ type: 'text', text: 'x'.repeat(1024) }], 'invalid_params', 'invalid_params'],
+      [[await upload(sessionId, Buffer.from('text'), 'text/plain')], 'invalid_params', 'attachment_not_image'],
+      [[await upload(sessionId, Buffer.from('svg'), 'image/svg+xml')], 'invalid_params', 'attachment_not_image'],
+      [[{ ...frame, mediaType: 'image/jpeg' }], 'invalid_params', 'attachment_media_type_mismatch'],
+      [[await upload(sessionId, Buffer.alloc(10 * 1024 * 1024 + 1), 'image/png')], 'limit_exceeded', 'blob_too_large'],
+      [Array.from({ length: 9 }, () => missing), 'invalid_params', 'too_many_images'],
+    ];
+    const replies: unknown[] = [];
+    let callId = '';
+    client.answerToolCalls(async (call) => {
+      callId = call.callId;
+      // None of the rejected answers may settle the call or discard a valid retry.
+      for (const [content] of attempts) {
+        replies.push(await client.call('lease.complete', {
+          requestId: createRequestId(), kind: 'host_tool', callId, result: { content },
+        }).catch((error: unknown) => error));
+      }
+      return { content: [
+        { type: 'text', text: 'preview' },
+        { ...frame, mediaType: 'image/png', retention: { slot: 'frame', keepLatest: 2 } },
+        jpeg, gif, webp, jpeg, gif, webp, jpeg,
+      ] };
+    });
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(), sessionId, text: 'Render', leases: { hostTools: lease.id },
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 10_000 });
+    expect(run.outcome?.status).toBe('completed');
+    expect(replies).toMatchObject(attempts.map(([, kodaxCode, reason]) => ({ kodaxCode, reason })));
+    expect(observedResults.get('tool-call-1')).toContain('preview');
+    await expect(answerWithMissingBlob(client, callId)).resolves.toEqual({ status: 'already_settled' });
   }, 30_000);
 
   it('keeps legacy 1-arg answerToolCalls handlers working cleanly', async () => {
@@ -449,8 +529,8 @@ describe('protocol revision 6/7 backward compatibility', () => {
     };
   }
 
-  it('negotiates revision 6 cleanly with a rev 7 Host and keeps rev 6 defaults when rev 7 fields are omitted', async () => {
-    expect(HOST_PROTOCOL_REVISION).toBe(7);
+  it.each([6, 7])('accepts revision %i string results and keeps legacy defaults on a rev 8 Host', async (revision) => {
+    expect(HOST_PROTOCOL_REVISION).toBe(8);
     const rootDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kodax-rev6-compat-')));
     cleanups.push(() => rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => undefined));
 
@@ -502,35 +582,35 @@ describe('protocol revision 6/7 backward compatibility', () => {
     );
     cleanups.push(() => host.close());
 
-    const rev6 = await connectRawRevisionClient(core!, 6);
-    cleanups.push(() => rev6.close());
+    const legacy = await connectRawRevisionClient(core!, revision);
+    cleanups.push(() => legacy.close());
 
-    // 1. Handshake negotiates revision 6 cleanly against a rev 7 Host.
-    expect(rev6.handshake.protocol).toBe(HOST_PROTOCOL);
-    expect(rev6.handshake.revision).toBe(6);
+    // 1. The Host agrees to the revision the client speaks.
+    expect(legacy.handshake.protocol).toBe(HOST_PROTOCOL);
+    expect(legacy.handshake.revision).toBe(revision);
 
     // 2. Session policy and lease.register omitting all rev-7 fields behave identically to rev 6.
-    const { session } = await rev6.call('session.create', {
+    const { session } = await legacy.call('session.create', {
       requestId: createRequestId(),
       projectRoot: rootDir,
       policy: {
         budget: { maxIter: 5 },
       },
     }) as { session: { id: string } };
-    const { policy } = await rev6.call('session.policy.get', { sessionId: session.id }) as {
+    const { policy } = await legacy.call('session.policy.get', { sessionId: session.id }) as {
       policy: Record<string, unknown> | undefined;
     };
     expect(policy?.allowPrivateNetwork).toBeUndefined();
     expect((policy?.budget as Record<string, unknown> | undefined)?.maxTokens).toBeUndefined();
     expect((policy?.budget as Record<string, unknown> | undefined)?.wrapUpOnLastIter).toBeUndefined();
 
-    await rev6.call('session.settings.update', {
+    await legacy.call('session.settings.update', {
       requestId: createRequestId(),
       sessionId: session.id,
       patch: { permissionMode: 'full-access', provider: providerName, model: 'fixture', toolMode: 'direct' },
     });
 
-    const { lease } = await rev6.call('lease.register', {
+    const { lease } = await legacy.call('lease.register', {
       requestId: createRequestId(),
       kind: 'host_tool',
       tools: [{
@@ -542,11 +622,11 @@ describe('protocol revision 6/7 backward compatibility', () => {
     }) as { lease: { id: string; tools: Array<Record<string, unknown>> } };
     expect(lease.tools[0]?.timeoutMs).toBeUndefined();
 
-    rev6.onNotification((notification) => {
+    legacy.onNotification((notification) => {
       if (notification.method !== 'lease.request') return;
       const params = notification.params as { kind?: string; callId?: string; input?: Record<string, unknown> };
       if (params.kind === 'host_tool' && typeof params.callId === 'string') {
-        void rev6.call('lease.complete', {
+        void legacy.call('lease.complete', {
           requestId: createRequestId(),
           kind: 'host_tool',
           callId: params.callId,
@@ -555,14 +635,14 @@ describe('protocol revision 6/7 backward compatibility', () => {
       }
     });
 
-    const { input } = await rev6.call('input.submit', {
+    const { input } = await legacy.call('input.submit', {
       requestId: createRequestId(),
       sessionId: session.id,
       text: 'Lookup alpha',
       leases: { hostTools: lease.id },
     }) as { input: { runId: string } };
 
-    const { run } = await rev6.call('run.wait', { runId: input.runId, timeoutMs: 10_000 }) as {
+    const { run } = await legacy.call('run.wait', { runId: input.runId, timeoutMs: 10_000 }) as {
       run: { outcome?: { status?: string; code?: string; finalText?: string } };
     };
     expect(run.outcome).toMatchObject({ status: 'completed', finalText: 'rev6 flow finished.' });
@@ -651,7 +731,7 @@ describe('protocol revision 6/7 backward compatibility', () => {
 
     await vi.waitFor(() => expect(receivedCallId).toBeDefined(), { timeout: 8_000, interval: 25 });
 
-    // Stopping the Run triggers a `lease.cancel` notification from the rev 7 Host.
+    // Stopping the Run triggers a `lease.cancel` notification from the Host.
     await rev6.call('run.stop', { requestId: createRequestId(), runId: input.runId });
 
     await vi.waitFor(() => expect(

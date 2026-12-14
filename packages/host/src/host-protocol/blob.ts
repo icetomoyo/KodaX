@@ -7,11 +7,9 @@
  */
 import { z } from 'zod/v4';
 
-import { hostCommandParams, hostParams, hostResult, type HostMethodRegistry } from './schema.js';
+import { BlobId, hostCommandParams, hostParams, hostResult, type HostMethodRegistry } from './schema.js';
 import { SessionRef } from './session.js';
 
-/** Opaque. Only the Session that holds the blob knows it. */
-export const BlobId = z.string().min(1).max(1024);
 const Sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const MediaType = z.string().max(128).regex(/^[\w.+-]+\/[\w.+-]+$/);
 const Chunk = z.base64();

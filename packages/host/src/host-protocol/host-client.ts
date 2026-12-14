@@ -109,6 +109,7 @@ export interface HostSessionObservation {
   close(): void;
 }
 
+export type { HostToolContentBlock, HostToolImageRetention } from './lease.js';
 export type {
   HostCredentialRequest, HostLeaseCancel, HostLeaseCancelReason, HostLeaseRequest, HostToolCall, HostToolResult, HostToolReviewRequest,
 };
@@ -122,6 +123,7 @@ export interface HostToolCallContext {
 }
 
 /**
+ * Return content blocks only when the negotiated `handshake.revision` is at least 8.
  * Runs one call of a tool this client lends. `content` is what the model reads. Resolve with
  * `isError` for a call that ran and failed; a throw tells the model the outcome is unknown.
  * `endRun` ends the Run and `handoff` hands it to a person, as an in-process tool's result does.
@@ -414,6 +416,12 @@ function createHostLink(options: KodaXHostClientOptions, lifetime: AbortControll
     const ends = ENDS_CLIENT.has(method);
     for (;;) {
       const link = await connection(callOptions.signal);
+      if (method === 'lease.complete' && params?.kind === 'host_tool' && link.handshake.revision < 8
+        && Array.isArray((params.result as HostToolResult | undefined)?.content)) {
+        throw new HostProtocolError('invalid_params', 'Host tool result blocks require protocol revision 8.', {
+          reason: 'host_tool_blocks_unsupported',
+        });
+      }
       if (ends) leaving = true;
       try {
         return await link.request(method, params, callOptions) as never;
@@ -480,7 +488,14 @@ function createHostLink(options: KodaXHostClientOptions, lifetime: AbortControll
     }
     if (controller.signal.aborted) return;
     await call('lease.complete', { requestId: createRequestId(), kind: 'host_tool', callId: request.callId, ...answer })
-      .catch((error: unknown) => report(error));
+      .catch(async (error: unknown) => {
+        report(error);
+        if (error instanceof HostProtocolError && error.reason === 'host_tool_blocks_unsupported') {
+          await call('lease.complete', {
+            requestId: createRequestId(), kind: 'host_tool', callId: request.callId, error: 'host_tool_failed',
+          }).catch((failure: unknown) => report(failure));
+        }
+      });
   };
 
   /** Fixed words only on failure, for the reason `answerLease` gives. */

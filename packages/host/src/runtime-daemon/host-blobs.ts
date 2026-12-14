@@ -49,7 +49,7 @@ export interface HostBlobStore {
   commit(sessionId: string, blobId: string): Promise<HostBlobRef>;
   read(sessionId: string, blobId: string, offset: number): Promise<{ data: Buffer; ref: HostBlobRef }>;
   /** Where a committed blob is, for handing it to a Run. */
-  file(sessionId: string, blobId: string): Promise<{ path: string; mediaType: string }>;
+  file(sessionId: string, blobId: string): Promise<{ path: string; mediaType: string; byteLength: number }>;
   /** Removes uploads nobody finished and blobs nobody used for a day. Answers how many. */
   sweep(signal?: AbortSignal): Promise<number>;
 }
@@ -172,10 +172,7 @@ export function createHostBlobStore(options: { sessionsDir: string; limits?: Hos
       return { data, ref };
     },
 
-    async file(sessionId, blobId) {
-      const { path: file, mediaType } = await committed(sessionId, blobId);
-      return { path: file, mediaType };
-    },
+    file: committed,
 
     async sweep(signal) {
       const before = Date.now() - UNUSED_BLOB_MS;
