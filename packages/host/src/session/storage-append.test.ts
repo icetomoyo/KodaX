@@ -2,9 +2,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createSessionLineage } from '@kodax-ai/agent';
+import { createSessionLineage, type KodaXMessage } from '@kodax-ai/agent';
 import { FileSessionStorage } from './storage.js';
 import { deriveProjectKeyFromRoot } from './project-key.js';
+import { CACHE_MANIFEST_SUFFIX } from './conversation-page-cache-files.js';
+import { readEffectiveSessionMetadata } from './resume-discovery.js';
+import { readPersistedSessionFile } from './lineage-merge.js';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -23,6 +26,212 @@ async function setup(id: string): Promise<{ storage: FileSessionStorage; session
   return { storage, sessionsDir, mainPath };
 }
 
+it('grows a linear Host snapshot by its new messages and restores the entire conversation', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('linear');
+  const messages = [
+    { role: 'user' as const, content: 'hello' },
+    { role: 'assistant' as const, content: 'x'.repeat(128 * 1024) },
+  ];
+  const snapshot = { gitRoot: path.dirname(sessionsDir), title: 'Display', messages };
+  await storage.save('linear', snapshot);
+  const before = await fs.readFile(mainPath);
+  for (let i = 0; i < 6; i++) {
+    messages.push({ role: i % 2 ? 'assistant' : 'user', content: '消息 ' + i });
+    await storage.save('linear', snapshot);
+  }
+  const after = await fs.readFile(mainPath);
+  expect(after.subarray(0, before.length).equals(before)).toBe(true);
+  expect(after.length - before.length).toBeLessThan(8192);
+  expect((await new FileSessionStorage({ sessionsDir }).load('linear'))?.messages).toMatchObject(messages);
+});
+
+it('keeps the latest title visible to resume discovery after appending a Host message', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('resume-title');
+  const baseline = await storage.prepareSessionAppend('resume-title');
+  if (!baseline) throw new Error('Missing Session append boundary');
+  await storage.appendPreparedSessionTail('resume-title', {
+    baseline, title: 'Renamed', activeEntryId: baseline.activeEntryId, lineageEntries: [],
+  });
+  await storage.save('resume-title', {
+    title: 'Renamed', gitRoot: path.dirname(sessionsDir),
+    messages: [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'reply' }],
+  });
+  expect(await readEffectiveSessionMetadata(mainPath)).toMatchObject({ title: 'Renamed', activeMessageCount: 2 });
+});
+
+it('saves the canonical snapshot even when the cache manifest is temporarily unreadable', async () => {
+  const { storage, sessionsDir } = await setup('cache-read');
+  const open = fs.open;
+  let failed = false;
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    if (!failed && String(file).endsWith(CACHE_MANIFEST_SUFFIX) && flags === 'r') {
+      failed = true;
+      throw Object.assign(new Error('Cache busy'), { code: 'EBUSY' });
+    }
+    return open(file, flags, mode);
+  });
+  const messages = [{ role: 'user' as const, content: 'hello' }, { role: 'assistant' as const, content: 'saved' }];
+  await storage.save('cache-read', { title: 'Display', gitRoot: path.dirname(sessionsDir), messages });
+  expect(failed).toBe(true);
+  expect((await new FileSessionStorage({ sessionsDir }).load('cache-read'))?.messages).toMatchObject(messages);
+});
+
+it('keeps the old conversation on sync failure and retries the message exactly once', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('retry');
+  const original = await fs.readFile(mainPath);
+  const open = fs.open;
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    const handle = await open(file, flags, mode);
+    if (file === mainPath && flags === 'r+') {
+      vi.spyOn(handle, 'sync').mockRejectedValueOnce(new Error('sync failed'));
+    }
+    return handle;
+  });
+  const messages = [{ role: 'user' as const, content: 'hello' }, { role: 'assistant' as const, content: 'retry' }];
+  const data = { title: 'Display', gitRoot: path.dirname(sessionsDir), messages };
+  await expect(storage.save('retry', data)).rejects.toThrow('sync failed');
+  vi.restoreAllMocks();
+  expect(await fs.readFile(mainPath)).toEqual(original);
+  await storage.save('retry', data);
+  expect((await new FileSessionStorage({ sessionsDir }).load('retry'))?.messages).toMatchObject(messages);
+});
+
+it('preserves prepared display history in discovery after subsequent snapshot saves', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('resume-ui');
+  const baseline = await storage.prepareSessionAppend('resume-ui');
+  if (!baseline) throw new Error('Missing Session append boundary');
+  const uiHistory = [{ type: 'info' as const, text: 'progress' }];
+  await storage.appendPreparedSessionTail('resume-ui', {
+    baseline, title: 'Display', activeEntryId: baseline.activeEntryId, lineageEntries: [], uiHistory,
+  });
+  const messages = [{ role: 'user' as const, content: 'hello' }, { role: 'assistant' as const, content: 'reply' }];
+  const data = { gitRoot: path.dirname(sessionsDir), title: 'Display', messages };
+  await storage.save('resume-ui', data);
+  expect((await readEffectiveSessionMetadata(mainPath))?.uiHistory).toMatchObject(uiHistory);
+  const repaired = await fs.readFile(mainPath, 'utf8');
+  messages.push({ role: 'user', content: 'next' });
+  await storage.save('resume-ui', data);
+  expect((await fs.readFile(mainPath, 'utf8')).startsWith(repaired)).toBe(true);
+  expect((await readEffectiveSessionMetadata(mainPath))?.uiHistory).toMatchObject(uiHistory);
+});
+
+it('ignores a pending timestamp on a legacy snapshot without an active id', async () => {
+  const { mainPath } = await setup('legacy-time');
+  const pending = { _type: 'lineage_entry', entry: { type: 'message', id: 'pending',
+    message: { role: 'assistant', timestamp: '2026-01-01T00:00:00Z' } }, pendingSnapshot: true };
+  await fs.writeFile(mainPath, '{"_type":"meta"}\n' + JSON.stringify(pending));
+  expect((await readEffectiveSessionMetadata(mainPath))?.lastMessageAt).toBeUndefined();
+});
+
+it.each([0, 7])('handles a short write of %i bytes without partial messages', async limit => {
+  const { storage, sessionsDir, mainPath } = await setup('short');
+  const original = await fs.readFile(mainPath);
+  const open = fs.open;
+  let shortened = false;
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    const handle = await open(file, flags, mode);
+    if (file === mainPath && flags === 'r+') {
+      const write = handle.write.bind(handle);
+      const writer: {
+        write(buffer: Buffer, offset: number, length: number, position: number):
+          Promise<{ bytesWritten: number; buffer: Buffer }>;
+      } = handle;
+      vi.spyOn(writer, 'write').mockImplementationOnce((buffer, offset, length, position) => {
+        shortened = true;
+        return write(buffer, offset, Math.min(limit, length), position);
+      });
+    }
+    return handle;
+  });
+  const messages = [{ role: 'user' as const, content: 'hello' }, { role: 'assistant' as const, content: '答复' }];
+  const saving = storage.save('short', { gitRoot: path.dirname(sessionsDir), title: 'Display', messages });
+  if (limit === 0) {
+    await expect(saving).rejects.toThrow('no progress');
+    expect(await fs.readFile(mainPath)).toEqual(original);
+    return;
+  }
+  await saving;
+  expect(shortened).toBe(true);
+  expect((await new FileSessionStorage({ sessionsDir }).readFullSnapshot('short'))?.data.messages).toMatchObject(messages);
+});
+
+it.each(['open brace', 'open quote', 'partial marker', 'partial entry', 'entry only', 'partial metadata'] as const)(
+  'recovers the previous turn without an orphan on retry after a torn snapshot (%s)', async cut => {
+    const { storage, sessionsDir, mainPath } = await setup('interrupted');
+    const snapshot = { title: 'Display', gitRoot: path.dirname(sessionsDir),
+      messages: [{ role: 'user' as const, content: 'hello' }, { role: 'assistant' as const, content: 'first' }] };
+    await storage.save('interrupted', snapshot);
+    const original = (await fs.stat(mainPath)).size;
+    snapshot.messages.push({ role: 'user', content: 'retry'.repeat(200) });
+    await storage.save('interrupted', snapshot);
+    const appended = (await fs.readFile(mainPath)).subarray(original);
+    const meta = appended.lastIndexOf(10);
+    expect(meta).toBeGreaterThan(1000);
+    const offsets = { 'open brace': 2, 'open quote': 3, 'partial marker': 12,
+      'partial entry': 100, 'entry only': meta, 'partial metadata': meta + 80 };
+    await fs.truncate(mainPath, original + offsets[cut]);
+    const cold = new FileSessionStorage({ sessionsDir });
+    const prior = await cold.readFullSnapshot('interrupted');
+    expect(prior?.lineage?.entries).toHaveLength(2);
+    expect(prior?.data.messages).toMatchObject(snapshot.messages.slice(0, 2));
+    expect((await readEffectiveSessionMetadata(mainPath))?.activeMessageCount).toBe(2);
+    await cold.save('interrupted', snapshot);
+    const restored = await new FileSessionStorage({ sessionsDir }).readFullSnapshot('interrupted');
+    expect(restored?.lineage?.entries).toHaveLength(3);
+    expect(restored?.data.messages).toMatchObject(snapshot.messages);
+  });
+
+it('commits two new messages together and recovers neither from a torn batch', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('batch');
+  const original = await fs.readFile(mainPath);
+  const messages: KodaXMessage[] = [{ role: 'user', content: 'hello' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'read', input: { path: 'demo.ts' } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: '结果 🌳' }] }];
+  const data = { title: 'Display', gitRoot: path.dirname(sessionsDir), messages };
+  await storage.save('batch', data);
+  const saved = await fs.readFile(mainPath);
+  expect(saved.subarray(0, original.length).equals(original)).toBe(true);
+  expect((await new FileSessionStorage({ sessionsDir }).load('batch'))?.messages).toMatchObject(messages);
+  // Exercise the actual strict parser at every byte, including within UTF-8 sequences.
+  for (let end = original.length; end < saved.length; end++) {
+    const parsed = await readPersistedSessionFile(mainPath, true, saved.toString('utf8', 0, end));
+    expect(parsed?.lineageEntries.length, `cut at byte ${end}`).toBe(1);
+  }
+  const second = saved.indexOf(10, original.length + 1);
+  const commit = saved.lastIndexOf(10);
+  expect(second).toBeLessThan(commit);
+  const mismatch = saved.toString('utf8', 0, commit) + '\n{"_type":"meta_update","activeEntryId":"wrong"}';
+  await expect(readPersistedSessionFile(mainPath, true, mismatch)).rejects.toMatchObject({ code: 'data_corrupt' });
+  for (const end of [second, second + 2, second + 70, commit, commit + 2, saved.length - 1]) {
+    await fs.writeFile(mainPath, saved.subarray(0, end));
+    const cold = new FileSessionStorage({ sessionsDir });
+    expect((await cold.readFullSnapshot('batch'))?.lineage?.entries).toHaveLength(1);
+    expect((await readEffectiveSessionMetadata(mainPath))?.activeMessageCount).toBe(1);
+  }
+  await new FileSessionStorage({ sessionsDir }).save('batch', data);
+  expect((await new FileSessionStorage({ sessionsDir }).readFullSnapshot('batch'))?.lineage?.entries).toHaveLength(3);
+});
+
+it('rejects unrelated corrupt records during strict reads', async () => {
+  const { sessionsDir, mainPath } = await setup('invalid');
+  await fs.appendFile(mainPath, '\n{"somethingElse":');
+  await expect(new FileSessionStorage({ sessionsDir }).readFullSnapshot('invalid')).rejects.toThrow('Malformed');
+});
+
+it('merges new extension records and clears errors even with one new message', async () => {
+  const { storage, sessionsDir } = await setup('metadata');
+  const data = { gitRoot: path.dirname(sessionsDir), title: 'Display' };
+  const first = { role: 'user' as const, content: 'hello' };
+  await storage.save('metadata', { ...data, messages: [first],
+    errorMetadata: { lastError: 'failed', lastErrorTime: 1, consecutiveErrors: 1 } });
+  const messages = [first, { role: 'assistant' as const, content: 'success' }];
+  const record = { id: 'receipt', extensionId: 'kodax.script', type: 'call.settled', ts: 1, data: 'ok' };
+  await storage.save('metadata', { ...data, messages, errorMetadata: undefined, extensionRecords: [record] });
+  const restored = await new FileSessionStorage({ sessionsDir }).load('metadata');
+  expect(restored?.errorMetadata).toBeUndefined();
+  expect(restored?.messages).toMatchObject(messages);
+  expect(restored?.extensionRecords).toEqual([record]);
+});
 
 it('appends script evidence without replacing the main file and merges duplicate ids', async () => {
   const { storage, sessionsDir, mainPath } = await setup('script');

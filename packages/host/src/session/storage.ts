@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import { encodeSnapshotTail } from './snapshot-tail.js';
 import fsSync from 'fs';
 import path from 'path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -160,6 +161,69 @@ export {
   readSessionFirstLine,
   SIDE_BOUNDARY_TEXT,
 } from './lineage-merge.js';
+
+interface SnapshotAppend {
+  readonly boundary: StableSessionBundleBoundarySnapshot;
+  readonly tail: readonly KodaXSessionEntry[];
+  readonly previousActive: string | null;
+  readonly manifest: NonNullable<Awaited<ReturnType<typeof readConversationPageCacheManifest>>>;
+  readonly identity: StableFileIdentity;
+}
+
+interface SessionWriteOptions {
+  readonly createdAt?: string;
+  readonly exactTargetPath?: string;
+  readonly verifiedTopology?: SessionTopologyIdentity;
+  readonly conversationLineage?: KodaXSessionLineage;
+  readonly canonicalObserver?: CanonicalWriteObserver;
+  readonly append?: SnapshotAppend;
+}
+
+async function writeSnapshotBytes(
+  handle: fs.FileHandle, bytes: Buffer, offset: number,
+): Promise<void> {
+  try {
+    let written = 0;
+    while (written < bytes.length) {
+      const { bytesWritten } = await handle.write(bytes, written, bytes.length - written, offset + written);
+      if (!bytesWritten) throw new Error('Session snapshot append made no progress.');
+      written += bytesWritten;
+    }
+    await handle.sync();
+  } catch (error) {
+    try {
+      await handle.truncate(offset);
+      await handle.sync();
+    } catch (rollbackError) {
+      throw new AggregateError([error, rollbackError], 'Session append and rollback failed.');
+    }
+    throw error;
+  }
+}
+
+async function appendSnapshot(
+  filePath: string, append: SnapshotAppend, meta: ReturnType<typeof createSessionMeta>,
+): Promise<string | undefined> {
+  const file = await fs.lstat(filePath, { bigint: true });
+  if (!file.isFile() || file.nlink !== 1n) return;
+  const handle = await fs.open(filePath, 'r+');
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!sameStableFileIdentity(append.identity, stableFileIdentity(stat))) {
+      throw new SessionReadError('data_changed', 'Session changed before snapshot append.');
+    }
+    if (stat.nlink !== 1n) return;
+    const content = encodeSnapshotTail(append.tail.map(toLineageEntryLine), {
+      title: meta.title, scope: meta.scope,
+      activeEntryId: meta.activeEntryId, activeMessageCount: meta.activeMessageCount,
+      lastMessageAt: meta.lastMessageAt, lineageIdentityFilterHash: meta.lineageIdentityFilterHash,
+    });
+    await writeSnapshotBytes(handle, Buffer.from(content), Number(stat.size));
+    return content;
+  } finally {
+    await handle.close();
+  }
+}
 
 let sessionTempSequence = 0;
 
@@ -1456,9 +1520,10 @@ export class FileSessionStorage implements KodaXSessionStorage {
     appendedLineageEntries: readonly KodaXSessionEntry[],
     activeEntryId: string | null,
     appendedContent: string,
+    priorManifest?: Awaited<ReturnType<typeof readConversationPageCacheManifest>>,
   ): Promise<void> {
     try {
-      const manifest = await readConversationPageCacheManifest(mainPath);
+      const manifest = priorManifest ?? await readConversationPageCacheManifest(mainPath);
       const projected = manifest?.boundaryRevision === priorBoundary.revision
           ? canAppendConversationPageCache(
             manifest,
@@ -1521,15 +1586,52 @@ export class FileSessionStorage implements KodaXSessionStorage {
     }
   }
 
+  /**
+   * Only reuse the actual prefix from the locked read, never caller-supplied ids.
+   * Discovery reads head + last record, so fold prior UI updates into the head
+   * once before resuming incremental saves.
+   */
+  private async prepareSnapshotAppend(
+    id: string, prior: ResolvedSessionSnapshot, data: SessionData,
+  ): Promise<SnapshotAppend | undefined> {
+    const previous = prior.data;
+    const before = previous.lineage;
+    const next = data.lineage;
+    if (!before || !next || !prior.mainIdentity || !prior.lineageIdentityFilterHash || prior.hasUiHistoryUpdate
+      || next.entries.length <= before.entries.length
+      || before.version !== next.version
+      || before.entries.some((entry, i) => entry !== next.entries[i])
+      || previous.gitRoot !== data.gitRoot || previous.title !== data.title
+      || previous.scope !== data.scope || previous.tag !== data.tag
+      || !isDeepStrictEqual(previous.runtimeInfo, data.runtimeInfo)
+      || !isDeepStrictEqual(previous.errorMetadata, data.errorMetadata)
+      || !isDeepStrictEqual(previous.uiHistory, data.uiHistory)
+      || !isDeepStrictEqual(previous.extensionState, data.extensionState)
+      || !isDeepStrictEqual(previous.extensionRecords, data.extensionRecords)
+      || !isDeepStrictEqual(previous.artifactLedger, data.artifactLedger)
+      || !isDeepStrictEqual(previous.actorSnapshot, data.actorSnapshot)) return;
+
+    const tail = next.entries.slice(before.entries.length);
+    const manifest = await readConversationPageCacheManifest(prior.filePath).catch((error: unknown) => {
+      reportStorageDiagnostic('warn', `Unable to read Conversation cache for ${id}; saving full snapshot.`, error);
+      return undefined;
+    });
+    if (!manifest || conversationIdentityFilterHash(manifest.identityFilter) !== prior.lineageIdentityFilterHash
+      || manifest.status !== 'resolved' || manifest.activeEntryId !== before.activeEntryId
+      || !isLinearPreparedMessageTail(before.activeEntryId, tail, next.activeEntryId, manifest.identityFilter)) return;
+    const boundary = await readStableSessionBundleBoundarySnapshotAtPath(this.sessionsDir, id, prior.filePath, true);
+    if (boundary.revision !== manifest.boundaryRevision) return;
+
+    return { boundary, tail, previousActive: before.activeEntryId, manifest, identity: prior.mainIdentity };
+  }
+
   private async writeSessionInternal(
     id: string,
     data: SessionData,
-    createdAt?: string,
-    exactTargetPath?: string,
-    verifiedTopology = this.verifiedLocationTopology(id),
-    conversationLineage?: KodaXSessionLineage,
-    canonicalObserver?: CanonicalWriteObserver,
+    options: SessionWriteOptions,
   ): Promise<string> {
+    const { createdAt, exactTargetPath, verifiedTopology = this.verifiedLocationTopology(id),
+      conversationLineage, canonicalObserver, append } = options;
     const dir = exactTargetPath
       ? path.dirname(exactTargetPath)
       : this.resolveWriteDir(id, data);
@@ -1552,9 +1654,9 @@ export class FileSessionStorage implements KodaXSessionStorage {
     await this.ensureProjectJson(projectDir, nextProjectIdentity, targetPath);
     const tempPath = `${targetPath}.${process.pid}.${Date.now()}.${sessionTempSequence++}.tmp`;
     const lineage = data.lineage ?? createSessionLineage(data.messages);
-    const completeIdentityFilter = conversationLineage === undefined
-      ? undefined
-      : createConversationPageIdentityFilter(conversationLineage);
+    const completeIdentityFilter = append
+      ? extendConversationPageIdentityFilter(append.manifest.identityFilter, append.tail)
+      : conversationLineage && createConversationPageIdentityFilter(conversationLineage);
     const completeIdentityFilterHash = completeIdentityFilter === undefined
       ? undefined
       : conversationIdentityFilterHash(completeIdentityFilter);
@@ -1590,6 +1692,9 @@ export class FileSessionStorage implements KodaXSessionStorage {
       }
     }
     const changesLocation = !fsSync.existsSync(targetPath);
+    const appendedContent = !changesLocation && append
+      ? await appendSnapshot(targetPath, append, meta)
+      : undefined;
     const write = async (): Promise<void> => {
       try {
         canonicalObserver?.beginTiming('tempWrite');
@@ -1649,7 +1754,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           canonicalObserver?.recordTiming('topology', elapsedMs(topologyStartedAt));
         }
       }
-    } else {
+    } else if (appendedContent === undefined) {
       await write();
     }
     try {
@@ -1661,7 +1766,10 @@ export class FileSessionStorage implements KodaXSessionStorage {
     } catch (error: unknown) {
       reportStorageDiagnostic('warn', `Unable to refresh the resume index for ${id}.`, error);
     }
-    if (conversationLineage === undefined) {
+    if (append && appendedContent !== undefined) {
+      await this.updateConversationCacheAfterAppend(id, targetPath, append.boundary,
+        append.previousActive, append.tail, lineage.activeEntryId, appendedContent, append.manifest);
+    } else if (conversationLineage === undefined) {
       // Without an explicit complete lineage, rebuilding from the main file
       // alone could omit archived-sidecar identities and incorrectly authorize
       // a later prepared tail. The next exact full merge rebuilds the cache.
@@ -1714,7 +1822,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
 
   // ── Merge helper ──
   // Reads existing session, merges omitted fields (extensionState, runtimeInfo,
-  // etc.), then does a full streamed write. Used by both save() and
+  // etc.), then appends a proven linear tail or streams a full snapshot. Used by save() and
   // appendSessionDelta fallback so that partially-populated data from
   // InkREPL.persistContextState never overwrites already-persisted fields.
   private async mergeAndWriteInternal(
@@ -1825,14 +1933,14 @@ export class FileSessionStorage implements KodaXSessionStorage {
     );
     const persisted: SessionData = { ...merged, lineage: archiveResult.slimmedLineage,
       lastMessageAt: latestSessionMessageAt(reconciledLineage.entries, merged.lastMessageAt) };
-    const targetPath = await this.writeSessionInternal(
-      id,
-      persisted,
-      existing?.createdAt,
-      existing?.filePath,
-      verifiedTopology,
-      reconciledLineage,
-    );
+    const append = existing && !data.lineage && !authoritativeRuntimeInfo && !this.isDraft(id)
+      && archivedRecords.length === 0 && archiveResult.archivedEntries.length === 0
+      ? await this.prepareSnapshotAppend(id, existing, persisted)
+      : undefined;
+    const targetPath = await this.writeSessionInternal(id, persisted, {
+      createdAt: existing?.createdAt, exactTargetPath: existing?.filePath,
+      verifiedTopology, conversationLineage: reconciledLineage, append,
+    });
     this.drafts.delete(id);
     // The caller continues with the unslimmed lineage. Keep its count as the
     // append watermark even though storage moved old entries to the sidecar.
@@ -2186,14 +2294,10 @@ export class FileSessionStorage implements KodaXSessionStorage {
           code: 'conflict' as const,
         });
       }
-      await this.writeSessionInternal(
-        id,
-        data,
-        undefined,
-        targetPath,
-        undefined,
-        data.lineage ?? createSessionLineage(data.messages),
-      );
+      await this.writeSessionInternal(id, data, {
+        exactTargetPath: targetPath,
+        conversationLineage: data.lineage ?? createSessionLineage(data.messages),
+      });
       const topology = this.readSessionTopologyIdentitySync(id);
       if (topology !== undefined) {
         this.sessionLocations.set(id, {
@@ -2489,15 +2593,12 @@ export class FileSessionStorage implements KodaXSessionStorage {
         }
         let targetPath: string;
         try {
-          targetPath = await this.writeSessionInternal(
-            id,
-            updated,
-            resolved.createdAt,
-            resolved.filePath,
-            undefined,
-            completeLineage,
-            lifecycle.canonicalObserver,
-          );
+          targetPath = await this.writeSessionInternal(id, updated, {
+            createdAt: resolved.createdAt,
+            exactTargetPath: resolved.filePath,
+            conversationLineage: completeLineage,
+            canonicalObserver: lifecycle.canonicalObserver,
+          });
         } catch (error: unknown) {
           let persistenceError = error;
           if (lifecycle.attempt.phase() === 'commit_inflight') {
@@ -3175,14 +3276,11 @@ export class FileSessionStorage implements KodaXSessionStorage {
           latest.filePath,
           next.lineage!,
         );
-        const targetPath = await this.writeSessionInternal(
-          id,
-          next,
-          latest.createdAt,
-          latest.filePath,
-          undefined,
-          completeLineage,
-        );
+        const targetPath = await this.writeSessionInternal(id, next, {
+          createdAt: latest.createdAt,
+          exactTargetPath: latest.filePath,
+          conversationLineage: completeLineage,
+        });
         await this.syncAppendStateFromFile(id, next, targetPath);
         current = next;
         recovered = true;
@@ -3268,14 +3366,11 @@ export class FileSessionStorage implements KodaXSessionStorage {
         resolved.filePath,
         lineage,
       );
-      const targetPath = await this.writeSessionInternal(
-        id,
-        nextData,
-        resolved.createdAt,
-        resolved.filePath,
-        undefined,
-        completeLineage,
-      );
+      const targetPath = await this.writeSessionInternal(id, nextData, {
+        createdAt: resolved.createdAt,
+        exactTargetPath: resolved.filePath,
+        conversationLineage: completeLineage,
+      });
       await this.syncAppendStateFromFile(id, nextData, targetPath);
       result = nextData;
     });
@@ -3372,14 +3467,11 @@ export class FileSessionStorage implements KodaXSessionStorage {
         resolved.filePath,
         lineage,
       );
-      const targetPath = await this.writeSessionInternal(
-        id,
-        nextData,
-        resolved.createdAt,
-        resolved.filePath,
-        undefined,
-        completeLineage,
-      );
+      const targetPath = await this.writeSessionInternal(id, nextData, {
+        createdAt: resolved.createdAt,
+        exactTargetPath: resolved.filePath,
+        conversationLineage: completeLineage,
+      });
       await this.syncAppendStateFromFile(id, nextData, targetPath);
       result = nextData;
     });
@@ -3404,14 +3496,11 @@ export class FileSessionStorage implements KodaXSessionStorage {
         resolved.filePath,
         lineage,
       );
-      const targetPath = await this.writeSessionInternal(
-        id,
-        nextData,
-        resolved.createdAt,
-        resolved.filePath,
-        undefined,
-        completeLineage,
-      );
+      const targetPath = await this.writeSessionInternal(id, nextData, {
+        createdAt: resolved.createdAt,
+        exactTargetPath: resolved.filePath,
+        conversationLineage: completeLineage,
+      });
       await this.syncAppendStateFromFile(id, nextData, targetPath);
       result = nextData;
     });
@@ -3583,7 +3672,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       };
       // Fork writes to a NEW session id — serialize on that id too
       try {
-        await this.writeSessionInternal(sessionId, forked, undefined, undefined, undefined, forkedLineage);
+        await this.writeSessionInternal(sessionId, forked, { conversationLineage: forkedLineage });
       } catch (error) {
         // A late index failure can follow the canonical write. Keep media if commit is uncertain.
           try {

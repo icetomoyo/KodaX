@@ -26,6 +26,7 @@ import {
 import type { SessionPickerItem } from './picker-item.js';
 import { countResumableSessionItems } from './resumable-session.js';
 import { compareSessionRecency, validSessionTimestamp } from './session-recency.js';
+import { isPendingSnapshot } from './snapshot-tail.js';
 
 const SESSION_HEAD_READ_BYTES = 65536;
 const SESSION_READ_CONCURRENCY = 48;
@@ -304,7 +305,9 @@ async function applyEffectiveTailMetadata(
   tailLine: string,
 ): Promise<Record<string, unknown>> {
   const tail = parseJsonRecord(tailLine);
-  if (tail.valid) return tail.value === undefined ? meta : applyMetaUpdate(meta, tail.value);
+  if (tail.valid && !isPendingSnapshot(tail.value)) {
+    return tail.value === undefined ? meta : applyMetaUpdate(meta, tail.value);
+  }
 
   // A process may crash after a complete meta_update but before finishing the
   // next JSONL record. Only that rare recovery path reads the full file.
@@ -338,6 +341,7 @@ async function effectiveEnvelopeMetadata(
   // Legacy full snapshots can expose a reliable final message without reading
   // their transcript. An absent timestamp stays absent rather than using mtime.
   const tail = parseJsonRecord(tailLine).value;
+  if (isPendingSnapshot(tail)) return meta;
   const entry = tail?._type === 'lineage_entry' && tail.entry !== null && typeof tail.entry === 'object'
     ? tail.entry as Record<string, unknown> : undefined;
   const message = entry?.type === 'message' && entry.message !== null && typeof entry.message === 'object'
