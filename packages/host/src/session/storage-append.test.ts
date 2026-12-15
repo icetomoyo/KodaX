@@ -447,6 +447,111 @@ it('propagates fsync failures on an unchanged required snapshot save and retries
   expect(syncAttempts).toBe(2);
 });
 
+it('reads main.jsonl only once during saveRequiredSessionSnapshot while preserving Host identity and draft/delete semantics', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('single-read-host-save');
+  const root = path.dirname(sessionsDir);
+  const hostRuntimeInfo = {
+    canonicalRepoRoot: root,
+    workspaceRoot: root,
+    executionCwd: root,
+    surface: 'cli' as const,
+    profileId: 'default',
+  };
+  await storage.save('single-read-host-save', {
+    gitRoot: root,
+    title: 'Host Kept Title',
+    runtimeInfo: hostRuntimeInfo,
+    messages: [{ role: 'user', content: 'hello' }],
+    errorMetadata: { lastError: 'stale', lastErrorTime: 1, consecutiveErrors: 1 },
+  });
+
+  const beforeBytes = await fs.readFile(mainPath);
+  const readFile = fs.readFile;
+  let mainReadCount = 0;
+  vi.spyOn(fs, 'readFile').mockImplementation(((file: Parameters<typeof fs.readFile>[0], options?: Parameters<typeof fs.readFile>[1]) => {
+    if (file === mainPath) mainReadCount += 1;
+    return readFile(file, options as never);
+  }) as typeof fs.readFile);
+
+  const options = {
+    provider: 'anthropic',
+    session: { id: 'single-read-host-save', persistedByHost: false, storage },
+    context: { executionCwd: path.join(root, 'other-subdir') },
+  };
+  await saveRequiredSessionSnapshot(options, 'single-read-host-save', {
+    messages: [
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'reply' },
+    ],
+    title: 'Turn Prompt Should Not Replace Title',
+    gitRoot: path.join(root, 'wrong-repo'),
+    errorMetadata: undefined,
+  });
+
+  expect(mainReadCount).toBe(1);
+  const reloaded = await new FileSessionStorage({ sessionsDir }).load('single-read-host-save');
+  expect(reloaded?.title).toBe('Host Kept Title');
+  expect(reloaded?.gitRoot).toBe(root);
+  expect(reloaded?.runtimeInfo).toMatchObject(hostRuntimeInfo);
+  expect(reloaded?.errorMetadata).toBeUndefined();
+  expect(reloaded?.messages).toHaveLength(2);
+  expect((await fs.readFile(mainPath)).length).toBeGreaterThan(beforeBytes.length);
+
+  // Refuses to recreate a deleted Session.
+  await storage.delete('single-read-host-save');
+  await expect(saveRequiredSessionSnapshot(options, 'single-read-host-save', {
+    messages: [{ role: 'user', content: 'hello' }],
+    title: 'Resurrected',
+  })).rejects.toThrow('was removed');
+  expect(await new FileSessionStorage({ sessionsDir }).load('single-read-host-save')).toBeNull();
+
+  // Promotes an existing draft while preserving its Host-owned identity.
+  await storage.createDraft('host-draft-save', {
+    gitRoot: root,
+    title: 'Draft Host Title',
+    runtimeInfo: hostRuntimeInfo,
+    messages: [],
+  });
+  await saveRequiredSessionSnapshot(
+    {
+      provider: 'anthropic',
+      session: { id: 'host-draft-save', persistedByHost: false, storage },
+      context: { executionCwd: path.join(root, 'other-subdir') },
+    },
+    'host-draft-save',
+    {
+      messages: [{ role: 'user', content: 'first prompt' }],
+      title: 'Overwritten Title',
+    },
+  );
+  expect(storage.isDraft('host-draft-save')).toBe(false);
+  const promoted = await new FileSessionStorage({ sessionsDir }).load('host-draft-save');
+  expect(promoted?.title).toBe('Draft Host Title');
+  expect(promoted?.gitRoot).toBe(root);
+  expect(promoted?.runtimeInfo).toMatchObject(hostRuntimeInfo);
+  expect(promoted?.messages).toMatchObject([{ role: 'user', content: 'first prompt' }]);
+});
+
+it('reads main.jsonl only once inside mutateUiHistory full rewrite', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('single-read-ui-history');
+  const readFile = fs.readFile;
+  let mainReadCount = 0;
+  vi.spyOn(fs, 'readFile').mockImplementation(((file: Parameters<typeof fs.readFile>[0], options?: Parameters<typeof fs.readFile>[1]) => {
+    if (file === mainPath) mainReadCount += 1;
+    return readFile(file, options as never);
+  }) as typeof fs.readFile);
+
+  const found = await storage.mutateUiHistory(
+    'single-read-ui-history',
+    () => [{ type: 'info', text: 'finalized' }],
+    { append: false },
+  );
+  expect(found).toBe(true);
+  expect(mainReadCount).toBe(1);
+  expect((await new FileSessionStorage({ sessionsDir }).load('single-read-ui-history'))?.uiHistory)
+    .toMatchObject([{ type: 'info', text: 'finalized' }]);
+});
+
 it('does not skip unchanged-message saves when errorMetadata is explicitly cleared', async () => {
   const { storage, sessionsDir } = await setup('noop-clear-error');
   const root = path.dirname(sessionsDir);

@@ -659,6 +659,13 @@ export interface KodaXExtensionStore {
 export interface KodaXSessionStorage {
   save(id: string, data: KodaXSessionData): Promise<void>;
   load(id: string): Promise<KodaXSessionData | null>;
+  /**
+   * Atomically save a snapshot against an existing Host-owned Session under
+   * the canonical write lock, preserving persisted `title` (when non-empty),
+   * `gitRoot`, and `runtimeInfo` without a separate pre-save `load()`.
+   * Returns `false` if the Session no longer exists (never recreates it).
+   */
+  saveHostOwnedSnapshot?(id: string, data: KodaXSessionData): Promise<boolean>;
   /** Append durable protocol receipts without replacing the host's transcript or metadata. False means missing Session. */
   appendSessionRecords?(id: string, records: readonly KodaXExtensionSessionRecord[]): Promise<boolean>;
   /**

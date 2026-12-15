@@ -2078,6 +2078,8 @@ export class FileSessionStorage implements KodaXSessionStorage {
       await this.mergeAndWriteInternal(
         id,
         latest ? mergeConcurrentAppendData(data, latest.data) : data,
+        false,
+        latest ?? undefined,
       );
     });
   }
@@ -2378,6 +2380,29 @@ export class FileSessionStorage implements KodaXSessionStorage {
     });
   }
 
+  async saveHostOwnedSnapshot(id: string, data: SessionData): Promise<boolean> {
+    let found = false;
+    await this.serializedWrite(id, async () => {
+      const draft = this.drafts.get(id);
+      const existing = draft ? null : await this.readSession(id);
+      const owner = draft ?? existing?.data;
+      if (!owner) return;
+      found = true;
+      await this.mergeAndWriteInternal(
+        id,
+        {
+          ...data,
+          title: owner.title || data.title,
+          gitRoot: owner.gitRoot,
+          runtimeInfo: owner.runtimeInfo,
+        },
+        false,
+        existing ?? undefined,
+      );
+    });
+    return found;
+  }
+
   /**
    * Append one canonical user input under the Session writer lock so concurrent
    * rewinds or same-content inputs from another instance are never overwritten
@@ -2479,13 +2504,23 @@ export class FileSessionStorage implements KodaXSessionStorage {
       const cached = options.append ? this.appendState.get(id) : undefined;
       const snapshot = cached?.checkpoint?.deref();
       const identity = snapshot && await statStableFileIdentity(snapshot.filePath);
-      const existing = snapshot && identity && cached?.mainIdentity && sameStableFileIdentity(identity, cached.mainIdentity)
-        ? snapshot : await this.readSession(id);
+      const useCheckpoint = Boolean(
+        snapshot && identity && cached?.mainIdentity && sameStableFileIdentity(identity, cached.mainIdentity),
+      );
+      const existing = useCheckpoint ? snapshot! : await this.readSession(id);
       if (existing === null) return;
       found = true;
-      const uiHistory = mutation(existing.data.uiHistory ?? [], existing.data);
+      const uiHistory = mutation(
+        existing.data.uiHistory ? structuredClone(existing.data.uiHistory) : [],
+        existing.data,
+      );
       if (options.append === true && await this.appendUiHistoryDelta(id, existing, uiHistory)) return;
-      await this.mergeAndWriteInternal(id, { ...existing.data, uiHistory });
+      await this.mergeAndWriteInternal(
+        id,
+        { ...existing.data, uiHistory },
+        false,
+        useCheckpoint ? undefined : existing,
+      );
     });
     return found;
   }
@@ -2592,7 +2627,12 @@ export class FileSessionStorage implements KodaXSessionStorage {
       found = true;
       const merged = new Map((existing.data.extensionRecords ?? []).map(record => [record.id, record]));
       for (const record of incoming) merged.set(record.id, record);
-      await this.mergeAndWriteInternal(id, { ...existing.data, extensionRecords: [...merged.values()] });
+      await this.mergeAndWriteInternal(
+        id,
+        { ...existing.data, extensionRecords: [...merged.values()] },
+        false,
+        existing,
+      );
     });
     return found;
   }
@@ -2635,7 +2675,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       await this.mergeAndWriteInternal(id, {
         ...existing.data,
         runtimeInfo,
-      }, true);
+      }, true, existing);
     });
     return found;
   }
@@ -2679,7 +2719,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           ...existing.data.runtimeInfo,
           titleSource: next.titleSource,
         },
-      }, true);
+      }, true, existing);
       result = { found: true, updated: true, title: next.title, titleSource: next.titleSource };
     });
     return result;
@@ -2695,7 +2735,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       if (existing === null) return;
       this.assertActorFileOwner(existing.data.actorSnapshot, ownerId);
       const next = promoteSessionMetadata(id, existing.data, request);
-      if (next !== existing.data) await this.mergeAndWriteInternal(id, next);
+      if (next !== existing.data) await this.mergeAndWriteInternal(id, next, false, existing);
       found = true;
     });
     return found;

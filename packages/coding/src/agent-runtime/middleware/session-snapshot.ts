@@ -315,20 +315,35 @@ async function saveSessionSnapshotWithPolicy(
   // The Host owns Session identity, including an existing title; execution
   // cwd or this turn's prompt must not relabel or move a saved Session.
   try {
-    const existing = hostOwnsIdentity ? await options.session.storage.load(sessionId) : undefined;
-    if (hostOwnsIdentity && !existing) throw new Error(`Session ${sessionId} was removed before its snapshot could be saved.`);
-    await options.session.storage.save(sessionId, {
+    const baseSnapshot = {
       messages: messagesToPersist,
-      title: existing?.title || titleToPersist,
-      gitRoot: existing ? existing.gitRoot : gitRoot,
-      runtimeInfo: existing ? existing.runtimeInfo : runtimeInfo,
       tag: options.session.tag,
       scope: options.session.scope ?? 'user',
       errorMetadata: data.errorMetadata,
       ...(lineageToPreserve !== undefined ? { lineage: lineageToPreserve } : {}),
       extensionState: extensionStateToPersist,
       extensionRecords: extensionRecordsToPersist,
-    });
+    };
+    if (hostOwnsIdentity && options.session.storage.saveHostOwnedSnapshot) {
+      const saved = await options.session.storage.saveHostOwnedSnapshot(sessionId, {
+        ...baseSnapshot,
+        title: titleToPersist,
+        gitRoot,
+        runtimeInfo,
+      });
+      if (!saved) {
+        throw new Error(`Session ${sessionId} was removed before its snapshot could be saved.`);
+      }
+    } else {
+      const existing = hostOwnsIdentity ? await options.session.storage.load(sessionId) : undefined;
+      if (hostOwnsIdentity && !existing) throw new Error(`Session ${sessionId} was removed before its snapshot could be saved.`);
+      await options.session.storage.save(sessionId, {
+        ...baseSnapshot,
+        title: existing?.title || titleToPersist,
+        gitRoot: existing ? existing.gitRoot : gitRoot,
+        runtimeInfo: existing ? existing.runtimeInfo : runtimeInfo,
+      });
+    }
   } catch (storageError) {
     emitKodaXDiagnostic({
       source: 'coding:session-snapshot',

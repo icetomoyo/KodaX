@@ -81,6 +81,37 @@ describe('saveRequiredSessionSnapshot', () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
+  it('uses saveHostOwnedSnapshot without a separate pre-save load when storage supports it', async () => {
+    const load = vi.fn().mockRejectedValue(new Error('load should not be called'));
+    const save = vi.fn().mockRejectedValue(new Error('save should not be called'));
+    const saveHostOwnedSnapshot = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const options = {
+      provider: 'anthropic',
+      session: {
+        id: 'host-atomic-identity',
+        persistedByHost: false,
+        storage: { load, save, saveHostOwnedSnapshot } as unknown as KodaXSessionStorage,
+      },
+      context: { executionCwd: '/execution-only' },
+    } as KodaXOptions;
+
+    await saveRequiredSessionSnapshot(options, 'host-atomic-identity', minimalData);
+    expect(load).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(saveHostOwnedSnapshot).toHaveBeenCalledWith(
+      'host-atomic-identity',
+      expect.objectContaining({
+        messages: minimalData.messages,
+        title: minimalData.title,
+        gitRoot: '',
+      }),
+    );
+
+    await expect(saveRequiredSessionSnapshot(options, 'host-atomic-identity', minimalData))
+      .rejects.toThrow('was removed');
+    expect(load).not.toHaveBeenCalled();
+  });
+
   it('rejects when canonical storage is unavailable', async () => {
     const opts = {
       provider: 'anthropic',

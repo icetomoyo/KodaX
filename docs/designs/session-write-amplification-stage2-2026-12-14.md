@@ -3,7 +3,7 @@
 - **Date**: 2026-12-14
 - **Related Issue**: [Issue 483](../KNOWN_ISSUES.md#issue-483-host-session-turns-still-trigger-redundant-full-file-rewrites-and-large-cache-manifest-writes)
 - **Baseline Commit**: `b13efc9d3` (Stage 1: linear snapshot append + torn-tail recovery + incremental Bloom filter on `FileSessionStorage`)
-- **Status**: Batch 1 (`91e5095ee` + no-op `fsync` durability fix) & Batch 2 (`d49d3fd55`) Completed (Batch 3–5 Planned)
+- **Status**: Batch 1 (`91e5095ee` + `432198cc4`), Batch 2 (`d49d3fd55`), & Batch 3 Completed (Batch 4–5 Planned)
 
 ---
 
@@ -37,7 +37,7 @@ Root causes identified across both independent audits:
 |---|---|---|---|---|
 | **Batch 1** | **P0.1 + P0.2** | `mergeAndWriteInternal` no-op snapshot short-circuit + locked `appendInputMessage` linear admission append | Low / Medium-Low | **Completed (`91e5095ee`)** |
 | **Batch 2** | **P0.3** | `conversation-page-cache` manifest lossless compression (`CACHE_VERSION = 12`, `deflateRawSync(level: 1)` for Filter + `tail`) | Medium-Low | **Completed** |
-| Batch 3 | P1.1 | Eliminate duplicate pre-save full read in `session-snapshot.ts:318` | Medium | Planned |
+| Batch 3 | P1.1 | Eliminate duplicate pre-save full read in `session-snapshot.ts:318` and intra-lock `storage.ts` callers | Medium | Completed |
 | Batch 4 | P1.2 + P1.3 | Continuous UI checkpoint + message append; threshold-based turn-end compaction | Medium / Medium-High | Planned |
 | Batch 5 | P2.1 + P2.2 | Actor snapshot write path & cache `fsync` parallelization / durability audit | Medium-High | Planned |
 
@@ -181,3 +181,32 @@ Remaining dominant costs after Batch 2:
 - **Verification**:
   - `packages/host/src/session/storage-append.test.ts` (**30 passed / 1 skipped**): 4 new TDD tests covering `saveRequiredSessionSnapshot` after Script receipt `appendSessionRecords`, `appendPreparedSessionTail` (with successor baseline preservation), cold-instance unchanged `save()`, and `fsync` failure propagation + clean retry, plus zero-`fsync` assertion on already-synced hot-path no-op.
   - Host `tsc -b`, root `tsc --noEmit`, 8-file regression suite (**244 passed / 3 skipped / 0 failed**), and real-Host E2E audit (`3.50 MiB` Scenario A, zero extra hot-path `fsync`s).
+
+---
+
+## 8. Batch 3 Design & Verification (P1.1 Pre-Save Duplicate Read Elimination)
+
+### 8.1 Changes
+- **`packages/agent/src/types.ts`**: Added optional `saveHostOwnedSnapshot?(id: string, data: KodaXSessionData): Promise<boolean>` on `KodaXSessionStorage` (backwards-compatible with custom/mock storages).
+- **`packages/coding/src/agent-runtime/middleware/session-snapshot.ts`**: When `hostOwnsIdentity` (`persistedByHost === false`) and `storage.saveHostOwnedSnapshot` is available, calls `storage.saveHostOwnedSnapshot(sessionId, ...)` directly without a separate pre-save `storage.load(sessionId)` and throws `Session <id> was removed before its snapshot could be saved.` when it returns `false`. Keeps exact `load()` + `save()` fallback when `saveHostOwnedSnapshot` is absent.
+- **`packages/host/src/session/storage.ts`**:
+  - Implemented `FileSessionStorage.saveHostOwnedSnapshot()` under `serializedWrite(id)`: resolves an in-memory draft or a single locked `readSession(id)`, preserves `title || data.title`, `gitRoot`, `runtimeInfo`, and atomic non-recreation, and passes `existing` into `mergeAndWriteInternal(..., preloadedExisting)`.
+  - Threaded `preloadedExisting` through `mutateUiHistory` (when read from disk, cloning `uiHistory` before callback), `appendSessionRecords` fallback, `mutateRuntimeInfo`, `mutateTitle`, `promoteOwned`, and `appendSessionDelta` (when `latest !== null`).
+
+### 8.2 Automated Tests & Static Checks
+- `@kodax-ai/agent`, `@kodax-ai/coding`, `@kodax-ai/host` `tsc -b` + root `tsc -p tsconfig.check.json --noEmit` — passed.
+- 10-file cross-package regression suite (`session-snapshot.test.ts`, `runner-driven.test.ts`, `conversation-page-cache.test.ts`, `storage-append.test.ts`, `kodax-host.session-write.test.ts`, `kodax-host.script-exec.test.ts`, `kodax-host.visual-skills.test.ts`, `storage-dual-writer-resume.test.ts`, `storage-sdk-consumer.test.ts`, `storage.test.ts`) — **380 passed, 3 skipped, 0 failed**.
+
+### 8.3 Real `createKodaXHost` End-to-End Read/Write Audit (~1.00 MiB Session)
+
+| Metric | After Batch 2 (`432198cc4`) | After Batch 3 (`P1.1`) | Delta |
+|---|---:|---:|---:|
+| **Scenario A (1 Turn × 12 Tools)** `main.jsonl` reads | 87.13 MiB (85 ops) | **57.43 MiB (56 ops)** | **-34.1%** (-29 reads) |
+| Scenario A `session-snapshot` pre-save `load()` | 28.71 MiB (28 ops) | **0.00 MiB (0 ops)** | **-100%** |
+| **Scenario B (3 Turns × 4 Tools)** `main.jsonl` reads | ~126 MiB (119 ops) | **89.14 MiB (83 ops)** | **-29.3%** (-36 reads) |
+| Scenario B `session-snapshot` pre-save `load()` | 35.43 MiB (33 ops) | **0.00 MiB (0 ops)** | **-100%** |
+| Scenario B Total Written | 3.82 MiB (3 FULL) | **2.81 MiB (2 FULL)** | **-26.4%** (-88.6% vs baseline) |
+| **Shutdown (`client.close() + host.close()`)** Total Written | 2.22 MiB (2 FULL, 2 fsyncs) | **1.11 MiB (1 FULL, 1 fsync)** | **-50.0%** |
+| Shutdown `main.jsonl` reads | 5.50 MiB (5 ops) | **3.30 MiB (3 ops)** | **-40.0%** |
+
+_Note: Profiling also identified `packages/coding/src/goal/session-binding.ts` (`refresh()` calling `storage.load()` on every turn/stop hook: 17.5 MiB / 17 ops in Scenario A, 29.1 MiB / 27 ops in Scenario B) as the next largest read-amplification contributor outside storage saves; kept out of Batch 3 scope and tracked for separate consideration._
