@@ -943,20 +943,17 @@ function applyMetaUpdateToSnapshot(
     snapshot.hasUiHistoryUpdate = true;
     snapshot.hasFullUiHistoryUpdate = true;
     meta.uiHistory = normalizeKodaXSessionUiHistory(parsed.uiHistory);
-    snapshot.uiHistoryAppendBytes = Math.max(
-      parsed.uiHistoryAppendBytes ?? 0,
-      (snapshot.uiHistoryAppendBytes ?? 0) + lineBytes,
-    );
   }
   if (parsed.uiHistoryTail !== undefined) {
     snapshot.hasUiHistoryUpdate = true;
     meta.uiHistory = foldUiHistoryDelta(meta.uiHistory, parsed);
+  }
+  if (parsed.uiHistory !== undefined || parsed.uiHistoryTail !== undefined) {
     snapshot.uiHistoryAppendBytes = Math.max(
       parsed.uiHistoryAppendBytes ?? 0,
       (snapshot.uiHistoryAppendBytes ?? 0) + lineBytes,
     );
-  }
-  if (parsed.uiHistoryAppendBytes !== undefined) {
+  } else if (parsed.uiHistoryAppendBytes !== undefined) {
     snapshot.uiHistoryAppendBytes = Math.max(
       snapshot.uiHistoryAppendBytes ?? 0,
       parsed.uiHistoryAppendBytes,

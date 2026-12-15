@@ -3,7 +3,7 @@
 - **Date**: 2026-12-14
 - **Related Issue**: [Issue 483](../KNOWN_ISSUES.md#issue-483-host-session-turns-still-trigger-redundant-full-file-rewrites-and-large-cache-manifest-writes)
 - **Baseline Commit**: `b13efc9d3` (Stage 1: linear snapshot append + torn-tail recovery + incremental Bloom filter on `FileSessionStorage`)
-- **Status**: Batch 1 (`91e5095ee` + `432198cc4`), Batch 2 (`d49d3fd55`), Batch 3 (`910e825a0` + `088445cd3`), & Batch 4 (`ea10fccd1` + Batch 4.1 hardening) Completed (Batch 5 Planned)
+- **Status**: Batch 1 (`91e5095ee` + `432198cc4`), Batch 2 (`d49d3fd55`), Batch 3 (`910e825a0` + `088445cd3`), & Batch 4 (`ea10fccd1` + `dcd5839f5` + Batch 4.2) Completed (Batch 5 Planned)
 
 ---
 
@@ -268,5 +268,34 @@ _Note: Profiling also identified `packages/coding/src/goal/session-binding.ts` (
 **Critical scaling finding**: Uncompacted sessions now write ~0.47–0.67 MiB with 0 full rewrites. However, once a long session compacts and populates `.islands.jsonl` (`archivedRecords.length > 0`), the `archivedRecords.length === 0` guard in `mergeAndWriteInternal` (`storage.ts:2108` & `2139`) permanently disables both `canSkipUnchangedSnapshot` and `prepareSnapshotAppend`, causing every turn boundary on 10 MiB / 50 MiB compacted sessions to fall back to full `main.jsonl` rewrites + full `rebuildConversationCache()` reads/writes.
 
 Next priorities:
-- **Compacted-session linear append / no-op** (lifting the blanket `archivedRecords.length === 0` fallback when `archiveResult.archivedEntries.length === 0` and sidecar identity is unchanged).
-- **Batch 5**: `goal/session-binding.ts` `refresh()` duplicate `storage.load()` elimination (~30%–33% of remaining reads on uncompacted sessions).
+- **Compacted-session linear append / no-op** → completed in **Batch 4.2** below.
+- **Batch 5**: `.islands.jsonl` repeated-read avoidance in `mergeAndWriteInternal` + `goal/session-binding.ts` `refresh()` duplicate `storage.load()` elimination.
+
+---
+
+## 10. Batch 4.2 Design & Verification (Compacted Session Incremental Persistence + 4.1 Polish)
+
+### 10.1 Changes
+- **P0 — Unified complete-lineage Bloom Filter invariant (`packages/host/src/session/storage.ts`)**:
+  - In `mergeAndWriteInternal()`, full rewrites construct `completeLineage` from `allArchivedRecords` (reusing `archivedRecords` when no new islands were archived, or re-reading after `appendIslandArchive` when new islands were appended) merged with `archiveResult.slimmedLineage` (which includes any newly generated `archive_marker`).
+  - Threaded `conversationLineageIsComplete: true` into `writeSessionInternal()` and `rebuildConversationCache()`, guaranteeing `main.lineageIdentityFilterHash === hash(manifest.identityFilter)` over the exact union of `main.jsonl + archive_marker + .islands.jsonl + .archive.jsonl`, rejecting duplicate `archive_marker` IDs on `appendPreparedSessionTail()`, and eliminating a redundant `readArchivedEntries()` read during cache rebuild.
+- **P1 — Compacted-session no-op & linear append (`packages/host/src/session/storage.ts`)**:
+  - Lifted the blanket `archivedRecords.length === 0` gate on `canSkipUnchangedSnapshot()` and `prepareSnapshotAppend()` while preserving `archiveResult.archivedEntries.length === 0`, full filter hash verification, and bundle `boundaryRevision` sidecar checks (pre-Batch-4.2 compacted sessions with stale hashes heal cleanly in one full rewrite, then resume linear appends).
+- **Batch 4.1 Polish & Standards (`storage.ts`, `lineage-merge.ts`, `storage-append.test.ts`)**:
+  - Legacy sessions lacking `lineageIdentityFilterHash` now fall back once to full rewrite before appending UI deltas so subsequent torn EOF deltas always recover under strict reads.
+  - Added `staleResumeIndexSessions` tracking so interleaved `mid-run UI delta → unchanged save (fsync) → unchanged turn-end UI checkpoint` still refreshes `resume-index` (0 `.jsonl` opens on `listCliResumeSessions()`).
+  - Extracted shared `serializeWithExactByteLength()`, switched `refreshUiDeltaResumeIndex()` to named options, deduplicated `applyMetaUpdateToSnapshot()`, tightened the `600 KiB + 600 KiB` prepared-tail cap test, and extracted `countJsonlOpensDuring()`.
+
+### 10.2 Automated Tests & Multi-Size Real `createKodaXHost` Scaling Audit (Before vs After Batch 4.2)
+- `@kodax-ai/host` `tsc -b` + root `tsc -p tsconfig.check.json --noEmit` — passed.
+- 15-file regression suite — **456 passed, 3 skipped, 0 failed**.
+
+| Seed Size | Scenario A Write (4.1 → 4.2) | Scenario A Wall | Scenario A Reads (`main` + `islands`) | Scenario B Write (4.1 → 4.2) | Scenario B Wall | Shutdown Write |
+|---|---:|---:|---:|---:|---:|---:|
+| **1.01 MiB** (uncompacted) | 0.47 → **0.47 MiB** (`0 FULL / 27 append`) | 0.99s | 53.47 + 0.00 MiB | 0.67 → **0.67 MiB** (`0 FULL / 30 append`) | 1.39s | 1.12 MiB |
+| **9.02 MiB** (compacted) | 380.60 → **0.40 MiB (-99.90%)** (`0 FULL / 19 append`) | 4.98s → **2.12s** | 379.73 + 189.26 MiB | 398.81 → **0.47 MiB (-99.88%)** (`0 FULL / 18 append`) | 6.45s → **2.87s** | 9.09 MiB |
+| **49.30 MiB** (compacted) | 1987.38 → **0.58 MiB (-99.97%)** (`0 FULL / 19 append`) | 21.98s → **8.48s** | 2416.45 + 1030.55 MiB | 2086.42 → **0.72 MiB (-99.97%)** (`0 FULL / 18 append`) | 26.55s → **11.64s** | 49.37 MiB |
+
+Remaining dominant costs at 50 MiB:
+- `.islands.jsonl` reads (**1.03–1.18 GiB**, 21–24 ops) from `readArchivedEntries()` at the start of `mergeAndWriteInternal()`.
+- `main.jsonl` reads (**2.42–3.55 GiB**) from `goal/session-binding.ts` per-turn `refresh()` + `saveHostOwnedSnapshot` locked reads.

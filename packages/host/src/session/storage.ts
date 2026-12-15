@@ -176,6 +176,8 @@ interface SessionWriteOptions {
   readonly exactTargetPath?: string;
   readonly verifiedTopology?: SessionTopologyIdentity;
   readonly conversationLineage?: KodaXSessionLineage;
+  /** True when `conversationLineage` already includes all archived sidecar entries and archive markers. */
+  readonly conversationLineageIsComplete?: boolean;
   readonly canonicalObserver?: CanonicalWriteObserver;
   readonly append?: SnapshotAppend;
 }
@@ -349,20 +351,32 @@ async function appendSyncedMainFile(
   return syncedIdentity;
 }
 
+function serializeWithExactByteLength(
+  baseBytes: number,
+  render: (totalBytes: number) => string,
+  extraNewlineBytes = 0,
+): { readonly line: string; readonly totalBytes: number } {
+  let totalBytes = baseBytes;
+  let line = '';
+  for (let pass = 0; pass < 3; pass += 1) {
+    line = render(totalBytes);
+    const exact = baseBytes + Buffer.byteLength(line, 'utf8') + extraNewlineBytes;
+    if (exact === totalBytes) break;
+    totalBytes = exact;
+  }
+  return { line, totalBytes };
+}
+
 function encodeStabilizedUiHistoryDelta(
   recordBase: Omit<PersistedMetaUpdateLine, '_type' | 'uiHistoryAppendBytes'>
     & Required<Pick<PersistedMetaUpdateLine, 'uiHistorySkip' | 'uiHistoryKeep' | 'uiHistoryTail'>>,
   baseAppendBytes: number,
 ): { readonly appended: string; readonly appendBytes: number } {
-  let appendBytes = baseAppendBytes;
-  let appended = '';
-  for (let pass = 0; pass < 3; pass += 1) {
-    appended = encodeUiHistoryDeltaLine({ ...recordBase, uiHistoryAppendBytes: appendBytes });
-    const exact = baseAppendBytes + Buffer.byteLength(appended, 'utf8');
-    if (exact === appendBytes) break;
-    appendBytes = exact;
-  }
-  return { appended, appendBytes };
+  const { line, totalBytes } = serializeWithExactByteLength(
+    baseAppendBytes,
+    (uiHistoryAppendBytes) => encodeUiHistoryDeltaLine({ ...recordBase, uiHistoryAppendBytes }),
+  );
+  return { appended: line, appendBytes: totalBytes };
 }
 
 let sessionTempSequence = 0;
@@ -902,6 +916,11 @@ export class FileSessionStorage implements KodaXSessionStorage {
     readonly filePath: string;
     readonly identity: StableFileIdentity;
   }>();
+  /**
+   * Sessions whose `main.jsonl` changed via an unsynced append without updating
+   * their `resume-index` marker; refreshed at the next durable checkpoint or write.
+   */
+  private readonly staleResumeIndexSessions = new Set<string>();
   /** When each Session this storage wrote or read was created. A Session's creation time never changes. */
   private readonly createdAts = new Map<string, string>();
 
@@ -1610,9 +1629,12 @@ export class FileSessionStorage implements KodaXSessionStorage {
     lineage: KodaXSessionLineage,
     runtimeInfo: KodaXSessionRuntimeInfo | undefined,
     records: readonly KodaXExtensionSessionRecord[] = [],
+    lineageIsComplete = false,
   ): Promise<void> {
     try {
-      const archivedEntries = await this.readArchivedEntries(id, mainPath, true);
+      const archivedEntries = lineageIsComplete
+        ? []
+        : await this.readArchivedEntries(id, mainPath, true);
       const completeLineage = archivedEntries.length === 0
         ? lineage
         : {
@@ -1788,7 +1810,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     options: SessionWriteOptions,
   ): Promise<string> {
     const { createdAt, exactTargetPath, verifiedTopology = this.verifiedLocationTopology(id),
-      conversationLineage, canonicalObserver, append } = options;
+      conversationLineage, conversationLineageIsComplete = false, canonicalObserver, append } = options;
     const dir = exactTargetPath
       ? path.dirname(exactTargetPath)
       : this.resolveWriteDir(id, data);
@@ -1925,6 +1947,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         resumeEntry,
         resumable,
       );
+      this.staleResumeIndexSessions.delete(id);
     } catch (error: unknown) {
       reportStorageDiagnostic('warn', `Unable to refresh the resume index for ${id}.`, error);
     }
@@ -1943,6 +1966,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         conversationLineage,
         data.runtimeInfo,
         data.extensionRecords,
+        conversationLineageIsComplete,
       );
     }
     const knownMainPaths = [targetPath];
@@ -2192,7 +2216,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
     if (
       existing !== null
       && !this.isDraft(id)
-      && archivedRecords.length === 0
       && archiveResult.archivedEntries.length === 0
       && canSkipUnchangedSnapshot(existing, persisted, data.lineage !== undefined)
     ) {
@@ -2225,12 +2248,29 @@ export class FileSessionStorage implements KodaXSessionStorage {
       }
     }
     const append = existing && !data.lineage && !authoritativeRuntimeInfo && !this.isDraft(id)
-      && archivedRecords.length === 0 && archiveResult.archivedEntries.length === 0
+      && archiveResult.archivedEntries.length === 0
       ? await this.prepareSnapshotAppend(id, existing, persisted)
       : undefined;
+    let conversationLineage = reconciledLineage;
+    let conversationLineageIsComplete = false;
+    if (append === undefined) {
+      // Build the canonical complete lineage (archived sidecars + main entries
+      // including any newly generated archive_marker) so main.lineageIdentityFilterHash
+      // and manifest.identityFilter always hash the exact same identity set.
+      const allArchivedRecords = archiveResult.archivedEntries.length > 0
+        ? await this.readArchivedEntries(id, existing?.filePath, true)
+        : archivedRecords;
+      conversationLineage = allArchivedRecords.length === 0
+        ? archiveResult.slimmedLineage
+        : {
+            ...archiveResult.slimmedLineage,
+            entries: mergeFullLineageEntries(allArchivedRecords, archiveResult.slimmedLineage.entries),
+          };
+      conversationLineageIsComplete = true;
+    }
     const targetPath = await this.writeSessionInternal(id, persisted, {
       createdAt: existing?.createdAt, exactTargetPath: existing?.filePath,
-      verifiedTopology, conversationLineage: reconciledLineage, append,
+      verifiedTopology, conversationLineage, conversationLineageIsComplete, append,
     });
     this.drafts.delete(id);
     const postWriteIdentity = await statStableFileIdentity(targetPath);
@@ -2470,15 +2510,13 @@ export class FileSessionStorage implements KodaXSessionStorage {
       let nextUiHistoryAppendBytes = baseUiHistoryAppendBytes;
       let metaUpdateLine = '';
       if (preparedDelta.uiHistory !== undefined) {
-        for (let pass = 0; pass < 3; pass += 1) {
-          metaUpdateLine = JSON.stringify({
-            ...metaUpdateBase,
-            uiHistoryAppendBytes: nextUiHistoryAppendBytes,
-          });
-          const exact = baseUiHistoryAppendBytes + Buffer.byteLength(metaUpdateLine, 'utf8') + 1;
-          if (exact === nextUiHistoryAppendBytes) break;
-          nextUiHistoryAppendBytes = exact;
-        }
+        const stabilized = serializeWithExactByteLength(
+          baseUiHistoryAppendBytes,
+          (uiHistoryAppendBytes) => JSON.stringify({ ...metaUpdateBase, uiHistoryAppendBytes }),
+          1,
+        );
+        metaUpdateLine = stabilized.line;
+        nextUiHistoryAppendBytes = stabilized.totalBytes;
         if (nextUiHistoryAppendBytes > UI_HISTORY_APPEND_LIMIT_BYTES) {
           throw new SessionReadError(
             'data_changed',
@@ -2523,6 +2561,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           resumeEntry,
           resumable,
         );
+        this.staleResumeIndexSessions.delete(id);
       } catch (error: unknown) {
         reportStorageDiagnostic('warn', `Unable to refresh the resume index for ${id}.`, error);
       }
@@ -2783,31 +2822,39 @@ export class FileSessionStorage implements KodaXSessionStorage {
     return found;
   }
 
-  private async refreshUiDeltaResumeIndex(
-    id: string,
-    filePath: string,
-    title: string,
-    createdAt: string | undefined,
-    scope: SessionData['scope'] | undefined,
-    surface: string | undefined,
-    lastMessageAt: string | undefined,
-    resumeItemCount: number,
-    phase: 'prepare' | 'commit',
-  ): Promise<void> {
-    const targetsActiveSession = path.basename(path.dirname(filePath)) !== 'archived';
-    const resumable = targetsActiveSession && (scope ?? 'user') !== 'managed-task-worker' && resumeItemCount > 0;
-    const resumeProjectDir = resumeIndexProjectDir(filePath);
-    const resumeEntry = createResumeIndexEntry(id, title, resumeItemCount, createdAt, surface, lastMessageAt);
+  private async refreshUiDeltaResumeIndex(input: {
+    readonly id: string;
+    readonly filePath: string;
+    readonly title: string;
+    readonly createdAt: string | undefined;
+    readonly scope: SessionData['scope'] | undefined;
+    readonly surface: string | undefined;
+    readonly lastMessageAt: string | undefined;
+    readonly resumeItemCount: number;
+    readonly phase: 'prepare' | 'commit';
+  }): Promise<void> {
+    const targetsActiveSession = path.basename(path.dirname(input.filePath)) !== 'archived';
+    const resumable = targetsActiveSession && (input.scope ?? 'user') !== 'managed-task-worker' && input.resumeItemCount > 0;
+    const resumeProjectDir = resumeIndexProjectDir(input.filePath);
+    const resumeEntry = createResumeIndexEntry(
+      input.id,
+      input.title,
+      input.resumeItemCount,
+      input.createdAt,
+      input.surface,
+      input.lastMessageAt,
+    );
     try {
-      if (phase === 'prepare') {
+      if (input.phase === 'prepare') {
         if (resumable) await prepareResumeIndexEntry(resumeProjectDir, resumeEntry);
       } else {
         await commitResumeIndexEntry(resumeProjectDir, resumeEntry, resumable);
+        this.staleResumeIndexSessions.delete(input.id);
       }
     } catch (error: unknown) {
       reportStorageDiagnostic(
         'warn',
-        `Unable to ${phase === 'prepare' ? 'prepare' : 'refresh'} the resume index for ${id}.`,
+        `Unable to ${input.phase === 'prepare' ? 'prepare' : 'refresh'} the resume index for ${input.id}.`,
         error,
       );
     }
@@ -2826,6 +2873,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const cached = this.appendState.get(id);
     const filePath = cached?.filePath;
     if (cached === undefined || filePath === undefined || cached.mainIdentity === undefined
+      || cached.lineageIdentityFilterHash === undefined
       || existing.filePath !== filePath || this.isDraft(id)) return false;
     const current = await statStableFileIdentity(filePath);
     if (current === null || !sameStableFileIdentity(current, cached.mainIdentity)) return false;
@@ -2833,6 +2881,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     if (baseAppendBytes > UI_HISTORY_APPEND_LIMIT_BYTES) return false;
     const nextPresentationOnlyHistoryCount = countResumableSessionItems(0, next);
     const createdAt = existing.createdAt ?? this.createdAts.get(id);
+    const nextResumeItemCount = cached.activeMessageCount + nextPresentationOnlyHistoryCount;
     const { skip, keep, tail } = uiHistoryDelta(existing.data.uiHistory ?? [], next);
     if (tail.length === 0 && skip === 0 && keep === (existing.data.uiHistory ?? []).length) {
       if (sync) {
@@ -2844,10 +2893,13 @@ export class FileSessionStorage implements KodaXSessionStorage {
           const syncedIdentity = await syncExistingSessionFile(filePath, current);
           if (syncedIdentity === undefined) return false;
           this.syncedMainIdentities.set(id, { filePath, identity: syncedIdentity });
-          await this.refreshUiDeltaResumeIndex(
-            id, filePath, existing.data.title, createdAt, cached.scope, cached.surface,
-            cached.lastMessageAt, cached.activeMessageCount + nextPresentationOnlyHistoryCount, 'commit',
-          );
+        }
+        if (!alreadySynced || this.staleResumeIndexSessions.has(id)) {
+          await this.refreshUiDeltaResumeIndex({
+            id, filePath, title: existing.data.title, createdAt, scope: cached.scope,
+            surface: cached.surface, lastMessageAt: cached.lastMessageAt,
+            resumeItemCount: nextResumeItemCount, phase: 'commit',
+          });
         }
       }
       return true;
@@ -2858,9 +2910,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       presentationOnlyHistoryCount: nextPresentationOnlyHistoryCount,
       ...(cached.lastMessageAt !== undefined ? { lastMessageAt: cached.lastMessageAt } : {}),
       ...(cached.scope !== undefined ? { scope: cached.scope } : {}),
-      ...(cached.lineageIdentityFilterHash !== undefined
-        ? { lineageIdentityFilterHash: cached.lineageIdentityFilterHash }
-        : {}),
+      lineageIdentityFilterHash: cached.lineageIdentityFilterHash,
       uiHistorySkip: skip,
       uiHistoryKeep: keep,
       uiHistoryTail: tail,
@@ -2872,12 +2922,12 @@ export class FileSessionStorage implements KodaXSessionStorage {
       return false;
     }
     const updateResumeIndex = sync || nextPresentationOnlyHistoryCount !== cached.presentationOnlyHistoryCount;
-    const nextResumeItemCount = cached.activeMessageCount + nextPresentationOnlyHistoryCount;
     if (updateResumeIndex) {
-      await this.refreshUiDeltaResumeIndex(
-        id, filePath, existing.data.title, createdAt, cached.scope, cached.surface,
-        cached.lastMessageAt, nextResumeItemCount, 'prepare',
-      );
+      await this.refreshUiDeltaResumeIndex({
+        id, filePath, title: existing.data.title, createdAt, scope: cached.scope,
+        surface: cached.surface, lastMessageAt: cached.lastMessageAt,
+        resumeItemCount: nextResumeItemCount, phase: 'prepare',
+      });
     }
     let postAppendIdentity: StableFileIdentity | undefined;
     if (sync) {
@@ -2895,10 +2945,13 @@ export class FileSessionStorage implements KodaXSessionStorage {
       await this.appendUnsyncedMainFile(id, filePath, appended);
     }
     if (updateResumeIndex) {
-      await this.refreshUiDeltaResumeIndex(
-        id, filePath, existing.data.title, createdAt, cached.scope, cached.surface,
-        cached.lastMessageAt, nextResumeItemCount, 'commit',
-      );
+      await this.refreshUiDeltaResumeIndex({
+        id, filePath, title: existing.data.title, createdAt, scope: cached.scope,
+        surface: cached.surface, lastMessageAt: cached.lastMessageAt,
+        resumeItemCount: nextResumeItemCount, phase: 'commit',
+      });
+    } else {
+      this.staleResumeIndexSessions.add(id);
     }
     try {
       if (priorBoundary) await this.updateConversationCacheAfterAppend(
@@ -2946,6 +2999,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           const lines = incoming.map(record => JSON.stringify(toExtensionRecordLine(record)));
           lines.push(JSON.stringify(meta));
           await this.appendUnsyncedMainFile(id, file, '\n' + lines.join('\n'));
+          this.staleResumeIndexSessions.add(id);
           found = true;
           // The old conversation manifest no longer matches the file witness.
           // Readers rebuild it lazily. Never retry an already committed append.
@@ -4864,6 +4918,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       await this.removeResumeMembership(id, located);
       this.sessionLocations.delete(id);
       this.syncedMainIdentities.delete(id);
+      this.staleResumeIndexSessions.delete(id);
     });
   }
 
@@ -4949,6 +5004,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           );
           this.sessionLocations.delete(id);
           this.syncedMainIdentities.delete(id);
+          this.staleResumeIndexSessions.delete(id);
         });
       } catch (error: unknown) {
         failures.push(error);

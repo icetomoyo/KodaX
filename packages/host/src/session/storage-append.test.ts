@@ -2,13 +2,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createSessionLineage, type KodaXMessage } from '@kodax-ai/agent';
+import { applySessionCompaction, createSessionLineage, type KodaXMessage } from '@kodax-ai/agent';
 import { saveRequiredSessionSnapshot } from '../../../coding/src/agent-runtime/middleware/session-snapshot.js';
 import { FileSessionStorage } from './storage.js';
 import { deriveProjectKeyFromRoot } from './project-key.js';
+import { readConversationPageCacheManifest } from './conversation-page-cache.js';
 import { CACHE_MANIFEST_SUFFIX } from './conversation-page-cache-files.js';
 import { listCliResumeSessions, readEffectiveSessionMetadata } from './resume-discovery.js';
-import { readPersistedSessionFile } from './lineage-merge.js';
+import { conversationIdentityFilterHash, readPersistedSessionFile } from './lineage-merge.js';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -987,8 +988,8 @@ it('tracks exact UTF-8 uiHistoryAppendBytes without digit-width undercount and e
   const lastLine = JSON.parse(afterFirst.trim().split('\n').at(-1)!) as { uiHistoryAppendBytes?: number };
   expect(lastLine.uiHistoryAppendBytes).toBe(firstDeltaBytes);
 
-  // Cold load through the consecutiveErrors > 0 (no incomplete tools) branch must keep the budget
-  // and reject an over-1-MiB prepared tail uiHistory with data_changed.
+  // Cold load through the consecutiveErrors > 0 (no incomplete tools) branch must keep the ~600 KiB budget
+  // and reject a single additional 600 KiB prepared tail uiHistory (total > 1 MiB) with data_changed.
   const cold = new FileSessionStorage({ sessionsDir });
   expect(await cold.load('ui-delta-exact-budget')).not.toBeNull();
   const baseline = await cold.prepareSessionAppend('ui-delta-exact-budget');
@@ -999,10 +1000,37 @@ it('tracks exact UTF-8 uiHistoryAppendBytes without digit-width undercount and e
     activeEntryId: baseline.activeEntryId,
     lineageEntries: [],
     uiHistory: [
-      { id: 'u-1', type: 'assistant', text: firstChunk },
       { id: 'u-2', type: 'assistant', text: firstChunk },
     ],
   })).rejects.toMatchObject({ code: 'data_changed' });
+});
+
+it('upgrades legacy sessions without lineageIdentityFilterHash before appending UI deltas so strict torn recovery works', async () => {
+  const { sessionsDir, mainPath } = await setup('ui-delta-legacy-upgrade');
+  const lines = (await fs.readFile(mainPath, 'utf8')).trim().split('\n');
+  const head = JSON.parse(lines[0]!) as Record<string, unknown>;
+  delete head.lineageIdentityFilterHash;
+  lines[0] = JSON.stringify(head);
+  await fs.writeFile(mainPath, lines.join('\n') + '\n', 'utf8');
+
+  const cold = new FileSessionStorage({ sessionsDir });
+  expect(await cold.load('ui-delta-legacy-upgrade')).not.toBeNull();
+  await cold.mutateUiHistory('ui-delta-legacy-upgrade', () => [
+    { id: 'legacy-ui-1', type: 'info', text: 'first notice' },
+  ], { append: true, sync: true });
+
+  const upgradedHead = JSON.parse((await fs.readFile(mainPath, 'utf8')).split('\n')[0]!) as Record<string, unknown>;
+  expect(typeof upgradedHead.lineageIdentityFilterHash).toBe('string');
+
+  const committedSize = (await fs.stat(mainPath)).size;
+  await cold.mutateUiHistory('ui-delta-legacy-upgrade', (history) => [
+    ...history,
+    { id: 'legacy-ui-2', type: 'info', text: 'second notice '.repeat(10) },
+  ], { append: true, sync: true });
+  await fs.truncate(mainPath, committedSize + 60);
+
+  const recovered = await new FileSessionStorage({ sessionsDir }).readFullSnapshot('ui-delta-legacy-upgrade');
+  expect(recovered?.data.uiHistory).toMatchObject([{ id: 'legacy-ui-1', type: 'info', text: 'first notice' }]);
 });
 
 it('rejects with data_changed when main.jsonl is appended in place during durable UI delta fsync', async () => {
@@ -1017,7 +1045,22 @@ it('rejects with data_changed when main.jsonl is appended in place during durabl
   ], { append: true, sync: true })).rejects.toMatchObject({ code: 'data_changed' });
 });
 
-it('keeps resume-index valid after durable turn-end UI checkpoints even when presentationOnly count is unchanged', async () => {
+async function countJsonlOpensDuring<T>(fn: () => Promise<T>): Promise<{ result: T; openedJsonl: number }> {
+  const open = fs.open;
+  let openedJsonl = 0;
+  const spy = vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    if (String(file).endsWith('.jsonl')) openedJsonl += 1;
+    return open(file, flags, mode);
+  });
+  try {
+    const result = await fn();
+    return { result, openedJsonl };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+it('keeps resume-index valid after durable turn-end UI checkpoints even when presentationOnly count is unchanged or interleaved with a no-op save', async () => {
   const { storage, sessionsDir, mainPath } = await setup('ui-delta-resume-index-1');
   const root = path.dirname(sessionsDir);
   await storage.save('ui-delta-resume-index-2', {
@@ -1042,33 +1085,176 @@ it('keeps resume-index valid after durable turn-end UI checkpoints even when pre
   await storage.mutateUiHistory('ui-delta-resume-index-1', () => [
     { id: 'p-1', type: 'info', text: 'updated notice text', presentationOnly: true },
   ], { append: true, sync: true });
-
-  const open = fs.open;
-  let openedJsonl = 0;
-  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
-    if (String(file).endsWith('.jsonl')) openedJsonl += 1;
-    return open(file, flags, mode);
-  });
-  const afterUpdate = await listCliResumeSessions({ sessionsDir, projectRoot: root });
-  expect(afterUpdate.find((item) => item.id === 'ui-delta-resume-index-1')?.msgCount).toBe(2);
-  expect(openedJsonl).toBe(0);
-  vi.restoreAllMocks();
+  const afterUpdate = await countJsonlOpensDuring(() => listCliResumeSessions({ sessionsDir, projectRoot: root }));
+  expect(afterUpdate.result.find((item) => item.id === 'ui-delta-resume-index-1')?.msgCount).toBe(2);
+  expect(afterUpdate.openedJsonl).toBe(0);
 
   // 2. Unsynced mid-run UI update followed by unchanged durable turn-end checkpoint also refreshes marker.
   await storage.mutateUiHistory('ui-delta-resume-index-1', () => [
     { id: 'p-1', type: 'info', text: 'mid-run notice text', presentationOnly: true },
   ], { append: true });
   await storage.mutateUiHistory('ui-delta-resume-index-1', (history) => [...history], { append: true, sync: true });
+  const afterNoopSync = await countJsonlOpensDuring(() => listCliResumeSessions({ sessionsDir, projectRoot: root }));
+  expect(afterNoopSync.result.find((item) => item.id === 'ui-delta-resume-index-1')?.msgCount).toBe(2);
+  expect(afterNoopSync.openedJsonl).toBe(0);
 
-  let openedJsonlAfterNoopSync = 0;
-  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
-    if (String(file).endsWith('.jsonl')) openedJsonlAfterNoopSync += 1;
-    return open(file, flags, mode);
+  // 3. Mid-run UI update -> unchanged save (fsyncs main.jsonl!) -> unchanged durable turn-end checkpoint still refreshes marker.
+  await storage.mutateUiHistory('ui-delta-resume-index-1', () => [
+    { id: 'p-1', type: 'info', text: 'mid-run before noop save', presentationOnly: true },
+  ], { append: true });
+  await storage.save('ui-delta-resume-index-1', {
+    gitRoot: root,
+    title: 'Display',
+    messages: [{ role: 'user', content: 'hello' }],
   });
-  const afterNoopSync = await listCliResumeSessions({ sessionsDir, projectRoot: root });
-  expect(afterNoopSync.find((item) => item.id === 'ui-delta-resume-index-1')?.msgCount).toBe(2);
-  expect(openedJsonlAfterNoopSync).toBe(0);
+  await storage.mutateUiHistory('ui-delta-resume-index-1', (history) => [...history], { append: true, sync: true });
+  const afterInterleaved = await countJsonlOpensDuring(() => listCliResumeSessions({ sessionsDir, projectRoot: root }));
+  expect(afterInterleaved.result.find((item) => item.id === 'ui-delta-resume-index-1')?.msgCount).toBe(2);
+  expect(afterInterleaved.openedJsonl).toBe(0);
   expect(mainPath.endsWith('.jsonl')).toBe(true);
+});
+
+it('unifies complete Bloom Filter hashes across archived islands + archive_marker and enables no-op + linear append on compacted sessions', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('compacted-linear');
+  const root = path.dirname(sessionsDir);
+  const initialMessages: KodaXMessage[] = [];
+  for (let i = 0; i < 6; i += 1) {
+    initialMessages.push({ role: 'user', content: `old user ${i}` });
+    initialMessages.push({ role: 'assistant', content: `old assistant ${i} ` + 'x'.repeat(2048) });
+  }
+  await storage.save('compacted-linear', {
+    gitRoot: root,
+    title: 'Compacted',
+    messages: initialMessages,
+    lineage: createSessionLineage(initialMessages),
+  });
+
+  // Trigger real compaction so archiveOldIslands() creates .islands.jsonl and an archive_marker.
+  const preCompact = await storage.load('compacted-linear');
+  const retainedRecent = initialMessages.slice(-2);
+  const compactedLineage = applySessionCompaction(
+    preCompact!.lineage!,
+    retainedRecent,
+    { summary: 'Summary of earlier turns' },
+  );
+  await storage.save('compacted-linear', {
+    gitRoot: root,
+    title: 'Compacted',
+    messages: retainedRecent,
+    lineage: compactedLineage,
+  });
+
+  const islandsPath = mainPath.replace(/\.jsonl$/, '.islands.jsonl');
+  expect((await fs.stat(islandsPath)).size).toBeGreaterThan(0);
+
+  // 1. Main lineageIdentityFilterHash MUST match manifest.identityFilter hash, AND cover archive_marker ID.
+  const mainParsed = await readPersistedSessionFile(mainPath, true);
+  const archiveMarker = mainParsed?.lineageEntries.find((entry) => entry.type === 'archive_marker');
+  expect(archiveMarker).toBeDefined();
+  const manifest = await readConversationPageCacheManifest(mainPath);
+  expect(manifest).toBeDefined();
+  expect(mainParsed?.meta?.lineageIdentityFilterHash)
+    .toBe(conversationIdentityFilterHash(manifest!.identityFilter));
+
+  // 2. Prepared append MUST reject reusing the newly generated archive_marker ID.
+  const baseline = await storage.prepareSessionAppend('compacted-linear');
+  expect(baseline).not.toBeNull();
+  await expect(storage.appendPreparedSessionTail('compacted-linear', {
+    baseline: baseline!,
+    title: 'Compacted',
+    activeEntryId: archiveMarker!.id,
+    lineageEntries: [{
+      type: 'message',
+      id: archiveMarker!.id,
+      parentId: baseline!.activeEntryId,
+      timestamp: '2026-12-15T00:00:00.000Z',
+      message: { role: 'assistant', content: 'colliding id' },
+    }],
+  })).rejects.toMatchObject({ code: 'data_changed' });
+
+  // 3. Unchanged saveHostOwnedSnapshot on compacted session hits no-op (no rewrite, no rename).
+  const loadedCompacted = await storage.load('compacted-linear');
+  const beforeNoopStat = await fs.stat(mainPath, { bigint: true });
+  const beforeNoopBytes = await fs.readFile(mainPath);
+  const renameNoop = vi.spyOn(fs, 'rename');
+  const hostOptions = {
+    provider: 'anthropic',
+    session: { id: 'compacted-linear', persistedByHost: false, storage },
+    context: { executionCwd: root },
+  };
+  await saveRequiredSessionSnapshot(hostOptions, 'compacted-linear', {
+    messages: loadedCompacted!.messages,
+    title: 'Compacted',
+  });
+  expect((await fs.stat(mainPath, { bigint: true })).ino).toBe(beforeNoopStat.ino);
+  expect(await fs.readFile(mainPath)).toEqual(beforeNoopBytes);
+  expect(renameNoop.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
+  vi.restoreAllMocks();
+
+  // 4. Subsequent linear message append on compacted session appends in place (0 full rewrites, 0 cache .data rebuilds).
+  const cacheDir = path.dirname(mainPath);
+  const cacheDataBefore = (await fs.readdir(cacheDir)).filter((f) => f.startsWith('compacted-linear.') && f.endsWith('.data'));
+  const renameAppend = vi.spyOn(fs, 'rename');
+  const extendedMessages: KodaXMessage[] = [
+    ...loadedCompacted!.messages,
+    { role: 'user', content: 'post-compaction question' },
+    { role: 'assistant', content: 'post-compaction answer' },
+  ];
+  await saveRequiredSessionSnapshot(hostOptions, 'compacted-linear', {
+    messages: extendedMessages,
+    title: 'Compacted',
+  });
+  const afterAppendBytes = await fs.readFile(mainPath);
+  expect((await fs.stat(mainPath, { bigint: true })).ino).toBe(beforeNoopStat.ino);
+  expect(afterAppendBytes.subarray(0, beforeNoopBytes.length).equals(beforeNoopBytes)).toBe(true);
+  expect(renameAppend.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
+  const cacheDataAfter = (await fs.readdir(cacheDir)).filter((f) => f.startsWith('compacted-linear.') && f.endsWith('.data'));
+  expect(cacheDataAfter).toEqual(cacheDataBefore);
+  vi.restoreAllMocks();
+
+  // Cold read + strict snapshot + conversation page cache stay consistent.
+  const cold = new FileSessionStorage({ sessionsDir });
+  expect((await cold.load('compacted-linear'))?.messages).toMatchObject(extendedMessages);
+  const full = await cold.readFullSnapshot('compacted-linear');
+  expect(full?.lineage?.entries.some((e) => e.type === 'message' && e.message.content === 'old user 0')).toBe(true);
+  expect(full?.lineage?.entries.some((e) => e.type === 'message' && e.message.content === 'post-compaction answer')).toBe(true);
+  const page = await cold.readConversationPageCache('compacted-linear', {
+    limit: 20,
+    maxInlineEntryBytes: 64 * 1024,
+    reservedBytes: 0,
+  });
+  expect(page?.entries.some((e) => e.entry?.message.content === 'post-compaction answer')).toBe(true);
+
+  // 5. Legacy compacted session with mismatched filter hash heals once on next append, then resumes linear appends.
+  const lines = (await fs.readFile(mainPath, 'utf8')).trim().split('\n');
+  const head = JSON.parse(lines[0]!) as Record<string, unknown>;
+  head.lineageIdentityFilterHash = '0'.repeat(64);
+  lines[0] = JSON.stringify(head);
+  await fs.writeFile(mainPath, lines.join('\n') + '\n', 'utf8');
+
+  const healedStorage = new FileSessionStorage({ sessionsDir });
+  const healedOptions = {
+    provider: 'anthropic',
+    session: { id: 'compacted-linear', persistedByHost: false, storage: healedStorage },
+    context: { executionCwd: root },
+  };
+  extendedMessages.push({ role: 'user', content: 'heal turn' });
+  await saveRequiredSessionSnapshot(healedOptions, 'compacted-linear', {
+    messages: extendedMessages,
+    title: 'Compacted',
+  });
+  const healedParsed = await readPersistedSessionFile(mainPath, true);
+  const healedManifest = await readConversationPageCacheManifest(mainPath);
+  expect(healedParsed?.meta?.lineageIdentityFilterHash)
+    .toBe(conversationIdentityFilterHash(healedManifest!.identityFilter));
+
+  const beforeFollowUpStat = await fs.stat(mainPath, { bigint: true });
+  extendedMessages.push({ role: 'assistant', content: 'linear after heal' });
+  await saveRequiredSessionSnapshot(healedOptions, 'compacted-linear', {
+    messages: extendedMessages,
+    title: 'Compacted',
+  });
+  expect((await fs.stat(mainPath, { bigint: true })).ino).toBe(beforeFollowUpStat.ino);
 });
 
 it('does not skip unchanged-message saves when errorMetadata is explicitly cleared', async () => {
