@@ -218,6 +218,151 @@ it('rejects unrelated corrupt records during strict reads', async () => {
   await expect(new FileSessionStorage({ sessionsDir }).readFullSnapshot('invalid')).rejects.toThrow('Malformed');
 });
 
+it('skips rewriting the main file and keeps a prepared append baseline valid on an unchanged snapshot save', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('noop-save');
+  const baseline = await storage.prepareSessionAppend('noop-save');
+  if (!baseline) throw new Error('Missing Session append boundary');
+  const beforeStat = await fs.stat(mainPath, { bigint: true });
+  const beforeBytes = await fs.readFile(mainPath);
+  const renameSpy = vi.spyOn(fs, 'rename');
+
+  await storage.save('noop-save', {
+    gitRoot: path.dirname(sessionsDir),
+    title: 'Display',
+    messages: [{ role: 'user', content: 'hello' }],
+  });
+
+  const afterStat = await fs.stat(mainPath, { bigint: true });
+  expect(afterStat.ino).toBe(beforeStat.ino);
+  expect(afterStat.size).toBe(beforeStat.size);
+  expect(afterStat.mtimeNs).toBe(beforeStat.mtimeNs);
+  expect(afterStat.ctimeNs).toBe(beforeStat.ctimeNs);
+  expect(await fs.readFile(mainPath)).toEqual(beforeBytes);
+  expect(renameSpy.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
+
+  const nextBaseline = await storage.appendPreparedSessionTail('noop-save', {
+    baseline,
+    title: 'Display',
+    activeEntryId: baseline.activeEntryId,
+    lineageEntries: [],
+  });
+  expect(nextBaseline).not.toBeNull();
+});
+
+it('does not skip unchanged-message saves when errorMetadata is explicitly cleared', async () => {
+  const { storage, sessionsDir } = await setup('noop-clear-error');
+  const root = path.dirname(sessionsDir);
+  const msg = { role: 'user' as const, content: 'hello' };
+  await storage.save('noop-clear-error', {
+    gitRoot: root,
+    title: 'Display',
+    messages: [msg],
+    errorMetadata: { lastError: 'boom', lastErrorTime: 1, consecutiveErrors: 1 },
+  });
+  await storage.save('noop-clear-error', {
+    gitRoot: root,
+    title: 'Display',
+    messages: [msg],
+    errorMetadata: undefined,
+  });
+  expect((await new FileSessionStorage({ sessionsDir }).load('noop-clear-error'))?.errorMetadata).toBeUndefined();
+});
+
+it('does not skip unchanged-message saves when extensionRecords change', async () => {
+  const { storage, sessionsDir } = await setup('noop-ext-record');
+  const root = path.dirname(sessionsDir);
+  const msg = { role: 'user' as const, content: 'hello' };
+  const record = { id: 'ext-1', extensionId: 'kodax.script', type: 'call.settled', ts: 1, data: 'ok' };
+  await storage.save('noop-ext-record', {
+    gitRoot: root,
+    title: 'Display',
+    messages: [msg],
+    extensionRecords: [record],
+  });
+  expect((await new FileSessionStorage({ sessionsDir }).load('noop-ext-record'))?.extensionRecords).toEqual([record]);
+});
+
+it('does not skip unchanged-message saves when a pending UI history delta needs folding', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('noop-ui-fold');
+  const root = path.dirname(sessionsDir);
+  const msg = { role: 'user' as const, content: 'hello' };
+  await storage.mutateUiHistory('noop-ui-fold', () => [{ type: 'info', text: 'checkpoint' }], { append: true });
+  const beforeFold = await fs.stat(mainPath, { bigint: true });
+  await storage.save('noop-ui-fold', { gitRoot: root, title: 'Display', messages: [msg] });
+  const afterFold = await fs.stat(mainPath, { bigint: true });
+  expect(afterFold.ino).not.toBe(beforeFold.ino);
+  expect((await readEffectiveSessionMetadata(mainPath))?.uiHistory).toMatchObject([{ type: 'info', text: 'checkpoint' }]);
+});
+
+it('does not skip unchanged-message saves when a torn uncommitted EOF tail needs repair', async () => {
+  const { sessionsDir, mainPath } = await setup('noop-torn-eof');
+  const root = path.dirname(sessionsDir);
+  const msg = { role: 'user' as const, content: 'hello' };
+  await fs.appendFile(mainPath, '\n{"pendingSnapshot":true,"_type":"lineage_entry","entry":');
+  const cold = new FileSessionStorage({ sessionsDir });
+  await cold.save('noop-torn-eof', { gitRoot: root, title: 'Display', messages: [msg] });
+  expect((await fs.readFile(mainPath, 'utf8')).includes('pendingSnapshot')).toBe(false);
+  expect((await new FileSessionStorage({ sessionsDir }).readFullSnapshot('noop-torn-eof'))?.lineage?.entries).toHaveLength(1);
+});
+
+it('initializes appendState on a cold-instance unchanged save', async () => {
+  const { sessionsDir } = await setup('noop-cold-init');
+  const root = path.dirname(sessionsDir);
+  const msg = { role: 'user' as const, content: 'hello' };
+  const cold = new FileSessionStorage({ sessionsDir });
+  await cold.save('noop-cold-init', { gitRoot: root, title: 'Display', messages: [msg] });
+  expect(await cold.prepareSessionAppend('noop-cold-init')).not.toBeNull();
+});
+
+it('does not skip draft promotion on an unchanged user message', async () => {
+  const { storage, sessionsDir } = await setup('noop-draft-seed');
+  const root = path.dirname(sessionsDir);
+  const msg = { role: 'user' as const, content: 'hello' };
+  await storage.createDraft('draft-promote', { gitRoot: root, title: 'Draft', messages: [msg] });
+  expect(storage.isDraft('draft-promote')).toBe(true);
+  await storage.save('draft-promote', { gitRoot: root, title: 'Draft', messages: [msg] });
+  expect(storage.isDraft('draft-promote')).toBe(false);
+  expect((await new FileSessionStorage({ sessionsDir }).load('draft-promote'))?.messages).toMatchObject([msg]);
+});
+
+it('skips physical rewrite on idempotent appendInputMessage retry and rejects conflicting content', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('input-retry');
+  const msg: KodaXMessage = { role: 'user', content: 'run tests', inputId: 'inp-1', timestamp: new Date().toISOString() };
+  const matchesInput = (m: KodaXMessage, id: string) => m.inputId === id;
+  const onInputConflict = () => new Error('conflict');
+
+  const beforeAppend = await fs.readFile(mainPath);
+  expect(await storage.appendInputMessage('input-retry', {
+    inputId: 'inp-1',
+    message: msg,
+    matchesInput,
+    onInputConflict,
+  })).toBe(true);
+  const afterAppend = await fs.readFile(mainPath);
+  expect(afterAppend.subarray(0, beforeAppend.length).equals(beforeAppend)).toBe(true);
+
+  const statBeforeRetry = await fs.stat(mainPath, { bigint: true });
+  expect(await storage.appendInputMessage('input-retry', {
+    inputId: 'inp-1',
+    message: msg,
+    matchesInput,
+    onInputConflict,
+  })).toBe(true);
+  const statAfterRetry = await fs.stat(mainPath, { bigint: true });
+  expect(statAfterRetry.ino).toBe(statBeforeRetry.ino);
+  expect(statAfterRetry.size).toBe(statBeforeRetry.size);
+
+  await expect(storage.appendInputMessage('input-retry', {
+    inputId: 'inp-1',
+    message: { ...msg, content: 'different intent' },
+    matchesInput,
+    onInputConflict,
+  })).rejects.toThrow('conflict');
+
+  const loaded = await new FileSessionStorage({ sessionsDir }).load('input-retry');
+  expect(loaded?.messages.filter((m) => m.inputId === 'inp-1')).toHaveLength(1);
+});
+
 it('merges new extension records and clears errors even with one new message', async () => {
   const { storage, sessionsDir } = await setup('metadata');
   const data = { gitRoot: path.dirname(sessionsDir), title: 'Display' };

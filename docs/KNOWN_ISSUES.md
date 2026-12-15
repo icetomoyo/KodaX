@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-10_
+_Last Updated: 2026-12-14_
 
 ---
 
@@ -59,6 +59,33 @@ This predates the child contract projection; the eval uses raw per-call usage,
 not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
+
+## Issue 483: Host Session turns still trigger redundant full-file rewrites and large cache manifest writes
+
+- Priority: High
+- Status: ready
+- Introduced: `b13efc9d3` (Stage 1 linear snapshot append; exposed by end-to-end Host write audit)
+- Created: 2026-12-14
+- Fixed: -
+
+### Original Problem
+
+After Stage 1 (`b13efc9d3`) reduced standalone `FileSessionStorage.save()` write amplification by 90.4%, end-to-end `createKodaXHost` write audits on a ~1.00 MiB Session showed 15.96 MiB written for a single 12-tool turn and 24.74 MiB written for three 4-tool turns (only ~0.08 MiB of new message/cache payload):
+
+1. **Duplicate no-op saves** (`runner-driven.ts:2073` and `runner-driven.ts:2826`) save zero new messages, bypass `prepareSnapshotAppend` (`next.entries.length <= before.entries.length`), and trigger 2 full 1 MiB `main.jsonl` rewrites per turn.
+2. **User input admission** (`run-admission.ts:640`) passes an explicit pre-lock `lineage`, bypassing `!data.lineage` in `storage.ts:1936`, triggering 1 full 1 MiB `main.jsonl` rewrite and 1 full 1 MiB `cache:data` rebuild per turn.
+3. **Large `conversation-cache.json` manifest** (~207 KiB per append from the 128 KiB base64 Bloom filter plus 0–85.3 KiB `sourceRevisionState.files[].tail`) accounts for 33.7%–40.6% of total bytes written.
+4. **UI checkpoints & pre-save reads**: mid-run `mutateUiHistory(append=true)` sets `hasUiHistoryUpdate` and breaks the append chain on the next save; turn-end `mutateUiHistory(append=false)` forces a full rewrite; `session-snapshot.ts:318` re-reads `main.jsonl` right before `storage.save()` reads it again under lock (90–137 MiB read).
+
+Expected: Phased elimination starting with Batch 1 (no-op snapshot short-circuit in `mergeAndWriteInternal` + linear append on `run-admission`), followed by manifest compression (Batch 2), read-amplification reduction (Batch 3), and UI/Actor/fsync follow-ups.
+
+Design & phased plan: [session-write-amplification-stage2-2026-12-14.md](designs/session-write-amplification-stage2-2026-12-14.md).
+
+#### Progress (2026-12-14 — Batch 1 Landed)
+
+- **P0.1 (`packages/host/src/session/storage.ts`)**: Added `hasSameSnapshotMetadata()`, `canSkipUnchangedSnapshot()`, and `refreshCellStartedCheckpoint()` in `mergeAndWriteInternal` to short-circuit unchanged canonical snapshots while preserving all safety guards (torn EOF / missing `mainIdentity`, missing `lineageIdentityFilterHash`, pending `hasUiHistoryUpdate`, draft promotion, metadata/errorMetadata changes, archive transitions) and keeping valid `prepareSessionAppend` baselines intact.
+- **P0.2 (`packages/host/src/session/storage.ts`, `packages/host/src/runtime/run-admission.ts`)**: Added locked `FileSessionStorage.appendInputMessage()` (reusing its locked read via `preloadedExisting`) and switched `startRun()` user-input persistence to it. Checks `inputId` and appends only the new user message against the latest locked active path, preserving linear append (zero `main.jsonl` rewrite and zero `cache:data` rebuild) while preventing concurrent `rewind()` history resurrection and concurrent same-content different-`inputId` drops.
+- **Verification**: Host `tsc -b` + root `tsc --noEmit` clean; 8-file regression suite **216 passed / 3 skipped / 0 failed** (including 7 independent no-op/retry unit tests in `storage-append.test.ts` and 6 real-Host tests in `kodax-host.session-write.test.ts` covering draft promotion, linear admission, real `rewind()` topology, pre-persisted `inputId` retry no-op, visual `localAttachments`, concurrent `rewind()` race, and concurrent same-content `inputId` race). Real-Host ~1 MiB A/B audit: Scenario A 15.96 → 9.17 MiB (-42.5%); Scenario B 24.74 → 10.38 MiB (-58.0%, full rewrites 12 → 3, cache `.data` rebuilds 3 → 0). Remaining work: Batch 2 (`cache:manifest` compression), Batch 3 (pre-save read amplification), Batch 4–5 (UI checkpoints / Actor / cache fsync).
 
 ## Issue 482: Automatic compaction sends its summary instruction only through the ephemeral suffix
 
@@ -992,6 +1019,7 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 483 | High | ready | Host Session turns still trigger redundant full-file rewrites and large cache manifest writes | `b13efc9d3` (Stage 1 end-to-end audit) | - | 2026-12-14 | - |
 | 482 | Medium | Open | Automatic compaction sends its summary instruction only through the ephemeral suffix | shared-prefix compaction request | - | 2026-12-09 | - |
 | 481 | Medium | Resolved | A tool outside the built-in list never resets the loop circuit breaker (Open on `v0.7.97`) | `792bf1483` | `v0.8.0` (`FEATURE_332`) | 2026-12-07 | 2026-12-06 |
 | 480 | Medium | Resolved | A tripped loop circuit breaker ends the Run with no reason a client can show (Open on `v0.7.97`) | `792bf1483` | `v0.8.0` (`FEATURE_331`) | 2026-12-07 | 2026-12-05 |
@@ -3412,8 +3440,8 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 
 ## Summary
-- Total: 355 (47 Open including 1 needs-info, 1 ready, 305 Resolved, 0 Partially Resolved, 1 Won't Fix)
-- Ready: 1 (420)
+- Total: 356 (47 Open including 1 needs-info, 2 ready, 305 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Ready: 2 (420, 483)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 

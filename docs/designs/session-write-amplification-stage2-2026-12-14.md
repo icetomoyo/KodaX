@@ -1,0 +1,127 @@
+# Session Persistence Write Amplification Stage 2 — Design & Execution Plan
+
+- **Date**: 2026-12-14
+- **Related Issue**: [Issue 483](../KNOWN_ISSUES.md#issue-483-host-session-turns-still-trigger-redundant-full-file-rewrites-and-large-cache-manifest-writes)
+- **Baseline Commit**: `b13efc9d3` (Stage 1: linear snapshot append + torn-tail recovery + incremental Bloom filter on `FileSessionStorage`)
+- **Status**: Batch 1 Completed (Batch 2–5 Planned)
+
+---
+
+## 1. End-to-End Evidence (Real `createKodaXHost`, ~1.00 MiB Session)
+
+Stage 1 (`b13efc9d3`) reduced standalone `FileSessionStorage.save()` write amplification by ~90.4% (57.69 MB → 5.56 MB over 24 tool saves). However, full end-to-end Host runs (`input.submit` → `run-admission` → `runner-driven` → `session-views` → `FileSessionStorage` → `conversation-page-cache`) revealed three remaining amplification layers:
+
+| Metric (1.00 MiB Session) | Scenario A: 1 Turn × 12 Tools | Scenario B: 3 Turns × 4 Tools |
+|---|---:|---:|
+| Total Written (excluding `host.close()` actor save) | 15.96 MiB (85 fsyncs) | 24.74 MiB (102 fsyncs) |
+| `main.jsonl` full rewrites | 6.14 MiB (6×, 38.5%) | 12.85 MiB (12×, 52.0%) |
+| `cache:manifest` rewrites (~207 KiB each) | 6.48 MiB (32×, 40.6%) | 8.35 MiB (41×, 33.7%) |
+| `cache:data` full rebuilds | 3.05 MiB (3×, 19.1%) | 3.13 MiB (3×, 12.6%) |
+| True incremental payload (`main` + `cache` append) | ~0.08 MiB (0.5%) | ~0.08 MiB (0.3%) |
+| `main.jsonl` reads | 90.15 MiB (88 reads) | 137.33 MiB (128 reads) |
+
+Root causes identified across both independent audits:
+
+1. **Duplicate no-op lifecycle saves** (`runner-driven.ts:2073` immediately after `run-admission.ts:640`, and `runner-driven.ts:2826` after the final tool/answer boundary): zero new messages, rejected by `prepareSnapshotAppend` (`next.entries.length <= before.entries.length`), causing 2× full 1 MiB rewrites per turn.
+2. **Explicit `lineage` on user input admission** (`run-admission.ts:640-647`): adds 1 user message, passes `lineage: createSessionLineage(...)`, bypassing `!data.lineage` in `storage.ts:1936`, causing 1× full 1 MiB `main.jsonl` rewrite + 1× full 1 MiB `cache:data` rebuild per turn.
+3. **Large `conversation-cache.json` manifest (~207 KiB/append)**: 170.7 KiB base64 128 KiB Bloom filter + 0–85.3 KiB base64 `sourceRevisionState.files[].tail`.
+4. **UI history checkpoints (`session-views.ts:214` & `hasUiHistoryUpdate`)**: mid-run `mutateUiHistory(append=true)` sets `hasUiHistoryUpdate`, forcing the next snapshot save to full-rewrite + rebuild cache; turn-end `mutateUiHistory(append=false)` forces another full rewrite.
+5. **Read amplification**: `session-snapshot.ts:318` calls `storage.load()` right before `storage.save()` re-reads under lock.
+6. **Actor snapshot full rewrite on `host.close()`**: tracked separately from per-turn interaction writes.
+
+---
+
+## 2. Phased Rollout Plan
+
+| Batch | Priority | Scope | Risk | Status |
+|---|---|---|---|---|
+| **Batch 1** | **P0.1 + P0.2** | `mergeAndWriteInternal` no-op snapshot short-circuit + locked `appendInputMessage` linear admission append | Low / Medium-Low | **Completed** |
+| Batch 2 | P0.3 | `conversation-page-cache` manifest lossless compression (`deflateRawSync(level: 1)` for Filter + `tail`) A/B experiment | Medium-Low | Planned |
+| Batch 3 | P1.1 | Eliminate duplicate pre-save full read in `session-snapshot.ts:318` | Medium | Planned |
+| Batch 4 | P1.2 + P1.3 | Continuous UI checkpoint + message append; threshold-based turn-end compaction | Medium / Medium-High | Planned |
+| Batch 5 | P2.1 + P2.2 | Actor snapshot write path & cache `fsync` parallelization / durability audit | Medium-High | Planned |
+
+---
+
+## 3. Batch 1 Detailed Design (P0.1 + P0.2)
+
+### 3.1 P0.1 — Unchanged Snapshot Short-Circuit (No-Op Skip)
+
+**Where**: `FileSessionStorage.mergeAndWriteInternal` ([packages/host/src/session/storage.ts](../../packages/host/src/session/storage.ts)), after canonical merge and archive reconciliation (`persisted` computed), right before `prepareSnapshotAppend` / `writeSessionInternal`.
+
+**Shared helper**: Extract `hasSameSnapshotMetadata(previous: SessionData, next: SessionData): boolean` shared between `canSkipUnchangedSnapshot` and `prepareSnapshotAppend` so metadata equality rules stay single-sourced:
+- `previous.gitRoot === next.gitRoot`
+- `previous.title === next.title`
+- `previous.scope === next.scope`
+- `previous.tag === next.tag`
+- `isDeepStrictEqual` on `runtimeInfo`, `errorMetadata`, `uiHistory`, `extensionState`, `extensionRecords`, `artifactLedger`, `actorSnapshot`
+
+**Safety guards for `canSkipUnchangedSnapshot`** (ALL must hold to skip):
+1. `existing !== null`, `existing.mainIdentity !== undefined` (guarantees no torn/pending EOF, no malformed lines, no concurrent replacement during read).
+2. `existing.lineageIdentityFilterHash !== undefined` (legacy sessions without filter hash still upgrade on save).
+3. `!existing.hasUiHistoryUpdate` (pending UI delta still folds when needed).
+4. `!this.isDraft(id)` (draft promotion always writes to disk).
+5. `archivedRecords.length === 0 && archiveResult.archivedEntries.length === 0`.
+6. `before && next && before.version === next.version && before.activeEntryId === next.activeEntryId && before.entries.length === next.entries.length && before.entries.every((entry, i) => entry === next.entries[i])` (strict object-reference prefix identity from the locked read; never trusts caller-cloned or mutated entries).
+7. `hasSameSnapshotMetadata(previous, persisted)` AND `previous.lastMessageAt === persisted.lastMessageAt`.
+
+**Post-skip state maintenance**:
+- Do NOT call `writeSessionInternal`, do NOT touch `main.jsonl`, resume index, or conversation page cache.
+- Preserve existing `this.appendState.get(id)` (including any valid `prepareSessionAppend` baseline!) when `cached?.filePath === existing.filePath && cached.mainIdentity && sameStableFileIdentity(cached.mainIdentity, existing.mainIdentity)`.
+- Otherwise call `await this.syncAppendStateFromFile(id, { ...merged, lineage: reconciledLineage }, existing.filePath)` so `appendState` stays initialized.
+- Keep `runner-driven.ts:2073` and `runner-driven.ts:2826` call sites intact (they preserve durability contracts for recovery/injected messages).
+
+### 3.2 P0.2 — Locked Linear Append on User Input Admission
+
+**Where**: `FileSessionStorage.appendInputMessage()` ([packages/host/src/session/storage.ts](../../packages/host/src/session/storage.ts)) called from `startRun()` ([packages/host/src/runtime/run-admission.ts](../../packages/host/src/runtime/run-admission.ts)).
+
+**Why locked admission instead of passing pre-lock `messages` with `lineage: undefined`**:
+- Omitting `lineage` while passing a stale pre-lock `messages[]` array into `storage.save()` allows a concurrent `rewind()` from another storage instance to be undone (`resolveSnapshotLineage()` matches the rewound active prefix against the stale `messages[]` and re-appends withdrawn turns on top of `rewind_marker`), and allows a concurrent same-content input with a different `inputId` to be dropped on admission when `sameMessageByContent()` treats it as unchanged.
+- `appendInputMessage()` runs inside `this.serializedWrite(id, ...)`, reads the latest `existing = await this.readSession(id)` under lock, checks `matchesInput(m, inputId)` on the latest active messages (raising the conflict error on mismatched content), appends ONLY the new user message onto `existing.data.messages` (and merges any `visualInput.records` onto locked `existing.data.extensionRecords`), and calls `mergeAndWriteInternal(id, ..., false, existing)` without a redundant disk read:
+  - Normal new user message → locked `resolveSnapshotLineage()` reuses `existing.data.lineage` entry references and appends 1 linear entry → hits `prepareSnapshotAppend()` (zero `main.jsonl` rewrite, zero `cache:data` rebuild).
+  - Concurrent `rewind()` before lock → appends onto the post-rewind active path, preserving `rewind_marker` and never resurrecting withdrawn turns.
+  - Concurrent same-content different-`inputId` before lock → `messages.length === existing.data.messages.length + 1`, so `createSessionLineage()` appends the new `inputId` after the concurrent one via linear append without touching `sameMessageByContent()`.
+  - Saved-input retry (`matchesInput` hits with identical content) → hits P0.1 no-op skip when already durable, or promotes cleanly when still a draft.
+  - Visual input (`extensionRecords` non-empty) → safely falls back to full canonical save.
+  - Draft session (`this.isDraft(id)`) → promotes draft cleanly to disk.
+
+---
+
+## 4. Test Seams (TDD)
+
+1. **`FileSessionStorage.save()` + `prepareSessionAppend()` + `appendInputMessage()` seam** (`packages/host/src/session/storage-append.test.ts`):
+   - *Catches*: unchanged save skipping physical write (stat/identity unchanged), prepared baseline surviving a no-op save, 6 independent safety-guard exclusions (`errorMetadata` clear, `extensionRecords` change, pending `uiHistory` fold, torn EOF repair, cold `appendState` init, draft promotion), and `appendInputMessage` idempotent no-op retry / conflict rejection.
+   - *Misses*: Host-level admission orchestration.
+2. **Real `KodaXHost` `input.submit` / `run.wait` seam** (`packages/host/src/kodax-host.session-write.test.ts`):
+   - *Catches*: explicit `draft: true` promotion + linear subsequent admission append (exact byte prefix, same inode, unchanged `.data` cache generation, observable `uiHistory` checkpoint polling), real `rewind()` topology (`rewind_marker`, abandoned branch entry ID, exact `parentId`), pre-persisted `inputId` admission retry hitting no-op skip, visual `localAttachments` admission, concurrent `rewind()` race between `startRun` read and locked append, and concurrent same-content different-`inputId` admission race.
+   - *Misses*: multi-process lock contention across OS processes (covered by existing storage concurrency tests).
+
+---
+
+## 5. Verification Results (Batch 1)
+
+### 5.1 Automated Tests & Static Checks
+- `npm run build --workspace=@kodax-ai/host` (`tsc -b`) — passed.
+- `npx tsc -p tsconfig.check.json --noEmit` — passed.
+- `packages/host/src/session/storage-append.test.ts` — 26 passed, 1 stress skipped.
+- `packages/host/src/kodax-host.session-write.test.ts` — 6 passed (draft promotion + linear admission, real `rewind()` topology, saved-input retry no-op, visual `localAttachments`, P1 concurrent `rewind()` race, P2 concurrent same-content `inputId` race).
+- Broader 8-file regression suite (`storage-append.test.ts`, `kodax-host.session-write.test.ts`, `kodax-host.test.ts`, `kodax-host.script-exec.test.ts`, `kodax-host.visual-skills.test.ts`, `storage.test.ts`, `storage-dual-writer-resume.test.ts`, `storage-sdk-consumer.test.ts`) — **216 passed, 3 skipped, 0 failed**.
+
+### 5.2 Real `createKodaXHost` End-to-End A/B Audit (~1.00 MiB Session)
+
+| Metric | Scenario A Baseline (`b13efc9d3`) | Scenario A After Batch 1 | Scenario B Baseline (`b13efc9d3`) | Scenario B After Batch 1 |
+|---|---:|---:|---:|---:|
+| Total Written (turns only) | 15.96 MiB | **9.17 MiB (-42.5%)** | 24.74 MiB | **10.38 MiB (-58.0%)** |
+| `main.jsonl` full rewrites | 6× (6.14 MiB) | **2× (2.03 MiB, -66.9%)** | 12× (12.85 MiB) | **3× (3.20 MiB, -75.1%)** |
+| `cache:data` full rebuilds | 3× (3.05 MiB) | **1× (1.02 MiB, -66.6%)** | 3× (3.13 MiB) | **0× (0.00 MiB, -100%)** |
+| `cache:manifest` writes | 32× (6.48 MiB) | 29× (5.83 MiB) | 41× (8.35 MiB) | 33× (6.78 MiB) |
+| Wall Time | 1420 ms | **958 ms (-32.5%)** | 1766 ms | **1091 ms (-38.2%)** |
+
+_Note: Scenario A single-run UI checkpoint timing varies between 1–2 mid-run checkpoints depending on wall-clock speed; Scenario B consistently shows 3/3 `appendInputMessage` hits and 0/3 `cache:data` rebuilds._
+
+Separate shutdown measurement (`client.close() + host.close()`, ~1.10 MiB Session): **2.62 MiB** (final UI checkpoint + Actor snapshot release), tracked under Batch 4/5.
+
+Remaining dominant writes after Batch 1:
+- `cache:manifest` (~60%–65% of remaining turn writes) → next target: **Batch 2 (P0.3 lossless compression)**.
+- Turn-end `mutateUiHistory(append=false)` + mid-run `hasUiHistoryUpdate` full-rewrite break → **Batch 4 (P1.2/P1.3)**.
+- `main.jsonl` reads (85–126 MiB across turns) → **Batch 3 (P1.1 pre-save read elimination)**.

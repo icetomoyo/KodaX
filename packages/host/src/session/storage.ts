@@ -179,6 +179,37 @@ interface SessionWriteOptions {
   readonly append?: SnapshotAppend;
 }
 
+function hasSameSnapshotMetadata(previous: SessionData, next: SessionData): boolean {
+  return previous.gitRoot === next.gitRoot
+    && previous.title === next.title
+    && previous.scope === next.scope
+    && previous.tag === next.tag
+    && isDeepStrictEqual(previous.runtimeInfo, next.runtimeInfo)
+    && isDeepStrictEqual(previous.errorMetadata, next.errorMetadata)
+    && isDeepStrictEqual(previous.uiHistory, next.uiHistory)
+    && isDeepStrictEqual(previous.extensionState, next.extensionState)
+    && isDeepStrictEqual(previous.extensionRecords, next.extensionRecords)
+    && isDeepStrictEqual(previous.artifactLedger, next.artifactLedger)
+    && isDeepStrictEqual(previous.actorSnapshot, next.actorSnapshot);
+}
+
+function canSkipUnchangedSnapshot(prior: ResolvedSessionSnapshot, data: SessionData): boolean {
+  const previous = prior.data;
+  const before = previous.lineage;
+  const next = data.lineage;
+  return prior.mainIdentity !== undefined
+    && prior.lineageIdentityFilterHash !== undefined
+    && !prior.hasUiHistoryUpdate
+    && before !== undefined
+    && next !== undefined
+    && before.version === next.version
+    && before.activeEntryId === next.activeEntryId
+    && before.entries.length === next.entries.length
+    && before.entries.every((entry, i) => entry === next.entries[i])
+    && previous.lastMessageAt === data.lastMessageAt
+    && hasSameSnapshotMetadata(previous, data);
+}
+
 async function writeSnapshotBytes(
   handle: fs.FileHandle, bytes: Buffer, offset: number,
 ): Promise<void> {
@@ -1601,15 +1632,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       || next.entries.length <= before.entries.length
       || before.version !== next.version
       || before.entries.some((entry, i) => entry !== next.entries[i])
-      || previous.gitRoot !== data.gitRoot || previous.title !== data.title
-      || previous.scope !== data.scope || previous.tag !== data.tag
-      || !isDeepStrictEqual(previous.runtimeInfo, data.runtimeInfo)
-      || !isDeepStrictEqual(previous.errorMetadata, data.errorMetadata)
-      || !isDeepStrictEqual(previous.uiHistory, data.uiHistory)
-      || !isDeepStrictEqual(previous.extensionState, data.extensionState)
-      || !isDeepStrictEqual(previous.extensionRecords, data.extensionRecords)
-      || !isDeepStrictEqual(previous.artifactLedger, data.artifactLedger)
-      || !isDeepStrictEqual(previous.actorSnapshot, data.actorSnapshot)) return;
+      || !hasSameSnapshotMetadata(previous, data)) return;
 
     const tail = next.entries.slice(before.entries.length);
     const manifest = await readConversationPageCacheManifest(prior.filePath).catch((error: unknown) => {
@@ -1820,6 +1843,17 @@ export class FileSessionStorage implements KodaXSessionStorage {
     return this.createdAts.get(id);
   }
 
+  private refreshCellStartedCheckpoint(id: string, persisted: SessionData, filePath: string): void {
+    const cache = this.appendState.get(id);
+    if (cache && persisted.extensionRecords?.at(-1)?.type === 'cell.started') {
+      cache.checkpoint = new WeakRef({
+        data: cloneSessionDataForRead(persisted),
+        filePath,
+        activeMessageCount: cache.activeMessageCount,
+      });
+    }
+  }
+
   // ── Merge helper ──
   // Reads existing session, merges omitted fields (extensionState, runtimeInfo,
   // etc.), then appends a proven linear tail or streams a full snapshot. Used by save() and
@@ -1830,8 +1864,10 @@ export class FileSessionStorage implements KodaXSessionStorage {
     data: SessionData,
     /** The runtimeInfo was read under the write lock and changed on purpose, so it may replace the Host-owned fields it names. */
     authoritativeRuntimeInfo = false,
+    /** Locked read already completed by the caller inside the same serializedWrite(). */
+    preloadedExisting?: ResolvedSessionSnapshot,
   ): Promise<void> {
-    const existing = await this.readSession(id);
+    const existing = preloadedExisting ?? await this.readSession(id);
     const verifiedTopology = existing === null
       ? this.verifiedMissingLocationTopology(id)
       : this.verifiedLocationTopology(id);
@@ -1933,6 +1969,27 @@ export class FileSessionStorage implements KodaXSessionStorage {
     );
     const persisted: SessionData = { ...merged, lineage: archiveResult.slimmedLineage,
       lastMessageAt: latestSessionMessageAt(reconciledLineage.entries, merged.lastMessageAt) };
+    if (
+      existing !== null
+      && !this.isDraft(id)
+      && archivedRecords.length === 0
+      && archiveResult.archivedEntries.length === 0
+      && canSkipUnchangedSnapshot(existing, persisted)
+    ) {
+      const cached = this.appendState.get(id);
+      const hasMatchingWitness = cached?.filePath === existing.filePath
+        && cached.mainIdentity !== undefined
+        && sameStableFileIdentity(cached.mainIdentity, existing.mainIdentity!);
+      if (!hasMatchingWitness) {
+        await this.syncAppendStateFromFile(
+          id,
+          { ...merged, lineage: reconciledLineage },
+          existing.filePath,
+        );
+      }
+      this.refreshCellStartedCheckpoint(id, persisted, existing.filePath);
+      return;
+    }
     const append = existing && !data.lineage && !authoritativeRuntimeInfo && !this.isDraft(id)
       && archivedRecords.length === 0 && archiveResult.archivedEntries.length === 0
       ? await this.prepareSnapshotAppend(id, existing, persisted)
@@ -1949,11 +2006,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       { ...merged, lineage: reconciledLineage },
       targetPath,
     );
-    const cache = this.appendState.get(id);
-    if (cache && persisted.extensionRecords?.at(-1)?.type === 'cell.started') {
-      cache.checkpoint = new WeakRef({ data: cloneSessionDataForRead(persisted), filePath: targetPath,
-        activeMessageCount: cache.activeMessageCount });
-    }
+    this.refreshCellStartedCheckpoint(id, persisted, targetPath);
   }
 
   // ── Phase 1: Append-only hot path ──
@@ -2275,6 +2328,57 @@ export class FileSessionStorage implements KodaXSessionStorage {
     await this.serializedWrite(id, async () => {
       await this.mergeAndWriteInternal(id, data);
     });
+  }
+
+  /**
+   * Append one canonical user input under the Session writer lock so concurrent
+   * rewinds or same-content inputs from another instance are never overwritten
+   * or skipped by a stale pre-lock message list.
+   */
+  async appendInputMessage(
+    id: string,
+    input: {
+      readonly inputId: string;
+      readonly message: KodaXMessage;
+      readonly extensionRecords?: readonly KodaXExtensionSessionRecord[];
+      readonly matchesInput: (message: KodaXMessage, inputId: string) => boolean;
+      readonly onInputConflict: () => Error;
+    },
+  ): Promise<boolean> {
+    let found = false;
+    await this.serializedWrite(id, async () => {
+      const existing = await this.readSession(id);
+      if (existing === null) return;
+      found = true;
+      const saved = existing.data.messages.find((message) => input.matchesInput(message, input.inputId));
+      if (saved && JSON.stringify(saved.content) !== JSON.stringify(input.message.content)) {
+        throw input.onInputConflict();
+      }
+      const messages: KodaXMessage[] = saved
+        ? existing.data.messages
+        : [...existing.data.messages, input.message];
+      const records = input.extensionRecords;
+      const mergedExtensionRecords = records && records.length > 0
+        ? [
+            ...(existing.data.extensionRecords ?? []).filter(
+              (record) => !records.some((next) => next.id === record.id),
+            ),
+            ...records,
+          ]
+        : undefined;
+      const { lineage: _staleLineage, ...currentWithoutLineage } = existing.data;
+      await this.mergeAndWriteInternal(
+        id,
+        {
+          ...currentWithoutLineage,
+          messages,
+          ...(mergedExtensionRecords !== undefined ? { extensionRecords: mergedExtensionRecords } : {}),
+        },
+        false,
+        existing,
+      );
+    });
+    return found;
   }
 
   /**

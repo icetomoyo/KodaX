@@ -43,7 +43,7 @@ import type { RuntimeKodaXOptions, RuntimeRunHandle, RuntimeRunResult, RuntimeSt
 import { isRecord } from './validation.js';
 import { protectRuntimeWorkflowProject, withConfiguredWorkflowLimits, workflowRunsProjectKey } from './workflow-service.js';
 import { migrateLegacyWorkspaceSandboxRoots } from './workspace-sandbox-roots.js';
-import { createSessionLineage, emitKodaXDiagnostic, enqueueWithArtifacts } from '@kodax-ai/agent';
+import { emitKodaXDiagnostic, enqueueWithArtifacts } from '@kodax-ai/agent';
 import {
   assertKodaXPromptSpec,
   assertScriptExecutorAvailable,
@@ -622,29 +622,28 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
         sessionsDir: deps.sessionManager.storage.getSessionsDir(), content: originalContent, session, runId,
         productIntentDigest: record.productInput?.digest, inputIds: trustedInput.productBatch });
       const content = visualInput.content;
-      const savedInput = session.messages.find(message => messageConsumesInput(message, canonicalInputId));
-      if (savedInput && JSON.stringify(savedInput.content) !== JSON.stringify(content)) {
-        throw createRuntimeConflictError('Input ID already belongs to a different intent.', 0);
-      }
       // A promotion write can fail after the canonical input is saved, before
-      // its Run is registered. Retry that save without appending another input.
-      const messages: KodaXMessage[] = savedInput ? session.messages : [...session.messages, {
-        role: "user",
-        content,
+      // its Run is registered. Append under the Session write lock so retries
+      // never duplicate an input and concurrent rewinds / same-content inputs
+      // from another instance are preserved against the latest active path.
+      const found = await deps.sessionManager.storage.appendInputMessage(input.sessionId, {
         inputId: canonicalInputId,
-        ...(sideWake ? { _synthetic: true, _source: 'side-wake' } : {}),
-        ...(wake ? { _synthetic: true, _source: SESSION_WAKE_SOURCE, inputIds: wake.ids, ...wake.fields } : {}),
-        ...(trustedInput.productBatch ? { inputIds: trustedInput.productBatch } : {}),
-        timestamp: startedAt,
-      }];
-      await deps.sessionManager.storage.save(input.sessionId, {
-        ...session,
-        messages,
-        ...(visualInput.records.length ? { extensionRecords: [
-          ...(session.extensionRecords ?? []).filter(record => !visualInput.records.some(next => next.id === record.id)), ...visualInput.records,
-        ] } : {}),
-        lineage: createSessionLineage(messages, session.lineage),
+        message: {
+          role: "user",
+          content,
+          inputId: canonicalInputId,
+          ...(sideWake ? { _synthetic: true, _source: 'side-wake' } : {}),
+          ...(wake ? { _synthetic: true, _source: SESSION_WAKE_SOURCE, inputIds: wake.ids, ...wake.fields } : {}),
+          ...(trustedInput.productBatch ? { inputIds: trustedInput.productBatch } : {}),
+          timestamp: startedAt,
+        },
+        ...(visualInput.records.length ? { extensionRecords: visualInput.records } : {}),
+        matchesInput: messageConsumesInput,
+        onInputConflict: () => createRuntimeConflictError('Input ID already belongs to a different intent.', 0),
       });
+      if (!found) {
+        throw new Error(`Session ${input.sessionId} was removed before user input could be saved.`);
+      }
       record.canonicalInputId = canonicalInputId;
     }
     // Promotion can fail after saving the input. Complete its settings write
