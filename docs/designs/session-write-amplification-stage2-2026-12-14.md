@@ -378,4 +378,24 @@ Remaining dominant `main.jsonl` reads at 50 MiB are single locked `readSession()
   - **Tests & Standards (P2/P3)**: Refactored the 5-case `EBUSY` test to `it.each()`, added strict-archive `EBUSY` on `mutateTitle`, added 4-case `warm/cold × removed/replaced` conflict regression (`data_changed`), extracted `runMoveSidecarRace()`, and added post-move `main.jsonl` body-edit parity test for both `archive()` and `unarchive()`.
   - **Verification**: `@kodax-ai/host` `tsc -b`, root `tsc --noEmit`, and `--strict --lib es2022` test-file typecheck clean; 74-file regression suite (`host/session*`, `storage-repair`, `src/*session*`, `coding/goal`, `session-snapshot`, `agent/session-lineage`) **1,106 passed, 1 skipped, 0 failed**.
 
-Next: **Batch 5.3** (`saveHostOwnedSnapshot()` single-slot private `hotReadSnapshot` locked-read optimization), followed by **Batch 5.4** (Shutdown Actor Snapshot) and **Batch 5.5** (paged cache dual-fsync evaluation).
+### §12.5 Batch 5.3 — Single-Slot Private `hotReadSnapshot` for `saveHostOwnedSnapshot()`
+
+- **Scope & Isolation**: Added a single-slot `hotReadSnapshot` on `FileSessionStorage` consumed **exclusively** by `saveHostOwnedSnapshot()` when `!draft && !options?.preserveAuthoritativeHistory`. `load()`, `read()`, `readSession()`, `mutateUiHistory()`, and error snapshots never read from it, ensuring zero reference leakage to callers or callbacks.
+- **Validation & Invalidation**: Every lookup checks `!isDraft(id)`, `!fileChangedDuringRead`, `!hasPendingErrorRecovery()`, and `sameStableFileIdentity(await statStableFileIdentity(snap.filePath), snap.mainIdentity)`. Any full rewrite (`writeSessionInternal` without `append`), `appendUnsyncedMainFile`, `appendPreparedSessionTail`, `confirmIdentityAlias`, `finishMovedSessionPath` (`archive`/`unarchive`), `deleteWithActorOwner`, mismatch, or session switch immediately clears/evicts the single slot.
+- **Exact Committed-Bytes Advancement (`applyPersistedDeltaToSnapshot`)**:
+  - `appendSnapshot()` witnesses `afterStat.size === stat.size + bytes.length` on the open handle and compares against post-close `statStableFileIdentity(targetPath)`.
+  - `applyPersistedDeltaToSnapshot()` in `lineage-merge.ts` purely parses the exact committed incremental JSONL bytes (for both `appendSnapshot` and verified `appendUiHistoryDelta` writes, including `appendInputMessage` linear appends chaining on an existing hot slot) without mutating the base snapshot or retaining caller-owned object references, maintaining `isDeepStrictEqual` parity with cold `readPersistedSessionFile()` + `buildSessionData()`.
+- **Real-Host E2E Multi-Scale Benchmark (compacted sessions)**:
+
+| Scale | Scenario | Batch 4.1 Wall | Batch 5.2 (Reads / Wall / RSS) | Batch 5.3 (Reads / Wall / RSS) | Delta vs 5.2 |
+|---|---|---:|---|---|---|
+| **1.01 MiB** | A (1×12) | 0.99s | 36.1 MiB / 1.02s | **7.28 MiB / 0.71s / 446 MiB** | -79.8% reads, -30.7% wall |
+| **1.01 MiB** | B (3×4) | 1.28s | 52.8 MiB / 1.34s | **19.89 MiB / 0.99s / 503 MiB** | -62.3% reads, -26.3% wall |
+| **9.02 MiB** | A (1×12) | 4.98s | 244.03 MiB / 1.62s | **54.33 MiB / 0.90s / 620 MiB** | -77.7% reads, -44.2% wall |
+| **9.02 MiB** | B (3×4) | 6.45s | 381.24 MiB / 2.47s | **163.58 MiB / 1.52s / 476 MiB** | -57.1% reads, -38.3% wall |
+| **49.30 MiB** | A (1×12) | 21.98s | 1,577.96 MiB / 5.18s / 1,048 MiB | **394.66 MiB / 2.07s / 1,065 MiB** | -75.0% reads, -60.0% wall (-90.6% vs 4.1) |
+| **49.30 MiB** | B (3×4) | 26.55s | 2,220.73 MiB / 7.10s / 1,864 MiB | **1,036.70 MiB / 3.87s / 1,091 MiB** | -53.3% reads, -45.5% wall, -41.5% RSS |
+
+- **Verification**: `@kodax-ai/host` `tsc -b`, root `tsc --noEmit`, and `--strict --lib es2022` test-file typecheck clean; 74-file regression suite (including `applyPersistedDeltaToSnapshot` `isDeepStrictEqual` parity, caller/callback mutation isolation, external edit/`rewind()`/delete invalidation, `consecutiveErrors` recovery parity, single-slot eviction, and Provider request equivalence) **1,110 passed, 1 skipped, 0 failed**.
+
+Next: **Batch 5.4** (Shutdown Actor Snapshot — 49.39 MiB full rewrite + 246 MiB reads on `host.close()` at 50 MiB), followed by **Batch 5.5** (paged cache dual-fsync evaluation).

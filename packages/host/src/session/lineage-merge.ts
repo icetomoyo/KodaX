@@ -967,6 +967,139 @@ function applyMetaUpdateToSnapshot(
   if (parsed.lastMessageAt !== undefined) meta.lastMessageAt = parsed.lastMessageAt;
 }
 
+interface ParsedPersistedDelta {
+  readonly addedEntries: readonly KodaXSessionEntry[];
+  readonly metaUpdates: readonly { readonly parsed: PersistedMetaUpdateLine; readonly lineBytes: number }[];
+}
+
+function parsePersistedDeltaLines(deltaContent: string): ParsedPersistedDelta | undefined {
+  const trimmed = deltaContent.trim();
+  if (!trimmed) return undefined;
+  const lines = trimmed.split('\n');
+  const addedEntries: KodaXSessionEntry[] = [];
+  const metaUpdates: { readonly parsed: PersistedMetaUpdateLine; readonly lineBytes: number }[] = [];
+  const pending: KodaXSessionEntry[] = [];
+  for (const line of lines) {
+    if (line.trim().length === 0) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return undefined;
+    }
+    if (isRecord(parsed) && isPendingSnapshot(parsed) && isPersistedLineageEntryLine(parsed)) {
+      pending.push(parsed.entry);
+      continue;
+    }
+    if (pending.length > 0) {
+      if (!isPersistedMetaUpdateLine(parsed) || parsed.activeEntryId !== pending.at(-1)!.id) {
+        return undefined;
+      }
+      addedEntries.push(...pending);
+      pending.length = 0;
+    }
+    if (!isPersistedMetaUpdateLine(parsed)) return undefined;
+    metaUpdates.push({ parsed, lineBytes: Buffer.byteLength(line, 'utf8') + 1 });
+  }
+  return pending.length === 0 ? { addedEntries, metaUpdates } : undefined;
+}
+
+/**
+ * Purely advance a private, verified `ResolvedSessionSnapshot` by parsing the
+ * exact incremental JSONL bytes committed to `main.jsonl`. Returns `undefined`
+ * if any line is unrecognized or malformed so the caller falls back to a full read.
+ */
+export function applyPersistedDeltaToSnapshot(
+  base: ResolvedSessionSnapshot,
+  deltaContent: string,
+  nextIdentity: StableFileIdentity,
+): ResolvedSessionSnapshot | undefined {
+  if (
+    base.data.lineage === undefined
+    || base.data.lineage.version !== 2
+    || base.fileChangedDuringRead
+  ) {
+    return undefined;
+  }
+  const delta = parsePersistedDeltaLines(deltaContent);
+  if (delta === undefined) return undefined;
+
+  let title = base.data.title;
+  let tag = base.data.tag;
+  let scope = base.data.scope;
+  let lastMessageAt = base.data.lastMessageAt;
+  let activeEntryId = base.data.lineage.activeEntryId;
+  let lineageIdentityFilterHash = base.lineageIdentityFilterHash;
+  let uiHistory = base.data.uiHistory;
+  let hasUiHistoryUpdate = base.hasUiHistoryUpdate;
+  let hasFullUiHistoryUpdate = base.hasFullUiHistoryUpdate;
+  let uiHistoryAppendBytes = base.uiHistoryAppendBytes;
+
+  for (const { parsed, lineBytes } of delta.metaUpdates) {
+    if (parsed.title !== undefined) title = parsed.title;
+    if (parsed.tag !== undefined) tag = parsed.tag;
+    if (parsed.activeEntryId !== undefined) activeEntryId = parsed.activeEntryId;
+    if (parsed.scope !== undefined) scope = parsed.scope as KodaXSessionScope;
+    if (parsed.lineageIdentityFilterHash !== undefined) {
+      lineageIdentityFilterHash = parsed.lineageIdentityFilterHash;
+    }
+    if (parsed.lastMessageAt !== undefined) lastMessageAt = validSessionTimestamp(parsed.lastMessageAt);
+    if (parsed.uiHistory !== undefined) {
+      hasUiHistoryUpdate = true;
+      hasFullUiHistoryUpdate = true;
+      uiHistory = normalizeKodaXSessionUiHistory(parsed.uiHistory);
+    }
+    if (parsed.uiHistoryTail !== undefined) {
+      hasUiHistoryUpdate = true;
+      uiHistory = normalizeKodaXSessionUiHistory(foldUiHistoryDelta(uiHistory, parsed));
+    }
+    if (parsed.uiHistory !== undefined || parsed.uiHistoryTail !== undefined) {
+      uiHistoryAppendBytes = Math.max(
+        parsed.uiHistoryAppendBytes ?? 0,
+        (uiHistoryAppendBytes ?? 0) + lineBytes,
+      );
+    } else if (parsed.uiHistoryAppendBytes !== undefined) {
+      uiHistoryAppendBytes = Math.max(uiHistoryAppendBytes ?? 0, parsed.uiHistoryAppendBytes);
+    }
+  }
+
+  const lineageChanged = delta.addedEntries.length > 0
+    || activeEntryId !== base.data.lineage.activeEntryId;
+  const nextLineage: KodaXSessionLineage = lineageChanged
+    ? {
+        version: base.data.lineage.version,
+        activeEntryId,
+        entries: delta.addedEntries.length > 0
+          ? [...base.data.lineage.entries, ...delta.addedEntries]
+          : base.data.lineage.entries,
+      }
+    : base.data.lineage;
+  const nextMessages = lineageChanged
+    ? getSessionMessagesFromLineage(nextLineage)
+    : base.data.messages;
+
+  return {
+    createdAt: base.createdAt,
+    filePath: base.filePath,
+    hasUiHistoryUpdate,
+    hasFullUiHistoryUpdate,
+    ...(uiHistoryAppendBytes !== undefined ? { uiHistoryAppendBytes } : {}),
+    mainIdentity: nextIdentity,
+    activeMessageCount: nextMessages.length,
+    ...(lineageIdentityFilterHash !== undefined ? { lineageIdentityFilterHash } : {}),
+    data: {
+      ...base.data,
+      messages: nextMessages,
+      lastMessageAt,
+      title,
+      tag,
+      scope,
+      uiHistory,
+      lineage: nextLineage,
+    },
+  };
+}
+
 export async function readPersistedSessionFile(
   filePath: string,
   strict = false,
@@ -1049,7 +1182,7 @@ export async function readPersistedSessionFile(
         continue;
       }
 
-      if (isPendingSnapshot(parsed) && isPersistedLineageEntryLine(parsed)) {
+      if (isRecord(parsed) && isPendingSnapshot(parsed) && isPersistedLineageEntryLine(parsed)) {
         pending.push(parsed.entry);
         continue;
       }
