@@ -3,7 +3,7 @@
 - **Date**: 2026-12-14
 - **Related Issue**: [Issue 483](../KNOWN_ISSUES.md#issue-483-host-session-turns-still-trigger-redundant-full-file-rewrites-and-large-cache-manifest-writes)
 - **Baseline Commit**: `b13efc9d3` (Stage 1: linear snapshot append + torn-tail recovery + incremental Bloom filter on `FileSessionStorage`)
-- **Status**: Batch 1 (`91e5095ee` + `432198cc4`), Batch 2 (`d49d3fd55`), & Batch 3 Completed (Batch 4–5 Planned)
+- **Status**: Batch 1 (`91e5095ee` + `432198cc4`), Batch 2 (`d49d3fd55`), & Batch 3 (`910e825a0` + Batch 3.1 hardening) Completed (Batch 4–5 Planned)
 
 ---
 
@@ -209,4 +209,12 @@ Remaining dominant costs after Batch 2:
 | **Shutdown (`client.close() + host.close()`)** Total Written | 2.22 MiB (2 FULL, 2 fsyncs) | **1.11 MiB (1 FULL, 1 fsync)** | **-50.0%** |
 | Shutdown `main.jsonl` reads | 5.50 MiB (5 ops) | **3.30 MiB (3 ops)** | **-40.0%** |
 
-_Note: Profiling also identified `packages/coding/src/goal/session-binding.ts` (`refresh()` calling `storage.load()` on every turn/stop hook: 17.5 MiB / 17 ops in Scenario A, 29.1 MiB / 27 ops in Scenario B) as the next largest read-amplification contributor outside storage saves; kept out of Batch 3 scope and tracked for separate consideration._
+_Note: Profiling also identified `packages/coding/src/goal/session-binding.ts` (`refresh()` calling `storage.load()` on every turn/stop hook: 17.5 MiB / 17 ops in Scenario A, 29.1 MiB / 27 ops in Scenario B) as the next largest read-amplification contributor outside storage saves; scheduled as an independent Batch 5 after Batch 4._
+
+### 8.4 Batch 3.1 Correctness Hardening & Cleanups
+- **Interrupted tool-call recovery parity (P1)**: Extracted `recoverIncompleteToolCallsLocked()` in `packages/host/src/session/storage.ts` and shared it between `load()` and `saveHostOwnedSnapshot()` so Host-owned saves with `consecutiveErrors > 0` (and no active durable Actor owner or accepted/running turn) execute `cleanupIncompleteToolCalls()` and Visual Script recovery before merging; normal saves with `consecutiveErrors` unset/0 remain 1 read.
+- **Locked unsafe error snapshots (P2)**: Extended `KodaXSessionStorage.saveHostOwnedSnapshot()` with optional `{ preserveAuthoritativeHistory?: boolean }` so `session-snapshot.ts` no longer runs a pre-save `storage.load()` for unsafe error fragments on Host-owned sessions, closing the TOCTOU window where concurrent appends could be dropped.
+- **Post-sync path identity check (P2)**: Updated `syncExistingSessionFile()` to verify `fs.lstat(filePath)` after closing the synced handle and throw `SessionReadError('data_changed', ...)` if the target path was replaced or unlinked during no-op `fsync`.
+- **`mutateUiHistory` baseline isolation (P2)**: Passed the cloned `uiHistory` array via both callback arguments (`history` and `session.uiHistory`) so callback mutations through `session.uiHistory` never corrupt `existing.data.uiHistory`.
+- **Standards & test honesty**: Centralized unsynced appends via `appendUnsyncedMainFile()`, replaced positional boolean/preloaded arguments on `mergeAndWriteInternal()` with a named options object, extracted `spyMainFileSyncs` and `spyMainFileReads` (measuring both `fs.readFile` and `handle.readFile`) in `storage-append.test.ts`, and confirmed `measure-host-writes.mts` already instruments both read paths.
+- **Verification**: `@kodax-ai/agent` + `@kodax-ai/coding` + `@kodax-ai/host` `tsc -b`, root `tsc --noEmit`, and 10-file regression suite **384 passed / 3 skipped / 0 failed**.

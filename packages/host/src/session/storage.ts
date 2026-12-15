@@ -262,6 +262,7 @@ async function syncExistingSessionFile(
 ): Promise<StableFileIdentity | undefined> {
   const file = await fs.lstat(filePath, { bigint: true });
   if (!file.isFile() || file.nlink !== 1n) return undefined;
+  let syncedIdentity: StableFileIdentity;
   const handle = await fs.open(filePath, 'r+');
   try {
     const stat = await handle.stat({ bigint: true });
@@ -270,10 +271,27 @@ async function syncExistingSessionFile(
     }
     if (stat.nlink !== 1n) return undefined;
     await handle.sync();
-    return stableFileIdentity(await handle.stat({ bigint: true }));
+    syncedIdentity = stableFileIdentity(await handle.stat({ bigint: true }));
   } finally {
     await handle.close();
   }
+  let pathStat: fsSync.BigIntStats;
+  try {
+    pathStat = await fs.lstat(filePath, { bigint: true });
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new SessionReadError('data_changed', 'Session changed during snapshot sync.');
+    }
+    throw error;
+  }
+  if (
+    !pathStat.isFile()
+    || pathStat.nlink !== 1n
+    || !sameStableFileIdentity(syncedIdentity, stableFileIdentity(pathStat))
+  ) {
+    throw new SessionReadError('data_changed', 'Session changed during snapshot sync.');
+  }
+  return syncedIdentity;
 }
 
 let sessionTempSequence = 0;
@@ -1888,6 +1906,84 @@ export class FileSessionStorage implements KodaXSessionStorage {
     }
   }
 
+  private async appendUnsyncedMainFile(id: string, filePath: string, content: string): Promise<void> {
+    this.syncedMainIdentities.delete(id);
+    await fs.appendFile(filePath, content, 'utf-8');
+  }
+
+  /**
+   * Recover interrupted tool calls inside an already-held `serializedWrite(id)`
+   * lock when the persisted session recorded consecutive errors and has no
+   * durable active Actor owner or in-flight turn.
+   */
+  private async recoverIncompleteToolCallsLocked(
+    id: string,
+    latest: ResolvedSessionSnapshot,
+  ): Promise<{ readonly data: SessionData; readonly recovered: boolean }> {
+    const actorSnapshot = latest.data.actorSnapshot;
+    if (
+      latest.filePath === this.legacyFlatPath(id)
+      || (actorSnapshot?.schemaVersion === 2 && actorSnapshot.owner !== undefined)
+      || actorSnapshot?.turns.some(
+        (turn) => turn.state === 'accepted' || turn.state === 'running',
+      )
+      || !latest.data.errorMetadata?.consecutiveErrors
+      || latest.data.errorMetadata.consecutiveErrors <= 0
+    ) {
+      return { data: latest.data, recovered: false };
+    }
+    const cleaned = cleanupIncompleteToolCalls(latest.data.messages);
+    if (cleaned === latest.data.messages) {
+      return { data: latest.data, recovered: false };
+    }
+    const next: SessionData = {
+      ...latest.data,
+      messages: cleaned,
+      errorMetadata: {
+        ...latest.data.errorMetadata,
+        consecutiveErrors: 0,
+      },
+      lineage: createSessionLineage(cleaned, latest.data.lineage),
+    };
+    const priorVisible = new Set(latest.data.lineage ? getSessionLineagePath(latest.data.lineage).map(entry => entry.id) : []);
+    const cleanedVisible = new Set(getSessionLineagePath(next.lineage!).map(entry => entry.id));
+    const receipts = latest.data.extensionRecords ?? [];
+    const recoveredImages = receipts.flatMap(record => {
+      const observation = readVisualObservationRecord(record);
+      const source = observation?.source;
+      if (!observation || observation.ownerId !== id || !source?.cellId || !priorVisible.has(observation.originEntryId)
+        || cleanedVisible.has(observation.originEntryId)) return [];
+      return receipts.some(candidate => {
+        const value = candidate.data;
+        return candidate.extensionId === 'kodax.script' && candidate.type === 'call.settled'
+          && value && typeof value === 'object' && !Array.isArray(value) && value.cellId === source.cellId && value.runId === source.runId
+          && value.data && typeof value.data === 'object' && !Array.isArray(value.data) && value.data.id === source.leafReceiptId;
+      }) ? [observation.observationId] : [];
+    });
+    if (recoveredImages.length && next.lineage!.activeEntryId && latest.data.lineage?.activeEntryId) {
+      const recoveredLineage = setSessionLineageActiveEntry({ ...next.lineage!, activeEntryId: latest.data.lineage.activeEntryId },
+        next.lineage!.activeEntryId, { summarizeCurrentBranch: true });
+      const witness = recoveredLineage?.entries.find(entry => entry.id === recoveredLineage.activeEntryId);
+      if (witness?.type !== 'branch_summary') throw new Error('Visual Script recovery requires its canonical branch witness.');
+      witness.summary = 'Interrupted Script has committed historical image evidence. Use visual_history to recall it; do not replay settled leaves.';
+      witness.details = { visualRecoveryObservationIds: recoveredImages };
+      next.lineage = recoveredLineage!;
+      next.messages = getSessionMessagesFromLineage(next.lineage);
+    }
+    const completeLineage = await this.completeConversationLineage(
+      id,
+      latest.filePath,
+      next.lineage!,
+    );
+    const targetPath = await this.writeSessionInternal(id, next, {
+      createdAt: latest.createdAt,
+      exactTargetPath: latest.filePath,
+      conversationLineage: completeLineage,
+    });
+    await this.syncAppendStateFromFile(id, next, targetPath);
+    return { data: next, recovered: true };
+  }
+
   // ── Merge helper ──
   // Reads existing session, merges omitted fields (extensionState, runtimeInfo,
   // etc.), then appends a proven linear tail or streams a full snapshot. Used by save() and
@@ -1896,11 +1992,14 @@ export class FileSessionStorage implements KodaXSessionStorage {
   private async mergeAndWriteInternal(
     id: string,
     data: SessionData,
-    /** The runtimeInfo was read under the write lock and changed on purpose, so it may replace the Host-owned fields it names. */
-    authoritativeRuntimeInfo = false,
-    /** Locked read already completed by the caller inside the same serializedWrite(). */
-    preloadedExisting?: ResolvedSessionSnapshot,
+    options: {
+      /** The runtimeInfo was read under the write lock and changed on purpose, so it may replace the Host-owned fields it names. */
+      readonly authoritativeRuntimeInfo?: boolean;
+      /** Locked read already completed by the caller inside the same serializedWrite(). */
+      readonly preloadedExisting?: ResolvedSessionSnapshot;
+    } = {},
   ): Promise<void> {
+    const { authoritativeRuntimeInfo = false, preloadedExisting } = options;
     const existing = preloadedExisting ?? await this.readSession(id);
     const verifiedTopology = existing === null
       ? this.verifiedMissingLocationTopology(id)
@@ -2078,8 +2177,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       await this.mergeAndWriteInternal(
         id,
         latest ? mergeConcurrentAppendData(data, latest.data) : data,
-        false,
-        latest ?? undefined,
+        { preloadedExisting: latest ?? undefined },
       );
     });
   }
@@ -2293,8 +2391,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           reportStorageDiagnostic('warn', `Unable to prepare the resume index for ${id}.`, error);
         }
       }
-      this.syncedMainIdentities.delete(id);
-      await fs.appendFile(cached.filePath, appendedContent, 'utf-8');
+      await this.appendUnsyncedMainFile(id, cached.filePath, appendedContent);
       committed = true;
       try {
         await commitResumeIndexEntry(
@@ -2380,26 +2477,58 @@ export class FileSessionStorage implements KodaXSessionStorage {
     });
   }
 
-  async saveHostOwnedSnapshot(id: string, data: SessionData): Promise<boolean> {
+  async saveHostOwnedSnapshot(
+    id: string,
+    data: SessionData,
+    options?: { readonly preserveAuthoritativeHistory?: boolean },
+  ): Promise<boolean> {
     let found = false;
+    let recovered = false;
     await this.serializedWrite(id, async () => {
       const draft = this.drafts.get(id);
-      const existing = draft ? null : await this.readSession(id);
+      let existing = draft ? null : await this.readSession(id);
+      if (
+        existing !== null
+        && existing.data.errorMetadata?.consecutiveErrors
+        && existing.data.errorMetadata.consecutiveErrors > 0
+      ) {
+        const recovery = await this.recoverIncompleteToolCallsLocked(id, existing);
+        if (recovery.recovered) {
+          recovered = true;
+          existing = await this.readSession(id);
+        }
+      }
       const owner = draft ?? existing?.data;
       if (!owner) return;
       found = true;
+      const snapshotToPersist: SessionData = options?.preserveAuthoritativeHistory
+        ? {
+            ...data,
+            messages: owner.messages,
+            title: owner.title || data.title,
+            gitRoot: owner.gitRoot,
+            runtimeInfo: owner.runtimeInfo,
+            ...(owner.lineage !== undefined ? { lineage: owner.lineage } : {}),
+            extensionState: owner.extensionState ? structuredClone(owner.extensionState) : undefined,
+            extensionRecords: owner.extensionRecords?.map((record) => ({ ...record })),
+          }
+        : {
+            ...data,
+            title: owner.title || data.title,
+            gitRoot: owner.gitRoot,
+            runtimeInfo: owner.runtimeInfo,
+          };
       await this.mergeAndWriteInternal(
         id,
-        {
-          ...data,
-          title: owner.title || data.title,
-          gitRoot: owner.gitRoot,
-          runtimeInfo: owner.runtimeInfo,
-        },
-        false,
-        existing ?? undefined,
+        snapshotToPersist,
+        { preloadedExisting: existing ?? undefined },
       );
     });
+    if (recovered) {
+      writeStorageNotice(chalk.cyan(
+        '[Session Recovery] Attempted cleanup of incomplete tool calls from previous session',
+      ));
+    }
     return found;
   }
 
@@ -2447,8 +2576,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           messages,
           ...(mergedExtensionRecords !== undefined ? { extensionRecords: mergedExtensionRecords } : {}),
         },
-        false,
-        existing,
+        { preloadedExisting: existing },
       );
     });
     return found;
@@ -2510,16 +2638,16 @@ export class FileSessionStorage implements KodaXSessionStorage {
       const existing = useCheckpoint ? snapshot! : await this.readSession(id);
       if (existing === null) return;
       found = true;
-      const uiHistory = mutation(
-        existing.data.uiHistory ? structuredClone(existing.data.uiHistory) : [],
-        existing.data,
-      );
+      const callbackUiHistory = existing.data.uiHistory ? structuredClone(existing.data.uiHistory) : [];
+      const callbackSession: Readonly<SessionData> = existing.data.uiHistory === undefined
+        ? existing.data
+        : { ...existing.data, uiHistory: callbackUiHistory };
+      const uiHistory = mutation(callbackUiHistory, callbackSession);
       if (options.append === true && await this.appendUiHistoryDelta(id, existing, uiHistory)) return;
       await this.mergeAndWriteInternal(
         id,
         { ...existing.data, uiHistory },
-        false,
-        useCheckpoint ? undefined : existing,
+        { preloadedExisting: useCheckpoint ? undefined : existing },
       );
     });
     return found;
@@ -2561,8 +2689,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     if (cached.bundleBoundaryRevision !== undefined && priorBoundary?.revision !== cached.bundleBoundaryRevision) {
       return false;
     }
-    this.syncedMainIdentities.delete(id);
-    await fs.appendFile(filePath, appended, 'utf-8');
+    await this.appendUnsyncedMainFile(id, filePath, appended);
     try {
       if (priorBoundary) await this.updateConversationCacheAfterAppend(
         id, filePath, priorBoundary, cached.activeEntryId, [], cached.activeEntryId ?? null, appended);
@@ -2601,8 +2728,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
             scope: cached.scope, lineageIdentityFilterHash: cached.lineageIdentityFilterHash };
           const lines = incoming.map(record => JSON.stringify(toExtensionRecordLine(record)));
           lines.push(JSON.stringify(meta));
-          this.syncedMainIdentities.delete(id);
-          await fs.appendFile(file, '\n' + lines.join('\n'), 'utf8');
+          await this.appendUnsyncedMainFile(id, file, '\n' + lines.join('\n'));
           found = true;
           // The old conversation manifest no longer matches the file witness.
           // Readers rebuild it lazily. Never retry an already committed append.
@@ -2630,8 +2756,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       await this.mergeAndWriteInternal(
         id,
         { ...existing.data, extensionRecords: [...merged.values()] },
-        false,
-        existing,
+        { preloadedExisting: existing },
       );
     });
     return found;
@@ -2672,10 +2797,14 @@ export class FileSessionStorage implements KodaXSessionStorage {
         ? undefined
         : structuredClone(existing.data.runtimeInfo);
       const runtimeInfo = mutation(current);
-      await this.mergeAndWriteInternal(id, {
-        ...existing.data,
-        runtimeInfo,
-      }, true, existing);
+      await this.mergeAndWriteInternal(
+        id,
+        {
+          ...existing.data,
+          runtimeInfo,
+        },
+        { authoritativeRuntimeInfo: true, preloadedExisting: existing },
+      );
     });
     return found;
   }
@@ -2712,14 +2841,18 @@ export class FileSessionStorage implements KodaXSessionStorage {
         result = { found: true, updated: false, title: currentTitle, titleSource: currentSource };
         return;
       }
-      await this.mergeAndWriteInternal(id, {
-        ...existing.data,
-        title: next.title,
-        runtimeInfo: {
-          ...existing.data.runtimeInfo,
-          titleSource: next.titleSource,
+      await this.mergeAndWriteInternal(
+        id,
+        {
+          ...existing.data,
+          title: next.title,
+          runtimeInfo: {
+            ...existing.data.runtimeInfo,
+            titleSource: next.titleSource,
+          },
         },
-      }, true, existing);
+        { authoritativeRuntimeInfo: true, preloadedExisting: existing },
+      );
       result = { found: true, updated: true, title: next.title, titleSource: next.titleSource };
     });
     return result;
@@ -2735,7 +2868,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       if (existing === null) return;
       this.assertActorFileOwner(existing.data.actorSnapshot, ownerId);
       const next = promoteSessionMetadata(id, existing.data, request);
-      if (next !== existing.data) await this.mergeAndWriteInternal(id, next, false, existing);
+      if (next !== existing.data) await this.mergeAndWriteInternal(id, next, { preloadedExisting: existing });
       found = true;
     });
     return found;
@@ -3399,84 +3532,16 @@ export class FileSessionStorage implements KodaXSessionStorage {
           current = null;
           return;
         }
-        current = latest.data;
-        const actorSnapshot = latest.data.actorSnapshot;
-        if (
-          (actorSnapshot?.schemaVersion === 2 && actorSnapshot.owner !== undefined)
-          || actorSnapshot?.turns.some(
-            (turn) => turn.state === 'accepted' || turn.state === 'running',
-          )
-        ) {
+        const recovery = await this.recoverIncompleteToolCallsLocked(id, latest);
+        if (!recovery.recovered) {
           this.syncAppendState(id, latest.data, {
             filePath: latest.filePath,
             mainIdentity: latest.mainIdentity,
           });
+          current = latest.data;
           return;
         }
-        if (
-          !latest.data.errorMetadata?.consecutiveErrors
-          || latest.data.errorMetadata.consecutiveErrors <= 0
-        ) {
-          this.syncAppendState(id, latest.data, {
-            filePath: latest.filePath,
-            mainIdentity: latest.mainIdentity,
-          });
-          return;
-        }
-        const cleaned = cleanupIncompleteToolCalls(latest.data.messages);
-        if (cleaned === latest.data.messages) {
-          this.syncAppendState(id, latest.data, {
-            filePath: latest.filePath,
-            mainIdentity: latest.mainIdentity,
-          });
-          return;
-        }
-        const next: SessionData = {
-          ...latest.data,
-          messages: cleaned,
-          errorMetadata: {
-            ...latest.data.errorMetadata,
-            consecutiveErrors: 0,
-          },
-          lineage: createSessionLineage(cleaned, latest.data.lineage),
-        };
-        const priorVisible = new Set(latest.data.lineage ? getSessionLineagePath(latest.data.lineage).map(entry => entry.id) : []);
-        const cleanedVisible = new Set(getSessionLineagePath(next.lineage!).map(entry => entry.id));
-        const receipts = latest.data.extensionRecords ?? [];
-        const recoveredImages = receipts.flatMap(record => {
-          const observation = readVisualObservationRecord(record);
-          const source = observation?.source;
-          if (!observation || observation.ownerId !== id || !source?.cellId || !priorVisible.has(observation.originEntryId)
-            || cleanedVisible.has(observation.originEntryId)) return [];
-          return receipts.some(candidate => {
-            const value = candidate.data;
-            return candidate.extensionId === 'kodax.script' && candidate.type === 'call.settled'
-              && value && typeof value === 'object' && !Array.isArray(value) && value.cellId === source.cellId && value.runId === source.runId
-              && value.data && typeof value.data === 'object' && !Array.isArray(value.data) && value.data.id === source.leafReceiptId;
-          }) ? [observation.observationId] : [];
-        });
-        if (recoveredImages.length && next.lineage!.activeEntryId && latest.data.lineage?.activeEntryId) {
-          const recoveredLineage = setSessionLineageActiveEntry({ ...next.lineage!, activeEntryId: latest.data.lineage.activeEntryId },
-            next.lineage!.activeEntryId, { summarizeCurrentBranch: true });
-          const witness = recoveredLineage?.entries.find(entry => entry.id === recoveredLineage.activeEntryId);
-          if (witness?.type !== 'branch_summary') throw new Error('Visual Script recovery requires its canonical branch witness.');
-          witness.summary = 'Interrupted Script has committed historical image evidence. Use visual_history to recall it; do not replay settled leaves.';
-          witness.details = { visualRecoveryObservationIds: recoveredImages };
-          next.lineage = recoveredLineage!;
-          next.messages = getSessionMessagesFromLineage(next.lineage);
-        }
-        const completeLineage = await this.completeConversationLineage(
-          id,
-          latest.filePath,
-          next.lineage!,
-        );
-        const targetPath = await this.writeSessionInternal(id, next, {
-          createdAt: latest.createdAt,
-          exactTargetPath: latest.filePath,
-          conversationLineage: completeLineage,
-        });
-        await this.syncAppendStateFromFile(id, next, targetPath);
-        current = next;
+        current = recovery.data;
         recovered = true;
       });
       if (recovered) {

@@ -253,39 +253,47 @@ async function saveSessionSnapshotWithPolicy(
   //   3. `getGitRoot(executionCwd)` — fallback git rev-parse, now run in
   //      the SDK consumer's executionCwd rather than process.cwd().
   //   4. `''` — empty string when git resolution fails (legacy behavior).
+  const hostOwnsIdentity = options.session.persistedByHost === false;
+  const useAtomicHostSave = hostOwnsIdentity && options.session.storage.saveHostOwnedSnapshot !== undefined;
   let messagesToPersist = data.messages;
   let titleToPersist = data.title;
   let lineageToPreserve: KodaXSessionLineage | undefined;
   let extensionStateToPersist: KodaXSessionData['extensionState'];
   let extensionRecordsToPersist: KodaXSessionData['extensionRecords'];
   let shouldUseRuntimeSessionSnapshot = true;
+  let preserveAuthoritativeHistory = false;
   if (data.errorMetadata && !isSafeAuthoritativeTranscript(data.messages)) {
     shouldUseRuntimeSessionSnapshot = false;
-    try {
-      const existing = await options.session.storage.load(sessionId);
-      if (existing) {
-        messagesToPersist = existing.messages;
-        titleToPersist = existing.title || data.title;
-        lineageToPreserve = existing.lineage;
-        extensionStateToPersist = existing.extensionState
-          ? structuredClone(existing.extensionState)
-          : undefined;
-        extensionRecordsToPersist = existing.extensionRecords?.map((record) => ({ ...record }));
-      } else {
-        // No clean persisted state exists yet: record the error metadata, but
-        // do not promote the unsafe provider fragment into authoritative history.
-        messagesToPersist = [];
-        lineageToPreserve = undefined;
-        extensionStateToPersist = undefined;
-        extensionRecordsToPersist = undefined;
+    if (useAtomicHostSave) {
+      preserveAuthoritativeHistory = true;
+      messagesToPersist = [];
+    } else {
+      try {
+        const existing = await options.session.storage.load(sessionId);
+        if (existing) {
+          messagesToPersist = existing.messages;
+          titleToPersist = existing.title || data.title;
+          lineageToPreserve = existing.lineage;
+          extensionStateToPersist = existing.extensionState
+            ? structuredClone(existing.extensionState)
+            : undefined;
+          extensionRecordsToPersist = existing.extensionRecords?.map((record) => ({ ...record }));
+        } else {
+          // No clean persisted state exists yet: record the error metadata, but
+          // do not promote the unsafe provider fragment into authoritative history.
+          messagesToPersist = [];
+          lineageToPreserve = undefined;
+          extensionStateToPersist = undefined;
+          extensionRecordsToPersist = undefined;
+        }
+      } catch (storageError) {
+        emitKodaXDiagnostic({ source: 'coding:session-snapshot', level: 'error',
+          message: 'Authoritative history could not be read; error snapshot was not written.',
+          detail: { sessionId, errorName: storageError instanceof Error ? storageError.name : typeof storageError },
+        });
+        if (required) throw storageError;
+        return;
       }
-    } catch (storageError) {
-      emitKodaXDiagnostic({ source: 'coding:session-snapshot', level: 'error',
-        message: 'Authoritative history could not be read; error snapshot was not written.',
-        detail: { sessionId, errorName: storageError instanceof Error ? storageError.name : typeof storageError },
-      });
-      if (required) throw storageError;
-      return;
     }
   }
 
@@ -294,7 +302,6 @@ async function saveSessionSnapshotWithPolicy(
     ?? options.context?.gitRoot
     ?? process.cwd(),
   ) ?? process.cwd().replace(/\\/g, '/');
-  const hostOwnsIdentity = options.session.persistedByHost === false;
   const gitRoot = hostOwnsIdentity ? '' :
     data.gitRoot
     ?? options.context?.gitRoot
@@ -324,13 +331,20 @@ async function saveSessionSnapshotWithPolicy(
       extensionState: extensionStateToPersist,
       extensionRecords: extensionRecordsToPersist,
     };
-    if (hostOwnsIdentity && options.session.storage.saveHostOwnedSnapshot) {
-      const saved = await options.session.storage.saveHostOwnedSnapshot(sessionId, {
+    if (useAtomicHostSave && options.session.storage.saveHostOwnedSnapshot) {
+      const payload = {
         ...baseSnapshot,
         title: titleToPersist,
         gitRoot,
         runtimeInfo,
-      });
+      };
+      const saved = preserveAuthoritativeHistory
+        ? await options.session.storage.saveHostOwnedSnapshot(
+            sessionId,
+            payload,
+            { preserveAuthoritativeHistory: true },
+          )
+        : await options.session.storage.saveHostOwnedSnapshot(sessionId, payload);
       if (!saved) {
         throw new Error(`Session ${sessionId} was removed before its snapshot could be saved.`);
       }

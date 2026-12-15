@@ -112,6 +112,35 @@ describe('saveRequiredSessionSnapshot', () => {
     expect(load).not.toHaveBeenCalled();
   });
 
+  it('delegates unsafe error snapshots to saveHostOwnedSnapshot with preserveAuthoritativeHistory without a pre-save load', async () => {
+    const load = vi.fn().mockRejectedValue(new Error('load should not be called'));
+    const save = vi.fn().mockRejectedValue(new Error('save should not be called'));
+    const saveHostOwnedSnapshot = vi.fn().mockResolvedValue(true);
+    const options = {
+      provider: 'anthropic',
+      session: {
+        id: 'host-unsafe-error',
+        persistedByHost: false,
+        storage: { load, save, saveHostOwnedSnapshot } as unknown as KodaXSessionStorage,
+      },
+      context: { executionCwd: '/execution-only' },
+    } as KodaXOptions;
+
+    const errorMetadata = { lastError: 'aborted', lastErrorTime: 1, consecutiveErrors: 1 };
+    await saveRequiredSessionSnapshot(options, 'host-unsafe-error', {
+      messages: [],
+      title: 'Ignored Title',
+      errorMetadata,
+    });
+    expect(load).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(saveHostOwnedSnapshot).toHaveBeenCalledWith(
+      'host-unsafe-error',
+      expect.objectContaining({ errorMetadata }),
+      { preserveAuthoritativeHistory: true },
+    );
+  });
+
   it('rejects when canonical storage is unavailable', async () => {
     const opts = {
       provider: 'anthropic',

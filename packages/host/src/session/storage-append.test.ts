@@ -27,6 +27,57 @@ async function setup(id: string): Promise<{ storage: FileSessionStorage; session
   return { storage, sessionsDir, mainPath };
 }
 
+function spyMainFileSyncs(
+  mainPath: string,
+  onSync?: (sync: () => Promise<void>, attempt: number) => Promise<void>,
+): { get count(): number } {
+  const open = fs.open;
+  let count = 0;
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    const handle = await open(file, flags, mode);
+    if (file === mainPath && flags === 'r+') {
+      const sync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementation(async () => {
+        count += 1;
+        return onSync ? onSync(sync, count) : sync();
+      });
+    }
+    return handle;
+  });
+  return { get count() { return count; } };
+}
+
+function spyMainFileReads(mainPath: string): {
+  get readFileCount(): number;
+  get handleReadFileCount(): number;
+  get total(): number;
+} {
+  const readFile = fs.readFile;
+  const open = fs.open;
+  let readFileCount = 0;
+  let handleReadFileCount = 0;
+  vi.spyOn(fs, 'readFile').mockImplementation(((file: Parameters<typeof fs.readFile>[0], options?: Parameters<typeof fs.readFile>[1]) => {
+    if (file === mainPath) readFileCount += 1;
+    return readFile(file, options as never);
+  }) as typeof fs.readFile);
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    const handle = await open(file, flags, mode);
+    if (file === mainPath) {
+      const handleReadFile = handle.readFile.bind(handle);
+      vi.spyOn(handle, 'readFile').mockImplementation(((options?: Parameters<typeof handle.readFile>[0]) => {
+        handleReadFileCount += 1;
+        return handleReadFile(options as never);
+      }) as typeof handle.readFile);
+    }
+    return handle;
+  });
+  return {
+    get readFileCount() { return readFileCount; },
+    get handleReadFileCount() { return handleReadFileCount; },
+    get total() { return readFileCount + handleReadFileCount; },
+  };
+}
+
 it('grows a linear Host snapshot by its new messages and restores the entire conversation', async () => {
   const { storage, sessionsDir, mainPath } = await setup('linear');
   const messages = [
@@ -226,19 +277,7 @@ it('skips rewriting the main file and keeps a prepared append baseline valid on 
   const beforeStat = await fs.stat(mainPath, { bigint: true });
   const beforeBytes = await fs.readFile(mainPath);
   const renameSpy = vi.spyOn(fs, 'rename');
-  const open = fs.open;
-  let mainSyncCount = 0;
-  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
-    const handle = await open(file, flags, mode);
-    if (file === mainPath && flags === 'r+') {
-      const sync = handle.sync.bind(handle);
-      vi.spyOn(handle, 'sync').mockImplementation(async () => {
-        mainSyncCount += 1;
-        return sync();
-      });
-    }
-    return handle;
-  });
+  const mainSyncs = spyMainFileSyncs(mainPath);
 
   await storage.save('noop-save', {
     gitRoot: path.dirname(sessionsDir),
@@ -253,7 +292,7 @@ it('skips rewriting the main file and keeps a prepared append baseline valid on 
   expect(afterStat.ctimeNs).toBe(beforeStat.ctimeNs);
   expect(await fs.readFile(mainPath)).toEqual(beforeBytes);
   expect(renameSpy.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
-  expect(mainSyncCount).toBe(0);
+  expect(mainSyncs.count).toBe(0);
 
   const nextBaseline = await storage.appendPreparedSessionTail('noop-save', {
     baseline,
@@ -273,19 +312,7 @@ it('fsyncs an unsynced script receipt on saveRequiredSessionSnapshot without rew
   const beforeStat = await fs.stat(mainPath, { bigint: true });
   const beforeBytes = await fs.readFile(mainPath);
   const renameSpy = vi.spyOn(fs, 'rename');
-  const open = fs.open;
-  let mainSyncCount = 0;
-  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
-    const handle = await open(file, flags, mode);
-    if (file === mainPath && flags === 'r+') {
-      const sync = handle.sync.bind(handle);
-      vi.spyOn(handle, 'sync').mockImplementation(async () => {
-        mainSyncCount += 1;
-        return sync();
-      });
-    }
-    return handle;
-  });
+  const mainSyncs = spyMainFileSyncs(mainPath);
 
   const options = {
     provider: 'anthropic',
@@ -299,14 +326,14 @@ it('fsyncs an unsynced script receipt on saveRequiredSessionSnapshot without rew
   };
 
   await saveRequiredSessionSnapshot(options, 'noop-script-sync', data);
-  expect(mainSyncCount).toBe(1);
+  expect(mainSyncs.count).toBe(1);
   expect(renameSpy.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
   expect((await fs.stat(mainPath, { bigint: true })).ino).toBe(beforeStat.ino);
   expect(await fs.readFile(mainPath)).toEqual(beforeBytes);
   expect((await new FileSessionStorage({ sessionsDir }).load('noop-script-sync'))?.extensionRecords).toEqual([receipt]);
 
   await saveRequiredSessionSnapshot(options, 'noop-script-sync', data);
-  expect(mainSyncCount).toBe(1);
+  expect(mainSyncs.count).toBe(1);
 });
 
 it('fsyncs an unsynced prepared tail on an unchanged save and preserves the successor baseline', async () => {
@@ -331,19 +358,7 @@ it('fsyncs an unsynced prepared tail on an unchanged save and preserves the succ
   const beforeStat = await fs.stat(mainPath, { bigint: true });
   const beforeBytes = await fs.readFile(mainPath);
   const renameSpy = vi.spyOn(fs, 'rename');
-  const open = fs.open;
-  let mainSyncCount = 0;
-  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
-    const handle = await open(file, flags, mode);
-    if (file === mainPath && flags === 'r+') {
-      const sync = handle.sync.bind(handle);
-      vi.spyOn(handle, 'sync').mockImplementation(async () => {
-        mainSyncCount += 1;
-        return sync();
-      });
-    }
-    return handle;
-  });
+  const mainSyncs = spyMainFileSyncs(mainPath);
 
   await storage.save('noop-prepared-sync', {
     gitRoot: root,
@@ -354,7 +369,7 @@ it('fsyncs an unsynced prepared tail on an unchanged save and preserves the succ
     ],
   });
 
-  expect(mainSyncCount).toBe(1);
+  expect(mainSyncs.count).toBe(1);
   expect(renameSpy.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
   expect((await fs.stat(mainPath, { bigint: true })).ino).toBe(beforeStat.ino);
   expect(await fs.readFile(mainPath)).toEqual(beforeBytes);
@@ -375,30 +390,18 @@ it('fsyncs on a cold-instance unchanged save without rewriting, then skips repea
   const beforeStat = await fs.stat(mainPath, { bigint: true });
   const beforeBytes = await fs.readFile(mainPath);
   const renameSpy = vi.spyOn(fs, 'rename');
-  const open = fs.open;
-  let mainSyncCount = 0;
-  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
-    const handle = await open(file, flags, mode);
-    if (file === mainPath && flags === 'r+') {
-      const sync = handle.sync.bind(handle);
-      vi.spyOn(handle, 'sync').mockImplementation(async () => {
-        mainSyncCount += 1;
-        return sync();
-      });
-    }
-    return handle;
-  });
+  const mainSyncs = spyMainFileSyncs(mainPath);
 
   const snapshot = { gitRoot: root, title: 'Display', messages: [{ role: 'user' as const, content: 'hello' }] };
   await cold.save('noop-cold-sync', snapshot);
-  expect(mainSyncCount).toBe(1);
+  expect(mainSyncs.count).toBe(1);
   expect(renameSpy.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
   expect((await fs.stat(mainPath, { bigint: true })).ino).toBe(beforeStat.ino);
   expect(await fs.readFile(mainPath)).toEqual(beforeBytes);
   expect(await cold.prepareSessionAppend('noop-cold-sync')).not.toBeNull();
 
   await cold.save('noop-cold-sync', snapshot);
-  expect(mainSyncCount).toBe(1);
+  expect(mainSyncs.count).toBe(1);
 });
 
 it('propagates fsync failures on an unchanged required snapshot save and retries cleanly', async () => {
@@ -407,23 +410,9 @@ it('propagates fsync failures on an unchanged required snapshot save and retries
   const receipt = { id: 'rcpt-fail', extensionId: 'kodax.script', type: 'call.settled', ts: 2, data: 'pending' };
   expect(await storage.appendSessionRecords('noop-sync-fail', [receipt])).toBe(true);
 
-  const open = fs.open;
-  let shouldFail = true;
-  let syncAttempts = 0;
-  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
-    const handle = await open(file, flags, mode);
-    if (file === mainPath && flags === 'r+') {
-      const sync = handle.sync.bind(handle);
-      vi.spyOn(handle, 'sync').mockImplementation(async () => {
-        syncAttempts += 1;
-        if (shouldFail) {
-          shouldFail = false;
-          throw new Error('no-op sync failed');
-        }
-        return sync();
-      });
-    }
-    return handle;
+  const mainSyncs = spyMainFileSyncs(mainPath, async (sync, attempt) => {
+    if (attempt === 1) throw new Error('no-op sync failed');
+    return sync();
   });
 
   const options = {
@@ -438,16 +427,156 @@ it('propagates fsync failures on an unchanged required snapshot save and retries
   };
 
   await expect(saveRequiredSessionSnapshot(options, 'noop-sync-fail', data)).rejects.toThrow('no-op sync failed');
-  expect(syncAttempts).toBe(1);
+  expect(mainSyncs.count).toBe(1);
 
   await saveRequiredSessionSnapshot(options, 'noop-sync-fail', data);
-  expect(syncAttempts).toBe(2);
+  expect(mainSyncs.count).toBe(2);
 
   await saveRequiredSessionSnapshot(options, 'noop-sync-fail', data);
-  expect(syncAttempts).toBe(2);
+  expect(mainSyncs.count).toBe(2);
 });
 
-it('reads main.jsonl only once during saveRequiredSessionSnapshot while preserving Host identity and draft/delete semantics', async () => {
+it('rejects with data_changed when main.jsonl is replaced during a no-op fsync', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('noop-sync-replaced');
+  const root = path.dirname(sessionsDir);
+  const receipt = { id: 'rcpt-race', extensionId: 'kodax.script', type: 'call.settled', ts: 3, data: 'race' };
+  expect(await storage.appendSessionRecords('noop-sync-replaced', [receipt])).toBe(true);
+
+  const replacementPath = `${mainPath}.external-replacement`;
+  const replacementBytes = await fs.readFile(mainPath);
+  const open = fs.open;
+  let replaced = false;
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    const handle = await open(file, flags, mode);
+    if (!replaced && file === mainPath && flags === 'r+') {
+      const close = handle.close.bind(handle);
+      vi.spyOn(handle, 'close').mockImplementation(async () => {
+        await close();
+        if (!replaced) {
+          replaced = true;
+          await fs.writeFile(replacementPath, Buffer.concat([replacementBytes, Buffer.from('\n')]));
+          await fs.rename(replacementPath, mainPath);
+        }
+      });
+    }
+    return handle;
+  });
+
+  const options = {
+    provider: 'anthropic',
+    session: { id: 'noop-sync-replaced', persistedByHost: false, storage },
+    context: { gitRoot: root, executionCwd: root },
+  };
+  await expect(saveRequiredSessionSnapshot(options, 'noop-sync-replaced', {
+    messages: [{ role: 'user', content: 'hello' }],
+    title: 'Display',
+    gitRoot: root,
+  })).rejects.toMatchObject({ code: 'data_changed' });
+  expect(replaced).toBe(true);
+});
+
+it('recovers incomplete tool calls on saveRequiredSessionSnapshot when consecutiveErrors > 0 without an active Actor', async () => {
+  const { storage, sessionsDir } = await setup('host-recover-incomplete-tool');
+  const root = path.dirname(sessionsDir);
+  const messagesWithIncompleteTool: KodaXMessage[] = [
+    { role: 'user', content: 'hello' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'tu-1', name: 'read', input: { path: 'a.ts' } }] },
+  ];
+  await storage.save('host-recover-incomplete-tool', {
+    gitRoot: root,
+    title: 'Display',
+    messages: messagesWithIncompleteTool,
+    errorMetadata: { lastError: 'interrupted', lastErrorTime: 1, consecutiveErrors: 1 },
+  });
+
+  await saveRequiredSessionSnapshot(
+    {
+      provider: 'anthropic',
+      session: { id: 'host-recover-incomplete-tool', persistedByHost: false, storage },
+      context: { executionCwd: root },
+    },
+    'host-recover-incomplete-tool',
+    {
+      messages: [{ role: 'user', content: 'hello' }],
+      title: 'Display',
+      errorMetadata: undefined,
+    },
+  );
+
+  const reloaded = await new FileSessionStorage({ sessionsDir }).load('host-recover-incomplete-tool');
+  expect(reloaded?.messages).toMatchObject([{ role: 'user', content: 'hello' }]);
+  expect(reloaded?.errorMetadata).toBeUndefined();
+
+  // Active Actor owner still protects incomplete tool_use from premature cleanup.
+  const activeActorId = 'host-recover-active-actor';
+  await storage.save(activeActorId, {
+    gitRoot: root,
+    title: 'Display',
+    messages: messagesWithIncompleteTool,
+    errorMetadata: { lastError: 'interrupted', lastErrorTime: 1, consecutiveErrors: 1 },
+    actorSnapshot: {
+      schemaVersion: 2,
+      sessionId: activeActorId,
+      revision: 1,
+      owner: { ownerId: 'owner-1', pid: process.pid, acquiredAt: '2026-12-15T00:00:00.000Z' },
+      turns: [],
+    },
+  });
+  await saveRequiredSessionSnapshot(
+    {
+      provider: 'anthropic',
+      session: { id: activeActorId, persistedByHost: false, storage },
+      context: { executionCwd: root },
+    },
+    activeActorId,
+    {
+      messages: [{ role: 'user', content: 'hello' }],
+      title: 'Display',
+      errorMetadata: undefined,
+    },
+  );
+  const protectedSession = await new FileSessionStorage({ sessionsDir }).load(activeActorId);
+  expect(protectedSession?.messages).toMatchObject(messagesWithIncompleteTool);
+});
+
+it('preserves concurrent history appended before an unsafe Host error snapshot acquires the lock', async () => {
+  const { storage, sessionsDir } = await setup('host-unsafe-error-concurrent');
+  const root = path.dirname(sessionsDir);
+  const other = new FileSessionStorage({ sessionsDir });
+  await other.save('host-unsafe-error-concurrent', {
+    gitRoot: root,
+    title: 'Display',
+    messages: [
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'committed reply from peer' },
+    ],
+  });
+
+  const loadSpy = vi.spyOn(storage, 'load');
+  await saveRequiredSessionSnapshot(
+    {
+      provider: 'anthropic',
+      session: { id: 'host-unsafe-error-concurrent', persistedByHost: false, storage },
+      context: { executionCwd: root },
+    },
+    'host-unsafe-error-concurrent',
+    {
+      messages: [],
+      title: 'Display',
+      errorMetadata: { lastError: 'stream crashed', lastErrorTime: 2, consecutiveErrors: 1 },
+    },
+  );
+  expect(loadSpy).not.toHaveBeenCalled();
+
+  const reloaded = await new FileSessionStorage({ sessionsDir }).load('host-unsafe-error-concurrent');
+  expect(reloaded?.messages).toMatchObject([
+    { role: 'user', content: 'hello' },
+    { role: 'assistant', content: 'committed reply from peer' },
+  ]);
+  expect(reloaded?.errorMetadata).toMatchObject({ lastError: 'stream crashed', consecutiveErrors: 1 });
+});
+
+it('performs a single main.jsonl read on linear saveRequiredSessionSnapshot and preserves Host identity, delete, and draft semantics', async () => {
   const { storage, sessionsDir, mainPath } = await setup('single-read-host-save');
   const root = path.dirname(sessionsDir);
   const hostRuntimeInfo = {
@@ -462,16 +591,10 @@ it('reads main.jsonl only once during saveRequiredSessionSnapshot while preservi
     title: 'Host Kept Title',
     runtimeInfo: hostRuntimeInfo,
     messages: [{ role: 'user', content: 'hello' }],
-    errorMetadata: { lastError: 'stale', lastErrorTime: 1, consecutiveErrors: 1 },
   });
 
   const beforeBytes = await fs.readFile(mainPath);
-  const readFile = fs.readFile;
-  let mainReadCount = 0;
-  vi.spyOn(fs, 'readFile').mockImplementation(((file: Parameters<typeof fs.readFile>[0], options?: Parameters<typeof fs.readFile>[1]) => {
-    if (file === mainPath) mainReadCount += 1;
-    return readFile(file, options as never);
-  }) as typeof fs.readFile);
+  const reads = spyMainFileReads(mainPath);
 
   const options = {
     provider: 'anthropic',
@@ -488,7 +611,11 @@ it('reads main.jsonl only once during saveRequiredSessionSnapshot while preservi
     errorMetadata: undefined,
   });
 
-  expect(mainReadCount).toBe(1);
+  expect(reads.readFileCount).toBe(1);
+  expect(reads.handleReadFileCount).toBe(0);
+  expect(reads.total).toBe(1);
+  vi.restoreAllMocks();
+
   const reloaded = await new FileSessionStorage({ sessionsDir }).load('single-read-host-save');
   expect(reloaded?.title).toBe('Host Kept Title');
   expect(reloaded?.gitRoot).toBe(root);
@@ -532,24 +659,32 @@ it('reads main.jsonl only once during saveRequiredSessionSnapshot while preservi
   expect(promoted?.messages).toMatchObject([{ role: 'user', content: 'first prompt' }]);
 });
 
-it('reads main.jsonl only once inside mutateUiHistory full rewrite', async () => {
+it('eliminates duplicate pre-save read in mutateUiHistory and isolates callback mutations on session.uiHistory', async () => {
   const { storage, sessionsDir, mainPath } = await setup('single-read-ui-history');
-  const readFile = fs.readFile;
-  let mainReadCount = 0;
-  vi.spyOn(fs, 'readFile').mockImplementation(((file: Parameters<typeof fs.readFile>[0], options?: Parameters<typeof fs.readFile>[1]) => {
-    if (file === mainPath) mainReadCount += 1;
-    return readFile(file, options as never);
-  }) as typeof fs.readFile);
+  await storage.mutateUiHistory(
+    'single-read-ui-history',
+    () => [{ type: 'info', text: 'initial' }],
+    { append: false },
+  );
 
+  const reads = spyMainFileReads(mainPath);
   const found = await storage.mutateUiHistory(
     'single-read-ui-history',
-    () => [{ type: 'info', text: 'finalized' }],
+    (_, session) => {
+      const ui = session.uiHistory as Array<{ type: 'info'; text: string }>;
+      ui.push({ type: 'info', text: 'mutated-via-session' });
+      return [...ui];
+    },
     { append: false },
   );
   expect(found).toBe(true);
-  expect(mainReadCount).toBe(1);
+  // 1 pre-save fs.readFile + 1 post-write handle.readFile in rebuildConversationCache.
+  expect(reads.readFileCount).toBe(1);
+  expect(reads.handleReadFileCount).toBe(1);
+  vi.restoreAllMocks();
+
   expect((await new FileSessionStorage({ sessionsDir }).load('single-read-ui-history'))?.uiHistory)
-    .toMatchObject([{ type: 'info', text: 'finalized' }]);
+    .toMatchObject([{ type: 'info', text: 'initial' }, { type: 'info', text: 'mutated-via-session' }]);
 });
 
 it('does not skip unchanged-message saves when errorMetadata is explicitly cleared', async () => {
