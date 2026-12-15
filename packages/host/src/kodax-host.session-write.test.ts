@@ -507,19 +507,25 @@ it('preserves exact Provider stream inputs across tool calls, Host restarts, rew
 
   const captured: Array<{
     readonly messages: readonly KodaXMessage[];
-    readonly toolCount: number;
-    readonly systemLength: number;
+    readonly tools: Parameters<KodaXBaseProvider['stream']>[1];
+    readonly system: string;
+    readonly thinking: Parameters<KodaXBaseProvider['stream']>[3];
+    readonly reasoningMode: Parameters<KodaXBaseProvider['stream']>[6];
+    readonly ephemeralSuffix: Parameters<KodaXBaseProvider['stream']>[9];
   }> = [];
   let toolStep = 0;
   let streamCall = 0;
 
   const streamAgent = async (
-    ...[messages, tools, system]: Parameters<KodaXBaseProvider['stream']>
+    ...[messages, tools, system, thinking, , , reasoningMode, , , ephemeralSuffix]: Parameters<KodaXBaseProvider['stream']>
   ): Promise<KodaXStreamResult> => {
     captured.push({
       messages: structuredClone(messages),
-      toolCount: tools.length,
-      systemLength: system.length,
+      tools: structuredClone(tools),
+      system,
+      thinking,
+      reasoningMode,
+      ephemeralSuffix,
     });
     streamCall += 1;
     if (streamCall === 1) {
@@ -547,7 +553,11 @@ it('preserves exact Provider stream inputs across tool calls, Host restarts, rew
   };
   const answerTool = async () => {
     toolStep += 1;
-    return { content: toolStep === 1 ? 'TOOL-FACT-PRE-77' : 'TOOL-FACT-POST-88' };
+    return {
+      content: toolStep === 1
+        ? 'TOOL-FACT-PRE-77 ARCHIVE-ONLY-TOOL-FACT-ZETA-626'
+        : 'TOOL-FACT-POST-88',
+    };
   };
 
   let active = await openHostAt(home, undefined, { streamAgent, answerTool });
@@ -598,8 +608,8 @@ it('preserves exact Provider stream inputs across tool calls, Host restarts, rew
     await awaitNoteWork(5_000);
   };
 
-  // Turn 1 (user token + tool call/result) + Turn 2 (linear follow-up).
-  await submit('Remember token TOKEN-ALPHA-942 and run probe_noop.');
+  // Turn 1 includes both summary-retained facts and archive-only facts never repeated in the compaction summary.
+  await submit('Remember TOKEN-ALPHA-942 and ARCHIVE-ONLY-USER-FACT-OMEGA-515, then run probe_noop.');
   await submit('Confirm both facts.');
 
   // Cold Host restart #1, then create a branch and rewind back to Turn 2 leaf.
@@ -617,9 +627,11 @@ it('preserves exact Provider stream inputs across tool calls, Host restarts, rew
   // Turn 4 continues on the original branch; abandoned branch must be excluded from Provider input.
   await submit('Continue on original branch.');
 
-  // Persist a real compaction transaction (archiving pre-compaction island to .islands.jsonl).
+  // Persist a real compaction transaction whose summary deliberately omits the archive-only facts.
   const beforeCompact = (await storage.load(session.id))!;
   const summaryText = 'Compacted summary: TOKEN-ALPHA-942 and TOOL-FACT-PRE-77.';
+  expect(summaryText).not.toContain('ARCHIVE-ONLY-USER-FACT-OMEGA-515');
+  expect(summaryText).not.toContain('ARCHIVE-ONLY-TOOL-FACT-ZETA-626');
   await persistCompactedSessionHistory({
     storage,
     sessionId: session.id,
@@ -646,33 +658,88 @@ it('preserves exact Provider stream inputs across tool calls, Host restarts, rew
 
   expect(captured).toHaveLength(8);
   expect(toolStep).toBe(2);
-  // Consistent tool definitions & system prompt across all 8 Provider stream calls.
+
+  // Full deep equality on system prompt, tool definitions, reasoning, and ephemeral suffix across all 8 calls.
   for (const call of captured) {
-    expect(call.toolCount).toBe(captured[0]!.toolCount);
-    expect(call.systemLength).toBe(captured[0]!.systemLength);
+    expect(call.system).toBe(captured[0]!.system);
+    expect(call.tools).toEqual(captured[0]!.tools);
+    expect(call.thinking).toEqual(captured[0]!.thinking);
+    expect(call.reasoningMode).toEqual(captured[0]!.reasoningMode);
+    expect(call.ephemeralSuffix).toEqual(captured[0]!.ephemeralSuffix);
   }
 
-  const serialize = (messages: readonly KodaXMessage[]) => JSON.stringify(messages);
-  // Call #2: paired pre-compaction tool_use & tool_result.
-  expect(serialize(captured[1]!.messages)).toContain('call_pre_1');
-  expect(serialize(captured[1]!.messages)).toContain('TOOL-FACT-PRE-77');
-  // Call #5 (after restart + rewind): retains original facts, excludes abandoned branch.
-  expect(serialize(captured[4]!.messages)).toContain('TOKEN-ALPHA-942');
-  expect(serialize(captured[4]!.messages)).toContain('TOOL-FACT-PRE-77');
-  expect(serialize(captured[4]!.messages)).not.toContain('WRONG-BRANCH-SECRET-999');
-  // Call #8 (after compaction + tool call + second cold restart): retains summary + paired post-compaction tool result, zero rewound leakage.
-  const finalPayload = serialize(captured[7]!.messages);
-  expect(finalPayload).toContain(summaryText);
-  expect(finalPayload).toContain('call_post_2');
-  expect(finalPayload).toContain('TOOL-FACT-POST-88');
-  expect(finalPayload).not.toContain('WRONG-BRANCH-SECRET-999');
+  // Exact message count progression across all 8 Provider stream calls (matches baseline 2/4/7/8/8/5/7/9).
+  expect(captured.map((c) => c.messages.length)).toEqual([2, 4, 7, 8, 8, 5, 7, 9]);
+  // Exact role sequence of Call #4 & Call #5 (after cold restart #1 + rewind to Turn 2 leaf).
+  const rolesOf = (messages: readonly KodaXMessage[]) => messages.map((m) => m.role);
+  expect(rolesOf(captured[3]!.messages)).toEqual([
+    'user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user', 'user',
+  ]);
+  expect(rolesOf(captured[4]!.messages)).toEqual(rolesOf(captured[3]!.messages));
 
-  // Full historical recall & paged conversation cache retain archived pre-compaction originals while excluding the rewound branch.
+  // Normalize dynamic fields (timestamps, inputIds) and verify exact message content & tool_use/tool_result pairing.
+  const normalizeContent = (messages: readonly KodaXMessage[]) => messages.map((m) => ({
+    role: m.role,
+    ...(m.synthetic ? { synthetic: true } : {}),
+    content: m.content,
+  }));
+  // Exact prefix invariance across Host restart #1 + rewind (every persisted Turn 1 & Turn 2 message
+  // — i.e., everything before the per-turn routing envelope at index -2 and new prompt at index -1 — is identical).
+  const preRewindHistory = normalizeContent(captured[3]!.messages).slice(0, -2);
+  expect(normalizeContent(captured[4]!.messages).slice(0, preRewindHistory.length)).toEqual(preRewindHistory);
+
+  const call2 = normalizeContent(captured[1]!.messages);
+  expect(call2.at(-2)).toEqual({
+    role: 'assistant',
+    content: [{ type: 'tool_use', id: 'call_pre_1', name: 'probe_noop', input: {} }],
+  });
+  expect(call2.at(-1)).toEqual({
+    role: 'user',
+    content: [{
+      type: 'tool_result',
+      tool_use_id: 'call_pre_1',
+      is_error: false,
+      content: expect.stringContaining('TOOL-FACT-PRE-77 ARCHIVE-ONLY-TOOL-FACT-ZETA-626'),
+    }],
+  });
+
+  // Call #5 (post-restart + post-rewind): exact Turn 1-2 prefix preserved, zero rewound branch leakage.
+  const call5Payload = JSON.stringify(normalizeContent(captured[4]!.messages));
+  expect(call5Payload).toContain('ARCHIVE-ONLY-USER-FACT-OMEGA-515');
+  expect(call5Payload).toContain('ARCHIVE-ONLY-TOOL-FACT-ZETA-626');
+  expect(call5Payload).not.toContain('WRONG-BRANCH-SECRET-999');
+
+  // Call #8 (post-compaction + post-tool + post-restart #2): exact persisted post-compaction history + paired tool blocks, zero rewound leakage.
+  const call7Norm = normalizeContent(captured[6]!.messages);
+  const call8 = normalizeContent(captured[7]!.messages);
+  const call7Persisted = call7Norm.filter((m) => !(typeof m.content === 'string' && m.content.includes('Routing decision summary:')));
+  const call8Persisted = call8.filter((m) => !(typeof m.content === 'string' && m.content.includes('Routing decision summary:')));
+  expect(call8Persisted.slice(0, call7Persisted.length)).toEqual(call7Persisted);
+  const call8Payload = JSON.stringify(call8);
+  expect(call8Payload).toContain(summaryText);
+  expect(call8Payload).not.toContain('ARCHIVE-ONLY-USER-FACT-OMEGA-515');
+  expect(call8Payload).not.toContain('ARCHIVE-ONLY-TOOL-FACT-ZETA-626');
+  expect(call8Payload).not.toContain('WRONG-BRANCH-SECRET-999');
+  expect(call8).toContainEqual({
+    role: 'assistant',
+    content: [{ type: 'tool_use', id: 'call_post_2', name: 'probe_noop', input: {} }],
+  });
+  expect(call8).toContainEqual({
+    role: 'user',
+    content: [{
+      type: 'tool_result',
+      tool_use_id: 'call_post_2',
+      is_error: false,
+      content: expect.stringContaining('TOOL-FACT-POST-88'),
+    }],
+  });
+
+  // Full historical recall & paged conversation cache MUST recall the archive-only facts verbatim from .islands.jsonl while excluding the rewound branch.
   const cold = new FileSessionStorage({ sessionsDir });
   const fullSnapshot = await cold.readFullSnapshot(session.id);
   const fullJson = JSON.stringify(fullSnapshot?.lineage?.entries ?? []);
-  expect(fullJson).toContain('TOKEN-ALPHA-942');
-  expect(fullJson).toContain('TOOL-FACT-PRE-77');
+  expect(fullJson).toContain('ARCHIVE-ONLY-USER-FACT-OMEGA-515');
+  expect(fullJson).toContain('ARCHIVE-ONLY-TOOL-FACT-ZETA-626');
   const page = await cold.readConversationPageCache(session.id, {
     limit: 50,
     maxPageBytes: 256 * 1024,
@@ -680,8 +747,8 @@ it('preserves exact Provider stream inputs across tool calls, Host restarts, rew
     reservedBytes: 0,
   });
   const pageJson = JSON.stringify(page?.entries ?? []);
-  expect(pageJson).toContain('TOKEN-ALPHA-942');
-  expect(pageJson).toContain('TOOL-FACT-PRE-77');
+  expect(pageJson).toContain('ARCHIVE-ONLY-USER-FACT-OMEGA-515');
+  expect(pageJson).toContain('ARCHIVE-ONLY-TOOL-FACT-ZETA-626');
   expect(pageJson).toContain('TOOL-FACT-POST-88');
   expect(pageJson).not.toContain('WRONG-BRANCH-SECRET-999');
 }, 60_000);

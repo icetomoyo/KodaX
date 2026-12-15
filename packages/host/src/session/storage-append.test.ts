@@ -1169,6 +1169,28 @@ async function createCompactedFixture(id: string): Promise<{
   return { storage, sessionsDir, root, mainPath, islandsPath, initialMessages, retainedRecent };
 }
 
+async function expectDuplicatePreparedIdRejected(
+  storage: FileSessionStorage,
+  id: string,
+  collidingId: string,
+  title: string,
+): Promise<void> {
+  const baseline = await storage.prepareSessionAppend(id);
+  expect(baseline).not.toBeNull();
+  await expect(storage.appendPreparedSessionTail(id, {
+    baseline: baseline!,
+    title,
+    activeEntryId: collidingId,
+    lineageEntries: [{
+      type: 'message',
+      id: collidingId,
+      parentId: baseline!.activeEntryId,
+      timestamp: '2026-12-15T00:00:00.000Z',
+      message: { role: 'assistant', content: `colliding id ${collidingId}` },
+    }],
+  })).rejects.toMatchObject({ code: 'data_changed' });
+}
+
 it('unifies complete Bloom Filter hashes across archived islands + archive_marker on existing and first-save compacted sessions', async () => {
   // 1. Existing session compacted via save().
   const { storage, mainPath, islandsPath } = await createCompactedFixture('compacted-filter-parity');
@@ -1181,20 +1203,7 @@ it('unifies complete Bloom Filter hashes across archived islands + archive_marke
   expect(mainParsed?.meta?.lineageIdentityFilterHash)
     .toBe(conversationIdentityFilterHash(manifest!.identityFilter));
 
-  const baseline = await storage.prepareSessionAppend('compacted-filter-parity');
-  expect(baseline).not.toBeNull();
-  await expect(storage.appendPreparedSessionTail('compacted-filter-parity', {
-    baseline: baseline!,
-    title: 'Compacted',
-    activeEntryId: archiveMarker!.id,
-    lineageEntries: [{
-      type: 'message',
-      id: archiveMarker!.id,
-      parentId: baseline!.activeEntryId,
-      timestamp: '2026-12-15T00:00:00.000Z',
-      message: { role: 'assistant', content: 'colliding marker id' },
-    }],
-  })).rejects.toMatchObject({ code: 'data_changed' });
+  await expectDuplicatePreparedIdRejected(storage, 'compacted-filter-parity', archiveMarker!.id, 'Compacted');
 
   // 2. First save of a brand-new already-compacted session via real persistCompactedSessionHistory
   // (no pre-existing main.jsonl on disk).
@@ -1245,20 +1254,7 @@ it('unifies complete Bloom Filter hashes across archived islands + archive_marke
   expect(firstPage?.entries.length).toBe(msgs.length);
   expect(firstPage?.entries.some((e) => e.entry?.message.content === 'first-save user 0')).toBe(true);
 
-  const firstBaseline = await firstStorage.prepareSessionAppend('first-save-compacted');
-  expect(firstBaseline).not.toBeNull();
-  await expect(firstStorage.appendPreparedSessionTail('first-save-compacted', {
-    baseline: firstBaseline!,
-    title: 'First Compacted',
-    activeEntryId: archivedId,
-    lineageEntries: [{
-      type: 'message',
-      id: archivedId,
-      parentId: firstBaseline!.activeEntryId,
-      timestamp: '2026-12-15T00:00:00.000Z',
-      message: { role: 'assistant', content: 'colliding archived id' },
-    }],
-  })).rejects.toMatchObject({ code: 'data_changed' });
+  await expectDuplicatePreparedIdRejected(firstStorage, 'first-save-compacted', archivedId, 'First Compacted');
 });
 
 it('takes no-op and linear append on compacted sessions without rewriting main.jsonl or rebuilding cache data', async () => {
@@ -1467,6 +1463,174 @@ it('serves readGoalState with zero main.jsonl reads across linear appends and UI
   await other.delete('goal-projection-freshness');
   expect(await storage.readGoalState('goal-projection-freshness')).toEqual({ found: false });
   vi.restoreAllMocks();
+});
+
+it('does not bypass incomplete tool-call recovery on hot readGoalState when consecutiveErrors > 0', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('goal-hot-error-recovery');
+  const root = path.dirname(sessionsDir);
+  const brokenMessages: KodaXMessage[] = [
+    { role: 'user', content: 'Run tool' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'dangling_call_1', name: 'read', input: { path: 'a.txt' } }] },
+  ];
+  await storage.save('goal-hot-error-recovery', {
+    gitRoot: root,
+    title: 'Broken Turn',
+    messages: brokenMessages,
+    errorMetadata: {
+      consecutiveErrors: 1,
+      lastErrorType: 'transient',
+      lastErrorAt: '2026-12-15T00:00:00.000Z',
+    },
+  });
+
+  // Same warm storage instance must trigger recovery identically to cold load() rather than hitting a hot cache.
+  expect(await storage.readGoalState('goal-hot-error-recovery')).toEqual({ found: true, goal: null });
+  const rawAfter = await readPersistedSessionFile(mainPath, true);
+  expect(rawAfter?.meta?.errorMetadata?.consecutiveErrors ?? 0).toBe(0);
+  expect(rawAfter?.meta?.activeMessageCount).toBe(1);
+});
+
+it('isolates goalStateCache from caller mutations on saved and loaded Goal objects', async () => {
+  const { storage, sessionsDir } = await setup('goal-cache-isolation');
+  const root = path.dirname(sessionsDir);
+  const baseLineage = createSessionLineage([{ role: 'user', content: 'Track goal' }]);
+  const mutableGoal = {
+    version: 1 as const,
+    id: 'goal-iso-1',
+    objective: 'Keep isolated',
+    status: 'active' as const,
+    tokenBudget: 10_000,
+    tokensUsed: 0,
+    timeUsedSeconds: 0,
+    blockerTurnCount: 0,
+    lastBlockerKind: null,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+  };
+  await storage.save('goal-cache-isolation', {
+    gitRoot: root,
+    title: 'Goal Isolation',
+    messages: [{ role: 'user', content: 'Track goal' }],
+    lineage: appendGoalEntry(baseLineage, mutableGoal, 'created'),
+  });
+
+  // Mutate the caller-owned object passed to save() without saving again.
+  (mutableGoal as { status: string; tokensUsed: number }).status = 'complete';
+  (mutableGoal as { status: string; tokensUsed: number }).tokensUsed = 99_999;
+  expect(await storage.readGoalState('goal-cache-isolation')).toEqual({
+    found: true,
+    goal: expect.objectContaining({ status: 'active', tokensUsed: 0 }),
+  });
+
+  // Also mutate the object returned by load() without saving again.
+  const loaded = (await storage.load('goal-cache-isolation'))!;
+  const loadedGoalEntry = loaded.lineage!.entries.find((e) => e.type === 'goal');
+  expect(loadedGoalEntry?.type).toBe('goal');
+  if (loadedGoalEntry?.type === 'goal' && loadedGoalEntry.goal) {
+    (loadedGoalEntry.goal as { status: string; tokensUsed: number }).status = 'blocked';
+    (loadedGoalEntry.goal as { status: string; tokensUsed: number }).tokensUsed = 77_777;
+  }
+  expect(await storage.readGoalState('goal-cache-isolation')).toEqual({
+    found: true,
+    goal: expect.objectContaining({ status: 'active', tokensUsed: 0 }),
+  });
+});
+
+it('withholds cache certification and prepared append authority when .islands.jsonl mutates between strict read and cache rebuild', async () => {
+  const { storage, sessionsDir, mainPath, islandsPath } = await createCompactedFixture('compacted-sidecar-race');
+  const origReadFile = fs.readFile.bind(fs);
+  let islandReadCount = 0;
+  let injected = false;
+  const externalArchivedId = 'entry_external_race_999';
+  const externalRecord = `${JSON.stringify({
+    _type: 'archived_entry',
+    archiveBatchId: 'batch_external_race',
+    entry: {
+      type: 'message',
+      id: externalArchivedId,
+      parentId: null,
+      logicalId: externalArchivedId,
+      timestamp: '2026-12-15T00:00:00.000Z',
+      message: { role: 'user', content: 'External concurrent archived fact' },
+    },
+  })}\n`;
+
+  // Inject right after the 2nd .islands.jsonl read (the strict archive read inside mergeAndWriteInternal,
+  // before rebuildConversationCache runs) — reproducing the exact sidecar-race window.
+  vi.spyOn(fs, 'readFile').mockImplementation((async (...args: Parameters<typeof fs.readFile>) => {
+    const result = await origReadFile(...args);
+    if (String(args[0]) === islandsPath) {
+      islandReadCount += 1;
+      if (!injected && islandReadCount === 2) {
+        injected = true;
+        await fs.appendFile(islandsPath, externalRecord, 'utf8');
+      }
+    }
+    return result;
+  }) as typeof fs.readFile);
+
+  try {
+    await storage.mutateTitle('compacted-sidecar-race', () => ({ title: 'Compacted Race', titleSource: 'custom' }));
+  } finally {
+    vi.restoreAllMocks();
+  }
+
+  expect(injected).toBe(true);
+  // Stale cache must NOT be published and prepared append must NOT authorize reusing externalArchivedId.
+  expect(await readConversationPageCacheManifest(mainPath)).toBeUndefined();
+  expect(await storage.prepareSessionAppend('compacted-sidecar-race')).toBeNull();
+
+  const cold = new FileSessionStorage({ sessionsDir });
+  expect(await cold.readConversationPageCache('compacted-sidecar-race', {
+    limit: 50,
+    maxPageBytes: 256 * 1024,
+    maxInlineEntryBytes: 64 * 1024,
+    reservedBytes: 0,
+  })).toBeNull();
+  const full = await cold.readFullSnapshot('compacted-sidecar-race');
+  expect(full?.lineage?.entries.some((e) => e.id === externalArchivedId)).toBe(true);
+
+  // Also test the post-main-commit / pre-rebuildConversationCache window:
+  // mutate .islands.jsonl immediately after fs.rename replaces main.jsonl.
+  const { storage: storage2, sessionsDir: sessionsDir2, mainPath: mainPath2, islandsPath: islandsPath2 } =
+    await createCompactedFixture('compacted-sidecar-race-post-commit');
+  const origRename = fs.rename.bind(fs);
+  let postCommitInjected = false;
+  const externalArchivedId2 = 'entry_external_post_commit_888';
+  const externalRecord2 = `${JSON.stringify({
+    _type: 'archived_entry',
+    archiveBatchId: 'batch_external_post_commit',
+    entry: {
+      type: 'message',
+      id: externalArchivedId2,
+      parentId: null,
+      logicalId: externalArchivedId2,
+      timestamp: '2026-12-15T00:00:00.000Z',
+      message: { role: 'user', content: 'External post-commit archived fact' },
+    },
+  })}\n`;
+
+  vi.spyOn(fs, 'rename').mockImplementation((async (oldPath, newPath) => {
+    await origRename(oldPath, newPath);
+    if (!postCommitInjected && String(newPath) === mainPath2) {
+      postCommitInjected = true;
+      await fs.appendFile(islandsPath2, externalRecord2, 'utf8');
+    }
+  }) as typeof fs.rename);
+
+  try {
+    await storage2.mutateTitle('compacted-sidecar-race-post-commit', () => ({ title: 'Post Commit Race', titleSource: 'custom' }));
+  } finally {
+    vi.restoreAllMocks();
+  }
+
+  expect(postCommitInjected).toBe(true);
+  expect(await readConversationPageCacheManifest(mainPath2)).toBeUndefined();
+  expect(await storage2.prepareSessionAppend('compacted-sidecar-race-post-commit')).toBeNull();
+  const cold2 = new FileSessionStorage({ sessionsDir: sessionsDir2 });
+  expect((await cold2.readFullSnapshot('compacted-sidecar-race-post-commit'))?.lineage?.entries.some(
+    (e) => e.id === externalArchivedId2,
+  )).toBe(true);
 });
 
 it('heals legacy compacted sessions with mismatched filter hashes or matching hashes missing archive_marker', async () => {
