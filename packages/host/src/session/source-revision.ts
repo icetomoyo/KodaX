@@ -28,7 +28,8 @@ const KIND_ORDER: Readonly<Record<SessionSourceFileKind, number>> = {
   islands: 1,
   legacy_archive: 2,
 };
-const SOURCE_CHUNK_BYTES = 64 * 1024;
+export const MAX_SOURCE_REVISION_FILES = Object.keys(KIND_ORDER).length;
+export const SOURCE_CHUNK_BYTES = 64 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

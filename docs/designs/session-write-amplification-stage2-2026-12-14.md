@@ -3,7 +3,7 @@
 - **Date**: 2026-12-14
 - **Related Issue**: [Issue 483](../KNOWN_ISSUES.md#issue-483-host-session-turns-still-trigger-redundant-full-file-rewrites-and-large-cache-manifest-writes)
 - **Baseline Commit**: `b13efc9d3` (Stage 1: linear snapshot append + torn-tail recovery + incremental Bloom filter on `FileSessionStorage`)
-- **Status**: Batch 1 Completed (Batch 2–5 Planned)
+- **Status**: Batch 1 (`91e5095ee`) & Batch 2 Completed (Batch 3–5 Planned)
 
 ---
 
@@ -35,8 +35,8 @@ Root causes identified across both independent audits:
 
 | Batch | Priority | Scope | Risk | Status |
 |---|---|---|---|---|
-| **Batch 1** | **P0.1 + P0.2** | `mergeAndWriteInternal` no-op snapshot short-circuit + locked `appendInputMessage` linear admission append | Low / Medium-Low | **Completed** |
-| Batch 2 | P0.3 | `conversation-page-cache` manifest lossless compression (`deflateRawSync(level: 1)` for Filter + `tail`) A/B experiment | Medium-Low | Planned |
+| **Batch 1** | **P0.1 + P0.2** | `mergeAndWriteInternal` no-op snapshot short-circuit + locked `appendInputMessage` linear admission append | Low / Medium-Low | **Completed (`91e5095ee`)** |
+| **Batch 2** | **P0.3** | `conversation-page-cache` manifest lossless compression (`CACHE_VERSION = 12`, `deflateRawSync(level: 1)` for Filter + `tail`) | Medium-Low | **Completed** |
 | Batch 3 | P1.1 | Eliminate duplicate pre-save full read in `session-snapshot.ts:318` | Medium | Planned |
 | Batch 4 | P1.2 + P1.3 | Continuous UI checkpoint + message append; threshold-based turn-end compaction | Medium / Medium-High | Planned |
 | Batch 5 | P2.1 + P2.2 | Actor snapshot write path & cache `fsync` parallelization / durability audit | Medium-High | Planned |
@@ -122,6 +122,49 @@ _Note: Scenario A single-run UI checkpoint timing varies between 1–2 mid-run c
 Separate shutdown measurement (`client.close() + host.close()`, ~1.10 MiB Session): **2.62 MiB** (final UI checkpoint + Actor snapshot release), tracked under Batch 4/5.
 
 Remaining dominant writes after Batch 1:
-- `cache:manifest` (~60%–65% of remaining turn writes) → next target: **Batch 2 (P0.3 lossless compression)**.
+- `cache:manifest` (~60%–65% of remaining turn writes) → addressed in **Batch 2 (P0.3)** below.
 - Turn-end `mutateUiHistory(append=false)` + mid-run `hasUiHistoryUpdate` full-rewrite break → **Batch 4 (P1.2/P1.3)**.
 - `main.jsonl` reads (85–126 MiB across turns) → **Batch 3 (P1.1 pre-save read elimination)**.
+
+---
+
+## 6. Batch 2 Design, Compression Experiment & Verification (P0.3)
+
+### 6.1 Compression A/B Experiment (128 KiB Bloom Filter + 32 KiB Realistic JSONL Tail)
+
+| Distinct IDs | Baseline JSON (KiB) | OptA: JSON Field Deflate L1 (KiB) | OptB: Whole-JSON Deflate L1 (KiB) | OptC: Binary+Deflate L1 (KiB) | Base W/R (ms) | OptA W/Rfull (ms) | OptB W/R (ms) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 30 | 214.4 | **4.9** (-97.7%) | 4.8 | 3.5 | 0.11 / 0.24 | **0.09 / 0.14** | 0.37 / 0.36 |
+| 500 | 214.4 | **16.7** (-92.2%) | 14.4 | 12.7 | 0.10 / 0.25 | **0.20 / 0.17** | 0.45 / 0.37 |
+| 1,000 | 214.4 | **25.2** (-88.2%) | 21.6 | 19.2 | 0.10 / 0.23 | **0.33 / 0.20** | 0.59 / 0.42 |
+| 2,000 | 214.4 | **37.1** (-82.7%) | 31.5 | 28.2 | 0.11 / 0.27 | **0.49 / 0.25** | 0.73 / 0.51 |
+| 5,000 | 214.4 | **59.9** (-72.1%) | 49.8 | 45.3 | 0.11 / 0.23 | **0.82 / 0.30** | 1.08 / 0.53 |
+| 10,000 | 214.4 | **83.2** (-61.2%) | 68.6 | 62.7 | 0.10 / 0.24 | **1.13 / 0.41** | 1.37 / 0.69 |
+| 20,000 | 214.4 | **111.1** (-48.2%) | 89.8 | 83.6 | 0.11 / 0.29 | **1.61 / 0.52** | 1.77 / 0.78 |
+
+- 63 KiB realistic JSONL `tail` (84.0 KiB base64) shrinks to **3.2 KiB** base64 under `deflateRawSync(level: 1)` (-96.2%).
+- **Decision**: Choose **OptA** (`CACHE_VERSION = 12`). Keeps `.conversation-cache.json` as valid UTF-8 JSON (matching existing file suffix and test/diagnostic expectations), faster read/write than OptB, zero new cache files, zero third-party deps, exact 128 KiB logical Bloom filter capacity and hash semantics preserved, with explicit `deflate:` prefix (only emitted when strictly shorter than uncompressed base64), pre-inflate `MAX_SOURCE_REVISION_FILES` (`<= 3`) bound, `SOURCE_CHUNK_BYTES - 1` tail cap / `128 KiB` filter cap via `inflateRawSync(..., { maxOutputLength })`, and narrowed zlib/`ERR_BUFFER_TOO_LARGE` error handling.
+
+### 6.2 Automated Tests & Static Checks
+- `npm run build --workspace=@kodax-ai/host` (`tsc -b`) — passed.
+- `npx tsc -p tsconfig.check.json --noEmit` — passed.
+- `packages/repl/src/session/conversation-page-cache.test.ts` — **33 passed** (including lossless compression round-trip across write/append/refresh, corrupt deflate rejection, >128 KiB filter & >64 KiB tail decompression-bomb rejection, `> 3` source files pre-inflate rejection, empty/non-canonical `deflate:` base64 rejection, tiny incompressible tail plain-base64 preservation, and v11 invalidation).
+- `packages/repl/src/interactive/storage.test.ts` — **141 passed** (updated v12 version assertion at line 5847); full 9-file regression suite clean (0 failed).
+
+### 6.3 Real `createKodaXHost` End-to-End A/B Audit (~1.00 MiB Session)
+
+| Metric | Baseline (`b13efc9d3`) | After Batch 1 (`91e5095ee`) | After Batch 2 (`P0.3`) | Total Delta vs Baseline |
+|---|---:|---:|---:|---:|
+| **Scenario A (1 Turn × 12 Tools)** Total Written | 15.96 MiB | 9.17 MiB | **3.50 MiB** | **-78.1%** |
+| Scenario A `cache:manifest` writes | 6.48 MiB (32×) | 5.83 MiB (29×) | **0.16 MiB (29×)** | **-97.5%** |
+| Scenario A `cache:manifest` reads | 7.03 MiB (35×) | 5.99 MiB (30×) | **0.16 MiB (30×)** | **-97.7%** |
+| Scenario A Wall Time | 1420 ms | 958 ms | **946 ms** | **-33.4%** |
+| **Scenario B (3 Turns × 4 Tools)** Total Written | 24.74 MiB | 10.38 MiB | **3.82 MiB** | **-84.6%** |
+| Scenario B `cache:manifest` writes | 8.35 MiB (41×) | 6.78 MiB (33×) | **0.23 MiB (33×)** | **-97.3%** |
+| Scenario B `cache:manifest` reads | 8.98 MiB (44×) | 6.80 MiB (33×) | **0.23 MiB (33×)** | **-97.4%** |
+| Scenario B Wall Time | 1766 ms | 1091 ms | **1248 ms** | **-29.3%** |
+| Shutdown (`client.close() + host.close()`) | — | 2.62 MiB | **2.21 MiB** | manifest 436 → 17 KiB |
+
+Remaining dominant costs after Batch 2:
+- **Writes**: Turn-end `mutateUiHistory(append=false)` + mid-run `hasUiHistoryUpdate` full rewrites (~84%–87% of remaining turn writes) → **Batch 4 (P1.2/P1.3)**.
+- **Reads**: `main.jsonl` reads (85–126 MiB across turns) → **Batch 3 (P1.1 pre-save read elimination)**.

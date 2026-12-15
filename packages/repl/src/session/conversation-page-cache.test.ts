@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,6 +16,7 @@ import {
   ConversationPageCacheStaleError,
   appendConversationPageCache,
   canAppendConversationPageCache,
+  createConversationPageIdentityFilter,
   readConversationPageCache,
   readConversationPageCacheChunk,
   readConversationPageCacheManifest,
@@ -26,6 +28,7 @@ import {
 import {
   createSessionSourceRevision,
   createSessionSourceRevisionState,
+  extendSessionMainSourceRevisionState,
 } from './source-revision.js';
 
 const roots: string[] = [];
@@ -931,5 +934,170 @@ describe('Conversation page cache durability', () => {
     expect(canAppendConversationPageCache(manifest, 'entry-1', [
       managedContextEntry('entry-managed', 'entry-1', 'managed-run-context'),
     ], 'entry-1')).toBeUndefined();
+  });
+
+  it('compresses manifest identityFilter and sourceRevisionState tails losslessly and preserves canonical fields across append and refresh', async () => {
+    const value = await fixture('compressed-manifest');
+    const largeTailState = createSessionSourceRevisionState([{
+      kind: 'main',
+      relativePath: 'project/compressed-manifest.jsonl',
+      bytes: Buffer.from('{"_type":"meta"}\n' + '{"role":"assistant","content":"repeated line "}\n'.repeat(1000), 'utf8'),
+    }]);
+    const history = buildSessionConversationHistory(value.lineage, createSessionSourceRevision(largeTailState));
+    await writeConversationPageCache(
+      value.mainPath,
+      'boundary:compressed-v12',
+      largeTailState,
+      history,
+      value.lineage,
+      undefined,
+      1024,
+    );
+
+    const manifestPath = value.mainPath.replace(/\.jsonl$/, '.conversation-cache.json');
+    const rawDisk = await fs.readFile(manifestPath, 'utf8');
+    // Uncompressed manifest was > 200 KiB; compressed JSON must stay compact (< 16 KiB).
+    expect(Buffer.byteLength(rawDisk, 'utf8')).toBeLessThan(16 * 1024);
+    const persisted = JSON.parse(rawDisk) as Record<string, unknown>;
+    expect(persisted.version).toBe(12);
+    expect(typeof persisted.identityFilter).toBe('string');
+    expect((persisted.identityFilter as string).startsWith('deflate:')).toBe(true);
+
+    // Decoded in-memory manifest exposes exact canonical uncompressed filter and sourceRevisionState.
+    const loaded = await readConversationPageCacheManifest(value.mainPath);
+    expect(loaded).toBeDefined();
+    expect(loaded?.identityFilter).toBe(createConversationPageIdentityFilter(value.lineage));
+    expect(loaded?.sourceRevisionState).toEqual(largeTailState);
+
+    // Append and refresh keep the manifest compact and exact.
+    const nextEntry = messageEntry('entry-2', 'entry-1', 'assistant', 'next turn');
+    const projected = canAppendConversationPageCache(loaded!, 'entry-1', [nextEntry], 'entry-2');
+    expect(projected).toBeDefined();
+    const appendedState = extendSessionMainSourceRevisionState(
+      loaded!.sourceRevisionState,
+      'project/compressed-manifest.jsonl',
+      Buffer.from('\n{"_type":"meta_update"}\n', 'utf8'),
+    );
+    expect(appendedState).toBeDefined();
+    await appendConversationPageCache(
+      value.mainPath,
+      loaded!,
+      'boundary:compressed-v12-appended',
+      appendedState!,
+      projected!,
+      [nextEntry],
+      'entry-2',
+    );
+    expect((await fs.stat(manifestPath)).size).toBeLessThan(16 * 1024);
+    const afterAppend = await readConversationPageCacheManifest(value.mainPath);
+    const extendedLineage: KodaXSessionLineage = {
+      ...value.lineage,
+      activeEntryId: 'entry-2',
+      entries: [...value.lineage.entries, nextEntry],
+    };
+    expect(afterAppend?.identityFilter).toBe(createConversationPageIdentityFilter(extendedLineage));
+    expect(afterAppend?.sourceRevisionState).toEqual(appendedState);
+
+    const page = await readConversationPageCache(value.mainPath, 'boundary:compressed-v12-appended', {
+      limit: 10,
+      maxPageBytes: 64 * 1024,
+      maxInlineEntryBytes: 64 * 1024,
+      reservedBytes: 0,
+    });
+    expect(page?.entries).toHaveLength(2);
+
+    const refreshedHistory = buildSessionConversationHistory(
+      extendedLineage,
+      createSessionSourceRevision(appendedState!),
+    );
+    await expect(refreshConversationPageCache(
+      value.mainPath,
+      'boundary:compressed-v12-refreshed',
+      appendedState!,
+      refreshedHistory,
+      extendedLineage,
+      undefined,
+    )).resolves.toBe(true);
+    expect((await fs.stat(manifestPath)).size).toBeLessThan(16 * 1024);
+    expect((await readConversationPageCacheManifest(value.mainPath))?.boundaryRevision)
+      .toBe('boundary:compressed-v12-refreshed');
+  });
+
+  it('rejects corrupt deflate payloads, oversized decompression bombs, and v11 manifests safely', async () => {
+    const value = await fixture('compressed-manifest-guards');
+    await writeConversationPageCache(
+      value.mainPath,
+      'boundary:guards',
+      value.sourceRevisionState,
+      value.history,
+      value.lineage,
+      undefined,
+      1024,
+    );
+    const manifestPath = value.mainPath.replace(/\.jsonl$/, '.conversation-cache.json');
+    const valid = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as Record<string, unknown>;
+
+    // 1. Corrupt deflate payload in identityFilter -> undefined (no throw)
+    await fs.writeFile(manifestPath, JSON.stringify({ ...valid, identityFilter: 'deflate:AAAA' }));
+    await expect(readConversationPageCacheManifest(value.mainPath)).resolves.toBeUndefined();
+
+    // 2. Decompression bomb exceeding 128 KiB filter cap -> undefined (no throw)
+    const oversizedFilter = 'deflate:' + deflateRawSync(Buffer.alloc(128 * 1024 + 1), { level: 1 }).toString('base64');
+    await fs.writeFile(manifestPath, JSON.stringify({ ...valid, identityFilter: oversizedFilter }));
+    await expect(readConversationPageCacheManifest(value.mainPath)).resolves.toBeUndefined();
+
+    // 3. Decompression bomb exceeding 64 KiB tail cap -> undefined (no throw)
+    const revState = structuredClone(valid.sourceRevisionState) as { version: 1; files: Array<Record<string, unknown>> };
+    revState.files[0]!.tail = 'deflate:' + deflateRawSync(Buffer.alloc(64 * 1024), { level: 1 }).toString('base64');
+    await fs.writeFile(manifestPath, JSON.stringify({ ...valid, sourceRevisionState: revState }));
+    await expect(readConversationPageCacheManifest(value.mainPath)).resolves.toBeUndefined();
+
+    // 4. Too many sourceRevisionState.files entries (> 3) rejected BEFORE inflating tails
+    const tooManyFiles = {
+      version: 1,
+      files: Array.from({ length: 4 }, (_, index) => ({
+        ...(revState.files[0] as Record<string, unknown>),
+        relativePath: `project/f${index}.jsonl`,
+        tail: 'deflate:' + deflateRawSync(Buffer.alloc(64 * 1024 - 1), { level: 1 }).toString('base64'),
+      })),
+    };
+    await fs.writeFile(manifestPath, JSON.stringify({ ...valid, sourceRevisionState: tooManyFiles }));
+    await expect(readConversationPageCacheManifest(value.mainPath)).resolves.toBeUndefined();
+
+    // 5. Empty or non-canonical base64 after deflate: prefix -> undefined
+    await fs.writeFile(manifestPath, JSON.stringify({ ...valid, identityFilter: 'deflate:' }));
+    await expect(readConversationPageCacheManifest(value.mainPath)).resolves.toBeUndefined();
+    await fs.writeFile(manifestPath, JSON.stringify({ ...valid, identityFilter: 'deflate:not!canonical' }));
+    await expect(readConversationPageCacheManifest(value.mainPath)).resolves.toBeUndefined();
+
+    // 6. Previous v11 manifest -> invalidated cleanly
+    await fs.writeFile(manifestPath, JSON.stringify({ ...valid, version: 11 }));
+    await expect(readConversationPageCacheManifest(value.mainPath)).resolves.toBeUndefined();
+  });
+
+  it('keeps tiny incompressible tails as plain base64 without inflation overhead', async () => {
+    const value = await fixture('tiny-tail-plain');
+    const tinyState = createSessionSourceRevisionState([{
+      kind: 'main',
+      relativePath: 'project/tiny-tail-plain.jsonl',
+      bytes: Buffer.from('abc', 'utf8'),
+    }]);
+    const history = buildSessionConversationHistory(value.lineage, createSessionSourceRevision(tinyState));
+    await writeConversationPageCache(
+      value.mainPath,
+      'boundary:tiny-tail',
+      tinyState,
+      history,
+      value.lineage,
+      undefined,
+      1024,
+    );
+    const manifestPath = value.mainPath.replace(/\.jsonl$/, '.conversation-cache.json');
+    const persisted = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as {
+      sourceRevisionState: { files: Array<{ tail: string }> };
+    };
+    expect(persisted.sourceRevisionState.files[0]?.tail.startsWith('deflate:')).toBe(false);
+    const loaded = await readConversationPageCacheManifest(value.mainPath);
+    expect(loaded?.sourceRevisionState).toEqual(tinyState);
   });
 });

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { replaceFileWithRetry } from './replace-file.js';
 
 import type {
@@ -23,6 +24,8 @@ import {
 import {
   createSessionSourceRevision,
   isSessionSourceRevisionState,
+  MAX_SOURCE_REVISION_FILES,
+  SOURCE_CHUNK_BYTES,
   type SessionSourceRevisionState,
 } from './source-revision.js';
 import {
@@ -36,8 +39,10 @@ export {
   removeConversationPageCachesInDirectory,
 } from './conversation-page-cache-files.js';
 
-// v11 moves superseded revisions from the manifest into an append-only revision log.
-const CACHE_VERSION = 11;
+// v12 compresses manifest identityFilter and sourceRevisionState tails with raw deflate (level 1).
+const CACHE_VERSION = 12;
+const DEFLATE_ENCODING_PREFIX = 'deflate:';
+const MAX_SOURCE_TAIL_BYTES = SOURCE_CHUNK_BYTES - 1;
 const INDEX_RECORD_BYTES = 24;
 const WRITE_BATCH_BYTES = 1024 * 1024;
 const MAX_CACHE_MANIFEST_BYTES = 1024 * 1024;
@@ -67,7 +72,7 @@ export interface ConversationPageCacheRevision {
 }
 
 interface ConversationCacheManifest {
-  readonly version: 11;
+  readonly version: 12;
   readonly sessionId: string;
   readonly generation: string;
   readonly sourceRevision: string;
@@ -445,15 +450,71 @@ export async function readConversationPageCacheRevision(
   }
 }
 
+function encodeCompressedBase64(canonicalBase64: string): string {
+  if (canonicalBase64.length === 0) return '';
+  const deflated = deflateRawSync(Buffer.from(canonicalBase64, 'base64'), { level: 1 });
+  const encoded = `${DEFLATE_ENCODING_PREFIX}${deflated.toString('base64')}`;
+  return encoded.length < canonicalBase64.length ? encoded : canonicalBase64;
+}
+
+function isExpectedInflateError(error: unknown): boolean {
+  const code = isRecord(error) && typeof error.code === 'string' ? error.code : undefined;
+  return code === 'ERR_BUFFER_TOO_LARGE' || (code !== undefined && code.startsWith('Z_'));
+}
+
+function decodeCompressedBase64(value: unknown, maxOutputBytes: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (!value.startsWith(DEFLATE_ENCODING_PREFIX)) return value;
+  const payload = value.slice(DEFLATE_ENCODING_PREFIX.length);
+  if (payload.length === 0) return undefined;
+  const compressed = Buffer.from(payload, 'base64');
+  if (compressed.toString('base64') !== payload) return undefined;
+  try {
+    return inflateRawSync(compressed, { maxOutputLength: maxOutputBytes }).toString('base64');
+  } catch (error: unknown) {
+    if (isExpectedInflateError(error)) return undefined;
+    throw error;
+  }
+}
+
+function encodeManifestForDisk(manifest: ConversationCacheManifest): ConversationCacheManifest {
+  return {
+    ...manifest,
+    identityFilter: encodeCompressedBase64(manifest.identityFilter),
+    sourceRevisionState: {
+      ...manifest.sourceRevisionState,
+      files: manifest.sourceRevisionState.files.map((file) => ({
+        ...file,
+        tail: encodeCompressedBase64(file.tail),
+      })),
+    },
+  };
+}
+
+function decodeSourceRevisionStateFromDisk(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.files)) return undefined;
+  if (value.files.length === 0 || value.files.length > MAX_SOURCE_REVISION_FILES) return undefined;
+  const files: Record<string, unknown>[] = [];
+  for (const candidate of value.files) {
+    if (!isRecord(candidate)) return undefined;
+    const tail = decodeCompressedBase64(candidate.tail, MAX_SOURCE_TAIL_BYTES);
+    if (tail === undefined) return undefined;
+    files.push({ ...candidate, tail });
+  }
+  return { ...value, files };
+}
+
 function parseManifest(value: unknown, mainPath: string): ConversationCacheManifest | undefined {
   if (!isRecord(value) || value.version !== CACHE_VERSION) return undefined;
+  const identityFilter = decodeCompressedBase64(value.identityFilter, IDENTITY_FILTER_BYTES);
+  const sourceRevisionState = decodeSourceRevisionStateFromDisk(value.sourceRevisionState);
   if (
     typeof value.sessionId !== 'string'
     || typeof value.generation !== 'string'
     || typeof value.sourceRevision !== 'string'
-    || !isSessionSourceRevisionState(value.sourceRevisionState)
-    || createSessionSourceRevision(value.sourceRevisionState) !== value.sourceRevision
-    || !isIdentityFilter(value.identityFilter)
+    || !isSessionSourceRevisionState(sourceRevisionState)
+    || createSessionSourceRevision(sourceRevisionState) !== value.sourceRevision
+    || !isIdentityFilter(identityFilter)
     || typeof value.boundaryRevision !== 'string'
     || typeof value.revision !== 'string'
     || typeof value.entryChain !== 'string'
@@ -480,7 +541,11 @@ function parseManifest(value: unknown, mainPath: string): ConversationCacheManif
   ) {
     return undefined;
   }
-  return value as unknown as ConversationCacheManifest;
+  return {
+    ...(value as unknown as ConversationCacheManifest),
+    identityFilter,
+    sourceRevisionState,
+  };
 }
 
 function cacheAdmission(
@@ -1047,7 +1112,7 @@ async function writeCacheEntries(
 async function replaceManifest(mainPath: string, manifest: ConversationCacheManifest): Promise<void> {
   const target = cacheManifestPath(mainPath);
   const temp = `${target}.${process.pid}.${randomUUID()}.tmp`;
-  await fs.writeFile(temp, JSON.stringify(manifest), { encoding: 'utf8', flag: 'wx' });
+  await fs.writeFile(temp, JSON.stringify(encodeManifestForDisk(manifest)), { encoding: 'utf8', flag: 'wx' });
   try {
     await replaceFileWithRetry(temp, target);
   } finally {
