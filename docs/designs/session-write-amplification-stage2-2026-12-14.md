@@ -3,7 +3,7 @@
 - **Date**: 2026-12-14
 - **Related Issue**: [Issue 483](../KNOWN_ISSUES.md#issue-483-host-session-turns-still-trigger-redundant-full-file-rewrites-and-large-cache-manifest-writes)
 - **Baseline Commit**: `b13efc9d3` (Stage 1: linear snapshot append + torn-tail recovery + incremental Bloom filter on `FileSessionStorage`)
-- **Status**: Batch 1 (`91e5095ee` + `432198cc4`), Batch 2 (`d49d3fd55`), Batch 3 (`910e825a0` + `088445cd3`), & Batch 4 Completed (Batch 5 Planned)
+- **Status**: Batch 1 (`91e5095ee` + `432198cc4`), Batch 2 (`d49d3fd55`), Batch 3 (`910e825a0` + `088445cd3`), & Batch 4 (`ea10fccd1` + Batch 4.1 hardening) Completed (Batch 5 Planned)
 
 ---
 
@@ -237,18 +237,36 @@ _Note: Profiling also identified `packages/coding/src/goal/session-binding.ts` (
 - `@kodax-ai/host` `tsc -b` + root `tsc -p tsconfig.check.json --noEmit` — passed.
 - 15-file regression suite (11 cross-package storage/runner/cache/host files + 4 `session-view*.test.ts` files, including 5 new Batch 4 TDD tests covering unfolded UI delta `load`/`readEffectiveSessionMetadata`/`list`/`listCliResumeSessions` parity, linear chaining + page cache + torn-tail recovery, cross-instance 1 MiB compaction, durable turn-end sync + rollback, and in-place append during no-op `fsync`) — **450 passed, 3 skipped, 0 failed**.
 
-### 9.3 Real `createKodaXHost` End-to-End Audit (~1.00 MiB Session)
+### 9.3 Real `createKodaXHost` End-to-End Audit (~1.00 MiB Uncompacted Session)
 
-| Metric | Stage 1 Baseline (`b13efc9d3`) | After Batch 3 (`088445cd3`) | After Batch 4 (`P1.2 + P1.3`) | Total Delta vs Baseline |
+| Metric | Stage 1 Baseline (`b13efc9d3`, Sec 1) | After Batch 3 (`088445cd3`) | After Batch 4.1 (`P1.2 + P1.3`) | Total Delta vs Baseline |
 |---|---:|---:|---:|---:|
-| **Scenario A (1 Turn × 12 Tools)** Total Written | 15.96 MiB | 5.59 MiB | **0.49 MiB** | **-96.9%** |
-| Scenario A `main.jsonl` FULL rewrites / cache rebuilds | 5× / 2× | 3× / 2× | **0× / 0×** (`append=27`) | **-100%** |
-| Scenario A `main.jsonl` Reads | 87.13 MiB | 57.43 MiB | **54.54 MiB (53 ops)** | **-37.4%** |
-| **Scenario B (3 Turns × 4 Tools)** Total Written | 24.74 MiB | 2.81 MiB | **0.65 MiB** | **-97.4%** |
+| **Scenario A (1 Turn × 12 Tools)** Total Written | 15.96 MiB | 5.59 MiB | **0.47 MiB** | **-97.1%** |
+| Scenario A `main.jsonl` FULL rewrites / cache rebuilds | 6× / 3× | 3× / 2× | **0× / 0×** (`append=27`) | **-100%** |
+| Scenario A `main.jsonl` Reads | 90.15 MiB (88 ops) | 57.43 MiB (56 ops) | **53.47 MiB (52 ops)** | **-40.7%** |
+| **Scenario B (3 Turns × 4 Tools)** Total Written | 24.74 MiB | 2.81 MiB | **0.67 MiB** | **-97.3%** |
 | Scenario B `main.jsonl` FULL rewrites / cache rebuilds | 12× / 3× | 2× / 0× | **0× / 0×** (`append=30`) | **-100%** |
-| Scenario B `main.jsonl` Reads | 137.3 MiB | 89.14 MiB | **84.90 MiB (78 ops)** | **-38.2%** |
-| **Shutdown (`client.close() + host.close()`)** Total Written | 2.62 MiB (Batch 1) | 1.11 MiB | **1.13 MiB** | **-56.9%** |
+| Scenario B `main.jsonl` Reads | 137.33 MiB (128 ops) | 89.14 MiB (83 ops) | **84.89 MiB (78 ops)** | **-38.2%** |
+| **Shutdown (`client.close() + host.close()`)** Total Written | 2.62 MiB (Batch 1) | 1.11 MiB | **1.12 MiB** | **-57.3%** |
 
-Remaining dominant cost after Batch 4:
-- **Writes**: O(delta) per turn (~0.49–0.65 MiB, independent of historical Session size); remaining shutdown write is 1× Actor CAS release.
-- **Reads**: `goal/session-binding.ts` `refresh()` calls `storage.load()` on every turn/stop hook (~17–29 MiB/run, ~30%–33% of remaining `main.jsonl` reads) → next target: **Batch 5**.
+### 9.4 Batch 4.1 Correctness Hardening & Multi-Size Scaling Audit
+
+- **Torn EOF UI delta recovery under strict reads (P1)**: Added `encodeUiHistoryDeltaLine()` in `packages/host/src/session/snapshot-tail.ts` (`{"_type":"meta_update","uiHistorySkip":...}` wire prefix) and extended `isTornSnapshotLine()` so torn EOF UI deltas recover at every byte cut under strict `read()` / `readFullSnapshot()` while still rejecting interior or non-UI malformed lines (`data_corrupt`).
+- **Exact cumulative threshold budget & prepared-tail cap (P2)**: Replaced single-pass estimation with fixed-point `encodeStabilizedUiHistoryDelta()` and disk-line accumulation in `applyMetaUpdateToSnapshot()` (keeping nesting depth `<= 3`); propagated `latest.uiHistoryAppendBytes` in `load()`'s `consecutiveErrors > 0` branch and enforced `UI_HISTORY_APPEND_LIMIT_BYTES` in `appendPreparedSessionTail()` (rejecting over-limit UI tails with `SessionReadError('data_changed')`).
+- **Durable append size verification & unified sync helper (P2)**: Extracted shared `verifySyncedMainFilePath()` for `syncExistingSessionFile()` and `appendSyncedMainFile()`, verified post-append handle `size === expectedSize` in `appendSyncedMainFile()` (invalidating `syncedMainIdentities` + `appendState` on error), and standardized `Number.isSafeInteger` checks.
+- **Turn-end `resume-index` preservation (P2)**: Extracted `refreshUiDeltaResumeIndex()` and refreshed the session marker on durable turn-end UI checkpoints (`sync: true`, including unchanged-UI flushes after prior mid-run deltas) so `listCliResumeSessions()` opens **0** `.jsonl` files.
+- **Verification**: `@kodax-ai/host` `tsc -b`, root `tsc --noEmit`, and 15-file regression suite **454 passed / 3 skipped / 0 failed**.
+
+#### Multi-Size Real `createKodaXHost` Scaling Audit (After Batch 4.1)
+
+| Seed Size | Scenario A Write (FULL / append) | Scenario A Read (`main.jsonl`) | Scenario B Write (FULL / append) | Scenario B Read (`main.jsonl`) | Shutdown Write | Peak RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| **1.01 MiB** (uncompacted) | **0.47 MiB** (0 / 27, 82 fsyncs, 0.99s) | 53.47 MiB (52 ops) | **0.67 MiB** (0 / 30, 96 fsyncs, 1.28s) | 84.89 MiB (78 ops) | 1.12 MiB | 475 MiB |
+| **9.02 MiB** (compacted, `.islands.jsonl` present) | **380.60 MiB** (21 / 0, 60 fsyncs, 4.98s) | 1173.38 MiB (130 ops) | **398.81 MiB** (24 / 0, 63 fsyncs, 6.45s) | 1492.21 MiB (165 ops) | 9.09 MiB | 1225 MiB |
+| **49.30 MiB** (compacted, `.islands.jsonl` present) | **1987.38 MiB** (21 / 0, 60 fsyncs, 21.98s) | 7036.54 MiB (143 ops) | **2086.42 MiB** (24 / 0, 63 fsyncs, 26.55s) | 8862.03 MiB (180 ops) | 49.37 MiB | 3194 MiB |
+
+**Critical scaling finding**: Uncompacted sessions now write ~0.47–0.67 MiB with 0 full rewrites. However, once a long session compacts and populates `.islands.jsonl` (`archivedRecords.length > 0`), the `archivedRecords.length === 0` guard in `mergeAndWriteInternal` (`storage.ts:2108` & `2139`) permanently disables both `canSkipUnchangedSnapshot` and `prepareSnapshotAppend`, causing every turn boundary on 10 MiB / 50 MiB compacted sessions to fall back to full `main.jsonl` rewrites + full `rebuildConversationCache()` reads/writes.
+
+Next priorities:
+- **Compacted-session linear append / no-op** (lifting the blanket `archivedRecords.length === 0` fallback when `archiveResult.archivedEntries.length === 0` and sidecar identity is unchanged).
+- **Batch 5**: `goal/session-binding.ts` `refresh()` duplicate `storage.load()` elimination (~30%–33% of remaining reads on uncompacted sessions).

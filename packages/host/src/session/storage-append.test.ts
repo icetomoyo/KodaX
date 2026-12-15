@@ -928,6 +928,149 @@ it('fsyncs durable turn-end UI deltas without rewriting, rolls back on sync fail
     .toEqual(['mid-1', 'end-1', 'end-2']);
 });
 
+it('recovers a torn EOF UI delta at every byte cut under strict reads while still rejecting interior or non-UI corruption', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('ui-delta-torn-eof');
+  await storage.mutateUiHistory('ui-delta-torn-eof', () => [
+    { id: 'ui-1', type: 'info', text: 'committed first notice' },
+  ], { append: true, sync: true });
+  const committedSize = (await fs.stat(mainPath)).size;
+
+  await storage.mutateUiHistory('ui-delta-torn-eof', (history) => [
+    ...history,
+    { id: 'ui-2', type: 'info', text: 'second notice 🎉 '.repeat(4) },
+  ], { append: true, sync: true });
+  const saved = await fs.readFile(mainPath);
+  expect(saved.length).toBeGreaterThan(committedSize + 60);
+
+  // Strict parser must recover every single byte cut of the torn UI delta line.
+  for (let end = committedSize; end < saved.length; end += 1) {
+    const parsed = await readPersistedSessionFile(mainPath, true, saved.toString('utf8', 0, end));
+    expect(parsed?.meta?.uiHistory, `cut at byte ${end}`).toMatchObject([
+      { id: 'ui-1', type: 'info', text: 'committed first notice' },
+    ]);
+  }
+
+  // On-disk strict readFullSnapshot(), load(), and list() recover cleanly after a mid-record crash.
+  await fs.truncate(mainPath, committedSize + 60);
+  const cold = new FileSessionStorage({ sessionsDir });
+  const strictSnapshot = await cold.readFullSnapshot('ui-delta-torn-eof');
+  expect(strictSnapshot?.data.uiHistory).toMatchObject([{ id: 'ui-1', type: 'info', text: 'committed first notice' }]);
+  expect((await cold.load('ui-delta-torn-eof'))?.uiHistory).toMatchObject([{ id: 'ui-1', type: 'info', text: 'committed first notice' }]);
+
+  // Non-UI truncated meta_update and interior corruption still fail closed under strict reads.
+  await fs.writeFile(mainPath, Buffer.concat([saved.subarray(0, committedSize), Buffer.from('\n{"_type":"meta_update","broken":')]));
+  await expect(new FileSessionStorage({ sessionsDir }).readFullSnapshot('ui-delta-torn-eof')).rejects.toMatchObject({ code: 'data_corrupt' });
+  await fs.writeFile(mainPath, Buffer.concat([
+    saved.subarray(0, committedSize + 60),
+    Buffer.from('\n{"_type":"meta_update","title":"Display","activeMessageCount":1}'),
+  ]));
+  await expect(new FileSessionStorage({ sessionsDir }).readFullSnapshot('ui-delta-torn-eof')).rejects.toMatchObject({ code: 'data_corrupt' });
+});
+
+it('tracks exact UTF-8 uiHistoryAppendBytes without digit-width undercount and enforces the 1 MiB cap across error-metadata load and prepared tails', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('ui-delta-exact-budget');
+  const root = path.dirname(sessionsDir);
+  await storage.save('ui-delta-exact-budget', {
+    gitRoot: root,
+    title: 'Display',
+    messages: [{ role: 'user', content: 'hello' }],
+    errorMetadata: { lastError: 'transient', lastErrorTime: 1, consecutiveErrors: 1 },
+  });
+
+  const beforeSize = (await fs.stat(mainPath)).size;
+  const firstChunk = 'a'.repeat(600 * 1024);
+  await storage.mutateUiHistory('ui-delta-exact-budget', () => [
+    { id: 'u-1', type: 'assistant', text: firstChunk },
+  ], { append: true });
+  const afterFirst = await fs.readFile(mainPath, 'utf8');
+  const firstDeltaBytes = Buffer.byteLength(afterFirst, 'utf8') - beforeSize;
+  const lastLine = JSON.parse(afterFirst.trim().split('\n').at(-1)!) as { uiHistoryAppendBytes?: number };
+  expect(lastLine.uiHistoryAppendBytes).toBe(firstDeltaBytes);
+
+  // Cold load through the consecutiveErrors > 0 (no incomplete tools) branch must keep the budget
+  // and reject an over-1-MiB prepared tail uiHistory with data_changed.
+  const cold = new FileSessionStorage({ sessionsDir });
+  expect(await cold.load('ui-delta-exact-budget')).not.toBeNull();
+  const baseline = await cold.prepareSessionAppend('ui-delta-exact-budget');
+  if (!baseline) throw new Error('Missing prepared append baseline');
+  await expect(cold.appendPreparedSessionTail('ui-delta-exact-budget', {
+    baseline,
+    title: 'Display',
+    activeEntryId: baseline.activeEntryId,
+    lineageEntries: [],
+    uiHistory: [
+      { id: 'u-1', type: 'assistant', text: firstChunk },
+      { id: 'u-2', type: 'assistant', text: firstChunk },
+    ],
+  })).rejects.toMatchObject({ code: 'data_changed' });
+});
+
+it('rejects with data_changed when main.jsonl is appended in place during durable UI delta fsync', async () => {
+  const { storage, mainPath } = await setup('ui-delta-sync-inplace-race');
+  spyMainFileSyncs(mainPath, async (sync) => {
+    await sync();
+    await fs.appendFile(mainPath, '\n{"_type":"meta_update","title":"Display","activeMessageCount":1}', 'utf8');
+  });
+
+  await expect(storage.mutateUiHistory('ui-delta-sync-inplace-race', () => [
+    { id: 'sync-race', type: 'info', text: 'race' },
+  ], { append: true, sync: true })).rejects.toMatchObject({ code: 'data_changed' });
+});
+
+it('keeps resume-index valid after durable turn-end UI checkpoints even when presentationOnly count is unchanged', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('ui-delta-resume-index-1');
+  const root = path.dirname(sessionsDir);
+  await storage.save('ui-delta-resume-index-2', {
+    gitRoot: root,
+    title: 'Second',
+    messages: [{ role: 'user', content: 'two' }],
+  });
+  await storage.save('ui-delta-resume-index-3', {
+    gitRoot: root,
+    title: 'Third',
+    messages: [{ role: 'user', content: 'three' }],
+  });
+  await storage.mutateUiHistory('ui-delta-resume-index-1', () => [
+    { id: 'p-1', type: 'info', text: 'initial notice', presentationOnly: true },
+  ], { append: true, sync: true });
+
+  // Build valid resume-index via storage.list().
+  const initialList = await storage.list(root);
+  expect(initialList.find((item) => item.id === 'ui-delta-resume-index-1')?.msgCount).toBe(2);
+
+  // 1. Modify presentationOnly content with count unchanged via durable turn-end checkpoint.
+  await storage.mutateUiHistory('ui-delta-resume-index-1', () => [
+    { id: 'p-1', type: 'info', text: 'updated notice text', presentationOnly: true },
+  ], { append: true, sync: true });
+
+  const open = fs.open;
+  let openedJsonl = 0;
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    if (String(file).endsWith('.jsonl')) openedJsonl += 1;
+    return open(file, flags, mode);
+  });
+  const afterUpdate = await listCliResumeSessions({ sessionsDir, projectRoot: root });
+  expect(afterUpdate.find((item) => item.id === 'ui-delta-resume-index-1')?.msgCount).toBe(2);
+  expect(openedJsonl).toBe(0);
+  vi.restoreAllMocks();
+
+  // 2. Unsynced mid-run UI update followed by unchanged durable turn-end checkpoint also refreshes marker.
+  await storage.mutateUiHistory('ui-delta-resume-index-1', () => [
+    { id: 'p-1', type: 'info', text: 'mid-run notice text', presentationOnly: true },
+  ], { append: true });
+  await storage.mutateUiHistory('ui-delta-resume-index-1', (history) => [...history], { append: true, sync: true });
+
+  let openedJsonlAfterNoopSync = 0;
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    if (String(file).endsWith('.jsonl')) openedJsonlAfterNoopSync += 1;
+    return open(file, flags, mode);
+  });
+  const afterNoopSync = await listCliResumeSessions({ sessionsDir, projectRoot: root });
+  expect(afterNoopSync.find((item) => item.id === 'ui-delta-resume-index-1')?.msgCount).toBe(2);
+  expect(openedJsonlAfterNoopSync).toBe(0);
+  expect(mainPath.endsWith('.jsonl')).toBe(true);
+});
+
 it('does not skip unchanged-message saves when errorMetadata is explicitly cleared', async () => {
   const { storage, sessionsDir } = await setup('noop-clear-error');
   const root = path.dirname(sessionsDir);

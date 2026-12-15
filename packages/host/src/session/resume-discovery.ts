@@ -277,7 +277,7 @@ function applyMetaUpdate(
 ): Record<string, unknown> {
   if (update._type !== 'meta_update') return meta;
   const hasPresentationCount = typeof update.presentationOnlyHistoryCount === 'number'
-    && Number.isInteger(update.presentationOnlyHistoryCount)
+    && Number.isSafeInteger(update.presentationOnlyHistoryCount)
     && update.presentationOnlyHistoryCount >= 0;
   const next: Record<string, unknown> = {
     ...meta,

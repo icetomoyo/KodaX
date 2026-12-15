@@ -1,5 +1,5 @@
 import fs from 'fs/promises';
-import { encodeSnapshotTail } from './snapshot-tail.js';
+import { encodeSnapshotTail, encodeUiHistoryDeltaLine } from './snapshot-tail.js';
 import fsSync from 'fs';
 import path from 'path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -270,6 +270,29 @@ async function appendSnapshot(
   }
 }
 
+async function verifySyncedMainFilePath(
+  filePath: string,
+  expectedIdentity: StableFileIdentity,
+  label: string,
+): Promise<void> {
+  let pathStat: fsSync.BigIntStats;
+  try {
+    pathStat = await fs.lstat(filePath, { bigint: true });
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new SessionReadError('data_changed', `Session changed during ${label} sync.`);
+    }
+    throw error;
+  }
+  if (
+    !pathStat.isFile()
+    || pathStat.nlink !== 1n
+    || !sameStableFileIdentity(expectedIdentity, stableFileIdentity(pathStat))
+  ) {
+    throw new SessionReadError('data_changed', `Session changed during ${label} sync.`);
+  }
+}
+
 async function syncExistingSessionFile(
   filePath: string,
   expectedIdentity: StableFileIdentity,
@@ -292,22 +315,7 @@ async function syncExistingSessionFile(
   } finally {
     await handle.close();
   }
-  let pathStat: fsSync.BigIntStats;
-  try {
-    pathStat = await fs.lstat(filePath, { bigint: true });
-  } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new SessionReadError('data_changed', 'Session changed during snapshot sync.');
-    }
-    throw error;
-  }
-  if (
-    !pathStat.isFile()
-    || pathStat.nlink !== 1n
-    || !sameStableFileIdentity(syncedIdentity, stableFileIdentity(pathStat))
-  ) {
-    throw new SessionReadError('data_changed', 'Session changed during snapshot sync.');
-  }
+  await verifySyncedMainFilePath(filePath, syncedIdentity, 'snapshot');
   return syncedIdentity;
 }
 
@@ -318,6 +326,7 @@ async function appendSyncedMainFile(
 ): Promise<StableFileIdentity | undefined> {
   const file = await fs.lstat(filePath, { bigint: true });
   if (!file.isFile() || file.nlink !== 1n) return undefined;
+  const bytes = Buffer.from(content, 'utf8');
   let syncedIdentity: StableFileIdentity;
   const handle = await fs.open(filePath, 'r+');
   try {
@@ -326,28 +335,34 @@ async function appendSyncedMainFile(
       throw new SessionReadError('data_changed', 'Session changed before display-history sync.');
     }
     if (stat.nlink !== 1n) return undefined;
-    await writeSnapshotBytes(handle, Buffer.from(content, 'utf8'), Number(stat.size));
-    syncedIdentity = stableFileIdentity(await handle.stat({ bigint: true }));
+    const expectedSize = stat.size + BigInt(bytes.length);
+    await writeSnapshotBytes(handle, bytes, Number(stat.size));
+    const afterStat = await handle.stat({ bigint: true });
+    if (afterStat.size !== expectedSize) {
+      throw new SessionReadError('data_changed', 'Session changed during display-history sync.');
+    }
+    syncedIdentity = stableFileIdentity(afterStat);
   } finally {
     await handle.close();
   }
-  let pathStat: fsSync.BigIntStats;
-  try {
-    pathStat = await fs.lstat(filePath, { bigint: true });
-  } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new SessionReadError('data_changed', 'Session changed during display-history sync.');
-    }
-    throw error;
-  }
-  if (
-    !pathStat.isFile()
-    || pathStat.nlink !== 1n
-    || !sameStableFileIdentity(syncedIdentity, stableFileIdentity(pathStat))
-  ) {
-    throw new SessionReadError('data_changed', 'Session changed during display-history sync.');
-  }
+  await verifySyncedMainFilePath(filePath, syncedIdentity, 'display-history');
   return syncedIdentity;
+}
+
+function encodeStabilizedUiHistoryDelta(
+  recordBase: Omit<PersistedMetaUpdateLine, '_type' | 'uiHistoryAppendBytes'>
+    & Required<Pick<PersistedMetaUpdateLine, 'uiHistorySkip' | 'uiHistoryKeep' | 'uiHistoryTail'>>,
+  baseAppendBytes: number,
+): { readonly appended: string; readonly appendBytes: number } {
+  let appendBytes = baseAppendBytes;
+  let appended = '';
+  for (let pass = 0; pass < 3; pass += 1) {
+    appended = encodeUiHistoryDeltaLine({ ...recordBase, uiHistoryAppendBytes: appendBytes });
+    const exact = baseAppendBytes + Buffer.byteLength(appended, 'utf8');
+    if (exact === appendBytes) break;
+    appendBytes = exact;
+  }
+  return { appended, appendBytes };
 }
 
 let sessionTempSequence = 0;
@@ -2440,22 +2455,44 @@ export class FileSessionStorage implements KodaXSessionStorage {
       const nextPresentationOnlyHistoryCount = preparedDelta.uiHistory === undefined
         ? cached.presentationOnlyHistoryCount
         : countResumableSessionItems(0, preparedDelta.uiHistory);
-      const nextUiHistoryAppendBytes = preparedDelta.uiHistory === undefined
-        ? cached.uiHistoryAppendBytes
-        : (cached.uiHistoryAppendBytes ?? 0) + Buffer.byteLength(JSON.stringify(preparedDelta.uiHistory), 'utf8');
-      const metaUpdate: PersistedMetaUpdateLine = {
+      const baseUiHistoryAppendBytes = cached.uiHistoryAppendBytes ?? 0;
+      const metaUpdateBase: PersistedMetaUpdateLine = {
         _type: 'meta_update',
         lastMessageAt: latestSessionMessageAt(newLineage, cached.lastMessageAt),
         title: preparedDelta.title,
         activeEntryId: preparedDelta.activeEntryId,
         activeMessageCount: nextActiveMessageCount,
         presentationOnlyHistoryCount: nextPresentationOnlyHistoryCount,
-        ...(nextUiHistoryAppendBytes ? { uiHistoryAppendBytes: nextUiHistoryAppendBytes } : {}),
         ...(preparedDelta.uiHistory !== undefined ? { uiHistory: [...preparedDelta.uiHistory] } : {}),
         ...(preparedDelta.scope !== undefined ? { scope: preparedDelta.scope } : {}),
         lineageIdentityFilterHash: nextLineageIdentityFilterHash,
       };
-      parts.push(JSON.stringify(metaUpdate));
+      let nextUiHistoryAppendBytes = baseUiHistoryAppendBytes;
+      let metaUpdateLine = '';
+      if (preparedDelta.uiHistory !== undefined) {
+        for (let pass = 0; pass < 3; pass += 1) {
+          metaUpdateLine = JSON.stringify({
+            ...metaUpdateBase,
+            uiHistoryAppendBytes: nextUiHistoryAppendBytes,
+          });
+          const exact = baseUiHistoryAppendBytes + Buffer.byteLength(metaUpdateLine, 'utf8') + 1;
+          if (exact === nextUiHistoryAppendBytes) break;
+          nextUiHistoryAppendBytes = exact;
+        }
+        if (nextUiHistoryAppendBytes > UI_HISTORY_APPEND_LIMIT_BYTES) {
+          throw new SessionReadError(
+            'data_changed',
+            `Prepared Session display-history tail for ${id} exceeds the append limit; use appendSessionDelta()`,
+          );
+        }
+      } else {
+        metaUpdateLine = JSON.stringify({
+          ...metaUpdateBase,
+          ...(nextUiHistoryAppendBytes > 0 ? { uiHistoryAppendBytes: nextUiHistoryAppendBytes } : {}),
+        });
+      }
+      const metaUpdate = metaUpdateBase;
+      parts.push(metaUpdateLine);
 
       const appendedContent = `\n${parts.join('\n')}`;
       const nextResumeItemCount = nextActiveMessageCount + nextPresentationOnlyHistoryCount;
@@ -2746,6 +2783,36 @@ export class FileSessionStorage implements KodaXSessionStorage {
     return found;
   }
 
+  private async refreshUiDeltaResumeIndex(
+    id: string,
+    filePath: string,
+    title: string,
+    createdAt: string | undefined,
+    scope: SessionData['scope'] | undefined,
+    surface: string | undefined,
+    lastMessageAt: string | undefined,
+    resumeItemCount: number,
+    phase: 'prepare' | 'commit',
+  ): Promise<void> {
+    const targetsActiveSession = path.basename(path.dirname(filePath)) !== 'archived';
+    const resumable = targetsActiveSession && (scope ?? 'user') !== 'managed-task-worker' && resumeItemCount > 0;
+    const resumeProjectDir = resumeIndexProjectDir(filePath);
+    const resumeEntry = createResumeIndexEntry(id, title, resumeItemCount, createdAt, surface, lastMessageAt);
+    try {
+      if (phase === 'prepare') {
+        if (resumable) await prepareResumeIndexEntry(resumeProjectDir, resumeEntry);
+      } else {
+        await commitResumeIndexEntry(resumeProjectDir, resumeEntry, resumable);
+      }
+    } catch (error: unknown) {
+      reportStorageDiagnostic(
+        'warn',
+        `Unable to ${phase === 'prepare' ? 'prepare' : 'refresh'} the resume index for ${id}.`,
+        error,
+      );
+    }
+  }
+
   /**
    * Append the display-history change as one `meta_update`. Returns false
    * before writing anything when a full rewrite is needed instead.
@@ -2762,6 +2829,10 @@ export class FileSessionStorage implements KodaXSessionStorage {
       || existing.filePath !== filePath || this.isDraft(id)) return false;
     const current = await statStableFileIdentity(filePath);
     if (current === null || !sameStableFileIdentity(current, cached.mainIdentity)) return false;
+    const baseAppendBytes = cached.uiHistoryAppendBytes ?? existing.uiHistoryAppendBytes ?? 0;
+    if (baseAppendBytes > UI_HISTORY_APPEND_LIMIT_BYTES) return false;
+    const nextPresentationOnlyHistoryCount = countResumableSessionItems(0, next);
+    const createdAt = existing.createdAt ?? this.createdAts.get(id);
     const { skip, keep, tail } = uiHistoryDelta(existing.data.uiHistory ?? [], next);
     if (tail.length === 0 && skip === 0 && keep === (existing.data.uiHistory ?? []).length) {
       if (sync) {
@@ -2773,15 +2844,15 @@ export class FileSessionStorage implements KodaXSessionStorage {
           const syncedIdentity = await syncExistingSessionFile(filePath, current);
           if (syncedIdentity === undefined) return false;
           this.syncedMainIdentities.set(id, { filePath, identity: syncedIdentity });
+          await this.refreshUiDeltaResumeIndex(
+            id, filePath, existing.data.title, createdAt, cached.scope, cached.surface,
+            cached.lastMessageAt, cached.activeMessageCount + nextPresentationOnlyHistoryCount, 'commit',
+          );
         }
       }
       return true;
     }
-    const nextPresentationOnlyHistoryCount = countResumableSessionItems(0, next);
-    const baseAppendBytes = cached.uiHistoryAppendBytes ?? existing.uiHistoryAppendBytes ?? 0;
-    // Discovery reads only the last line, so it repeats the effective metadata.
-    const recordBase: PersistedMetaUpdateLine = {
-      _type: 'meta_update',
+    const { appended, appendBytes } = encodeStabilizedUiHistoryDelta({
       title: existing.data.title,
       activeMessageCount: cached.activeMessageCount,
       presentationOnlyHistoryCount: nextPresentationOnlyHistoryCount,
@@ -2793,58 +2864,41 @@ export class FileSessionStorage implements KodaXSessionStorage {
       uiHistorySkip: skip,
       uiHistoryKeep: keep,
       uiHistoryTail: tail,
-    };
-    const estimatedBytes = baseAppendBytes + Buffer.byteLength(`\n${JSON.stringify({ ...recordBase, uiHistoryAppendBytes: baseAppendBytes })}`, 'utf8');
-    const record: PersistedMetaUpdateLine = {
-      ...recordBase,
-      uiHistoryAppendBytes: estimatedBytes,
-    };
-    const appended = `\n${JSON.stringify(record)}`;
-    const appendBytes = baseAppendBytes + Buffer.byteLength(appended, 'utf8');
+    }, baseAppendBytes);
     if (appendBytes > UI_HISTORY_APPEND_LIMIT_BYTES) return false;
     const priorBoundary = cached.bundleBoundaryRevision === undefined && cached.scriptAppend
       ? undefined : await readStableSessionBundleBoundarySnapshotAtPath(this.sessionsDir, id, filePath, true);
     if (cached.bundleBoundaryRevision !== undefined && priorBoundary?.revision !== cached.bundleBoundaryRevision) {
       return false;
     }
-    const updateResumeIndex = nextPresentationOnlyHistoryCount !== cached.presentationOnlyHistoryCount;
-    const targetsActiveSession = path.basename(path.dirname(filePath)) !== 'archived';
-    const nextScope = cached.scope ?? 'user';
+    const updateResumeIndex = sync || nextPresentationOnlyHistoryCount !== cached.presentationOnlyHistoryCount;
     const nextResumeItemCount = cached.activeMessageCount + nextPresentationOnlyHistoryCount;
-    const resumable = targetsActiveSession
-      && nextScope !== 'managed-task-worker'
-      && nextResumeItemCount > 0;
-    const resumeProjectDir = resumeIndexProjectDir(filePath);
-    const resumeEntry = createResumeIndexEntry(
-      id,
-      existing.data.title,
-      nextResumeItemCount,
-      existing.createdAt ?? this.createdAts.get(id),
-      cached.surface,
-      cached.lastMessageAt,
-    );
-    if (updateResumeIndex && resumable) {
-      try {
-        await prepareResumeIndexEntry(resumeProjectDir, resumeEntry);
-      } catch (error: unknown) {
-        reportStorageDiagnostic('warn', `Unable to prepare the resume index for ${id}.`, error);
-      }
+    if (updateResumeIndex) {
+      await this.refreshUiDeltaResumeIndex(
+        id, filePath, existing.data.title, createdAt, cached.scope, cached.surface,
+        cached.lastMessageAt, nextResumeItemCount, 'prepare',
+      );
     }
     let postAppendIdentity: StableFileIdentity | undefined;
     if (sync) {
-      const syncedIdentity = await appendSyncedMainFile(filePath, current, appended);
-      if (syncedIdentity === undefined) return false;
-      this.syncedMainIdentities.set(id, { filePath, identity: syncedIdentity });
-      postAppendIdentity = syncedIdentity;
+      try {
+        const syncedIdentity = await appendSyncedMainFile(filePath, current, appended);
+        if (syncedIdentity === undefined) return false;
+        this.syncedMainIdentities.set(id, { filePath, identity: syncedIdentity });
+        postAppendIdentity = syncedIdentity;
+      } catch (error: unknown) {
+        this.syncedMainIdentities.delete(id);
+        this.appendState.delete(id);
+        throw error;
+      }
     } else {
       await this.appendUnsyncedMainFile(id, filePath, appended);
     }
     if (updateResumeIndex) {
-      try {
-        await commitResumeIndexEntry(resumeProjectDir, resumeEntry, resumable);
-      } catch (error: unknown) {
-        reportStorageDiagnostic('warn', `Unable to refresh the resume index for ${id}.`, error);
-      }
+      await this.refreshUiDeltaResumeIndex(
+        id, filePath, existing.data.title, createdAt, cached.scope, cached.surface,
+        cached.lastMessageAt, nextResumeItemCount, 'commit',
+      );
     }
     try {
       if (priorBoundary) await this.updateConversationCacheAfterAppend(
@@ -3701,7 +3755,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           this.syncAppendState(id, latest.data, {
             filePath: latest.filePath,
             mainIdentity: latest.mainIdentity,
-          });
+          }, latest.activeMessageCount, latest.uiHistoryAppendBytes);
           current = latest.data;
           return;
         }

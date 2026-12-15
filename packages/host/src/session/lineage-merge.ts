@@ -17,6 +17,7 @@ import {
   type PersistedArtifactLedgerLine,
   type PersistedExtensionRecordLine,
   type PersistedLineageEntryLine,
+  type PersistedMetaUpdateLine,
   type PersistedSessionMeta,
   type PersistedSessionSnapshot,
   type ResolvedSessionSnapshot,
@@ -927,6 +928,47 @@ export function createResumeIndexEntry(
   };
 }
 
+function applyMetaUpdateToSnapshot(
+  snapshot: PersistedSessionSnapshot,
+  parsed: PersistedMetaUpdateLine,
+  lineBytes: number,
+): void {
+  const meta = snapshot.meta;
+  if (!meta) return;
+  if (parsed.title !== undefined) meta.title = parsed.title;
+  if (parsed.tag !== undefined) meta.tag = parsed.tag;
+  if (parsed.activeEntryId !== undefined) meta.activeEntryId = parsed.activeEntryId;
+  if (parsed.activeMessageCount !== undefined) meta.activeMessageCount = parsed.activeMessageCount;
+  if (parsed.uiHistory !== undefined) {
+    snapshot.hasUiHistoryUpdate = true;
+    snapshot.hasFullUiHistoryUpdate = true;
+    meta.uiHistory = normalizeKodaXSessionUiHistory(parsed.uiHistory);
+    snapshot.uiHistoryAppendBytes = Math.max(
+      parsed.uiHistoryAppendBytes ?? 0,
+      (snapshot.uiHistoryAppendBytes ?? 0) + lineBytes,
+    );
+  }
+  if (parsed.uiHistoryTail !== undefined) {
+    snapshot.hasUiHistoryUpdate = true;
+    meta.uiHistory = foldUiHistoryDelta(meta.uiHistory, parsed);
+    snapshot.uiHistoryAppendBytes = Math.max(
+      parsed.uiHistoryAppendBytes ?? 0,
+      (snapshot.uiHistoryAppendBytes ?? 0) + lineBytes,
+    );
+  }
+  if (parsed.uiHistoryAppendBytes !== undefined) {
+    snapshot.uiHistoryAppendBytes = Math.max(
+      snapshot.uiHistoryAppendBytes ?? 0,
+      parsed.uiHistoryAppendBytes,
+    );
+  }
+  if (parsed.scope !== undefined) meta.scope = parsed.scope as KodaXSessionScope;
+  if (parsed.lineageIdentityFilterHash !== undefined) {
+    meta.lineageIdentityFilterHash = parsed.lineageIdentityFilterHash;
+  }
+  if (parsed.lastMessageAt !== undefined) meta.lastMessageAt = parsed.lastMessageAt;
+}
+
 export async function readPersistedSessionFile(
   filePath: string,
   strict = false,
@@ -1022,36 +1064,7 @@ export async function readPersistedSessionFile(
 
       // meta_update: white-list merge into existing meta (append-only hot path support)
       if (isPersistedMetaUpdateLine(parsed)) {
-        if (snapshot.meta) {
-          if (parsed.title !== undefined) snapshot.meta.title = parsed.title;
-          if (parsed.tag !== undefined) snapshot.meta.tag = parsed.tag;
-          if (parsed.activeEntryId !== undefined) snapshot.meta.activeEntryId = parsed.activeEntryId;
-          if (parsed.activeMessageCount !== undefined) snapshot.meta.activeMessageCount = parsed.activeMessageCount;
-          if (parsed.uiHistory !== undefined) {
-            snapshot.hasUiHistoryUpdate = true;
-            snapshot.hasFullUiHistoryUpdate = true;
-            snapshot.meta.uiHistory = normalizeKodaXSessionUiHistory(parsed.uiHistory);
-            snapshot.uiHistoryAppendBytes = parsed.uiHistoryAppendBytes
-              ?? ((snapshot.uiHistoryAppendBytes ?? 0) + Buffer.byteLength(lines[index]!, 'utf8') + 1);
-          }
-          if (parsed.uiHistoryTail !== undefined) {
-            snapshot.hasUiHistoryUpdate = true;
-            snapshot.meta.uiHistory = foldUiHistoryDelta(snapshot.meta.uiHistory, parsed);
-            snapshot.uiHistoryAppendBytes = parsed.uiHistoryAppendBytes
-              ?? ((snapshot.uiHistoryAppendBytes ?? 0) + Buffer.byteLength(lines[index]!, 'utf8') + 1);
-          }
-          if (parsed.uiHistoryAppendBytes !== undefined) {
-            snapshot.uiHistoryAppendBytes = Math.max(
-              snapshot.uiHistoryAppendBytes ?? 0,
-              parsed.uiHistoryAppendBytes,
-            );
-          }
-          if (parsed.scope !== undefined) snapshot.meta.scope = parsed.scope as KodaXSessionScope;
-          if (parsed.lineageIdentityFilterHash !== undefined) {
-            snapshot.meta.lineageIdentityFilterHash = parsed.lineageIdentityFilterHash;
-          }
-          if (parsed.lastMessageAt !== undefined) snapshot.meta.lastMessageAt = parsed.lastMessageAt;
-        }
+        applyMetaUpdateToSnapshot(snapshot, parsed, Buffer.byteLength(lines[index]!, 'utf8') + 1);
         continue;
       }
 

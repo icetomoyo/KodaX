@@ -30,12 +30,12 @@ export function countEffectiveResumableSessionItems(
     readonly presentationOnlyHistoryCount?: unknown;
   },
 ): number {
-  const canonicalCount = Number.isInteger(activeMessageCount) && activeMessageCount >= 0
+  const canonicalCount = Number.isSafeInteger(activeMessageCount) && activeMessageCount >= 0
     ? activeMessageCount
     : 0;
   if (
     typeof meta.presentationOnlyHistoryCount === 'number'
-    && Number.isInteger(meta.presentationOnlyHistoryCount)
+    && Number.isSafeInteger(meta.presentationOnlyHistoryCount)
     && meta.presentationOnlyHistoryCount >= 0
   ) {
     return canonicalCount + meta.presentationOnlyHistoryCount;
