@@ -175,12 +175,14 @@ interface SnapshotAppend {
 
 interface SnapshotAppendCommit {
   readonly content: string;
-  readonly committedIdentity?: StableFileIdentity;
+  readonly committedIdentity: StableFileIdentity;
 }
 
 interface SessionWriteOptions {
   readonly createdAt?: string;
   readonly exactTargetPath?: string;
+  /** Expected pre-write main-file identity for existing non-draft sessions. */
+  readonly expectedMainIdentity?: StableFileIdentity;
   readonly verifiedTopology?: SessionTopologyIdentity;
   readonly conversationLineage?: KodaXSessionLineage;
   /** Sidecar identities verified when `conversationLineage` already includes all archived entries and archive markers. */
@@ -234,7 +236,9 @@ function canSkipUnchangedSnapshot(
 
 async function writeSnapshotBytes(
   handle: fs.FileHandle, bytes: Buffer, offset: number,
-): Promise<void> {
+): Promise<StableFileIdentity> {
+  const expectedSize = BigInt(offset) + BigInt(bytes.length);
+  let afterWriteIdentity: StableFileIdentity;
   try {
     let written = 0;
     while (written < bytes.length) {
@@ -242,8 +246,14 @@ async function writeSnapshotBytes(
       if (!bytesWritten) throw new Error('Session snapshot append made no progress.');
       written += bytesWritten;
     }
+    const afterWriteStat = await handle.stat({ bigint: true });
+    if (afterWriteStat.size !== expectedSize) {
+      throw new SessionReadError('data_changed', 'Session changed during snapshot write.');
+    }
+    afterWriteIdentity = stableFileIdentity(afterWriteStat);
     await handle.sync();
   } catch (error) {
+    if (error instanceof SessionReadError) throw error;
     try {
       await handle.truncate(offset);
       await handle.sync();
@@ -252,13 +262,32 @@ async function writeSnapshotBytes(
     }
     throw error;
   }
+  const afterSyncStat = await handle.stat({ bigint: true });
+  const afterSyncIdentity = stableFileIdentity(afterSyncStat);
+  if (
+    afterSyncStat.size !== expectedSize
+    || !sameStableFileIdentity(afterWriteIdentity, afterSyncIdentity)
+  ) {
+    throw new SessionReadError('data_changed', 'Session changed during snapshot sync.');
+  }
+  return afterSyncIdentity;
 }
 
 async function appendSnapshot(
   filePath: string, append: SnapshotAppend, meta: ReturnType<typeof createSessionMeta>,
 ): Promise<SnapshotAppendCommit | undefined> {
-  const file = await fs.lstat(filePath, { bigint: true });
+  let file: fsSync.BigIntStats;
+  try {
+    file = await fs.lstat(filePath, { bigint: true });
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new SessionReadError('data_changed', 'Session disappeared before snapshot append.');
+    }
+    throw error;
+  }
   if (!file.isFile() || file.nlink !== 1n) return;
+  let content: string;
+  let committedIdentity: StableFileIdentity;
   const handle = await fs.open(filePath, 'r+');
   try {
     const stat = await handle.stat({ bigint: true });
@@ -266,7 +295,7 @@ async function appendSnapshot(
       throw new SessionReadError('data_changed', 'Session changed before snapshot append.');
     }
     if (stat.nlink !== 1n) return;
-    const content = encodeSnapshotTail(append.tail.map(toLineageEntryLine), {
+    content = encodeSnapshotTail(append.tail.map(toLineageEntryLine), {
       title: meta.title, scope: meta.scope,
       activeEntryId: meta.activeEntryId, activeMessageCount: meta.activeMessageCount,
       presentationOnlyHistoryCount: countResumableSessionItems(0, meta.uiHistory),
@@ -274,19 +303,12 @@ async function appendSnapshot(
       lastMessageAt: meta.lastMessageAt, lineageIdentityFilterHash: meta.lineageIdentityFilterHash,
     });
     const bytes = Buffer.from(content, 'utf8');
-    const expectedSize = stat.size + BigInt(bytes.length);
-    await writeSnapshotBytes(handle, bytes, Number(stat.size));
-    const afterStat = await handle.stat({ bigint: true });
-    const committedIdentity = afterStat.size === expectedSize
-      ? stableFileIdentity(afterStat)
-      : undefined;
-    return {
-      content,
-      ...(committedIdentity !== undefined ? { committedIdentity } : {}),
-    };
+    committedIdentity = await writeSnapshotBytes(handle, bytes, Number(stat.size));
   } finally {
     await handle.close();
   }
+  await verifySyncedMainFilePath(filePath, committedIdentity, 'snapshot append');
+  return { content, committedIdentity };
 }
 
 async function verifySyncedMainFilePath(
@@ -354,13 +376,7 @@ async function appendSyncedMainFile(
       throw new SessionReadError('data_changed', 'Session changed before display-history sync.');
     }
     if (stat.nlink !== 1n) return undefined;
-    const expectedSize = stat.size + BigInt(bytes.length);
-    await writeSnapshotBytes(handle, bytes, Number(stat.size));
-    const afterStat = await handle.stat({ bigint: true });
-    if (afterStat.size !== expectedSize) {
-      throw new SessionReadError('data_changed', 'Session changed during display-history sync.');
-    }
-    syncedIdentity = stableFileIdentity(afterStat);
+    syncedIdentity = await writeSnapshotBytes(handle, bytes, Number(stat.size));
   } finally {
     await handle.close();
   }
@@ -1771,8 +1787,8 @@ export class FileSessionStorage implements KodaXSessionStorage {
   private async rebuildConversationCache(
     id: string,
     mainPath: string,
-    lineage: KodaXSessionLineage | undefined,
-    runtimeInfo: KodaXSessionRuntimeInfo | undefined,
+    lineage?: KodaXSessionLineage,
+    runtimeInfo?: KodaXSessionRuntimeInfo,
     records: readonly KodaXExtensionSessionRecord[] = [],
     verifiedArchiveSidecars?: ArchiveSidecarIdentities,
     expectedFilterHash?: string,
@@ -1998,9 +2014,26 @@ export class FileSessionStorage implements KodaXSessionStorage {
     this.hotReadSnapshot = { id, snapshot };
   }
 
+  private matchingHotReadSnapshot(
+    id: string,
+    expectedIdentity: StableFileIdentity,
+  ): ResolvedSessionSnapshot | undefined {
+    const cached = this.hotReadSnapshot;
+    return cached !== undefined
+      && cached.id === id
+      && cached.snapshot.mainIdentity !== undefined
+      && sameStableFileIdentity(cached.snapshot.mainIdentity, expectedIdentity)
+      ? cached.snapshot
+      : undefined;
+  }
+
   private async tryReadHotSnapshotForHostSave(id: string): Promise<ResolvedSessionSnapshot | null> {
     const cached = this.hotReadSnapshot;
-    if (cached === undefined || cached.id !== id) return null;
+    if (cached === undefined) return null;
+    if (cached.id !== id) {
+      this.hotReadSnapshot = undefined;
+      return null;
+    }
     const snap = cached.snapshot;
     if (
       snap.mainIdentity === undefined
@@ -2082,7 +2115,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     id: string,
     filePath: string,
     context: string,
-    allowDataChanged = false,
+    bestEffortPostWrite = false,
   ): Promise<StableSessionBundleBoundarySnapshot | undefined> {
     try {
       return await readStableSessionBundleBoundarySnapshotAtPath(
@@ -2093,7 +2126,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       );
     } catch (error: unknown) {
       if (
-        !allowDataChanged
+        !bestEffortPostWrite
         && (error instanceof SessionReadError || !isTransientBoundaryProbeError(error))
       ) {
         throw error;
@@ -2226,7 +2259,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     data: SessionData,
     options: SessionWriteOptions,
   ): Promise<string> {
-    const { createdAt, exactTargetPath, verifiedTopology = this.verifiedLocationTopology(id),
+    const { createdAt, exactTargetPath, expectedMainIdentity, verifiedTopology = this.verifiedLocationTopology(id),
       conversationLineage, verifiedArchiveSidecars, canonicalObserver, append } = options;
     const dir = exactTargetPath
       ? path.dirname(exactTargetPath)
@@ -2288,10 +2321,23 @@ export class FileSessionStorage implements KodaXSessionStorage {
       }
     }
     const changesLocation = !fsSync.existsSync(targetPath);
+    if (changesLocation && expectedMainIdentity !== undefined) {
+      this.invalidateHotReadSnapshot(id);
+      throw new SessionReadError(
+        'data_changed',
+        `Session main file disappeared before write for ${id}.`,
+      );
+    }
     this.syncedMainIdentities.delete(id);
-    const appendCommit = !changesLocation && append
-      ? await appendSnapshot(targetPath, append, meta)
-      : undefined;
+    let appendCommit: SnapshotAppendCommit | undefined;
+    if (!changesLocation && append) {
+      try {
+        appendCommit = await appendSnapshot(targetPath, append, meta);
+      } catch (error: unknown) {
+        this.invalidateHotReadSnapshot(id);
+        throw error;
+      }
+    }
     const appendedContent = appendCommit?.content;
     const write = async (): Promise<void> => {
       try {
@@ -2322,6 +2368,16 @@ export class FileSessionStorage implements KodaXSessionStorage {
           }
         } finally {
           await handle.close();
+        }
+        if (expectedMainIdentity !== undefined) {
+          const beforeRename = await statStableFileIdentity(targetPath);
+          if (beforeRename === null || !sameStableFileIdentity(beforeRename, expectedMainIdentity)) {
+            this.invalidateHotReadSnapshot(id);
+            throw new SessionReadError(
+              'data_changed',
+              `Session main file changed before commit for ${id}.`,
+            );
+          }
         }
         canonicalObserver?.beginTiming('rename');
         canonicalObserver?.beforeCommit();
@@ -2355,17 +2411,14 @@ export class FileSessionStorage implements KodaXSessionStorage {
     } else if (appendedContent === undefined) {
       await write();
     }
-    const syncedIdentity = await statStableFileIdentity(targetPath);
+    const syncedIdentity = appendCommit !== undefined
+      ? appendCommit.committedIdentity
+      : await statStableFileIdentity(targetPath);
     if (syncedIdentity !== null) {
       this.syncedMainIdentities.set(id, { filePath: targetPath, identity: syncedIdentity });
     }
-    if (
-      appendCommit !== undefined
-      && appendCommit.committedIdentity !== undefined
-      && syncedIdentity !== null
-      && sameStableFileIdentity(appendCommit.committedIdentity, syncedIdentity)
-    ) {
-      options.onAppendCommitted?.({ content: appendCommit.content, identity: syncedIdentity });
+    if (appendCommit !== undefined) {
+      options.onAppendCommitted?.({ content: appendCommit.content, identity: appendCommit.committedIdentity });
     } else {
       this.invalidateHotReadSnapshot(id);
     }
@@ -2820,19 +2873,17 @@ export class FileSessionStorage implements KodaXSessionStorage {
       }
     }
     let committedAppend: { readonly content: string; readonly identity: StableFileIdentity } | undefined;
+    const expectedMainIdentity = existing !== null && !this.isDraft(id) ? existing.mainIdentity : undefined;
     const targetPath = await this.writeSessionInternal(id, persisted, {
-      createdAt: existing?.createdAt, exactTargetPath: existing?.filePath,
+      createdAt: existing?.createdAt, exactTargetPath: existing?.filePath, expectedMainIdentity,
       verifiedTopology, conversationLineage, verifiedArchiveSidecars, append,
       onAppendCommitted: (commit) => { committedAppend = commit; },
     });
     this.drafts.delete(id);
     const postWriteIdentity = await statStableFileIdentity(targetPath);
     if (append !== undefined && committedAppend !== undefined) {
-      const hotBase = this.hotReadSnapshot?.id === id
-        && this.hotReadSnapshot.snapshot.mainIdentity !== undefined
-        && sameStableFileIdentity(this.hotReadSnapshot.snapshot.mainIdentity, append.identity)
-        ? this.hotReadSnapshot.snapshot
-        : (allowHotReadCache ? existing ?? undefined : undefined);
+      const hotBase = this.matchingHotReadSnapshot(id, append.identity)
+        ?? (allowHotReadCache ? existing ?? undefined : undefined);
       this.advanceHotReadSnapshot(
         id,
         hotBase,
@@ -3537,11 +3588,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     if (updateResumeIndex) {
       await this.refreshUiDeltaResumeIndex({ ...resumeIndexBase, phase: 'prepare' });
     }
-    const hotBeforeUiAppend = this.hotReadSnapshot?.id === id
-      && this.hotReadSnapshot.snapshot.mainIdentity !== undefined
-      && sameStableFileIdentity(this.hotReadSnapshot.snapshot.mainIdentity, current)
-      ? this.hotReadSnapshot.snapshot
-      : undefined;
+    const hotBeforeUiAppend = sync ? this.matchingHotReadSnapshot(id, current) : undefined;
     let postAppendIdentity: StableFileIdentity | undefined;
     if (sync) {
       try {
@@ -3585,22 +3632,17 @@ export class FileSessionStorage implements KodaXSessionStorage {
       }
       const nextMainIdentity = postAppendIdentity ?? (await statStableFileIdentity(filePath) ?? undefined);
       this.advanceGoalStateCache(id, filePath, current, nextMainIdentity);
-      const exactUiAppendIdentity = nextMainIdentity !== undefined && (
-        sync
-          ? postAppendIdentity !== undefined
-          : (
-              nextMainIdentity.dev === current.dev
-              && nextMainIdentity.ino === current.ino
-              && nextMainIdentity.size === current.size + BigInt(Buffer.byteLength(appended, 'utf8'))
-            )
-      ) ? nextMainIdentity : undefined;
-      this.advanceHotReadSnapshot(
-        id,
-        hotBeforeUiAppend,
-        appended,
-        exactUiAppendIdentity,
-        hotBeforeUiAppend?.data.errorMetadata,
-      );
+      if (sync && postAppendIdentity !== undefined) {
+        this.advanceHotReadSnapshot(
+          id,
+          hotBeforeUiAppend,
+          appended,
+          postAppendIdentity,
+          hotBeforeUiAppend?.data.errorMetadata,
+        );
+      } else {
+        this.invalidateHotReadSnapshot(id);
+      }
       // The canonical tail is unchanged, so prepared append baselines stay valid.
       this.appendState.set(id, {
         ...cached,
@@ -5320,15 +5362,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     this.goalStateCache.delete(id);
     this.invalidateHotReadSnapshot(id);
     this.lineageIdentityFilterHashes.delete(id);
-    await this.rebuildConversationCache(
-      id,
-      movedPath,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    );
+    await this.rebuildConversationCache(id, movedPath);
   }
 
   /** Restore an archived session back into its project directory. */

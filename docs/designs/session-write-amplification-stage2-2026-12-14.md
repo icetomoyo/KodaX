@@ -398,4 +398,18 @@ Remaining dominant `main.jsonl` reads at 50 MiB are single locked `readSession()
 
 - **Verification**: `@kodax-ai/host` `tsc -b`, root `tsc --noEmit`, and `--strict --lib es2022` test-file typecheck clean; 74-file regression suite (including `applyPersistedDeltaToSnapshot` `isDeepStrictEqual` parity, caller/callback mutation isolation, external edit/`rewind()`/delete invalidation, `consecutiveErrors` recovery parity, single-slot eviction, and Provider request equivalence) **1,110 passed, 1 skipped, 0 failed**.
 
-Next: **Batch 5.4** (Shutdown Actor Snapshot — 49.39 MiB full rewrite + 246 MiB reads on `host.close()` at 50 MiB), followed by **Batch 5.5** (paged cache dual-fsync evaluation).
+### §12.6 Batch 5.3.1 — Commit-Phase Conflict Hardening, Equal-Length Edit Parity & Unified Metadata Reducer
+
+- **Commit-phase deletion/replacement rejection (P1)**:
+  - Threaded `expectedMainIdentity` into `writeSessionInternal()`: existing non-draft sessions whose `targetPath` disappears before append or write reject with `SessionReadError('data_changed')` instead of recreating the file; full writes re-check `statStableFileIdentity(targetPath)` after temp-file `fsync` and right before `replaceFileWithRetry()`.
+  - `writeSnapshotBytes()` now returns `afterSyncIdentity` after asserting `afterWriteStat.size === expectedSize`, `afterSyncStat.size === expectedSize`, and `sameStableFileIdentity(afterWriteIdentity, afterSyncIdentity)` (without truncating on `data_changed`). Both `appendSnapshot()` and `appendSyncedMainFile()` follow handle close with `verifySyncedMainFilePath()`, rejecting external removal, replacement, or mid-fsync in-place modification with `data_changed` and clearing `hotReadSnapshot`.
+- **Equal-length in-place edit parity & explicit concurrency boundary (P1)**:
+  - Unsynced `appendUiHistoryDelta(sync: false)` always invalidates `hotReadSnapshot` rather than advancing on `dev/ino/size`.
+  - Concurrency boundary: `hotReadSnapshot` relies on cooperative per-session locking (`serializedWrite`) plus `statStableFileIdentity()` (`dev/ino/size/mtimeNs/ctimeNs`) to detect external writes; lock-bypassing equal-length in-place edits that land within the exact same filesystem timestamp tick without altering `stat` fields cannot be detected without full-file hashing and are explicitly outside stat-witnessed cache guarantees.
+- **Eviction, naming & Standards (P2/P3)**:
+  - `tryReadHotSnapshotForHostSave()` clears the single slot immediately whenever `cached.id !== id` (even if the new session performs a full rewrite).
+  - Renamed `readBundleBoundaryOrWarn()`'s post-write parameter from `allowDataChanged` to `bestEffortPostWrite`.
+  - Unified cold (`applyMetaUpdateToSnapshot`) and hot (`applyPersistedDeltaToSnapshot`) `meta_update` folding onto a single `applyMetaUpdateFields()` reducer in `lineage-merge.ts`; extracted `matchingHotReadSnapshot()`, optional `rebuildConversationCache()` defaults, and `spySidecarEbusy()` / `spyMainReads()` test helpers.
+- **Verification**: `@kodax-ai/host` `tsc -b`, root `tsc --noEmit`, and `--strict --lib es2022` test-file typecheck clean; 74-file regression suite **1,116 passed, 1 skipped, 0 failed**; 50 MiB compacted E2E sanity check measured Scenario A **2.61s / 542.6 MiB reads / 968 MiB RSS** (-88.1% wall vs Batch 4.1) and Scenario B **4.20s / 1,036.7 MiB reads / 948 MiB RSS** (-84.2% wall vs Batch 4.1).
+
+**Stage 2 Wrap-Up Decision on Batch 5.4 / 5.5**: Turn-loop wall time at 50 MiB has dropped from **21.98s → 2.61s (-88.1%)** (Scenario A) and **26.55s → 4.20s (-84.2%)** (Scenario B), with 1 MiB down from **0.99s → 0.71s**. Shutdown (`host.close()`) occurs once at process exit (~79 ms at 1 MiB, ~743 ms at 50 MiB) and guards Actor Snapshot revision CAS / owner / active-turn semantics; Batch 5.4 is intentionally deferred to avoid adding protocol complexity for minimal user-perceived benefit.

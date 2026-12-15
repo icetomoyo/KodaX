@@ -3,7 +3,7 @@ import path from 'path';
 import { createHash } from 'node:crypto';
 import { isPendingSnapshot, isTornSnapshotLine } from './snapshot-tail.js';
 import { latestSessionMessageAt, validSessionTimestamp } from './session-recency.js';
-import { countActiveLineageMessages, createSessionLineage, getSessionLineagePath, getSessionMessagesFromLineage, type KodaXExtensionSessionRecord, type KodaXMessage, type KodaXSessionArtifactLedgerEntry, type KodaXSessionEntry, type KodaXSessionLineage, type KodaXSessionRuntimeInfo, type KodaXSessionScope } from '@kodax-ai/agent';
+import { countActiveLineageMessages, createSessionLineage, getSessionLineagePath, getSessionMessagesFromLineage, type KodaXExtensionSessionRecord, type KodaXMessage, type KodaXSessionArtifactLedgerEntry, type KodaXSessionEntry, type KodaXSessionLineage, type KodaXSessionRuntimeInfo, type KodaXSessionScope, type KodaXSessionUiHistoryItem } from '@kodax-ai/agent';
 import type { SessionData } from './memory-storage.js';
 import { type ConversationPageCacheAdmission, conversationPageIdentityFilterContains } from './conversation-page-cache.js';
 import type { ResumeIndexEntry } from './resume-index.js';
@@ -929,6 +929,61 @@ export function createResumeIndexEntry(
   };
 }
 
+interface MetaUpdateFoldState {
+  title?: string;
+  tag?: string;
+  activeEntryId?: string | null;
+  activeMessageCount?: number;
+  uiHistory?: KodaXSessionUiHistoryItem[];
+  hasUiHistoryUpdate?: true;
+  hasFullUiHistoryUpdate?: true;
+  uiHistoryAppendBytes?: number;
+  scope?: KodaXSessionScope;
+  lineageIdentityFilterHash?: string;
+  lastMessageAt?: string;
+}
+
+/**
+ * Single canonical reducer for `meta_update` records, shared by both cold full
+ * reads (`readPersistedSessionFile`) and hot incremental delta advancement
+ * (`applyPersistedDeltaToSnapshot`) so persisted fields never drift.
+ */
+function applyMetaUpdateFields(
+  state: MetaUpdateFoldState,
+  parsed: PersistedMetaUpdateLine,
+  lineBytes: number,
+): void {
+  if (parsed.title !== undefined) state.title = parsed.title;
+  if (parsed.tag !== undefined) state.tag = parsed.tag;
+  if (parsed.activeEntryId !== undefined) state.activeEntryId = parsed.activeEntryId;
+  if (parsed.activeMessageCount !== undefined) state.activeMessageCount = parsed.activeMessageCount;
+  if (parsed.uiHistory !== undefined) {
+    state.hasUiHistoryUpdate = true;
+    state.hasFullUiHistoryUpdate = true;
+    state.uiHistory = normalizeKodaXSessionUiHistory(parsed.uiHistory);
+  }
+  if (parsed.uiHistoryTail !== undefined) {
+    state.hasUiHistoryUpdate = true;
+    state.uiHistory = normalizeKodaXSessionUiHistory(foldUiHistoryDelta(state.uiHistory, parsed));
+  }
+  if (parsed.uiHistory !== undefined || parsed.uiHistoryTail !== undefined) {
+    state.uiHistoryAppendBytes = Math.max(
+      parsed.uiHistoryAppendBytes ?? 0,
+      (state.uiHistoryAppendBytes ?? 0) + lineBytes,
+    );
+  } else if (parsed.uiHistoryAppendBytes !== undefined) {
+    state.uiHistoryAppendBytes = Math.max(
+      state.uiHistoryAppendBytes ?? 0,
+      parsed.uiHistoryAppendBytes,
+    );
+  }
+  if (parsed.scope !== undefined) state.scope = parsed.scope as KodaXSessionScope;
+  if (parsed.lineageIdentityFilterHash !== undefined) {
+    state.lineageIdentityFilterHash = parsed.lineageIdentityFilterHash;
+  }
+  if (parsed.lastMessageAt !== undefined) state.lastMessageAt = parsed.lastMessageAt;
+}
+
 function applyMetaUpdateToSnapshot(
   snapshot: PersistedSessionSnapshot,
   parsed: PersistedMetaUpdateLine,
@@ -936,35 +991,31 @@ function applyMetaUpdateToSnapshot(
 ): void {
   const meta = snapshot.meta;
   if (!meta) return;
-  if (parsed.title !== undefined) meta.title = parsed.title;
-  if (parsed.tag !== undefined) meta.tag = parsed.tag;
-  if (parsed.activeEntryId !== undefined) meta.activeEntryId = parsed.activeEntryId;
-  if (parsed.activeMessageCount !== undefined) meta.activeMessageCount = parsed.activeMessageCount;
-  if (parsed.uiHistory !== undefined) {
-    snapshot.hasUiHistoryUpdate = true;
-    snapshot.hasFullUiHistoryUpdate = true;
-    meta.uiHistory = normalizeKodaXSessionUiHistory(parsed.uiHistory);
-  }
-  if (parsed.uiHistoryTail !== undefined) {
-    snapshot.hasUiHistoryUpdate = true;
-    meta.uiHistory = foldUiHistoryDelta(meta.uiHistory, parsed);
-  }
-  if (parsed.uiHistory !== undefined || parsed.uiHistoryTail !== undefined) {
-    snapshot.uiHistoryAppendBytes = Math.max(
-      parsed.uiHistoryAppendBytes ?? 0,
-      (snapshot.uiHistoryAppendBytes ?? 0) + lineBytes,
-    );
-  } else if (parsed.uiHistoryAppendBytes !== undefined) {
-    snapshot.uiHistoryAppendBytes = Math.max(
-      snapshot.uiHistoryAppendBytes ?? 0,
-      parsed.uiHistoryAppendBytes,
-    );
-  }
-  if (parsed.scope !== undefined) meta.scope = parsed.scope as KodaXSessionScope;
-  if (parsed.lineageIdentityFilterHash !== undefined) {
-    meta.lineageIdentityFilterHash = parsed.lineageIdentityFilterHash;
-  }
-  if (parsed.lastMessageAt !== undefined) meta.lastMessageAt = parsed.lastMessageAt;
+  const state: MetaUpdateFoldState = {
+    title: meta.title,
+    tag: meta.tag,
+    activeEntryId: meta.activeEntryId,
+    activeMessageCount: meta.activeMessageCount,
+    uiHistory: meta.uiHistory,
+    hasUiHistoryUpdate: snapshot.hasUiHistoryUpdate,
+    hasFullUiHistoryUpdate: snapshot.hasFullUiHistoryUpdate,
+    uiHistoryAppendBytes: snapshot.uiHistoryAppendBytes,
+    scope: meta.scope,
+    lineageIdentityFilterHash: meta.lineageIdentityFilterHash,
+    lastMessageAt: meta.lastMessageAt,
+  };
+  applyMetaUpdateFields(state, parsed, lineBytes);
+  meta.title = state.title ?? meta.title;
+  meta.tag = state.tag;
+  meta.activeEntryId = state.activeEntryId;
+  meta.activeMessageCount = state.activeMessageCount;
+  meta.uiHistory = state.uiHistory;
+  meta.scope = state.scope;
+  meta.lineageIdentityFilterHash = state.lineageIdentityFilterHash;
+  meta.lastMessageAt = state.lastMessageAt;
+  if (state.hasUiHistoryUpdate) snapshot.hasUiHistoryUpdate = true;
+  if (state.hasFullUiHistoryUpdate) snapshot.hasFullUiHistoryUpdate = true;
+  if (state.uiHistoryAppendBytes !== undefined) snapshot.uiHistoryAppendBytes = state.uiHistoryAppendBytes;
 }
 
 interface ParsedPersistedDelta {
@@ -1024,51 +1075,29 @@ export function applyPersistedDeltaToSnapshot(
   const delta = parsePersistedDeltaLines(deltaContent);
   if (delta === undefined) return undefined;
 
-  let title = base.data.title;
-  let tag = base.data.tag;
-  let scope = base.data.scope;
-  let lastMessageAt = base.data.lastMessageAt;
-  let activeEntryId = base.data.lineage.activeEntryId;
-  let lineageIdentityFilterHash = base.lineageIdentityFilterHash;
-  let uiHistory = base.data.uiHistory;
-  let hasUiHistoryUpdate = base.hasUiHistoryUpdate;
-  let hasFullUiHistoryUpdate = base.hasFullUiHistoryUpdate;
-  let uiHistoryAppendBytes = base.uiHistoryAppendBytes;
-
+  const state: MetaUpdateFoldState = {
+    title: base.data.title,
+    tag: base.data.tag,
+    activeEntryId: base.data.lineage.activeEntryId,
+    uiHistory: base.data.uiHistory,
+    hasUiHistoryUpdate: base.hasUiHistoryUpdate,
+    hasFullUiHistoryUpdate: base.hasFullUiHistoryUpdate,
+    uiHistoryAppendBytes: base.uiHistoryAppendBytes,
+    scope: base.data.scope,
+    lineageIdentityFilterHash: base.lineageIdentityFilterHash,
+    lastMessageAt: base.data.lastMessageAt,
+  };
   for (const { parsed, lineBytes } of delta.metaUpdates) {
-    if (parsed.title !== undefined) title = parsed.title;
-    if (parsed.tag !== undefined) tag = parsed.tag;
-    if (parsed.activeEntryId !== undefined) activeEntryId = parsed.activeEntryId;
-    if (parsed.scope !== undefined) scope = parsed.scope as KodaXSessionScope;
-    if (parsed.lineageIdentityFilterHash !== undefined) {
-      lineageIdentityFilterHash = parsed.lineageIdentityFilterHash;
-    }
-    if (parsed.lastMessageAt !== undefined) lastMessageAt = validSessionTimestamp(parsed.lastMessageAt);
-    if (parsed.uiHistory !== undefined) {
-      hasUiHistoryUpdate = true;
-      hasFullUiHistoryUpdate = true;
-      uiHistory = normalizeKodaXSessionUiHistory(parsed.uiHistory);
-    }
-    if (parsed.uiHistoryTail !== undefined) {
-      hasUiHistoryUpdate = true;
-      uiHistory = normalizeKodaXSessionUiHistory(foldUiHistoryDelta(uiHistory, parsed));
-    }
-    if (parsed.uiHistory !== undefined || parsed.uiHistoryTail !== undefined) {
-      uiHistoryAppendBytes = Math.max(
-        parsed.uiHistoryAppendBytes ?? 0,
-        (uiHistoryAppendBytes ?? 0) + lineBytes,
-      );
-    } else if (parsed.uiHistoryAppendBytes !== undefined) {
-      uiHistoryAppendBytes = Math.max(uiHistoryAppendBytes ?? 0, parsed.uiHistoryAppendBytes);
-    }
+    applyMetaUpdateFields(state, parsed, lineBytes);
   }
 
+  const nextActiveEntryId = state.activeEntryId ?? null;
   const lineageChanged = delta.addedEntries.length > 0
-    || activeEntryId !== base.data.lineage.activeEntryId;
+    || nextActiveEntryId !== base.data.lineage.activeEntryId;
   const nextLineage: KodaXSessionLineage = lineageChanged
     ? {
         version: base.data.lineage.version,
-        activeEntryId,
+        activeEntryId: nextActiveEntryId,
         entries: delta.addedEntries.length > 0
           ? [...base.data.lineage.entries, ...delta.addedEntries]
           : base.data.lineage.entries,
@@ -1081,20 +1110,22 @@ export function applyPersistedDeltaToSnapshot(
   return {
     createdAt: base.createdAt,
     filePath: base.filePath,
-    hasUiHistoryUpdate,
-    hasFullUiHistoryUpdate,
-    ...(uiHistoryAppendBytes !== undefined ? { uiHistoryAppendBytes } : {}),
+    hasUiHistoryUpdate: state.hasUiHistoryUpdate,
+    hasFullUiHistoryUpdate: state.hasFullUiHistoryUpdate,
+    ...(state.uiHistoryAppendBytes !== undefined ? { uiHistoryAppendBytes: state.uiHistoryAppendBytes } : {}),
     mainIdentity: nextIdentity,
     activeMessageCount: nextMessages.length,
-    ...(lineageIdentityFilterHash !== undefined ? { lineageIdentityFilterHash } : {}),
+    ...(state.lineageIdentityFilterHash !== undefined
+      ? { lineageIdentityFilterHash: state.lineageIdentityFilterHash }
+      : {}),
     data: {
       ...base.data,
       messages: nextMessages,
-      lastMessageAt,
-      title,
-      tag,
-      scope,
-      uiHistory,
+      lastMessageAt: validSessionTimestamp(state.lastMessageAt),
+      title: state.title ?? base.data.title,
+      tag: state.tag,
+      scope: state.scope,
+      uiHistory: state.uiHistory,
       lineage: nextLineage,
     },
   };
