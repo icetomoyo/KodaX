@@ -100,7 +100,7 @@ async function openHostAt(
       scriptCallable: false,
     }],
   });
-  client.answerToolCalls(async (call) => options?.answerTool ? options.answerTool(call.name) : { content: 'ok' });
+  client.answerToolCalls(async (call) => options?.answerTool ? options.answerTool(call.tool) : { content: 'ok' });
 
   const close = async () => {
     try {
@@ -509,23 +509,22 @@ it('preserves exact Provider stream inputs across tool calls, Host restarts, rew
     readonly messages: readonly KodaXMessage[];
     readonly tools: Parameters<KodaXBaseProvider['stream']>[1];
     readonly system: string;
-    readonly thinking: Parameters<KodaXBaseProvider['stream']>[3];
-    readonly reasoningMode: Parameters<KodaXBaseProvider['stream']>[6];
-    readonly ephemeralSuffix: Parameters<KodaXBaseProvider['stream']>[9];
+    readonly reasoning: Parameters<KodaXBaseProvider['stream']>[3];
+    readonly ephemeralSuffix: NonNullable<Parameters<KodaXBaseProvider['stream']>[4]>['ephemeralSuffix'];
   }> = [];
   let toolStep = 0;
   let streamCall = 0;
 
   const streamAgent = async (
-    ...[messages, tools, system, thinking, , , reasoningMode, , , ephemeralSuffix]: Parameters<KodaXBaseProvider['stream']>
+    ...args: Parameters<KodaXBaseProvider['stream']>
   ): Promise<KodaXStreamResult> => {
+    const [messages, tools, system, reasoning, streamOptions] = args;
     captured.push({
       messages: structuredClone(messages),
       tools: structuredClone(tools),
       system,
-      thinking,
-      reasoningMode,
-      ephemeralSuffix,
+      reasoning: structuredClone(reasoning),
+      ephemeralSuffix: structuredClone(streamOptions?.ephemeralSuffix),
     });
     streamCall += 1;
     if (streamCall === 1) {
@@ -663,8 +662,7 @@ it('preserves exact Provider stream inputs across tool calls, Host restarts, rew
   for (const call of captured) {
     expect(call.system).toBe(captured[0]!.system);
     expect(call.tools).toEqual(captured[0]!.tools);
-    expect(call.thinking).toEqual(captured[0]!.thinking);
-    expect(call.reasoningMode).toEqual(captured[0]!.reasoningMode);
+    expect(call.reasoning).toEqual(captured[0]!.reasoning);
     expect(call.ephemeralSuffix).toEqual(captured[0]!.ephemeralSuffix);
   }
 
@@ -680,13 +678,21 @@ it('preserves exact Provider stream inputs across tool calls, Host restarts, rew
   // Normalize dynamic fields (timestamps, inputIds) and verify exact message content & tool_use/tool_result pairing.
   const normalizeContent = (messages: readonly KodaXMessage[]) => messages.map((m) => ({
     role: m.role,
-    ...(m.synthetic ? { synthetic: true } : {}),
+    ...(m._synthetic ? { _synthetic: true } : {}),
     content: m.content,
   }));
-  // Exact prefix invariance across Host restart #1 + rewind (every persisted Turn 1 & Turn 2 message
-  // — i.e., everything before the per-turn routing envelope at index -2 and new prompt at index -1 — is identical).
-  const preRewindHistory = normalizeContent(captured[3]!.messages).slice(0, -2);
-  expect(normalizeContent(captured[4]!.messages).slice(0, preRewindHistory.length)).toEqual(preRewindHistory);
+  const stripRoutingEnvelope = <T extends { readonly content: KodaXMessage['content'] }>(messages: readonly T[]): T[] =>
+    messages.filter((m) => !(typeof m.content === 'string' && m.content.includes('Routing decision summary:')));
+
+  // Direct cold-restart #1 verification: Call #4 (after restart) preserves every persisted message from Call #3 (before restart).
+  const call3Persisted = stripRoutingEnvelope(normalizeContent(captured[2]!.messages));
+  const call4Persisted = stripRoutingEnvelope(normalizeContent(captured[3]!.messages));
+  expect(call4Persisted.slice(0, call3Persisted.length)).toEqual(call3Persisted);
+
+  // Direct rewind verification: Call #5 (after rewind to Turn 2 leaf) preserves exact Turn 1 & Turn 2 history from Call #4.
+  const preRewindHistory = call4Persisted.slice(0, -1);
+  const call5Persisted = stripRoutingEnvelope(normalizeContent(captured[4]!.messages));
+  expect(call5Persisted.slice(0, preRewindHistory.length)).toEqual(preRewindHistory);
 
   const call2 = normalizeContent(captured[1]!.messages);
   expect(call2.at(-2)).toEqual({
@@ -704,16 +710,15 @@ it('preserves exact Provider stream inputs across tool calls, Host restarts, rew
   });
 
   // Call #5 (post-restart + post-rewind): exact Turn 1-2 prefix preserved, zero rewound branch leakage.
-  const call5Payload = JSON.stringify(normalizeContent(captured[4]!.messages));
+  const call5Payload = JSON.stringify(call5Persisted);
   expect(call5Payload).toContain('ARCHIVE-ONLY-USER-FACT-OMEGA-515');
   expect(call5Payload).toContain('ARCHIVE-ONLY-TOOL-FACT-ZETA-626');
   expect(call5Payload).not.toContain('WRONG-BRANCH-SECRET-999');
 
   // Call #8 (post-compaction + post-tool + post-restart #2): exact persisted post-compaction history + paired tool blocks, zero rewound leakage.
-  const call7Norm = normalizeContent(captured[6]!.messages);
+  const call7Persisted = stripRoutingEnvelope(normalizeContent(captured[6]!.messages));
   const call8 = normalizeContent(captured[7]!.messages);
-  const call7Persisted = call7Norm.filter((m) => !(typeof m.content === 'string' && m.content.includes('Routing decision summary:')));
-  const call8Persisted = call8.filter((m) => !(typeof m.content === 'string' && m.content.includes('Routing decision summary:')));
+  const call8Persisted = stripRoutingEnvelope(call8);
   expect(call8Persisted.slice(0, call7Persisted.length)).toEqual(call7Persisted);
   const call8Payload = JSON.stringify(call8);
   expect(call8Payload).toContain(summaryText);

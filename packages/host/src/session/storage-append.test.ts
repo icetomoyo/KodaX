@@ -549,10 +549,13 @@ it('recovers incomplete tool calls on saveRequiredSessionSnapshot when consecuti
     errorMetadata: { lastError: 'interrupted', lastErrorTime: 1, consecutiveErrors: 1 },
     actorSnapshot: {
       schemaVersion: 2,
-      sessionId: activeActorId,
       revision: 1,
-      owner: { ownerId: 'owner-1', pid: process.pid, acquiredAt: '2026-12-15T00:00:00.000Z' },
+      maxConcurrentThreads: 4,
+      actors: [],
       turns: [],
+      mailboxes: {},
+      events: [],
+      owner: { ownerId: 'owner-1', runtimeId: 'rt-1', pid: process.pid, startedAt: '2026-12-15T00:00:00.000Z' },
     },
   });
   await saveRequiredSessionSnapshot(
@@ -821,6 +824,7 @@ it('chains linear message appends after mid-Run UI deltas without rewriting main
   expect(loaded?.uiHistory).toMatchObject([{ id: 'ui-1', type: 'info', text: 'mid-run progress' }]);
   const page = await cold.readConversationPageCache('ui-delta-linear-chain', {
     limit: 10,
+    maxPageBytes: 256 * 1024,
     maxInlineEntryBytes: 64 * 1024,
     reservedBytes: 0,
   });
@@ -1304,6 +1308,7 @@ it('takes no-op and linear append on compacted sessions without rewriting main.j
   expect(full?.lineage?.entries.some((e) => e.type === 'message' && e.message.content === 'post-compaction answer')).toBe(true);
   const page = await cold.readConversationPageCache('compacted-append-fastpath', {
     limit: 20,
+    maxPageBytes: 256 * 1024,
     maxInlineEntryBytes: 64 * 1024,
     reservedBytes: 0,
   });
@@ -1478,8 +1483,8 @@ it('does not bypass incomplete tool-call recovery on hot readGoalState when cons
     messages: brokenMessages,
     errorMetadata: {
       consecutiveErrors: 1,
-      lastErrorType: 'transient',
-      lastErrorAt: '2026-12-15T00:00:00.000Z',
+      lastError: 'transient',
+      lastErrorTime: Date.now(),
     },
   });
 
@@ -1536,34 +1541,41 @@ it('isolates goalStateCache from caller mutations on saved and loaded Goal objec
   });
 });
 
-it('withholds cache certification and prepared append authority when .islands.jsonl mutates between strict read and cache rebuild', async () => {
+async function appendExternalArchivedEntry(
+  islandsPath: string,
+  entryId: string,
+  content: string,
+): Promise<void> {
+  const record = `${JSON.stringify({
+    _type: 'archived_entry',
+    archiveBatchId: `batch_${entryId}`,
+    entry: {
+      type: 'message',
+      id: entryId,
+      parentId: null,
+      logicalId: entryId,
+      timestamp: '2026-12-15T00:00:00.000Z',
+      message: { role: 'user', content },
+    },
+  })}\n`;
+  await fs.appendFile(islandsPath, record, 'utf8');
+}
+
+it('withholds cache certification when .islands.jsonl mutates during strict archive validation', async () => {
   const { storage, sessionsDir, mainPath, islandsPath } = await createCompactedFixture('compacted-sidecar-race');
   const origReadFile = fs.readFile.bind(fs);
   let islandReadCount = 0;
   let injected = false;
   const externalArchivedId = 'entry_external_race_999';
-  const externalRecord = `${JSON.stringify({
-    _type: 'archived_entry',
-    archiveBatchId: 'batch_external_race',
-    entry: {
-      type: 'message',
-      id: externalArchivedId,
-      parentId: null,
-      logicalId: externalArchivedId,
-      timestamp: '2026-12-15T00:00:00.000Z',
-      message: { role: 'user', content: 'External concurrent archived fact' },
-    },
-  })}\n`;
 
-  // Inject right after the 2nd .islands.jsonl read (the strict archive read inside mergeAndWriteInternal,
-  // before rebuildConversationCache runs) — reproducing the exact sidecar-race window.
+  // Inject right after the 2nd .islands.jsonl read (the strict archive read inside mergeAndWriteInternal).
   vi.spyOn(fs, 'readFile').mockImplementation((async (...args: Parameters<typeof fs.readFile>) => {
     const result = await origReadFile(...args);
     if (String(args[0]) === islandsPath) {
       islandReadCount += 1;
       if (!injected && islandReadCount === 2) {
         injected = true;
-        await fs.appendFile(islandsPath, externalRecord, 'utf8');
+        await appendExternalArchivedEntry(islandsPath, externalArchivedId, 'External concurrent archived fact');
       }
     }
     return result;
@@ -1576,7 +1588,6 @@ it('withholds cache certification and prepared append authority when .islands.js
   }
 
   expect(injected).toBe(true);
-  // Stale cache must NOT be published and prepared append must NOT authorize reusing externalArchivedId.
   expect(await readConversationPageCacheManifest(mainPath)).toBeUndefined();
   expect(await storage.prepareSessionAppend('compacted-sidecar-race')).toBeNull();
 
@@ -1589,48 +1600,88 @@ it('withholds cache certification and prepared append authority when .islands.js
   })).toBeNull();
   const full = await cold.readFullSnapshot('compacted-sidecar-race');
   expect(full?.lineage?.entries.some((e) => e.id === externalArchivedId)).toBe(true);
+});
 
-  // Also test the post-main-commit / pre-rebuildConversationCache window:
-  // mutate .islands.jsonl immediately after fs.rename replaces main.jsonl.
-  const { storage: storage2, sessionsDir: sessionsDir2, mainPath: mainPath2, islandsPath: islandsPath2 } =
-    await createCompactedFixture('compacted-sidecar-race-post-commit');
-  const origRename = fs.rename.bind(fs);
-  let postCommitInjected = false;
-  const externalArchivedId2 = 'entry_external_post_commit_888';
-  const externalRecord2 = `${JSON.stringify({
-    _type: 'archived_entry',
-    archiveBatchId: 'batch_external_post_commit',
-    entry: {
-      type: 'message',
-      id: externalArchivedId2,
-      parentId: null,
-      logicalId: externalArchivedId2,
-      timestamp: '2026-12-15T00:00:00.000Z',
-      message: { role: 'user', content: 'External post-commit archived fact' },
-    },
-  })}\n`;
+it('withholds cache certification when .islands.jsonl mutates after main.jsonl commit on mutateTitle, setLabel, and rewind', async () => {
+  const runPostCommitRace = async (
+    id: string,
+    externalId: string,
+    mutate: (storage: FileSessionStorage, mainPath: string) => Promise<void>,
+  ) => {
+    const { storage, sessionsDir, mainPath, islandsPath } = await createCompactedFixture(id);
+    const origRename = fs.rename.bind(fs);
+    let injected = false;
+    vi.spyOn(fs, 'rename').mockImplementation((async (oldPath, newPath) => {
+      await origRename(oldPath, newPath);
+      if (!injected && String(newPath) === mainPath) {
+        injected = true;
+        await appendExternalArchivedEntry(islandsPath, externalId, `External post-commit ${id}`);
+      }
+    }) as typeof fs.rename);
 
-  vi.spyOn(fs, 'rename').mockImplementation((async (oldPath, newPath) => {
-    await origRename(oldPath, newPath);
-    if (!postCommitInjected && String(newPath) === mainPath2) {
-      postCommitInjected = true;
-      await fs.appendFile(islandsPath2, externalRecord2, 'utf8');
+    try {
+      await mutate(storage, mainPath);
+    } finally {
+      vi.restoreAllMocks();
     }
-  }) as typeof fs.rename);
 
+    expect(injected).toBe(true);
+    expect(await readConversationPageCacheManifest(mainPath)).toBeUndefined();
+    expect(await storage.prepareSessionAppend(id)).toBeNull();
+    const cold = new FileSessionStorage({ sessionsDir });
+    expect((await cold.readFullSnapshot(id))?.lineage?.entries.some((e) => e.id === externalId)).toBe(true);
+  };
+
+  await runPostCommitRace('sidecar-race-title', 'entry_race_title_888', async (storage) => {
+    await storage.mutateTitle('sidecar-race-title', () => ({ title: 'Post Commit Race', titleSource: 'custom' }));
+  });
+
+  await runPostCommitRace('sidecar-race-label', 'entry_race_label_889', async (storage) => {
+    const loaded = (await storage.load('sidecar-race-label'))!;
+    const targetId = loaded.lineage!.activeEntryId!;
+    await storage.setLabel('sidecar-race-label', targetId, 'checkpoint-1');
+  });
+
+  await runPostCommitRace('sidecar-race-rewind', 'entry_race_rewind_890', async (storage) => {
+    const loaded = (await storage.load('sidecar-race-rewind'))!;
+    const firstActiveMessage = loaded.lineage!.entries.find((e) => e.type === 'message' && e.message.role === 'user' && e.message.content === 'old user 5')!;
+    await storage.rewind('sidecar-race-rewind', firstActiveMessage.id);
+  });
+});
+
+it('completes cold snapshot save gracefully when sidecar stat() throws a transient EBUSY error', async () => {
+  const { sessionsDir, root, mainPath, islandsPath, retainedRecent } = await createCompactedFixture('compacted-stat-ebusy');
+  const cold = new FileSessionStorage({ sessionsDir });
+  const origStat = fs.stat.bind(fs);
+  let injectedEbusy = false;
+
+  vi.spyOn(fs, 'stat').mockImplementation((async (...args: Parameters<typeof fs.stat>) => {
+    if (!injectedEbusy && String(args[0]) === islandsPath) {
+      injectedEbusy = true;
+      const err = Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+      throw err;
+    }
+    return origStat(...args);
+  }) as typeof fs.stat);
+
+  const nextMessages: KodaXMessage[] = [
+    ...retainedRecent,
+    { role: 'user', content: 'saved despite transient stat EBUSY' },
+  ];
   try {
-    await storage2.mutateTitle('compacted-sidecar-race-post-commit', () => ({ title: 'Post Commit Race', titleSource: 'custom' }));
+    await cold.save('compacted-stat-ebusy', {
+      gitRoot: root,
+      title: 'Compacted',
+      messages: nextMessages,
+    });
   } finally {
     vi.restoreAllMocks();
   }
 
-  expect(postCommitInjected).toBe(true);
-  expect(await readConversationPageCacheManifest(mainPath2)).toBeUndefined();
-  expect(await storage2.prepareSessionAppend('compacted-sidecar-race-post-commit')).toBeNull();
-  const cold2 = new FileSessionStorage({ sessionsDir: sessionsDir2 });
-  expect((await cold2.readFullSnapshot('compacted-sidecar-race-post-commit'))?.lineage?.entries.some(
-    (e) => e.id === externalArchivedId2,
-  )).toBe(true);
+  expect(injectedEbusy).toBe(true);
+  const loaded = (await new FileSessionStorage({ sessionsDir }).load('compacted-stat-ebusy'))!;
+  expect(loaded.messages.at(-1)).toMatchObject({ role: 'user', content: 'saved despite transient stat EBUSY' });
+  expect(await readConversationPageCacheManifest(mainPath)).toBeDefined();
 });
 
 it('heals legacy compacted sessions with mismatched filter hashes or matching hashes missing archive_marker', async () => {

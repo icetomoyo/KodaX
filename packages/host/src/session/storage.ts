@@ -177,10 +177,8 @@ interface SessionWriteOptions {
   readonly exactTargetPath?: string;
   readonly verifiedTopology?: SessionTopologyIdentity;
   readonly conversationLineage?: KodaXSessionLineage;
-  /** True when `conversationLineage` already includes all archived sidecar entries and archive markers. */
-  readonly conversationLineageIsComplete?: boolean;
-  /** Sidecar identities witnessed while building `conversationLineage`; must still match when certifying the page cache. */
-  readonly expectedArchiveSidecars?: ArchiveSidecarIdentities;
+  /** Sidecar identities verified when `conversationLineage` already includes all archived entries and archive markers. */
+  readonly verifiedArchiveSidecars?: ArchiveSidecarIdentities;
   readonly canonicalObserver?: CanonicalWriteObserver;
   readonly append?: SnapshotAppend;
 }
@@ -1735,19 +1733,10 @@ export class FileSessionStorage implements KodaXSessionStorage {
     lineage: KodaXSessionLineage,
     runtimeInfo: KodaXSessionRuntimeInfo | undefined,
     records: readonly KodaXExtensionSessionRecord[] = [],
-    lineageIsComplete = false,
-    expectedArchiveSidecars?: ArchiveSidecarIdentities,
+    verifiedArchiveSidecars?: ArchiveSidecarIdentities,
+    expectedFilterHash?: string,
   ): Promise<boolean> {
     try {
-      const archivedEntries = lineageIsComplete
-        ? []
-        : await this.readArchivedEntries(id, mainPath, true);
-      const completeLineage = archivedEntries.length === 0
-        ? lineage
-        : {
-            ...lineage,
-            entries: mergeFullLineageEntries(archivedEntries, lineage.entries),
-          };
       const bundle = await readStableSessionBundleAtPath(
         this.sessionsDir,
         id,
@@ -1755,7 +1744,8 @@ export class FileSessionStorage implements KodaXSessionStorage {
         undefined,
         true,
       );
-      if (lineageIsComplete) {
+      let completeLineage: KodaXSessionLineage;
+      if (verifiedArchiveSidecars !== undefined) {
         const postBundleBoundary = await readStableSessionBundleBoundarySnapshotAtPath(
           this.sessionsDir,
           id,
@@ -1763,14 +1753,43 @@ export class FileSessionStorage implements KodaXSessionStorage {
           true,
         );
         if (
-          expectedArchiveSidecars === undefined
-          || !sameArchiveSidecarIdentities(expectedArchiveSidecars, extractSidecarIdentities(postBundleBoundary))
+          !sameArchiveSidecarIdentities(verifiedArchiveSidecars, extractSidecarIdentities(postBundleBoundary))
           || postBundleBoundary.revision !== bundle.boundaryRevision
         ) {
           throw new SessionReadError(
             'data_changed',
             `Archived sidecar changed before Conversation page cache certification for ${id}.`,
           );
+        }
+        completeLineage = lineage;
+      } else {
+        const dir = path.dirname(mainPath);
+        const contentOverrides = new Map<string, string | null>([
+          [path.join(dir, `${id}.islands.jsonl`), null],
+          [path.join(dir, `${id}.archive.jsonl`), null],
+        ]);
+        for (const file of bundle.files) {
+          if (file.kind !== 'main') {
+            contentOverrides.set(file.path, file.bytes.toString('utf8'));
+          }
+        }
+        const archivedEntries = await this.readArchivedEntries(id, mainPath, true, contentOverrides);
+        completeLineage = archivedEntries.length === 0
+          ? lineage
+          : {
+              ...lineage,
+              entries: mergeFullLineageEntries(archivedEntries, lineage.entries),
+            };
+        if (expectedFilterHash !== undefined) {
+          const actualFilterHash = conversationIdentityFilterHash(
+            createConversationPageIdentityFilter(completeLineage),
+          );
+          if (actualFilterHash !== expectedFilterHash) {
+            throw new SessionReadError(
+              'data_changed',
+              `Archived sidecar changed between main write and Conversation page cache certification for ${id}.`,
+            );
+          }
         }
       }
       const history = applyConfirmedIdentityRepairs(
@@ -1889,15 +1908,22 @@ export class FileSessionStorage implements KodaXSessionStorage {
     }
   }
 
+  private hasPendingErrorRecovery(
+    id: string,
+    filePath: string,
+    errorMetadata: SessionData['errorMetadata'],
+  ): boolean {
+    return filePath !== this.legacyFlatPath(id)
+      && (errorMetadata?.consecutiveErrors ?? 0) > 0;
+  }
+
   private recordGoalStateCache(
     id: string,
     filePath: string,
     mainIdentity: StableFileIdentity | undefined,
     data: Pick<SessionData, 'lineage' | 'errorMetadata'>,
   ): void {
-    const hasPendingErrorRecovery = filePath !== this.legacyFlatPath(id)
-      && (data.errorMetadata?.consecutiveErrors ?? 0) > 0;
-    if (mainIdentity === undefined || hasPendingErrorRecovery) {
+    if (mainIdentity === undefined || this.hasPendingErrorRecovery(id, filePath, data.errorMetadata)) {
       this.goalStateCache.delete(id);
       return;
     }
@@ -1906,6 +1932,23 @@ export class FileSessionStorage implements KodaXSessionStorage {
       mainIdentity,
       goal: cloneGoalFromLineage(data.lineage),
     });
+  }
+
+  private async tryStatArchiveSidecarIdentities(
+    id: string,
+    mainPath: string,
+    context: string,
+  ): Promise<ArchiveSidecarIdentities | undefined> {
+    try {
+      return await statArchiveSidecarIdentities(id, mainPath);
+    } catch (error: unknown) {
+      reportStorageDiagnostic(
+        'warn',
+        `Unable to stat archived sidecars for ${id} (${context}).`,
+        error,
+      );
+      return undefined;
+    }
   }
 
   private async readBundleBoundaryOrWarn(
@@ -2042,7 +2085,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     options: SessionWriteOptions,
   ): Promise<string> {
     const { createdAt, exactTargetPath, verifiedTopology = this.verifiedLocationTopology(id),
-      conversationLineage, conversationLineageIsComplete = false, expectedArchiveSidecars, canonicalObserver, append } = options;
+      conversationLineage, verifiedArchiveSidecars, canonicalObserver, append } = options;
     const dir = exactTargetPath
       ? path.dirname(exactTargetPath)
       : this.resolveWriteDir(id, data);
@@ -2197,11 +2240,11 @@ export class FileSessionStorage implements KodaXSessionStorage {
       cacheCertified = await this.rebuildConversationCache(
         id,
         targetPath,
-        conversationLineage,
+        verifiedArchiveSidecars !== undefined ? conversationLineage : lineage,
         data.runtimeInfo,
         data.extensionRecords,
-        conversationLineageIsComplete,
-        expectedArchiveSidecars,
+        verifiedArchiveSidecars,
+        completeIdentityFilterHash,
       );
     }
     const knownMainPaths = [targetPath];
@@ -2466,7 +2509,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     }
     if (!skippedArchiveRead) {
       preArchiveSidecars = existing !== null
-        ? await statArchiveSidecarIdentities(id, existing.filePath)
+        ? await this.tryStatArchiveSidecarIdentities(id, existing.filePath, 'pre-archive read')
         : undefined;
       const archivedRecords = await this.readArchivedEntries(id, existing?.filePath);
       reconciledLineage = reconcileCompactionLineage(
@@ -2518,6 +2561,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         }
         if (
           !skippedArchiveRead
+          && preArchiveSidecars !== undefined
           && existing.data.lineage !== undefined
           && reconciledLineage!.entries.length === existing.data.lineage.entries.length
         ) {
@@ -2534,26 +2578,35 @@ export class FileSessionStorage implements KodaXSessionStorage {
       ? await this.prepareSnapshotAppend(id, existing, persisted, verifiedCurrentBoundary)
       : undefined;
     let conversationLineage: KodaXSessionLineage | undefined = reconciledLineage!;
-    let conversationLineageIsComplete = false;
-    let strictArchiveSidecars: ArchiveSidecarIdentities | undefined;
+    let verifiedArchiveSidecars: ArchiveSidecarIdentities | undefined;
     if (append === undefined) {
       // Build the canonical complete lineage strictly from archived sidecars +
       // main entries (including any newly generated archive_marker) so
       // main.lineageIdentityFilterHash and manifest.identityFilter always hash
       // the exact same verified identity set. If a sidecar has corrupt or
-      // unsupported records, or changes during validation, withhold cache
-      // certification and filter authority.
+      // unsupported records, or changes / cannot be witnessed during validation,
+      // withhold cache certification and filter authority while still saving main.
       try {
-        strictArchiveSidecars = await statArchiveSidecarIdentities(id, writeTargetPath);
+        const beforeStrictSidecars = await this.tryStatArchiveSidecarIdentities(
+          id,
+          writeTargetPath,
+          'strict archive read',
+        );
         const strictArchivedRecords = await this.readArchivedEntries(id, writeTargetPath, true);
-        const postStrictSidecars = await statArchiveSidecarIdentities(id, writeTargetPath);
-        if (!sameArchiveSidecarIdentities(strictArchiveSidecars, postStrictSidecars)) {
+        const afterStrictSidecars = beforeStrictSidecars === undefined
+          ? undefined
+          : await this.tryStatArchiveSidecarIdentities(id, writeTargetPath, 'post-strict archive read');
+        if (
+          beforeStrictSidecars === undefined
+          || afterStrictSidecars === undefined
+          || !sameArchiveSidecarIdentities(beforeStrictSidecars, afterStrictSidecars)
+        ) {
           reportStorageDiagnostic(
             'warn',
-            `Archived sidecar for ${id} changed during strict validation; withholding Conversation cache certification.`,
+            `Archived sidecar for ${id} could not be witnessed stably during strict validation; withholding Conversation cache certification.`,
           );
           conversationLineage = undefined;
-          strictArchiveSidecars = undefined;
+          verifiedArchiveSidecars = undefined;
         } else {
           conversationLineage = strictArchivedRecords.length === 0
             ? archiveResult!.slimmedLineage
@@ -2561,7 +2614,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
                 ...archiveResult!.slimmedLineage,
                 entries: mergeFullLineageEntries(strictArchivedRecords, archiveResult!.slimmedLineage.entries),
               };
-          conversationLineageIsComplete = true;
+          verifiedArchiveSidecars = beforeStrictSidecars;
         }
       } catch (error: unknown) {
         if (!(error instanceof SessionReadError)
@@ -2574,13 +2627,12 @@ export class FileSessionStorage implements KodaXSessionStorage {
           error,
         );
         conversationLineage = undefined;
-        strictArchiveSidecars = undefined;
+        verifiedArchiveSidecars = undefined;
       }
     }
     const targetPath = await this.writeSessionInternal(id, persisted, {
       createdAt: existing?.createdAt, exactTargetPath: existing?.filePath,
-      verifiedTopology, conversationLineage, conversationLineageIsComplete,
-      expectedArchiveSidecars: strictArchiveSidecars, append,
+      verifiedTopology, conversationLineage, verifiedArchiveSidecars, append,
     });
     this.drafts.delete(id);
     const postWriteIdentity = await statStableFileIdentity(targetPath);
@@ -2597,8 +2649,8 @@ export class FileSessionStorage implements KodaXSessionStorage {
         persisted.lineage,
         extractSidecarIdentities(append.boundary),
       );
-    } else if (conversationLineageIsComplete && this.lineageIdentityFilterHashes.has(id)) {
-      await this.captureCleanArchiveBoundary(id, targetPath, persisted.lineage, strictArchiveSidecars);
+    } else if (verifiedArchiveSidecars !== undefined && this.lineageIdentityFilterHashes.has(id)) {
+      await this.captureCleanArchiveBoundary(id, targetPath, persisted.lineage, verifiedArchiveSidecars);
     } else {
       this.cleanArchiveBoundaries.delete(id);
     }
@@ -4109,11 +4161,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       this.goalStateCache.delete(id);
       return { found: false };
     }
-    if (
-      resolved.filePath !== this.legacyFlatPath(id)
-      && resolved.data.errorMetadata?.consecutiveErrors
-      && resolved.data.errorMetadata.consecutiveErrors > 0
-    ) {
+    if (this.hasPendingErrorRecovery(id, resolved.filePath, resolved.data.errorMetadata)) {
       const recovered = await this.load(id);
       if (recovered === null) {
         this.goalStateCache.delete(id);
@@ -4196,7 +4244,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       }
     }
 
-    if (resolved.filePath !== this.legacyFlatPath(id) && data.errorMetadata?.consecutiveErrors && data.errorMetadata.consecutiveErrors > 0) {
+    if (this.hasPendingErrorRecovery(id, resolved.filePath, data.errorMetadata)) {
       let current: SessionData | null = data;
       let recovered = false;
       await this.serializedWrite(id, async () => {
@@ -5020,12 +5068,16 @@ export class FileSessionStorage implements KodaXSessionStorage {
           ? { topologyIdentity: currentTopology }
           : {}),
       });
+      this.cleanArchiveBoundaries.delete(id);
+      this.goalStateCache.delete(id);
       await this.rebuildConversationCache(
         id,
         path.join(archivedDir, `${id}.jsonl`),
         resolved.data.lineage ?? createSessionLineage(resolved.data.messages),
         resolved.data.runtimeInfo,
         resolved.data.extensionRecords,
+        undefined,
+        resolved.lineageIdentityFilterHash,
       );
       result = true;
     });
@@ -5107,12 +5159,16 @@ export class FileSessionStorage implements KodaXSessionStorage {
           ? { topologyIdentity: currentTopology }
           : {}),
       });
+      this.cleanArchiveBoundaries.delete(id);
+      this.goalStateCache.delete(id);
       await this.rebuildConversationCache(
         id,
         path.join(activeDir, `${id}.jsonl`),
         resolved.data.lineage ?? createSessionLineage(resolved.data.messages),
         resolved.data.runtimeInfo,
         resolved.data.extensionRecords,
+        undefined,
+        resolved.lineageIdentityFilterHash,
       );
       result = true;
     });
