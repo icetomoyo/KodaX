@@ -3,7 +3,7 @@
 - **Date**: 2026-12-14
 - **Related Issue**: [Issue 483](../KNOWN_ISSUES.md#issue-483-host-session-turns-still-trigger-redundant-full-file-rewrites-and-large-cache-manifest-writes)
 - **Baseline Commit**: `b13efc9d3` (Stage 1: linear snapshot append + torn-tail recovery + incremental Bloom filter on `FileSessionStorage`)
-- **Status**: Batch 1 (`91e5095ee`) & Batch 2 Completed (Batch 3–5 Planned)
+- **Status**: Batch 1 (`91e5095ee` + no-op `fsync` durability fix) & Batch 2 (`d49d3fd55`) Completed (Batch 3–5 Planned)
 
 ---
 
@@ -168,3 +168,16 @@ Remaining dominant writes after Batch 1:
 Remaining dominant costs after Batch 2:
 - **Writes**: Turn-end `mutateUiHistory(append=false)` + mid-run `hasUiHistoryUpdate` full rewrites (~84%–87% of remaining turn writes) → **Batch 4 (P1.2/P1.3)**.
 - **Reads**: `main.jsonl` reads (85–126 MiB across turns) → **Batch 3 (P1.1 pre-save read elimination)**.
+
+---
+
+## 7. Batch 1 Follow-Up Fix: No-Op `fsync` Durability Guard
+
+- **Problem**: `appendSessionRecords` (Script `call.*` receipts) and `appendPreparedSessionTail` append via `fs.appendFile` without `fsync`, and a cold `FileSessionStorage` instance has no proof the bytes on disk were ever `fsync`'d. Previously `canSkipUnchangedSnapshot()` returned early without calling `handle.sync()`, allowing `save()` / `saveRequiredSessionSnapshot()` to resolve without durable flush or propagating `fsync` errors.
+- **Fix (`packages/host/src/session/storage.ts`)**:
+  - Added `syncedMainIdentities` per-instance map, populated only after `writeSessionInternal` (`write()` or `appendSnapshot()`) or `syncExistingSessionFile()` completes an `fsync`, and cleared before unsynced `appendSessionRecords` / `appendPreparedSessionTail` / `appendUiHistoryDelta` as well as on `confirmIdentityAlias` / `delete` / `cleanupOldSessions`.
+  - In `mergeAndWriteInternal`'s unchanged-snapshot branch, when `syncedMainIdentities` does not match `(existing.filePath, existing.mainIdentity)`, `syncExistingSessionFile()` checks `lstat` (`isFile() && nlink === 1n`), opens `'r+'`, verifies `sameStableFileIdentity` (throwing `SessionReadError('data_changed', ...)` on concurrent replacement), runs `await handle.sync()`, and propagates any failure without rewriting `main.jsonl`. Non-regular/multi-link files return `undefined` and fall through to full atomic rewrite.
+  - Same-instance hot-path no-ops where `syncedMainIdentities` already matches skip both rewrite and redundant `fsync`.
+- **Verification**:
+  - `packages/host/src/session/storage-append.test.ts` (**30 passed / 1 skipped**): 4 new TDD tests covering `saveRequiredSessionSnapshot` after Script receipt `appendSessionRecords`, `appendPreparedSessionTail` (with successor baseline preservation), cold-instance unchanged `save()`, and `fsync` failure propagation + clean retry, plus zero-`fsync` assertion on already-synced hot-path no-op.
+  - Host `tsc -b`, root `tsc --noEmit`, 8-file regression suite (**244 passed / 3 skipped / 0 failed**), and real-Host E2E audit (`3.50 MiB` Scenario A, zero extra hot-path `fsync`s).

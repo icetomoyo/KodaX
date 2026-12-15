@@ -256,6 +256,26 @@ async function appendSnapshot(
   }
 }
 
+async function syncExistingSessionFile(
+  filePath: string,
+  expectedIdentity: StableFileIdentity,
+): Promise<StableFileIdentity | undefined> {
+  const file = await fs.lstat(filePath, { bigint: true });
+  if (!file.isFile() || file.nlink !== 1n) return undefined;
+  const handle = await fs.open(filePath, 'r+');
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!sameStableFileIdentity(expectedIdentity, stableFileIdentity(stat))) {
+      throw new SessionReadError('data_changed', 'Session changed before snapshot sync.');
+    }
+    if (stat.nlink !== 1n) return undefined;
+    await handle.sync();
+    return stableFileIdentity(await handle.stat({ bigint: true }));
+  } finally {
+    await handle.close();
+  }
+}
+
 let sessionTempSequence = 0;
 
 export class FileSessionStorage implements KodaXSessionStorage {
@@ -784,6 +804,15 @@ export class FileSessionStorage implements KodaXSessionStorage {
     uiHistoryAppendBytes?: number;
   }>();
   private lineageIdentityFilterHashes = new Map<string, string>();
+  /**
+   * Latest main-file identity this storage instance has durably fsynced.
+   * Unsynced append paths clear this entry and cold instances start empty,
+   * so unchanged snapshot saves must fsync before skipping a rewrite.
+   */
+  private readonly syncedMainIdentities = new Map<string, {
+    readonly filePath: string;
+    readonly identity: StableFileIdentity;
+  }>();
   /** When each Session this storage wrote or read was created. A Session's creation time never changes. */
   private readonly createdAts = new Map<string, string>();
 
@@ -1715,6 +1744,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       }
     }
     const changesLocation = !fsSync.existsSync(targetPath);
+    this.syncedMainIdentities.delete(id);
     const appendedContent = !changesLocation && append
       ? await appendSnapshot(targetPath, append, meta)
       : undefined;
@@ -1779,6 +1809,10 @@ export class FileSessionStorage implements KodaXSessionStorage {
       }
     } else if (appendedContent === undefined) {
       await write();
+    }
+    const syncedIdentity = await statStableFileIdentity(targetPath);
+    if (syncedIdentity !== null) {
+      this.syncedMainIdentities.set(id, { filePath: targetPath, identity: syncedIdentity });
     }
     try {
       await commitResumeIndexEntry(
@@ -1976,19 +2010,31 @@ export class FileSessionStorage implements KodaXSessionStorage {
       && archiveResult.archivedEntries.length === 0
       && canSkipUnchangedSnapshot(existing, persisted)
     ) {
-      const cached = this.appendState.get(id);
-      const hasMatchingWitness = cached?.filePath === existing.filePath
-        && cached.mainIdentity !== undefined
-        && sameStableFileIdentity(cached.mainIdentity, existing.mainIdentity!);
-      if (!hasMatchingWitness) {
-        await this.syncAppendStateFromFile(
-          id,
-          { ...merged, lineage: reconciledLineage },
-          existing.filePath,
-        );
+      const synced = this.syncedMainIdentities.get(id);
+      const alreadySynced = synced !== undefined
+        && synced.filePath === existing.filePath
+        && sameStableFileIdentity(synced.identity, existing.mainIdentity!);
+      const syncedIdentity = alreadySynced
+        ? existing.mainIdentity!
+        : await syncExistingSessionFile(existing.filePath, existing.mainIdentity!);
+      if (syncedIdentity !== undefined) {
+        if (!alreadySynced) {
+          this.syncedMainIdentities.set(id, { filePath: existing.filePath, identity: syncedIdentity });
+        }
+        const cached = this.appendState.get(id);
+        const hasMatchingWitness = cached?.filePath === existing.filePath
+          && cached.mainIdentity !== undefined
+          && sameStableFileIdentity(cached.mainIdentity, syncedIdentity);
+        if (!hasMatchingWitness) {
+          await this.syncAppendStateFromFile(
+            id,
+            { ...merged, lineage: reconciledLineage },
+            existing.filePath,
+          );
+        }
+        this.refreshCellStartedCheckpoint(id, persisted, existing.filePath);
+        return;
       }
-      this.refreshCellStartedCheckpoint(id, persisted, existing.filePath);
-      return;
     }
     const append = existing && !data.lineage && !authoritativeRuntimeInfo && !this.isDraft(id)
       && archivedRecords.length === 0 && archiveResult.archivedEntries.length === 0
@@ -2065,6 +2111,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       await this.appendIdentityRepairRecord(mainPath, record);
       result = record;
       this.appendState.delete(id);
+      this.syncedMainIdentities.delete(id);
       // Never stamp an unchanged projection with the new source revision.
       try { await removeConversationPageCache(mainPath); }
       catch (error: unknown) { reportStorageDiagnostic('warn', `Unable to remove stale Conversation cache for ${id}.`, error); }
@@ -2244,6 +2291,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           reportStorageDiagnostic('warn', `Unable to prepare the resume index for ${id}.`, error);
         }
       }
+      this.syncedMainIdentities.delete(id);
       await fs.appendFile(cached.filePath, appendedContent, 'utf-8');
       committed = true;
       try {
@@ -2478,6 +2526,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     if (cached.bundleBoundaryRevision !== undefined && priorBoundary?.revision !== cached.bundleBoundaryRevision) {
       return false;
     }
+    this.syncedMainIdentities.delete(id);
     await fs.appendFile(filePath, appended, 'utf-8');
     try {
       if (priorBoundary) await this.updateConversationCacheAfterAppend(
@@ -2517,6 +2566,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
             scope: cached.scope, lineageIdentityFilterHash: cached.lineageIdentityFilterHash };
           const lines = incoming.map(record => JSON.stringify(toExtensionRecordLine(record)));
           lines.push(JSON.stringify(meta));
+          this.syncedMainIdentities.delete(id);
           await fs.appendFile(file, '\n' + lines.join('\n'), 'utf8');
           found = true;
           // The old conversation manifest no longer matches the file witness.
@@ -4490,6 +4540,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       );
       await this.removeResumeMembership(id, located);
       this.sessionLocations.delete(id);
+      this.syncedMainIdentities.delete(id);
     });
   }
 
@@ -4574,6 +4625,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
             ], new Set([sessionVisualMediaDirectory(this.sessionsDir, id)])),
           );
           this.sessionLocations.delete(id);
+          this.syncedMainIdentities.delete(id);
         });
       } catch (error: unknown) {
         failures.push(error);

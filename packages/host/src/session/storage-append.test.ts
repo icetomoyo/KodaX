@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSessionLineage, type KodaXMessage } from '@kodax-ai/agent';
+import { saveRequiredSessionSnapshot } from '../../../coding/src/agent-runtime/middleware/session-snapshot.js';
 import { FileSessionStorage } from './storage.js';
 import { deriveProjectKeyFromRoot } from './project-key.js';
 import { CACHE_MANIFEST_SUFFIX } from './conversation-page-cache-files.js';
@@ -225,6 +226,19 @@ it('skips rewriting the main file and keeps a prepared append baseline valid on 
   const beforeStat = await fs.stat(mainPath, { bigint: true });
   const beforeBytes = await fs.readFile(mainPath);
   const renameSpy = vi.spyOn(fs, 'rename');
+  const open = fs.open;
+  let mainSyncCount = 0;
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    const handle = await open(file, flags, mode);
+    if (file === mainPath && flags === 'r+') {
+      const sync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementation(async () => {
+        mainSyncCount += 1;
+        return sync();
+      });
+    }
+    return handle;
+  });
 
   await storage.save('noop-save', {
     gitRoot: path.dirname(sessionsDir),
@@ -239,6 +253,7 @@ it('skips rewriting the main file and keeps a prepared append baseline valid on 
   expect(afterStat.ctimeNs).toBe(beforeStat.ctimeNs);
   expect(await fs.readFile(mainPath)).toEqual(beforeBytes);
   expect(renameSpy.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
+  expect(mainSyncCount).toBe(0);
 
   const nextBaseline = await storage.appendPreparedSessionTail('noop-save', {
     baseline,
@@ -247,6 +262,189 @@ it('skips rewriting the main file and keeps a prepared append baseline valid on 
     lineageEntries: [],
   });
   expect(nextBaseline).not.toBeNull();
+});
+
+it('fsyncs an unsynced script receipt on saveRequiredSessionSnapshot without rewriting, then skips repeat syncs', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('noop-script-sync');
+  const root = path.dirname(sessionsDir);
+  const receipt = { id: 'rcpt-1', extensionId: 'kodax.script', type: 'call.settled', ts: 1, data: 'ok' };
+  expect(await storage.appendSessionRecords('noop-script-sync', [receipt])).toBe(true);
+
+  const beforeStat = await fs.stat(mainPath, { bigint: true });
+  const beforeBytes = await fs.readFile(mainPath);
+  const renameSpy = vi.spyOn(fs, 'rename');
+  const open = fs.open;
+  let mainSyncCount = 0;
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    const handle = await open(file, flags, mode);
+    if (file === mainPath && flags === 'r+') {
+      const sync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementation(async () => {
+        mainSyncCount += 1;
+        return sync();
+      });
+    }
+    return handle;
+  });
+
+  const options = {
+    provider: 'anthropic',
+    session: { id: 'noop-script-sync', persistedByHost: false, storage },
+    context: { gitRoot: root, executionCwd: root },
+  };
+  const data = {
+    messages: [{ role: 'user' as const, content: 'hello' }],
+    title: 'Display',
+    gitRoot: root,
+  };
+
+  await saveRequiredSessionSnapshot(options, 'noop-script-sync', data);
+  expect(mainSyncCount).toBe(1);
+  expect(renameSpy.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
+  expect((await fs.stat(mainPath, { bigint: true })).ino).toBe(beforeStat.ino);
+  expect(await fs.readFile(mainPath)).toEqual(beforeBytes);
+  expect((await new FileSessionStorage({ sessionsDir }).load('noop-script-sync'))?.extensionRecords).toEqual([receipt]);
+
+  await saveRequiredSessionSnapshot(options, 'noop-script-sync', data);
+  expect(mainSyncCount).toBe(1);
+});
+
+it('fsyncs an unsynced prepared tail on an unchanged save and preserves the successor baseline', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('noop-prepared-sync');
+  const root = path.dirname(sessionsDir);
+  const baseline = await storage.prepareSessionAppend('noop-prepared-sync');
+  if (!baseline) throw new Error('Missing Session append boundary');
+  const appended = await storage.appendPreparedSessionTail('noop-prepared-sync', {
+    baseline,
+    title: 'Display',
+    activeEntryId: 'entry-prepared-1',
+    lineageEntries: [{
+      type: 'message',
+      id: 'entry-prepared-1',
+      parentId: baseline.activeEntryId,
+      timestamp: '2026-12-15T00:00:00.000Z',
+      message: { role: 'assistant', content: 'prepared reply' },
+    }],
+  });
+  if (!appended) throw new Error('Missing successor prepared baseline');
+
+  const beforeStat = await fs.stat(mainPath, { bigint: true });
+  const beforeBytes = await fs.readFile(mainPath);
+  const renameSpy = vi.spyOn(fs, 'rename');
+  const open = fs.open;
+  let mainSyncCount = 0;
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    const handle = await open(file, flags, mode);
+    if (file === mainPath && flags === 'r+') {
+      const sync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementation(async () => {
+        mainSyncCount += 1;
+        return sync();
+      });
+    }
+    return handle;
+  });
+
+  await storage.save('noop-prepared-sync', {
+    gitRoot: root,
+    title: 'Display',
+    messages: [
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'prepared reply' },
+    ],
+  });
+
+  expect(mainSyncCount).toBe(1);
+  expect(renameSpy.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
+  expect((await fs.stat(mainPath, { bigint: true })).ino).toBe(beforeStat.ino);
+  expect(await fs.readFile(mainPath)).toEqual(beforeBytes);
+
+  const followUp = await storage.appendPreparedSessionTail('noop-prepared-sync', {
+    baseline: appended,
+    title: 'Display',
+    activeEntryId: appended.activeEntryId,
+    lineageEntries: [],
+  });
+  expect(followUp).not.toBeNull();
+});
+
+it('fsyncs on a cold-instance unchanged save without rewriting, then skips repeat syncs', async () => {
+  const { sessionsDir, mainPath } = await setup('noop-cold-sync');
+  const root = path.dirname(sessionsDir);
+  const cold = new FileSessionStorage({ sessionsDir });
+  const beforeStat = await fs.stat(mainPath, { bigint: true });
+  const beforeBytes = await fs.readFile(mainPath);
+  const renameSpy = vi.spyOn(fs, 'rename');
+  const open = fs.open;
+  let mainSyncCount = 0;
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    const handle = await open(file, flags, mode);
+    if (file === mainPath && flags === 'r+') {
+      const sync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementation(async () => {
+        mainSyncCount += 1;
+        return sync();
+      });
+    }
+    return handle;
+  });
+
+  const snapshot = { gitRoot: root, title: 'Display', messages: [{ role: 'user' as const, content: 'hello' }] };
+  await cold.save('noop-cold-sync', snapshot);
+  expect(mainSyncCount).toBe(1);
+  expect(renameSpy.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
+  expect((await fs.stat(mainPath, { bigint: true })).ino).toBe(beforeStat.ino);
+  expect(await fs.readFile(mainPath)).toEqual(beforeBytes);
+  expect(await cold.prepareSessionAppend('noop-cold-sync')).not.toBeNull();
+
+  await cold.save('noop-cold-sync', snapshot);
+  expect(mainSyncCount).toBe(1);
+});
+
+it('propagates fsync failures on an unchanged required snapshot save and retries cleanly', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('noop-sync-fail');
+  const root = path.dirname(sessionsDir);
+  const receipt = { id: 'rcpt-fail', extensionId: 'kodax.script', type: 'call.settled', ts: 2, data: 'pending' };
+  expect(await storage.appendSessionRecords('noop-sync-fail', [receipt])).toBe(true);
+
+  const open = fs.open;
+  let shouldFail = true;
+  let syncAttempts = 0;
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    const handle = await open(file, flags, mode);
+    if (file === mainPath && flags === 'r+') {
+      const sync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementation(async () => {
+        syncAttempts += 1;
+        if (shouldFail) {
+          shouldFail = false;
+          throw new Error('no-op sync failed');
+        }
+        return sync();
+      });
+    }
+    return handle;
+  });
+
+  const options = {
+    provider: 'anthropic',
+    session: { id: 'noop-sync-fail', persistedByHost: false, storage },
+    context: { gitRoot: root, executionCwd: root },
+  };
+  const data = {
+    messages: [{ role: 'user' as const, content: 'hello' }],
+    title: 'Display',
+    gitRoot: root,
+  };
+
+  await expect(saveRequiredSessionSnapshot(options, 'noop-sync-fail', data)).rejects.toThrow('no-op sync failed');
+  expect(syncAttempts).toBe(1);
+
+  await saveRequiredSessionSnapshot(options, 'noop-sync-fail', data);
+  expect(syncAttempts).toBe(2);
+
+  await saveRequiredSessionSnapshot(options, 'noop-sync-fail', data);
+  expect(syncAttempts).toBe(2);
 });
 
 it('does not skip unchanged-message saves when errorMetadata is explicitly cleared', async () => {
