@@ -1606,7 +1606,7 @@ it('withholds cache certification when .islands.jsonl mutates after main.jsonl c
   const runPostCommitRace = async (
     id: string,
     externalId: string,
-    mutate: (storage: FileSessionStorage, mainPath: string) => Promise<void>,
+    mutate: (storage: FileSessionStorage, sessionId: string) => Promise<void>,
   ) => {
     const { storage, sessionsDir, mainPath, islandsPath } = await createCompactedFixture(id);
     const origRename = fs.rename.bind(fs);
@@ -1620,7 +1620,7 @@ it('withholds cache certification when .islands.jsonl mutates after main.jsonl c
     }) as typeof fs.rename);
 
     try {
-      await mutate(storage, mainPath);
+      await mutate(storage, id);
     } finally {
       vi.restoreAllMocks();
     }
@@ -1632,56 +1632,122 @@ it('withholds cache certification when .islands.jsonl mutates after main.jsonl c
     expect((await cold.readFullSnapshot(id))?.lineage?.entries.some((e) => e.id === externalId)).toBe(true);
   };
 
-  await runPostCommitRace('sidecar-race-title', 'entry_race_title_888', async (storage) => {
-    await storage.mutateTitle('sidecar-race-title', () => ({ title: 'Post Commit Race', titleSource: 'custom' }));
+  await runPostCommitRace('sidecar-race-title', 'entry_race_title_888', async (storage, id) => {
+    await storage.mutateTitle(id, () => ({ title: 'Post Commit Race', titleSource: 'custom' }));
   });
 
-  await runPostCommitRace('sidecar-race-label', 'entry_race_label_889', async (storage) => {
-    const loaded = (await storage.load('sidecar-race-label'))!;
+  await runPostCommitRace('sidecar-race-label', 'entry_race_label_889', async (storage, id) => {
+    const loaded = (await storage.load(id))!;
     const targetId = loaded.lineage!.activeEntryId!;
-    await storage.setLabel('sidecar-race-label', targetId, 'checkpoint-1');
+    await storage.setLabel(id, targetId, 'checkpoint-1');
   });
 
-  await runPostCommitRace('sidecar-race-rewind', 'entry_race_rewind_890', async (storage) => {
-    const loaded = (await storage.load('sidecar-race-rewind'))!;
+  await runPostCommitRace('sidecar-race-rewind', 'entry_race_rewind_890', async (storage, id) => {
+    const loaded = (await storage.load(id))!;
     const firstActiveMessage = loaded.lineage!.entries.find((e) => e.type === 'message' && e.message.role === 'user' && e.message.content === 'old user 5')!;
-    await storage.rewind('sidecar-race-rewind', firstActiveMessage.id);
+    await storage.rewind(id, firstActiveMessage.id);
   });
 });
 
-it('completes cold snapshot save gracefully when sidecar stat() throws a transient EBUSY error', async () => {
-  const { sessionsDir, root, mainPath, islandsPath, retainedRecent } = await createCompactedFixture('compacted-stat-ebusy');
-  const cold = new FileSessionStorage({ sessionsDir });
-  const origStat = fs.stat.bind(fs);
-  let injectedEbusy = false;
-
-  vi.spyOn(fs, 'stat').mockImplementation((async (...args: Parameters<typeof fs.stat>) => {
-    if (!injectedEbusy && String(args[0]) === islandsPath) {
-      injectedEbusy = true;
-      const err = Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
-      throw err;
-    }
-    return origStat(...args);
-  }) as typeof fs.stat);
-
-  const nextMessages: KodaXMessage[] = [
-    ...retainedRecent,
-    { role: 'user', content: 'saved despite transient stat EBUSY' },
+it('completes warm and cold snapshot saves gracefully when any optimization sidecar stat() throws a transient EBUSY', async () => {
+  const cases: ReadonlyArray<{ readonly mode: 'warm' | 'cold'; readonly failOnCall: number }> = [
+    { mode: 'warm', failOnCall: 1 },
+    { mode: 'warm', failOnCall: 2 },
+    { mode: 'cold', failOnCall: 1 },
+    { mode: 'cold', failOnCall: 2 },
+    { mode: 'cold', failOnCall: 3 },
   ];
+
+  for (const { mode, failOnCall } of cases) {
+    const id = `compacted-stat-ebusy-${mode}-${failOnCall}`;
+    const { storage: warmStorage, sessionsDir, root, islandsPath, retainedRecent } = await createCompactedFixture(id);
+    const activeStorage = mode === 'warm' ? warmStorage : new FileSessionStorage({ sessionsDir });
+    const origStat = fs.stat.bind(fs);
+    let statCalls = 0;
+    let injectedEbusy = false;
+
+    vi.spyOn(fs, 'stat').mockImplementation((async (...args: Parameters<typeof fs.stat>) => {
+      if (String(args[0]) === islandsPath) {
+        statCalls += 1;
+        if (!injectedEbusy && statCalls === failOnCall) {
+          injectedEbusy = true;
+          throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+        }
+      }
+      return origStat(...args);
+    }) as typeof fs.stat);
+
+    const nextMessages: KodaXMessage[] = [
+      ...retainedRecent,
+      { role: 'user', content: `saved despite ${mode} EBUSY #${failOnCall}` },
+    ];
+    try {
+      await activeStorage.saveHostOwnedSnapshot(id, {
+        gitRoot: root,
+        title: 'Compacted',
+        messages: nextMessages,
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(injectedEbusy).toBe(true);
+    const loaded = (await new FileSessionStorage({ sessionsDir }).load(id))!;
+    expect(loaded.messages.at(-1)).toMatchObject({ role: 'user', content: `saved despite ${mode} EBUSY #${failOnCall}` });
+  }
+});
+
+it('clears stale appendState and Filter Hash after archive() and unarchive() so prepareSessionAppend never returns pre-move baselines', async () => {
+  const id = 'archive-move-invalidation';
+  const { storage, mainPath } = await createCompactedFixture(id);
+  expect(await storage.prepareSessionAppend(id)).not.toBeNull();
+
+  const archivedMainPath = path.join(path.dirname(mainPath), 'archived', `${id}.jsonl`);
+  const archivedIslandsPath = archivedMainPath.replace(/\.jsonl$/, '.islands.jsonl');
+  const origRename = fs.rename.bind(fs);
+  let injectedOnArchive = false;
+  vi.spyOn(fs, 'rename').mockImplementation((async (oldPath, newPath) => {
+    await origRename(oldPath, newPath);
+    if (!injectedOnArchive && String(newPath) === archivedIslandsPath) {
+      injectedOnArchive = true;
+      await appendExternalArchivedEntry(archivedIslandsPath, 'entry_archive_move_race', 'External during archive');
+    }
+  }) as typeof fs.rename);
+
   try {
-    await cold.save('compacted-stat-ebusy', {
-      gitRoot: root,
-      title: 'Compacted',
-      messages: nextMessages,
-    });
+    expect(await storage.archive(id)).toBe(true);
   } finally {
     vi.restoreAllMocks();
   }
 
-  expect(injectedEbusy).toBe(true);
-  const loaded = (await new FileSessionStorage({ sessionsDir }).load('compacted-stat-ebusy'))!;
-  expect(loaded.messages.at(-1)).toMatchObject({ role: 'user', content: 'saved despite transient stat EBUSY' });
-  expect(await readConversationPageCacheManifest(mainPath)).toBeDefined();
+  expect(injectedOnArchive).toBe(true);
+  expect(await readConversationPageCacheManifest(archivedMainPath)).toBeUndefined();
+  expect(await storage.prepareSessionAppend(id)).toBeNull();
+
+  // Heal via one save on the archived path so unarchive starts with a fresh prepared baseline.
+  const loadedArchived = (await storage.load(id))!;
+  await storage.mutateTitle(id, () => ({ title: `${loadedArchived.title} (Archived)`, titleSource: 'custom' }));
+  expect(await storage.prepareSessionAppend(id)).not.toBeNull();
+
+  const activeIslandsPath = mainPath.replace(/\.jsonl$/, '.islands.jsonl');
+  let injectedOnUnarchive = false;
+  vi.spyOn(fs, 'rename').mockImplementation((async (oldPath, newPath) => {
+    await origRename(oldPath, newPath);
+    if (!injectedOnUnarchive && String(newPath) === activeIslandsPath) {
+      injectedOnUnarchive = true;
+      await appendExternalArchivedEntry(activeIslandsPath, 'entry_unarchive_move_race', 'External during unarchive');
+    }
+  }) as typeof fs.rename);
+
+  try {
+    expect(await storage.unarchive(id)).toBe(true);
+  } finally {
+    vi.restoreAllMocks();
+  }
+
+  expect(injectedOnUnarchive).toBe(true);
+  expect(await readConversationPageCacheManifest(mainPath)).toBeUndefined();
+  expect(await storage.prepareSessionAppend(id)).toBeNull();
 });
 
 it('heals legacy compacted sessions with mismatched filter hashes or matching hashes missing archive_marker', async () => {

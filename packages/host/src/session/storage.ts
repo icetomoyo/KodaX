@@ -2066,8 +2066,8 @@ export class FileSessionStorage implements KodaXSessionStorage {
       || manifest.status !== 'resolved' || manifest.activeEntryId !== before.activeEntryId
       || !isLinearPreparedMessageTail(before.activeEntryId, tail, next.activeEntryId, manifest.identityFilter)) return;
     const boundary = precomputedBoundary
-      ?? await readStableSessionBundleBoundarySnapshotAtPath(this.sessionsDir, id, prior.filePath, true);
-    if (boundary.revision !== manifest.boundaryRevision) return;
+      ?? await this.readBundleBoundaryOrWarn(id, prior.filePath, 'snapshot append boundary');
+    if (boundary === undefined || boundary.revision !== manifest.boundaryRevision) return;
 
     return {
       boundary,
@@ -2491,13 +2491,12 @@ export class FileSessionStorage implements KodaXSessionStorage {
       && isLinearLineageExtension(existing.data.lineage, merged.lineage!)
       && !existing.data.lineage.entries.some(isCompactedPlaceholder)
     ) {
-      const currentBoundary = await readStableSessionBundleBoundarySnapshotAtPath(
-        this.sessionsDir,
+      const currentBoundary = await this.readBundleBoundaryOrWarn(
         id,
         existing.filePath,
-        true,
+        'clean archive skip',
       );
-      if (currentBoundary.revision === cleanWitness.boundaryRevision) {
+      if (currentBoundary !== undefined && currentBoundary.revision === cleanWitness.boundaryRevision) {
         const fastArchiveResult = archiveOldIslands(merged.lineage!);
         if (fastArchiveResult.archivedEntries.length === 0) {
           verifiedCurrentBoundary = currentBoundary;
@@ -5068,20 +5067,35 @@ export class FileSessionStorage implements KodaXSessionStorage {
           ? { topologyIdentity: currentTopology }
           : {}),
       });
-      this.cleanArchiveBoundaries.delete(id);
-      this.goalStateCache.delete(id);
-      await this.rebuildConversationCache(
-        id,
-        path.join(archivedDir, `${id}.jsonl`),
-        resolved.data.lineage ?? createSessionLineage(resolved.data.messages),
-        resolved.data.runtimeInfo,
-        resolved.data.extensionRecords,
-        undefined,
-        resolved.lineageIdentityFilterHash,
-      );
+      await this.finishMovedSessionPath(id, path.join(archivedDir, `${id}.jsonl`), resolved);
       result = true;
     });
     return result;
+  }
+
+  private async finishMovedSessionPath(
+    id: string,
+    movedPath: string,
+    resolved: ResolvedSessionSnapshot,
+  ): Promise<void> {
+    this.appendState.delete(id);
+    this.syncedMainIdentities.delete(id);
+    this.staleResumeIndexSessions.delete(id);
+    this.cleanArchiveBoundaries.delete(id);
+    this.goalStateCache.delete(id);
+    this.lineageIdentityFilterHashes.delete(id);
+    const certified = await this.rebuildConversationCache(
+      id,
+      movedPath,
+      resolved.data.lineage ?? createSessionLineage(resolved.data.messages),
+      resolved.data.runtimeInfo,
+      resolved.data.extensionRecords,
+      undefined,
+      resolved.lineageIdentityFilterHash,
+    );
+    if (certified && resolved.lineageIdentityFilterHash !== undefined) {
+      this.lineageIdentityFilterHashes.set(id, resolved.lineageIdentityFilterHash);
+    }
   }
 
   /** Restore an archived session back into its project directory. */
@@ -5159,17 +5173,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           ? { topologyIdentity: currentTopology }
           : {}),
       });
-      this.cleanArchiveBoundaries.delete(id);
-      this.goalStateCache.delete(id);
-      await this.rebuildConversationCache(
-        id,
-        path.join(activeDir, `${id}.jsonl`),
-        resolved.data.lineage ?? createSessionLineage(resolved.data.messages),
-        resolved.data.runtimeInfo,
-        resolved.data.extensionRecords,
-        undefined,
-        resolved.lineageIdentityFilterHash,
-      );
+      await this.finishMovedSessionPath(id, path.join(activeDir, `${id}.jsonl`), resolved);
       result = true;
     });
     return result;

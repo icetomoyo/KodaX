@@ -681,8 +681,13 @@ it('preserves exact Provider stream inputs across tool calls, Host restarts, rew
     ...(m._synthetic ? { _synthetic: true } : {}),
     content: m.content,
   }));
-  const stripRoutingEnvelope = <T extends { readonly content: KodaXMessage['content'] }>(messages: readonly T[]): T[] =>
-    messages.filter((m) => !(typeof m.content === 'string' && m.content.includes('Routing decision summary:')));
+  const stripRoutingEnvelope = <T extends { readonly role: KodaXMessage['role']; readonly content: KodaXMessage['content'] }>(messages: readonly T[]): T[] =>
+    messages.filter((m) => !(
+      m.role === 'user'
+      && typeof m.content === 'string'
+      && m.content.includes('You are the Worker')
+      && m.content.includes('Routing decision summary:')
+    ));
 
   // Direct cold-restart #1 verification: Call #4 (after restart) preserves every persisted message from Call #3 (before restart).
   const call3Persisted = stripRoutingEnvelope(normalizeContent(captured[2]!.messages));
