@@ -77,6 +77,10 @@ export interface PersistedMetaUpdateLine {
   uiHistorySkip?: number;
   uiHistoryKeep?: number;
   uiHistoryTail?: unknown[];
+  /** Effective count of `presentationOnly: true` items after folding UI updates. */
+  presentationOnlyHistoryCount?: number;
+  /** Cumulative UTF-8 bytes of appended display-history updates since the last full rewrite. */
+  uiHistoryAppendBytes?: number;
   scope?: string;
   lineageIdentityFilterHash?: string;
   lastMessageAt?: string;
@@ -451,6 +455,12 @@ export function isPersistedMetaUpdateLine(value: unknown): value is PersistedMet
     && (value.activeMessageCount === undefined || typeof value.activeMessageCount === 'number')
     && (value.uiHistory === undefined || Array.isArray(value.uiHistory))
     && hasValidUiHistoryDelta(value)
+    && (value.presentationOnlyHistoryCount === undefined
+      || (Number.isSafeInteger(value.presentationOnlyHistoryCount)
+        && (value.presentationOnlyHistoryCount as number) >= 0))
+    && (value.uiHistoryAppendBytes === undefined
+      || (Number.isSafeInteger(value.uiHistoryAppendBytes)
+        && (value.uiHistoryAppendBytes as number) >= 0))
     && (value.scope === undefined || typeof value.scope === 'string')
     && (value.lastMessageAt === undefined || validSessionTimestamp(value.lastMessageAt) !== undefined)
     && (value.lineageIdentityFilterHash === undefined
@@ -510,6 +520,8 @@ export function normalizeKodaXSessionUiHistory(value: unknown): KodaXSessionUiHi
 
 export interface PersistedSessionSnapshot {
   hasUiHistoryUpdate?: true;
+  hasFullUiHistoryUpdate?: true;
+  uiHistoryAppendBytes?: number;
   meta?: PersistedSessionMeta;
   legacyMessages: KodaXMessage[];
   lineageEntries: KodaXSessionEntry[];
@@ -522,6 +534,8 @@ export interface PersistedSessionSnapshot {
 
 export interface ResolvedSessionSnapshot {
   hasUiHistoryUpdate?: true;
+  hasFullUiHistoryUpdate?: true;
+  uiHistoryAppendBytes?: number;
   data: SessionData;
   createdAt?: string;
   filePath: string;

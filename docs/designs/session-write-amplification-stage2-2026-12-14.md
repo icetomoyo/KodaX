@@ -3,7 +3,7 @@
 - **Date**: 2026-12-14
 - **Related Issue**: [Issue 483](../KNOWN_ISSUES.md#issue-483-host-session-turns-still-trigger-redundant-full-file-rewrites-and-large-cache-manifest-writes)
 - **Baseline Commit**: `b13efc9d3` (Stage 1: linear snapshot append + torn-tail recovery + incremental Bloom filter on `FileSessionStorage`)
-- **Status**: Batch 1 (`91e5095ee` + `432198cc4`), Batch 2 (`d49d3fd55`), & Batch 3 (`910e825a0` + Batch 3.1 hardening) Completed (Batch 4–5 Planned)
+- **Status**: Batch 1 (`91e5095ee` + `432198cc4`), Batch 2 (`d49d3fd55`), Batch 3 (`910e825a0` + `088445cd3`), & Batch 4 Completed (Batch 5 Planned)
 
 ---
 
@@ -38,8 +38,8 @@ Root causes identified across both independent audits:
 | **Batch 1** | **P0.1 + P0.2** | `mergeAndWriteInternal` no-op snapshot short-circuit + locked `appendInputMessage` linear admission append | Low / Medium-Low | **Completed (`91e5095ee`)** |
 | **Batch 2** | **P0.3** | `conversation-page-cache` manifest lossless compression (`CACHE_VERSION = 12`, `deflateRawSync(level: 1)` for Filter + `tail`) | Medium-Low | **Completed** |
 | Batch 3 | P1.1 | Eliminate duplicate pre-save full read in `session-snapshot.ts:318` and intra-lock `storage.ts` callers | Medium | Completed |
-| Batch 4 | P1.2 + P1.3 | Continuous UI checkpoint + message append; threshold-based turn-end compaction | Medium / Medium-High | Planned |
-| Batch 5 | P2.1 + P2.2 | Actor snapshot write path & cache `fsync` parallelization / durability audit | Medium-High | Planned |
+| Batch 4 | P1.2 + P1.3 | Continuous UI checkpoint + message append; cross-instance threshold compaction + durable turn-end sync | Medium / Medium-High | Completed |
+| Batch 5 | P2.1 + P2.2 | `goal/session-binding.ts` duplicate read elimination; Actor snapshot & cache `fsync` audit | Medium / Medium-High | Planned |
 
 ---
 
@@ -218,3 +218,37 @@ _Note: Profiling also identified `packages/coding/src/goal/session-binding.ts` (
 - **`mutateUiHistory` baseline isolation (P2)**: Passed the cloned `uiHistory` array via both callback arguments (`history` and `session.uiHistory`) so callback mutations through `session.uiHistory` never corrupt `existing.data.uiHistory`.
 - **Standards & test honesty**: Centralized unsynced appends via `appendUnsyncedMainFile()`, replaced positional boolean/preloaded arguments on `mergeAndWriteInternal()` with a named options object, extracted `spyMainFileSyncs` and `spyMainFileReads` (measuring both `fs.readFile` and `handle.readFile`) in `storage-append.test.ts`, and confirmed `measure-host-writes.mts` already instruments both read paths.
 - **Verification**: `@kodax-ai/agent` + `@kodax-ai/coding` + `@kodax-ai/host` `tsc -b`, root `tsc --noEmit`, and 10-file regression suite **384 passed / 3 skipped / 0 failed**.
+
+---
+
+## 9. Batch 4 Design & Verification (P1.2 + P1.3 UI Checkpoint Chaining & Threshold Compaction)
+
+### 9.1 Consistency & Durability Changes
+- **Fast-list / discovery parity (`resumable-session.ts`, `storage-types.ts`, `resume-discovery.ts`, `storage.ts`)**:
+  - Added lightweight `presentationOnlyHistoryCount` and cumulative `uiHistoryAppendBytes` fields to `PersistedMetaUpdateLine` and propagated them across all 4 append producers (`appendUiHistoryDelta`, `appendSnapshot`, `appendPreparedSessionTail`, `appendSessionRecords`).
+  - Added `countEffectiveResumableSessionItems()` for `resume-discovery.ts` and `storage.list()`, and updated `resume-index` inside `appendUiHistoryDelta()` whenever `presentationOnlyHistoryCount` changes.
+- **UI delta → linear message chaining (P1.2)**:
+  - Separated `hasFullUiHistoryUpdate` (from full `uiHistory` prepared tails) from `uiHistoryTail` deltas in `lineage-merge.ts`, allowing `prepareSnapshotAppend()` and lineage-less `canSkipUnchangedSnapshot()` to continue appending/skipping as long as `uiHistoryAppendBytes <= UI_HISTORY_APPEND_LIMIT_BYTES` (1 MiB). Explicit-lineage saves and `mutateUiHistory(append=false)` still fold deltas via full rewrite.
+- **Cross-instance threshold budget & durable turn-end sync (P1.3)**:
+  - Parsed and accumulated `uiHistoryAppendBytes` in `readPersistedSessionFile()` (with line-byte fallback for older files) and preserved it through `syncAppendState()` / `load()` / `appendSnapshot()` until a full rewrite compacts the file and resets it to `0`.
+  - Extended `mutateUiHistory()` with `{ append?: boolean; sync?: boolean }` and switched `session-views.ts` turn-end checkpoints to `{ append: true, sync: !hasActiveRun }`: durable appends use `appendSyncedMainFile()` (`writeSnapshotBytes` + rollback + post-close `lstat`), unchanged turn-end checkpoints flush unsynced mid-run deltas via `syncExistingSessionFile()`, and `syncExistingSessionFile()` now also checks `expectedIdentity` vs post-sync handle stat to reject concurrent in-place appends during `fsync`.
+
+### 9.2 Automated Tests & Static Checks
+- `@kodax-ai/host` `tsc -b` + root `tsc -p tsconfig.check.json --noEmit` — passed.
+- 15-file regression suite (11 cross-package storage/runner/cache/host files + 4 `session-view*.test.ts` files, including 5 new Batch 4 TDD tests covering unfolded UI delta `load`/`readEffectiveSessionMetadata`/`list`/`listCliResumeSessions` parity, linear chaining + page cache + torn-tail recovery, cross-instance 1 MiB compaction, durable turn-end sync + rollback, and in-place append during no-op `fsync`) — **450 passed, 3 skipped, 0 failed**.
+
+### 9.3 Real `createKodaXHost` End-to-End Audit (~1.00 MiB Session)
+
+| Metric | Stage 1 Baseline (`b13efc9d3`) | After Batch 3 (`088445cd3`) | After Batch 4 (`P1.2 + P1.3`) | Total Delta vs Baseline |
+|---|---:|---:|---:|---:|
+| **Scenario A (1 Turn × 12 Tools)** Total Written | 15.96 MiB | 5.59 MiB | **0.49 MiB** | **-96.9%** |
+| Scenario A `main.jsonl` FULL rewrites / cache rebuilds | 5× / 2× | 3× / 2× | **0× / 0×** (`append=27`) | **-100%** |
+| Scenario A `main.jsonl` Reads | 87.13 MiB | 57.43 MiB | **54.54 MiB (53 ops)** | **-37.4%** |
+| **Scenario B (3 Turns × 4 Tools)** Total Written | 24.74 MiB | 2.81 MiB | **0.65 MiB** | **-97.4%** |
+| Scenario B `main.jsonl` FULL rewrites / cache rebuilds | 12× / 3× | 2× / 0× | **0× / 0×** (`append=30`) | **-100%** |
+| Scenario B `main.jsonl` Reads | 137.3 MiB | 89.14 MiB | **84.90 MiB (78 ops)** | **-38.2%** |
+| **Shutdown (`client.close() + host.close()`)** Total Written | 2.62 MiB (Batch 1) | 1.11 MiB | **1.13 MiB** | **-56.9%** |
+
+Remaining dominant cost after Batch 4:
+- **Writes**: O(delta) per turn (~0.49–0.65 MiB, independent of historical Session size); remaining shutdown write is 1× Actor CAS release.
+- **Reads**: `goal/session-binding.ts` `refresh()` calls `storage.load()` on every turn/stop hook (~17–29 MiB/run, ~30%–33% of remaining `main.jsonl` reads) → next target: **Batch 5**.

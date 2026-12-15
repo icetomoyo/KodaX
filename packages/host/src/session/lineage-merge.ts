@@ -831,6 +831,10 @@ export function buildSessionData(
     createdAt: snapshot.meta?.createdAt,
     filePath,
     hasUiHistoryUpdate: snapshot.hasUiHistoryUpdate,
+    hasFullUiHistoryUpdate: snapshot.hasFullUiHistoryUpdate,
+    ...(snapshot.uiHistoryAppendBytes !== undefined
+      ? { uiHistoryAppendBytes: snapshot.uiHistoryAppendBytes }
+      : {}),
     ...(snapshot.mainIdentity !== undefined ? { mainIdentity: snapshot.mainIdentity } : {}),
     activeMessageCount: messages.length,
     ...(snapshot.meta?.lineageIdentityFilterHash !== undefined
@@ -1025,11 +1029,22 @@ export async function readPersistedSessionFile(
           if (parsed.activeMessageCount !== undefined) snapshot.meta.activeMessageCount = parsed.activeMessageCount;
           if (parsed.uiHistory !== undefined) {
             snapshot.hasUiHistoryUpdate = true;
+            snapshot.hasFullUiHistoryUpdate = true;
             snapshot.meta.uiHistory = normalizeKodaXSessionUiHistory(parsed.uiHistory);
+            snapshot.uiHistoryAppendBytes = parsed.uiHistoryAppendBytes
+              ?? ((snapshot.uiHistoryAppendBytes ?? 0) + Buffer.byteLength(lines[index]!, 'utf8') + 1);
           }
           if (parsed.uiHistoryTail !== undefined) {
             snapshot.hasUiHistoryUpdate = true;
             snapshot.meta.uiHistory = foldUiHistoryDelta(snapshot.meta.uiHistory, parsed);
+            snapshot.uiHistoryAppendBytes = parsed.uiHistoryAppendBytes
+              ?? ((snapshot.uiHistoryAppendBytes ?? 0) + Buffer.byteLength(lines[index]!, 'utf8') + 1);
+          }
+          if (parsed.uiHistoryAppendBytes !== undefined) {
+            snapshot.uiHistoryAppendBytes = Math.max(
+              snapshot.uiHistoryAppendBytes ?? 0,
+              parsed.uiHistoryAppendBytes,
+            );
           }
           if (parsed.scope !== undefined) snapshot.meta.scope = parsed.scope as KodaXSessionScope;
           if (parsed.lineageIdentityFilterHash !== undefined) {

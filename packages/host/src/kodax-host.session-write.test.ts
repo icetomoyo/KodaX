@@ -181,11 +181,7 @@ it('promotes a draft on first input and appends subsequent user input linearly w
   await awaitNoteWork(5_000);
 
   const mainPath = await findSessionMainPath(sessionsDir, sessionId);
-  // Wait for Turn 1's debounced turn-end UI checkpoint to land observably in head metadata.
-  await expect.poll(
-    async () => Array.isArray((await readEffectiveSessionMetadata(mainPath))?.uiHistory),
-    { timeout: 5_000 },
-  ).toBe(true);
+  // Turn 1's committed text-only turn leaves uiHistory empty (no-op checkpoint).
 
   const beforeBytes = await readFile(mainPath);
   const beforeStat = await stat(mainPath, { bigint: true });
@@ -292,12 +288,7 @@ it('reuses a pre-persisted inputId on admission retry via no-op skip without dup
   expect((await client.call('run.wait', { runId: first.input.runId! })).run.outcome?.status).toBe('completed');
   await awaitNoteWork(5_000);
 
-  // Wait for Turn 1's debounced turn-end UI checkpoint to land in head metadata.
   const mainPath = await findSessionMainPath(sessionsDir, sessionId);
-  await expect.poll(
-    async () => Array.isArray((await readEffectiveSessionMetadata(mainPath))?.uiHistory),
-    { timeout: 5_000 },
-  ).toBe(true);
 
   // Simulate a crash after canonical input save but before Run registration: pre-persist inputId on disk,
   // then submit that same inputId via input.submit so run-admission hits its saved-input no-op branch.

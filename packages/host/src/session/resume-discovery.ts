@@ -24,7 +24,7 @@ import {
   type ResumeIndexScannedFile,
 } from './resume-index.js';
 import type { SessionPickerItem } from './picker-item.js';
-import { countResumableSessionItems } from './resumable-session.js';
+import { countEffectiveResumableSessionItems } from './resumable-session.js';
 import { compareSessionRecency, validSessionTimestamp } from './session-recency.js';
 import { isPendingSnapshot } from './snapshot-tail.js';
 
@@ -276,16 +276,24 @@ function applyMetaUpdate(
   update: Record<string, unknown>,
 ): Record<string, unknown> {
   if (update._type !== 'meta_update') return meta;
-  return {
+  const hasPresentationCount = typeof update.presentationOnlyHistoryCount === 'number'
+    && Number.isInteger(update.presentationOnlyHistoryCount)
+    && update.presentationOnlyHistoryCount >= 0;
+  const next: Record<string, unknown> = {
     ...meta,
     ...(typeof update.title === 'string' ? { title: update.title } : {}),
     ...(typeof update.activeMessageCount === 'number' && update.activeMessageCount >= 0
       ? { activeMessageCount: update.activeMessageCount }
       : {}),
     ...(Array.isArray(update.uiHistory) ? { uiHistory: update.uiHistory } : {}),
+    ...(hasPresentationCount ? { presentationOnlyHistoryCount: update.presentationOnlyHistoryCount } : {}),
     ...(typeof update.scope === 'string' ? { scope: update.scope } : {}),
     ...(validSessionTimestamp(update.lastMessageAt) !== undefined ? { lastMessageAt: update.lastMessageAt } : {}),
   };
+  if (Array.isArray(update.uiHistory) && !hasPresentationCount) {
+    delete next.presentationOnlyHistoryCount;
+  }
+  return next;
 }
 
 function parseJsonRecord(line: string): { readonly valid: boolean; readonly value?: Record<string, unknown> } {
@@ -355,16 +363,16 @@ async function effectiveEnvelopeMetadata(
 
 async function readMessageCount(filePath: string, meta: Record<string, unknown>): Promise<number> {
   if (typeof meta.activeMessageCount === 'number' && meta.activeMessageCount >= 0) {
-    return countResumableSessionItems(meta.activeMessageCount, meta.uiHistory);
+    return countEffectiveResumableSessionItems(meta.activeMessageCount, meta);
   }
   const content = (await fs.readFile(filePath, 'utf8')).trim();
   if (!content) return 0;
   const extensionRecords = typeof meta.extensionRecordCount === 'number' && meta.extensionRecordCount > 0
     ? meta.extensionRecordCount
     : 0;
-  return countResumableSessionItems(
+  return countEffectiveResumableSessionItems(
     Math.max(0, content.split('\n').length - 1 - extensionRecords),
-    meta.uiHistory,
+    meta,
   );
 }
 

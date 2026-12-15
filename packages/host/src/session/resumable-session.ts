@@ -23,6 +23,26 @@ export function countResumableSessionItems(
   return canonicalCount + presentationOnlyCount;
 }
 
+export function countEffectiveResumableSessionItems(
+  activeMessageCount: number,
+  meta: {
+    readonly uiHistory?: unknown;
+    readonly presentationOnlyHistoryCount?: unknown;
+  },
+): number {
+  const canonicalCount = Number.isInteger(activeMessageCount) && activeMessageCount >= 0
+    ? activeMessageCount
+    : 0;
+  if (
+    typeof meta.presentationOnlyHistoryCount === 'number'
+    && Number.isInteger(meta.presentationOnlyHistoryCount)
+    && meta.presentationOnlyHistoryCount >= 0
+  ) {
+    return canonicalCount + meta.presentationOnlyHistoryCount;
+  }
+  return countResumableSessionItems(canonicalCount, meta.uiHistory);
+}
+
 export async function findMostRecentResumableSession<
   T extends { readonly id: string; readonly msgCount: number },
 >(

@@ -7,7 +7,7 @@ import { saveRequiredSessionSnapshot } from '../../../coding/src/agent-runtime/m
 import { FileSessionStorage } from './storage.js';
 import { deriveProjectKeyFromRoot } from './project-key.js';
 import { CACHE_MANIFEST_SUFFIX } from './conversation-page-cache-files.js';
-import { readEffectiveSessionMetadata } from './resume-discovery.js';
+import { listCliResumeSessions, readEffectiveSessionMetadata } from './resume-discovery.js';
 import { readPersistedSessionFile } from './lineage-merge.js';
 
 const roots: string[] = [];
@@ -475,6 +475,29 @@ it('rejects with data_changed when main.jsonl is replaced during a no-op fsync',
   expect(replaced).toBe(true);
 });
 
+it('rejects with data_changed when main.jsonl is appended in place during a no-op fsync', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('noop-sync-inplace-append');
+  const root = path.dirname(sessionsDir);
+  const receipt = { id: 'rcpt-inplace', extensionId: 'kodax.script', type: 'call.settled', ts: 4, data: 'race' };
+  expect(await storage.appendSessionRecords('noop-sync-inplace-append', [receipt])).toBe(true);
+
+  spyMainFileSyncs(mainPath, async (sync) => {
+    await sync();
+    await fs.appendFile(mainPath, '\n{"_type":"meta_update","title":"Display","activeMessageCount":1}', 'utf8');
+  });
+
+  const options = {
+    provider: 'anthropic',
+    session: { id: 'noop-sync-inplace-append', persistedByHost: false, storage },
+    context: { gitRoot: root, executionCwd: root },
+  };
+  await expect(saveRequiredSessionSnapshot(options, 'noop-sync-inplace-append', {
+    messages: [{ role: 'user', content: 'hello' }],
+    title: 'Display',
+    gitRoot: root,
+  })).rejects.toMatchObject({ code: 'data_changed' });
+});
+
 it('recovers incomplete tool calls on saveRequiredSessionSnapshot when consecutiveErrors > 0 without an active Actor', async () => {
   const { storage, sessionsDir } = await setup('host-recover-incomplete-tool');
   const root = path.dirname(sessionsDir);
@@ -687,6 +710,224 @@ it('eliminates duplicate pre-save read in mutateUiHistory and isolates callback 
     .toMatchObject([{ type: 'info', text: 'initial' }, { type: 'info', text: 'mutated-via-session' }]);
 });
 
+it('keeps load(), readEffectiveSessionMetadata(), storage.list(), and listCliResumeSessions() consistent across unfolded UI deltas and subsequent appends', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('ui-delta-list-consistency');
+  const root = path.dirname(sessionsDir);
+
+  // First-time UI delta write when original uiHistory is undefined.
+  let sawInitialUndefinedOnSession = false;
+  await storage.mutateUiHistory('ui-delta-list-consistency', (history, session) => {
+    sawInitialUndefinedOnSession = history.length === 0 && session.uiHistory === undefined;
+    return [{ id: 'p-1', type: 'info', text: 'notice 1', presentationOnly: true }];
+  }, { append: true });
+  expect(sawInitialUndefinedOnSession).toBe(true);
+
+  await storage.mutateUiHistory('ui-delta-list-consistency', (history) => [
+    ...history,
+    { id: 'p-2', type: 'info', text: 'notice 2', presentationOnly: true },
+  ], { append: true });
+
+  expect(await fs.readFile(mainPath, 'utf8')).toContain('uiHistoryTail');
+  expect((await new FileSessionStorage({ sessionsDir }).load('ui-delta-list-consistency'))?.uiHistory).toHaveLength(2);
+  expect((await readEffectiveSessionMetadata(mainPath))?.presentationOnlyHistoryCount).toBe(2);
+
+  // 1. Cold storage.list() (with resume-index) reports 1 + 2 = 3.
+  const listedWithIndex = await new FileSessionStorage({ sessionsDir }).list(root);
+  expect(listedWithIndex.find((item) => item.id === 'ui-delta-list-consistency')?.msgCount).toBe(3);
+
+  // 2. Cold listCliResumeSessions() (after removing resume-index so it scans head+tail) reports 3.
+  const projectDir = path.dirname(mainPath);
+  for (const entry of await fs.readdir(projectDir)) {
+    if (entry.includes('resume-index')) await fs.rm(path.join(projectDir, entry), { recursive: true, force: true });
+  }
+  const listedWithoutIndex = await new FileSessionStorage({ sessionsDir }).list(root);
+  expect(listedWithoutIndex.find((item) => item.id === 'ui-delta-list-consistency')?.msgCount).toBe(3);
+  const cliResume = await listCliResumeSessions({ sessionsDir, projectRoot: root });
+  expect(cliResume.find((item) => item.id === 'ui-delta-list-consistency')?.msgCount).toBe(3);
+
+  // 3. Subsequent linear message append + script receipt preserve presentationOnlyHistoryCount = 2 (total 4).
+  await saveRequiredSessionSnapshot(
+    {
+      provider: 'anthropic',
+      session: { id: 'ui-delta-list-consistency', persistedByHost: false, storage },
+      context: { executionCwd: root },
+    },
+    'ui-delta-list-consistency',
+    {
+      messages: [
+        { role: 'user', content: 'hello' },
+        { role: 'assistant', content: 'reply after ui delta' },
+      ],
+      title: 'Display',
+    },
+  );
+  await storage.appendSessionRecords('ui-delta-list-consistency', [
+    { id: 'rcpt-after-ui', extensionId: 'kodax.script', type: 'call.settled', ts: 1, data: 'ok' },
+  ]);
+  expect((await readEffectiveSessionMetadata(mainPath))?.presentationOnlyHistoryCount).toBe(2);
+  expect((await new FileSessionStorage({ sessionsDir }).list(root)).find((item) => item.id === 'ui-delta-list-consistency')?.msgCount).toBe(4);
+});
+
+it('chains linear message appends after mid-Run UI deltas without rewriting main.jsonl or rebuilding cache data, and recovers from a torn appended message', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('ui-delta-linear-chain');
+  const root = path.dirname(sessionsDir);
+  await storage.mutateUiHistory('ui-delta-linear-chain', () => [
+    { id: 'ui-1', type: 'info', text: 'mid-run progress' },
+  ], { append: true });
+
+  const beforeBytes = await fs.readFile(mainPath);
+  const beforeStat = await fs.stat(mainPath, { bigint: true });
+  const cacheDir = path.dirname(mainPath);
+  const cacheDataBefore = (await fs.readdir(cacheDir)).filter((f) => f.startsWith('ui-delta-linear-chain.') && f.endsWith('.data'));
+  const renameSpy = vi.spyOn(fs, 'rename');
+
+  const messages: KodaXMessage[] = [
+    { role: 'user', content: 'hello' },
+    { role: 'assistant', content: 'streamed answer after ui checkpoint' },
+  ];
+  await saveRequiredSessionSnapshot(
+    {
+      provider: 'anthropic',
+      session: { id: 'ui-delta-linear-chain', persistedByHost: false, storage },
+      context: { executionCwd: root },
+    },
+    'ui-delta-linear-chain',
+    { messages, title: 'Display' },
+  );
+
+  const afterBytes = await fs.readFile(mainPath);
+  const afterStat = await fs.stat(mainPath, { bigint: true });
+  const cacheDataAfter = (await fs.readdir(cacheDir)).filter((f) => f.startsWith('ui-delta-linear-chain.') && f.endsWith('.data'));
+  expect(afterStat.ino).toBe(beforeStat.ino);
+  expect(afterBytes.subarray(0, beforeBytes.length).equals(beforeBytes)).toBe(true);
+  expect(renameSpy.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
+  expect(cacheDataAfter).toEqual(cacheDataBefore);
+  vi.restoreAllMocks();
+
+  // Cold read + conversation page cache both stay consistent.
+  const cold = new FileSessionStorage({ sessionsDir });
+  const loaded = await cold.load('ui-delta-linear-chain');
+  expect(loaded?.messages).toMatchObject(messages);
+  expect(loaded?.uiHistory).toMatchObject([{ id: 'ui-1', type: 'info', text: 'mid-run progress' }]);
+  const page = await cold.readConversationPageCache('ui-delta-linear-chain', {
+    limit: 10,
+    maxInlineEntryBytes: 64 * 1024,
+    reservedBytes: 0,
+  });
+  expect(page?.entries.map((entry) => entry.entry?.message.content)).toEqual(['hello', 'streamed answer after ui checkpoint']);
+
+  // Simulate a torn message append right after the unfolded UI delta and verify recovery.
+  const committedSize = afterBytes.length;
+  messages.push({ role: 'user', content: 'torn follow up '.repeat(40) });
+  await saveRequiredSessionSnapshot(
+    {
+      provider: 'anthropic',
+      session: { id: 'ui-delta-linear-chain', persistedByHost: false, storage },
+      context: { executionCwd: root },
+    },
+    'ui-delta-linear-chain',
+    { messages, title: 'Display' },
+  );
+  await fs.truncate(mainPath, committedSize + 40);
+  const recovered = await new FileSessionStorage({ sessionsDir }).load('ui-delta-linear-chain');
+  expect(recovered?.messages).toHaveLength(2);
+  expect(recovered?.uiHistory).toMatchObject([{ id: 'ui-1', type: 'info', text: 'mid-run progress' }]);
+});
+
+it('enforces the 1 MiB UI delta compaction threshold across linear message appends and cold storage instances', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('ui-delta-cross-instance-limit');
+  const root = path.dirname(sessionsDir);
+  const chunk = 'u'.repeat(600 * 1024);
+
+  await storage.mutateUiHistory('ui-delta-cross-instance-limit', () => [
+    { id: 'big-1', type: 'assistant', text: chunk },
+  ], { append: true });
+  expect(await fs.readFile(mainPath, 'utf8')).toContain('uiHistoryTail');
+
+  // Interleaved linear message append must NOT lose the accumulated UI delta budget.
+  await saveRequiredSessionSnapshot(
+    {
+      provider: 'anthropic',
+      session: { id: 'ui-delta-cross-instance-limit', persistedByHost: false, storage },
+      context: { executionCwd: root },
+    },
+    'ui-delta-cross-instance-limit',
+    {
+      messages: [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'mid' }],
+      title: 'Display',
+    },
+  );
+  expect(await fs.readFile(mainPath, 'utf8')).toContain('uiHistoryTail');
+
+  // A brand-new cold storage instance loading the Session must inherit the ~600 KiB budget
+  // and compact via full rewrite once the next 600 KiB delta pushes total past 1 MiB.
+  const cold = new FileSessionStorage({ sessionsDir });
+  expect(await cold.load('ui-delta-cross-instance-limit')).not.toBeNull();
+  await cold.mutateUiHistory('ui-delta-cross-instance-limit', (history) => [
+    ...history,
+    { id: 'big-2', type: 'assistant', text: chunk },
+  ], { append: true });
+
+  expect(await fs.readFile(mainPath, 'utf8')).not.toContain('uiHistoryTail');
+  const reloaded = await new FileSessionStorage({ sessionsDir }).load('ui-delta-cross-instance-limit');
+  expect(reloaded?.uiHistory?.map((item) => item.id)).toEqual(['big-1', 'big-2']);
+});
+
+it('fsyncs durable turn-end UI deltas without rewriting, rolls back on sync failure, and flushes prior unsynced deltas when unchanged', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('ui-delta-durable-sync');
+
+  // 1. Unsynced mid-run UI delta does not fsync.
+  const midSyncs = spyMainFileSyncs(mainPath);
+  await storage.mutateUiHistory('ui-delta-durable-sync', () => [
+    { id: 'mid-1', type: 'info', text: 'mid-run' },
+  ], { append: true });
+  expect(midSyncs.count).toBe(0);
+  vi.restoreAllMocks();
+
+  // 2. Turn-end durable checkpoint with unchanged UI history fsyncs prior unsynced delta without rewriting.
+  const beforeUnchangedStat = await fs.stat(mainPath, { bigint: true });
+  const unchangedSyncs = spyMainFileSyncs(mainPath);
+  const renameSpy = vi.spyOn(fs, 'rename');
+  await storage.mutateUiHistory('ui-delta-durable-sync', (history) => [...history], { append: true, sync: true });
+  expect(unchangedSyncs.count).toBe(1);
+  expect((await fs.stat(mainPath, { bigint: true })).ino).toBe(beforeUnchangedStat.ino);
+  expect(renameSpy.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
+  vi.restoreAllMocks();
+
+  // 3. Turn-end durable checkpoint with new UI delta fsyncs without rewriting main.jsonl.
+  const beforeCleanStat = await fs.stat(mainPath, { bigint: true });
+  const cleanSyncs = spyMainFileSyncs(mainPath);
+  const renameSpyClean = vi.spyOn(fs, 'rename');
+  await storage.mutateUiHistory('ui-delta-durable-sync', (history) => [
+    ...history,
+    { id: 'end-1', type: 'info', text: 'turn-end' },
+  ], { append: true, sync: true });
+  expect(cleanSyncs.count).toBe(1);
+  expect((await fs.stat(mainPath, { bigint: true })).ino).toBe(beforeCleanStat.ino);
+  expect(renameSpyClean.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
+  vi.restoreAllMocks();
+
+  // 4. Sync failure rolls back main.jsonl identically and retries cleanly.
+  const beforeFail = await fs.readFile(mainPath);
+  spyMainFileSyncs(mainPath, async (sync, attempt) => {
+    if (attempt === 1) throw new Error('ui delta sync failed');
+    return sync();
+  });
+  await expect(storage.mutateUiHistory('ui-delta-durable-sync', (history) => [
+    ...history,
+    { id: 'end-2', type: 'info', text: 'turn-end-retry' },
+  ], { append: true, sync: true })).rejects.toThrow('ui delta sync failed');
+  expect(await fs.readFile(mainPath)).toEqual(beforeFail);
+  vi.restoreAllMocks();
+
+  await storage.mutateUiHistory('ui-delta-durable-sync', (history) => [
+    ...history,
+    { id: 'end-2', type: 'info', text: 'turn-end-retry' },
+  ], { append: true, sync: true });
+  expect((await new FileSessionStorage({ sessionsDir }).load('ui-delta-durable-sync'))?.uiHistory?.map((i) => i.id))
+    .toEqual(['mid-1', 'end-1', 'end-2']);
+});
+
 it('does not skip unchanged-message saves when errorMetadata is explicitly cleared', async () => {
   const { storage, sessionsDir } = await setup('noop-clear-error');
   const root = path.dirname(sessionsDir);
@@ -720,15 +961,27 @@ it('does not skip unchanged-message saves when extensionRecords change', async (
   expect((await new FileSessionStorage({ sessionsDir }).load('noop-ext-record'))?.extensionRecords).toEqual([record]);
 });
 
-it('does not skip unchanged-message saves when a pending UI history delta needs folding', async () => {
+it('skips rewriting on lineage-less unchanged saves after small UI deltas (fsyncing them) while folding on explicit-lineage full saves', async () => {
   const { storage, sessionsDir, mainPath } = await setup('noop-ui-fold');
   const root = path.dirname(sessionsDir);
   const msg = { role: 'user' as const, content: 'hello' };
   await storage.mutateUiHistory('noop-ui-fold', () => [{ type: 'info', text: 'checkpoint' }], { append: true });
-  const beforeFold = await fs.stat(mainPath, { bigint: true });
+
+  const beforeLineageless = await fs.stat(mainPath, { bigint: true });
+  const syncs = spyMainFileSyncs(mainPath);
   await storage.save('noop-ui-fold', { gitRoot: root, title: 'Display', messages: [msg] });
+  const afterLineageless = await fs.stat(mainPath, { bigint: true });
+  expect(afterLineageless.ino).toBe(beforeLineageless.ino);
+  expect(syncs.count).toBe(1);
+  expect((await new FileSessionStorage({ sessionsDir }).load('noop-ui-fold'))?.uiHistory)
+    .toMatchObject([{ type: 'info', text: 'checkpoint' }]);
+  vi.restoreAllMocks();
+
+  // Explicit-lineage full save still folds pending UI deltas into line 1.
+  const loaded = await storage.load('noop-ui-fold');
+  await storage.save('noop-ui-fold', { ...loaded!, uiHistory: undefined });
   const afterFold = await fs.stat(mainPath, { bigint: true });
-  expect(afterFold.ino).not.toBe(beforeFold.ino);
+  expect(afterFold.ino).not.toBe(beforeLineageless.ino);
   expect((await readEffectiveSessionMetadata(mainPath))?.uiHistory).toMatchObject([{ type: 'info', text: 'checkpoint' }]);
 });
 

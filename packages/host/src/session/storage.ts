@@ -21,7 +21,7 @@ import { applyConfirmedIdentityRepairs, buildConfirmedIdentityRepairRecord, isCo
 import { appendConversationPageCache, canAppendConversationPageCache, type ConversationPageCacheAdmission, type ConversationPageCacheChunk, type ConversationPageCacheChunkInput, type ConversationPageCacheInput, type ConversationPageCachePage, type ConversationPageCacheRevision, type ConversationPageCacheRevisionKey, ConversationPageCacheStaleError, createConversationPageIdentityFilter, extendConversationPageIdentityFilter, readConversationPageCacheManifest, readConversationPageCacheRevision, readConversationPageCacheChunk as readPreparedConversationChunk, readConversationPageCache as readPreparedConversationPage, refreshConversationPageCache, removeConversationPageCache, writeConversationPageCache } from './conversation-page-cache.js';
 import { extendSessionMainSourceRevisionState, type SessionSourceRevisionState } from './source-revision.js';
 import { commitResumeIndexEntry, prepareResumeIndexEntry, readResumeIndex, type ResumeIndexEntry, resumeIndexProjectDir } from './resume-index.js';
-import { countResumableSessionItems } from './resumable-session.js';
+import { countEffectiveResumableSessionItems, countResumableSessionItems } from './resumable-session.js';
 import { maintainProjectResumeIndex, readEffectiveSessionMetadata, resolveSessionDiscoveryRoots } from './resume-discovery.js';
 import { isRecord } from './json-guards.js';
 import {
@@ -168,6 +168,7 @@ interface SnapshotAppend {
   readonly previousActive: string | null;
   readonly manifest: NonNullable<Awaited<ReturnType<typeof readConversationPageCacheManifest>>>;
   readonly identity: StableFileIdentity;
+  readonly uiHistoryAppendBytes?: number;
 }
 
 interface SessionWriteOptions {
@@ -193,13 +194,24 @@ function hasSameSnapshotMetadata(previous: SessionData, next: SessionData): bool
     && isDeepStrictEqual(previous.actorSnapshot, next.actorSnapshot);
 }
 
-function canSkipUnchangedSnapshot(prior: ResolvedSessionSnapshot, data: SessionData): boolean {
+function canSkipUnchangedSnapshot(
+  prior: ResolvedSessionSnapshot,
+  data: SessionData,
+  hasExplicitLineage: boolean,
+): boolean {
   const previous = prior.data;
   const before = previous.lineage;
   const next = data.lineage;
+  const uiHistoryNeedsFold = Boolean(
+    prior.hasUiHistoryUpdate && (
+      hasExplicitLineage
+      || prior.hasFullUiHistoryUpdate
+      || (prior.uiHistoryAppendBytes ?? 0) > UI_HISTORY_APPEND_LIMIT_BYTES
+    ),
+  );
   return prior.mainIdentity !== undefined
     && prior.lineageIdentityFilterHash !== undefined
-    && !prior.hasUiHistoryUpdate
+    && !uiHistoryNeedsFold
     && before !== undefined
     && next !== undefined
     && before.version === next.version
@@ -247,6 +259,8 @@ async function appendSnapshot(
     const content = encodeSnapshotTail(append.tail.map(toLineageEntryLine), {
       title: meta.title, scope: meta.scope,
       activeEntryId: meta.activeEntryId, activeMessageCount: meta.activeMessageCount,
+      presentationOnlyHistoryCount: countResumableSessionItems(0, meta.uiHistory),
+      ...(append.uiHistoryAppendBytes ? { uiHistoryAppendBytes: append.uiHistoryAppendBytes } : {}),
       lastMessageAt: meta.lastMessageAt, lineageIdentityFilterHash: meta.lineageIdentityFilterHash,
     });
     await writeSnapshotBytes(handle, Buffer.from(content), Number(stat.size));
@@ -272,6 +286,9 @@ async function syncExistingSessionFile(
     if (stat.nlink !== 1n) return undefined;
     await handle.sync();
     syncedIdentity = stableFileIdentity(await handle.stat({ bigint: true }));
+    if (!sameStableFileIdentity(expectedIdentity, syncedIdentity)) {
+      throw new SessionReadError('data_changed', 'Session changed during snapshot sync.');
+    }
   } finally {
     await handle.close();
   }
@@ -290,6 +307,45 @@ async function syncExistingSessionFile(
     || !sameStableFileIdentity(syncedIdentity, stableFileIdentity(pathStat))
   ) {
     throw new SessionReadError('data_changed', 'Session changed during snapshot sync.');
+  }
+  return syncedIdentity;
+}
+
+async function appendSyncedMainFile(
+  filePath: string,
+  expectedIdentity: StableFileIdentity,
+  content: string,
+): Promise<StableFileIdentity | undefined> {
+  const file = await fs.lstat(filePath, { bigint: true });
+  if (!file.isFile() || file.nlink !== 1n) return undefined;
+  let syncedIdentity: StableFileIdentity;
+  const handle = await fs.open(filePath, 'r+');
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!sameStableFileIdentity(expectedIdentity, stableFileIdentity(stat))) {
+      throw new SessionReadError('data_changed', 'Session changed before display-history sync.');
+    }
+    if (stat.nlink !== 1n) return undefined;
+    await writeSnapshotBytes(handle, Buffer.from(content, 'utf8'), Number(stat.size));
+    syncedIdentity = stableFileIdentity(await handle.stat({ bigint: true }));
+  } finally {
+    await handle.close();
+  }
+  let pathStat: fsSync.BigIntStats;
+  try {
+    pathStat = await fs.lstat(filePath, { bigint: true });
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new SessionReadError('data_changed', 'Session changed during display-history sync.');
+    }
+    throw error;
+  }
+  if (
+    !pathStat.isFile()
+    || pathStat.nlink !== 1n
+    || !sameStableFileIdentity(syncedIdentity, stableFileIdentity(pathStat))
+  ) {
+    throw new SessionReadError('data_changed', 'Session changed during display-history sync.');
   }
   return syncedIdentity;
 }
@@ -845,6 +901,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       readonly mainIdentity: StableFileIdentity | undefined;
     },
     activeMessageCount?: number,
+    uiHistoryAppendBytes?: number,
   ): void {
     const prev = this.appendState.get(id);
     this.appendState.set(id, {
@@ -885,6 +942,9 @@ export class FileSessionStorage implements KodaXSessionStorage {
       // A write without a fresh post-write witness must not inherit an older
       // identity. The next append safely takes the cold merge path instead.
       mainIdentity: fileWitness?.mainIdentity,
+      ...(uiHistoryAppendBytes !== undefined && uiHistoryAppendBytes > 0
+        ? { uiHistoryAppendBytes }
+        : {}),
     });
   }
 
@@ -893,11 +953,12 @@ export class FileSessionStorage implements KodaXSessionStorage {
     data: SessionData,
     filePath: string,
     activeMessageCount?: number,
+    uiHistoryAppendBytes?: number,
   ): Promise<void> {
     this.syncAppendState(id, data, {
       filePath,
       mainIdentity: await statStableFileIdentity(filePath) ?? undefined,
-    }, activeMessageCount);
+    }, activeMessageCount, uiHistoryAppendBytes);
   }
 
   // ── FEATURE_219 path resolution ──
@@ -1675,7 +1736,11 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const previous = prior.data;
     const before = previous.lineage;
     const next = data.lineage;
-    if (!before || !next || !prior.mainIdentity || !prior.lineageIdentityFilterHash || prior.hasUiHistoryUpdate
+    const uiHistoryNeedsFold = Boolean(
+      prior.hasFullUiHistoryUpdate
+      || (prior.uiHistoryAppendBytes ?? 0) > UI_HISTORY_APPEND_LIMIT_BYTES,
+    );
+    if (!before || !next || !prior.mainIdentity || !prior.lineageIdentityFilterHash || uiHistoryNeedsFold
       || next.entries.length <= before.entries.length
       || before.version !== next.version
       || before.entries.some((entry, i) => entry !== next.entries[i])
@@ -1692,7 +1757,14 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const boundary = await readStableSessionBundleBoundarySnapshotAtPath(this.sessionsDir, id, prior.filePath, true);
     if (boundary.revision !== manifest.boundaryRevision) return;
 
-    return { boundary, tail, previousActive: before.activeEntryId, manifest, identity: prior.mainIdentity };
+    return {
+      boundary,
+      tail,
+      previousActive: before.activeEntryId,
+      manifest,
+      identity: prior.mainIdentity,
+      ...(prior.uiHistoryAppendBytes ? { uiHistoryAppendBytes: prior.uiHistoryAppendBytes } : {}),
+    };
   }
 
   private async writeSessionInternal(
@@ -2107,7 +2179,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       && !this.isDraft(id)
       && archivedRecords.length === 0
       && archiveResult.archivedEntries.length === 0
-      && canSkipUnchangedSnapshot(existing, persisted)
+      && canSkipUnchangedSnapshot(existing, persisted, data.lineage !== undefined)
     ) {
       const synced = this.syncedMainIdentities.get(id);
       const alreadySynced = synced !== undefined
@@ -2129,6 +2201,8 @@ export class FileSessionStorage implements KodaXSessionStorage {
             id,
             { ...merged, lineage: reconciledLineage },
             existing.filePath,
+            undefined,
+            existing.uiHistoryAppendBytes,
           );
         }
         this.refreshCellStartedCheckpoint(id, persisted, existing.filePath);
@@ -2144,12 +2218,20 @@ export class FileSessionStorage implements KodaXSessionStorage {
       verifiedTopology, conversationLineage: reconciledLineage, append,
     });
     this.drafts.delete(id);
+    const postWriteIdentity = await statStableFileIdentity(targetPath);
+    const preservedUiHistoryAppendBytes = append !== undefined
+      && postWriteIdentity !== null
+      && postWriteIdentity.ino === append.identity.ino
+      ? append.uiHistoryAppendBytes
+      : undefined;
     // The caller continues with the unslimmed lineage. Keep its count as the
     // append watermark even though storage moved old entries to the sidecar.
-    await this.syncAppendStateFromFile(
+    this.syncAppendState(
       id,
       { ...merged, lineage: reconciledLineage },
-      targetPath,
+      { filePath: targetPath, mainIdentity: postWriteIdentity ?? undefined },
+      undefined,
+      preservedUiHistoryAppendBytes,
     );
     this.refreshCellStartedCheckpoint(id, persisted, targetPath);
   }
@@ -2353,12 +2435,22 @@ export class FileSessionStorage implements KodaXSessionStorage {
       const nextLineageIdentityFilterHash = conversationIdentityFilterHash(
         nextLineageIdentityFilter,
       );
+      const nextScope = preparedDelta.scope ?? cached.scope ?? 'user';
+      const targetsActiveSession = path.basename(path.dirname(cached.filePath)) !== 'archived';
+      const nextPresentationOnlyHistoryCount = preparedDelta.uiHistory === undefined
+        ? cached.presentationOnlyHistoryCount
+        : countResumableSessionItems(0, preparedDelta.uiHistory);
+      const nextUiHistoryAppendBytes = preparedDelta.uiHistory === undefined
+        ? cached.uiHistoryAppendBytes
+        : (cached.uiHistoryAppendBytes ?? 0) + Buffer.byteLength(JSON.stringify(preparedDelta.uiHistory), 'utf8');
       const metaUpdate: PersistedMetaUpdateLine = {
         _type: 'meta_update',
         lastMessageAt: latestSessionMessageAt(newLineage, cached.lastMessageAt),
         title: preparedDelta.title,
         activeEntryId: preparedDelta.activeEntryId,
         activeMessageCount: nextActiveMessageCount,
+        presentationOnlyHistoryCount: nextPresentationOnlyHistoryCount,
+        ...(nextUiHistoryAppendBytes ? { uiHistoryAppendBytes: nextUiHistoryAppendBytes } : {}),
         ...(preparedDelta.uiHistory !== undefined ? { uiHistory: [...preparedDelta.uiHistory] } : {}),
         ...(preparedDelta.scope !== undefined ? { scope: preparedDelta.scope } : {}),
         lineageIdentityFilterHash: nextLineageIdentityFilterHash,
@@ -2366,11 +2458,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
       parts.push(JSON.stringify(metaUpdate));
 
       const appendedContent = `\n${parts.join('\n')}`;
-      const nextScope = preparedDelta.scope ?? cached.scope ?? 'user';
-      const targetsActiveSession = path.basename(path.dirname(cached.filePath)) !== 'archived';
-      const nextPresentationOnlyHistoryCount = preparedDelta.uiHistory === undefined
-        ? cached.presentationOnlyHistoryCount
-        : countResumableSessionItems(0, preparedDelta.uiHistory);
       const nextResumeItemCount = nextActiveMessageCount + nextPresentationOnlyHistoryCount;
       const resumable = targetsActiveSession
         && nextScope !== 'managed-task-worker'
@@ -2435,6 +2522,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         activeMessageCount: nextActiveMessageCount,
         lastMessageAt: metaUpdate.lastMessageAt,
         presentationOnlyHistoryCount: nextPresentationOnlyHistoryCount,
+        ...(nextUiHistoryAppendBytes ? { uiHistoryAppendBytes: nextUiHistoryAppendBytes } : {}),
         scope: nextScope,
         lineageIdentityFilter: nextLineageIdentityFilter,
         lineageIdentityFilterHash: nextLineageIdentityFilterHash,
@@ -2625,7 +2713,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
   async mutateUiHistory(
     id: string,
     mutation: (history: readonly KodaXSessionUiHistoryItem[], session: Readonly<SessionData>) => KodaXSessionUiHistoryItem[],
-    options: { readonly append?: boolean } = {},
+    options: { readonly append?: boolean; readonly sync?: boolean } = {},
   ): Promise<boolean> {
     let found = false;
     await this.serializedWrite(id, async () => {
@@ -2643,10 +2731,15 @@ export class FileSessionStorage implements KodaXSessionStorage {
         ? existing.data
         : { ...existing.data, uiHistory: callbackUiHistory };
       const uiHistory = mutation(callbackUiHistory, callbackSession);
-      if (options.append === true && await this.appendUiHistoryDelta(id, existing, uiHistory)) return;
+      if (options.append === true && await this.appendUiHistoryDelta(id, existing, uiHistory, options.sync === true)) {
+        return;
+      }
+      const normalizedUiHistory = uiHistory.length === 0 && existing.data.uiHistory === undefined
+        ? undefined
+        : uiHistory;
       await this.mergeAndWriteInternal(
         id,
-        { ...existing.data, uiHistory },
+        { ...existing.data, uiHistory: normalizedUiHistory },
         { preloadedExisting: useCheckpoint ? undefined : existing },
       );
     });
@@ -2661,6 +2754,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     id: string,
     existing: ResolvedSessionSnapshot,
     next: readonly KodaXSessionUiHistoryItem[],
+    sync = false,
   ): Promise<boolean> {
     const cached = this.appendState.get(id);
     const filePath = cached?.filePath;
@@ -2669,27 +2763,89 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const current = await statStableFileIdentity(filePath);
     if (current === null || !sameStableFileIdentity(current, cached.mainIdentity)) return false;
     const { skip, keep, tail } = uiHistoryDelta(existing.data.uiHistory ?? [], next);
-    if (tail.length === 0 && skip === 0 && keep === (existing.data.uiHistory ?? []).length) return true;
+    if (tail.length === 0 && skip === 0 && keep === (existing.data.uiHistory ?? []).length) {
+      if (sync) {
+        const synced = this.syncedMainIdentities.get(id);
+        const alreadySynced = synced !== undefined
+          && synced.filePath === filePath
+          && sameStableFileIdentity(synced.identity, current);
+        if (!alreadySynced) {
+          const syncedIdentity = await syncExistingSessionFile(filePath, current);
+          if (syncedIdentity === undefined) return false;
+          this.syncedMainIdentities.set(id, { filePath, identity: syncedIdentity });
+        }
+      }
+      return true;
+    }
+    const nextPresentationOnlyHistoryCount = countResumableSessionItems(0, next);
+    const baseAppendBytes = cached.uiHistoryAppendBytes ?? existing.uiHistoryAppendBytes ?? 0;
     // Discovery reads only the last line, so it repeats the effective metadata.
-    const record: PersistedMetaUpdateLine = {
+    const recordBase: PersistedMetaUpdateLine = {
       _type: 'meta_update',
       title: existing.data.title,
       activeMessageCount: cached.activeMessageCount,
+      presentationOnlyHistoryCount: nextPresentationOnlyHistoryCount,
       ...(cached.lastMessageAt !== undefined ? { lastMessageAt: cached.lastMessageAt } : {}),
       ...(cached.scope !== undefined ? { scope: cached.scope } : {}),
+      ...(cached.lineageIdentityFilterHash !== undefined
+        ? { lineageIdentityFilterHash: cached.lineageIdentityFilterHash }
+        : {}),
       uiHistorySkip: skip,
       uiHistoryKeep: keep,
       uiHistoryTail: tail,
     };
+    const estimatedBytes = baseAppendBytes + Buffer.byteLength(`\n${JSON.stringify({ ...recordBase, uiHistoryAppendBytes: baseAppendBytes })}`, 'utf8');
+    const record: PersistedMetaUpdateLine = {
+      ...recordBase,
+      uiHistoryAppendBytes: estimatedBytes,
+    };
     const appended = `\n${JSON.stringify(record)}`;
-    const appendBytes = (cached.uiHistoryAppendBytes ?? 0) + Buffer.byteLength(appended, 'utf8');
+    const appendBytes = baseAppendBytes + Buffer.byteLength(appended, 'utf8');
     if (appendBytes > UI_HISTORY_APPEND_LIMIT_BYTES) return false;
     const priorBoundary = cached.bundleBoundaryRevision === undefined && cached.scriptAppend
       ? undefined : await readStableSessionBundleBoundarySnapshotAtPath(this.sessionsDir, id, filePath, true);
     if (cached.bundleBoundaryRevision !== undefined && priorBoundary?.revision !== cached.bundleBoundaryRevision) {
       return false;
     }
-    await this.appendUnsyncedMainFile(id, filePath, appended);
+    const updateResumeIndex = nextPresentationOnlyHistoryCount !== cached.presentationOnlyHistoryCount;
+    const targetsActiveSession = path.basename(path.dirname(filePath)) !== 'archived';
+    const nextScope = cached.scope ?? 'user';
+    const nextResumeItemCount = cached.activeMessageCount + nextPresentationOnlyHistoryCount;
+    const resumable = targetsActiveSession
+      && nextScope !== 'managed-task-worker'
+      && nextResumeItemCount > 0;
+    const resumeProjectDir = resumeIndexProjectDir(filePath);
+    const resumeEntry = createResumeIndexEntry(
+      id,
+      existing.data.title,
+      nextResumeItemCount,
+      existing.createdAt ?? this.createdAts.get(id),
+      cached.surface,
+      cached.lastMessageAt,
+    );
+    if (updateResumeIndex && resumable) {
+      try {
+        await prepareResumeIndexEntry(resumeProjectDir, resumeEntry);
+      } catch (error: unknown) {
+        reportStorageDiagnostic('warn', `Unable to prepare the resume index for ${id}.`, error);
+      }
+    }
+    let postAppendIdentity: StableFileIdentity | undefined;
+    if (sync) {
+      const syncedIdentity = await appendSyncedMainFile(filePath, current, appended);
+      if (syncedIdentity === undefined) return false;
+      this.syncedMainIdentities.set(id, { filePath, identity: syncedIdentity });
+      postAppendIdentity = syncedIdentity;
+    } else {
+      await this.appendUnsyncedMainFile(id, filePath, appended);
+    }
+    if (updateResumeIndex) {
+      try {
+        await commitResumeIndexEntry(resumeProjectDir, resumeEntry, resumable);
+      } catch (error: unknown) {
+        reportStorageDiagnostic('warn', `Unable to refresh the resume index for ${id}.`, error);
+      }
+    }
     try {
       if (priorBoundary) await this.updateConversationCacheAfterAppend(
         id, filePath, priorBoundary, cached.activeEntryId, [], cached.activeEntryId ?? null, appended);
@@ -2700,9 +2856,9 @@ export class FileSessionStorage implements KodaXSessionStorage {
       this.appendState.set(id, {
         ...cached,
         checkpoint: new WeakRef({ ...existing, data: { ...existing.data, uiHistory: structuredClone([...next]) } }),
-        presentationOnlyHistoryCount: countResumableSessionItems(0, next),
+        presentationOnlyHistoryCount: nextPresentationOnlyHistoryCount,
         bundleBoundaryRevision: nextBoundary?.revision,
-        mainIdentity: await statStableFileIdentity(filePath) ?? undefined,
+        mainIdentity: postAppendIdentity ?? (await statStableFileIdentity(filePath) ?? undefined),
         uiHistoryAppendBytes: appendBytes,
       });
     } catch (error: unknown) {
@@ -2723,9 +2879,16 @@ export class FileSessionStorage implements KodaXSessionStorage {
         const file = cached.filePath;
         const current = await statStableFileIdentity(file);
         if (current && sameStableFileIdentity(current, cached.mainIdentity)) {
-          const meta: PersistedMetaUpdateLine = { _type: 'meta_update', title: cached.title,
-            activeMessageCount: cached.activeMessageCount, lastMessageAt: cached.lastMessageAt,
-            scope: cached.scope, lineageIdentityFilterHash: cached.lineageIdentityFilterHash };
+          const meta: PersistedMetaUpdateLine = {
+            _type: 'meta_update',
+            title: cached.title,
+            activeMessageCount: cached.activeMessageCount,
+            presentationOnlyHistoryCount: cached.presentationOnlyHistoryCount,
+            ...(cached.uiHistoryAppendBytes ? { uiHistoryAppendBytes: cached.uiHistoryAppendBytes } : {}),
+            lastMessageAt: cached.lastMessageAt,
+            scope: cached.scope,
+            lineageIdentityFilterHash: cached.lineageIdentityFilterHash,
+          };
           const lines = incoming.map(record => JSON.stringify(toExtensionRecordLine(record)));
           lines.push(JSON.stringify(meta));
           await this.appendUnsyncedMainFile(id, file, '\n' + lines.join('\n'));
@@ -3473,6 +3636,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         mainIdentity: resolved.mainIdentity,
       },
       resolved.activeMessageCount,
+      resolved.uiHistoryAppendBytes,
     );
 
     const { data } = resolved;
@@ -4170,7 +4334,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
               : Math.max(0, (await countSessionLines(filePath)) - 1 - extensionRecordCount);
           const indexedResume = archived ? undefined : indexedResumeEntries.get(filePath);
           let resumeItemCount = indexedResume?.msgCount
-            ?? countResumableSessionItems(activeMessageCount, first.uiHistory);
+            ?? countEffectiveResumableSessionItems(activeMessageCount, first);
           if (!archived && indexedResume === undefined && resumeItemCount === 0) {
             // Prepared tails are append-only, so an originally empty Session
             // may gain its first canonical or presentation-only item in a
