@@ -837,6 +837,7 @@ export function buildSessionData(
       ? { uiHistoryAppendBytes: snapshot.uiHistoryAppendBytes }
       : {}),
     ...(snapshot.mainIdentity !== undefined ? { mainIdentity: snapshot.mainIdentity } : {}),
+    ...(snapshot.fileChangedDuringRead ? { fileChangedDuringRead: true } : {}),
     activeMessageCount: messages.length,
     ...(snapshot.meta?.lineageIdentityFilterHash !== undefined
       ? { lineageIdentityFilterHash: snapshot.meta.lineageIdentityFilterHash }
@@ -978,6 +979,7 @@ export async function readPersistedSessionFile(
   // graceful null. `load()` already treats null as "session not found".
   let rawContent = contentOverride;
   let mainIdentity: StableFileIdentity | undefined;
+  let fileChangedDuringRead = false;
   if (rawContent === undefined) {
     try {
       const beforeReadIdentity = await statStableFileIdentity(filePath);
@@ -986,12 +988,14 @@ export async function readPersistedSessionFile(
       // A non-strict load may return the bytes it successfully read while a
       // concurrent writer atomically replaces the path. Only grant append
       // authority when both path identities prove those bytes came from the
-      // same durable file; otherwise the next append must cold-merge.
+      // same durable file; otherwise the next append must cold-merge, and
+      // locked saves must reject the torn read as `data_changed`.
       mainIdentity = beforeReadIdentity !== null
         && afterReadIdentity !== null
         && sameStableFileIdentity(beforeReadIdentity, afterReadIdentity)
         ? afterReadIdentity
         : undefined;
+      fileChangedDuringRead = mainIdentity === undefined;
       if (strict && mainIdentity === undefined) {
         throw new SessionReadError(
           'data_changed',
@@ -1018,6 +1022,7 @@ export async function readPersistedSessionFile(
     malformedCount: 0,
     rawContent,
     ...(mainIdentity !== undefined ? { mainIdentity } : {}),
+    ...(fileChangedDuringRead ? { fileChangedDuringRead: true } : {}),
   };
 
   const lines = trimmedContent.split('\n');

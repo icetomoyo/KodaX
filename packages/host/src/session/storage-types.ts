@@ -530,6 +530,7 @@ export interface PersistedSessionSnapshot {
   malformedCount: number;
   rawContent: string;
   mainIdentity?: StableFileIdentity;
+  fileChangedDuringRead?: true;
 }
 
 export interface ResolvedSessionSnapshot {
@@ -540,6 +541,7 @@ export interface ResolvedSessionSnapshot {
   createdAt?: string;
   filePath: string;
   mainIdentity?: StableFileIdentity;
+  fileChangedDuringRead?: true;
   activeMessageCount: number;
   lineageIdentityFilterHash?: string;
 }

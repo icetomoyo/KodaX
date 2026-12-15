@@ -458,6 +458,21 @@ function sameArchiveSidecarIdentities(
   return true;
 }
 
+const TRANSIENT_BOUNDARY_PROBE_CODES = new Set([
+  'EBUSY',
+  'EAGAIN',
+  'EMFILE',
+  'ENFILE',
+  'EPERM',
+  'EACCES',
+  'ETIMEDOUT',
+]);
+
+function isTransientBoundaryProbeError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && TRANSIENT_BOUNDARY_PROBE_CODES.has(code);
+}
+
 let sessionTempSequence = 0;
 
 export class FileSessionStorage implements KodaXSessionStorage {
@@ -1730,7 +1745,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
   private async rebuildConversationCache(
     id: string,
     mainPath: string,
-    lineage: KodaXSessionLineage,
+    lineage: KodaXSessionLineage | undefined,
     runtimeInfo: KodaXSessionRuntimeInfo | undefined,
     records: readonly KodaXExtensionSessionRecord[] = [],
     verifiedArchiveSidecars?: ArchiveSidecarIdentities,
@@ -1744,6 +1759,25 @@ export class FileSessionStorage implements KodaXSessionStorage {
         undefined,
         true,
       );
+      let effectiveLineage = lineage;
+      let effectiveRuntimeInfo = runtimeInfo;
+      let effectiveRecords = records;
+      let effectiveExpectedFilterHash = expectedFilterHash;
+      if (effectiveLineage === undefined) {
+        const mainFile = bundle.files.find((file) => file.kind === 'main');
+        if (mainFile === undefined) {
+          throw new SessionReadError('data_changed', `Session main file missing for ${id} during cache rebuild.`);
+        }
+        const parsedMain = await readPersistedSessionFile(mainPath, true, mainFile.bytes.toString('utf8'));
+        if (parsedMain === null) {
+          throw new SessionReadError('data_corrupt', `Session main file is empty for ${id} during cache rebuild.`);
+        }
+        const resolvedMain = buildSessionData(parsedMain, mainPath);
+        effectiveLineage = resolvedMain.data.lineage ?? createSessionLineage(resolvedMain.data.messages);
+        effectiveRuntimeInfo = resolvedMain.data.runtimeInfo;
+        effectiveRecords = resolvedMain.data.extensionRecords ?? [];
+        effectiveExpectedFilterHash = resolvedMain.lineageIdentityFilterHash;
+      }
       let completeLineage: KodaXSessionLineage;
       if (verifiedArchiveSidecars !== undefined) {
         const postBundleBoundary = await readStableSessionBundleBoundarySnapshotAtPath(
@@ -1761,7 +1795,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
             `Archived sidecar changed before Conversation page cache certification for ${id}.`,
           );
         }
-        completeLineage = lineage;
+        completeLineage = effectiveLineage;
       } else {
         const dir = path.dirname(mainPath);
         const contentOverrides = new Map<string, string | null>([
@@ -1775,16 +1809,16 @@ export class FileSessionStorage implements KodaXSessionStorage {
         }
         const archivedEntries = await this.readArchivedEntries(id, mainPath, true, contentOverrides);
         completeLineage = archivedEntries.length === 0
-          ? lineage
+          ? effectiveLineage
           : {
-              ...lineage,
-              entries: mergeFullLineageEntries(archivedEntries, lineage.entries),
+              ...effectiveLineage,
+              entries: mergeFullLineageEntries(archivedEntries, effectiveLineage.entries),
             };
-        if (expectedFilterHash !== undefined) {
+        if (effectiveExpectedFilterHash !== undefined) {
           const actualFilterHash = conversationIdentityFilterHash(
             createConversationPageIdentityFilter(completeLineage),
           );
-          if (actualFilterHash !== expectedFilterHash) {
+          if (actualFilterHash !== effectiveExpectedFilterHash) {
             throw new SessionReadError(
               'data_changed',
               `Archived sidecar changed between main write and Conversation page cache certification for ${id}.`,
@@ -1794,7 +1828,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       }
       const history = applyConfirmedIdentityRepairs(
         buildSessionConversationHistory(completeLineage, bundle.sourceRevision),
-        completeLineage, id, records,
+        completeLineage, id, effectiveRecords,
       );
       if (await refreshConversationPageCache(
         mainPath,
@@ -1802,7 +1836,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         bundle.sourceRevisionState,
         history,
         completeLineage,
-        runtimeInfo,
+        effectiveRuntimeInfo,
       )) return true;
       await writeConversationPageCache(
         mainPath,
@@ -1810,7 +1844,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         bundle.sourceRevisionState,
         history,
         completeLineage,
-        runtimeInfo,
+        effectiveRuntimeInfo,
         SESSION_CONVERSATION_CACHE_CHUNK_BYTES,
       );
       return true;
@@ -1942,6 +1976,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     try {
       return await statArchiveSidecarIdentities(id, mainPath);
     } catch (error: unknown) {
+      if (!isTransientBoundaryProbeError(error)) throw error;
       reportStorageDiagnostic(
         'warn',
         `Unable to stat archived sidecars for ${id} (${context}).`,
@@ -1955,6 +1990,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     id: string,
     filePath: string,
     context: string,
+    allowDataChanged = false,
   ): Promise<StableSessionBundleBoundarySnapshot | undefined> {
     try {
       return await readStableSessionBundleBoundarySnapshotAtPath(
@@ -1964,6 +2000,12 @@ export class FileSessionStorage implements KodaXSessionStorage {
         true,
       );
     } catch (error: unknown) {
+      if (
+        !allowDataChanged
+        && (error instanceof SessionReadError || !isTransientBoundaryProbeError(error))
+      ) {
+        throw error;
+      }
       reportStorageDiagnostic(
         'warn',
         `Unable to witness Session bundle boundary for ${id} (${context}).`,
@@ -2017,7 +2059,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       this.cleanArchiveBoundaries.delete(id);
       return;
     }
-    const boundary = await this.readBundleBoundaryOrWarn(id, filePath, 'clean archive witness');
+    const boundary = await this.readBundleBoundaryOrWarn(id, filePath, 'clean archive witness', true);
     if (
       boundary === undefined
       || (expectedSidecars !== undefined
@@ -2067,7 +2109,15 @@ export class FileSessionStorage implements KodaXSessionStorage {
       || !isLinearPreparedMessageTail(before.activeEntryId, tail, next.activeEntryId, manifest.identityFilter)) return;
     const boundary = precomputedBoundary
       ?? await this.readBundleBoundaryOrWarn(id, prior.filePath, 'snapshot append boundary');
-    if (boundary === undefined || boundary.revision !== manifest.boundaryRevision) return;
+    if (boundary === undefined) return;
+    const boundaryMain = boundary.identities[0];
+    if (boundaryMain === null || boundaryMain === undefined || !sameStableFileIdentity(boundaryMain, prior.mainIdentity)) {
+      throw new SessionReadError(
+        'data_changed',
+        `Session main file changed before snapshot append for ${id}.`,
+      );
+    }
+    if (boundary.revision !== manifest.boundaryRevision) return;
 
     return {
       boundary,
@@ -2390,6 +2440,12 @@ export class FileSessionStorage implements KodaXSessionStorage {
   ): Promise<void> {
     const { authoritativeRuntimeInfo = false, preloadedExisting } = options;
     const existing = preloadedExisting ?? await this.readSession(id);
+    if (existing?.fileChangedDuringRead) {
+      throw new SessionReadError(
+        'data_changed',
+        `Session main file changed during locked read for ${id}.`,
+      );
+    }
     const verifiedTopology = existing === null
       ? this.verifiedMissingLocationTopology(id)
       : this.verifiedLocationTopology(id);
@@ -2496,6 +2552,20 @@ export class FileSessionStorage implements KodaXSessionStorage {
         existing.filePath,
         'clean archive skip',
       );
+      if (
+        currentBoundary !== undefined
+        && existing.mainIdentity !== undefined
+        && (
+          currentBoundary.identities[0] === null
+          || currentBoundary.identities[0] === undefined
+          || !sameStableFileIdentity(currentBoundary.identities[0], existing.mainIdentity)
+        )
+      ) {
+        throw new SessionReadError(
+          'data_changed',
+          `Session main file changed before snapshot save for ${id}.`,
+        );
+      }
       if (currentBoundary !== undefined && currentBoundary.revision === cleanWitness.boundaryRevision) {
         const fastArchiveResult = archiveOldIslands(merged.lineage!);
         if (fastArchiveResult.archivedEntries.length === 0) {
@@ -2627,6 +2697,15 @@ export class FileSessionStorage implements KodaXSessionStorage {
         );
         conversationLineage = undefined;
         verifiedArchiveSidecars = undefined;
+      }
+      if (existing !== null && existing.mainIdentity !== undefined && !this.isDraft(id)) {
+        const preWriteMain = await statStableFileIdentity(existing.filePath);
+        if (preWriteMain === null || !sameStableFileIdentity(preWriteMain, existing.mainIdentity)) {
+          throw new SessionReadError(
+            'data_changed',
+            `Session main file changed before full snapshot write for ${id}.`,
+          );
+        }
       }
     }
     const targetPath = await this.writeSessionInternal(id, persisted, {
@@ -5067,7 +5146,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           ? { topologyIdentity: currentTopology }
           : {}),
       });
-      await this.finishMovedSessionPath(id, path.join(archivedDir, `${id}.jsonl`), resolved);
+      await this.finishMovedSessionPath(id, path.join(archivedDir, `${id}.jsonl`));
       result = true;
     });
     return result;
@@ -5076,7 +5155,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
   private async finishMovedSessionPath(
     id: string,
     movedPath: string,
-    resolved: ResolvedSessionSnapshot,
   ): Promise<void> {
     this.appendState.delete(id);
     this.syncedMainIdentities.delete(id);
@@ -5084,18 +5162,15 @@ export class FileSessionStorage implements KodaXSessionStorage {
     this.cleanArchiveBoundaries.delete(id);
     this.goalStateCache.delete(id);
     this.lineageIdentityFilterHashes.delete(id);
-    const certified = await this.rebuildConversationCache(
+    await this.rebuildConversationCache(
       id,
       movedPath,
-      resolved.data.lineage ?? createSessionLineage(resolved.data.messages),
-      resolved.data.runtimeInfo,
-      resolved.data.extensionRecords,
       undefined,
-      resolved.lineageIdentityFilterHash,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
     );
-    if (certified && resolved.lineageIdentityFilterHash !== undefined) {
-      this.lineageIdentityFilterHashes.set(id, resolved.lineageIdentityFilterHash);
-    }
   }
 
   /** Restore an archived session back into its project directory. */
@@ -5173,7 +5248,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           ? { topologyIdentity: currentTopology }
           : {}),
       });
-      await this.finishMovedSessionPath(id, path.join(activeDir, `${id}.jsonl`), resolved);
+      await this.finishMovedSessionPath(id, path.join(activeDir, `${id}.jsonl`));
       result = true;
     });
     return result;

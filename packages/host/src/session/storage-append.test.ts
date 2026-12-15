@@ -1649,53 +1649,161 @@ it('withholds cache certification when .islands.jsonl mutates after main.jsonl c
   });
 });
 
-it('completes warm and cold snapshot saves gracefully when any optimization sidecar stat() throws a transient EBUSY', async () => {
-  const cases: ReadonlyArray<{ readonly mode: 'warm' | 'cold'; readonly failOnCall: number }> = [
-    { mode: 'warm', failOnCall: 1 },
-    { mode: 'warm', failOnCall: 2 },
-    { mode: 'cold', failOnCall: 1 },
-    { mode: 'cold', failOnCall: 2 },
-    { mode: 'cold', failOnCall: 3 },
-  ];
+it.each([
+  { mode: 'warm' as const, failOnCall: 1 },
+  { mode: 'warm' as const, failOnCall: 2 },
+  { mode: 'cold' as const, failOnCall: 1 },
+  { mode: 'cold' as const, failOnCall: 2 },
+  { mode: 'cold' as const, failOnCall: 3 },
+])('completes $mode snapshot save gracefully when optimization sidecar stat() #$failOnCall throws EBUSY', async ({ mode, failOnCall }) => {
+  const id = `compacted-stat-ebusy-${mode}-${failOnCall}`;
+  const { storage: warmStorage, sessionsDir, root, islandsPath, retainedRecent } = await createCompactedFixture(id);
+  const activeStorage = mode === 'warm' ? warmStorage : new FileSessionStorage({ sessionsDir });
+  const origStat = fs.stat.bind(fs);
+  let statCalls = 0;
+  let injectedEbusy = false;
 
-  for (const { mode, failOnCall } of cases) {
-    const id = `compacted-stat-ebusy-${mode}-${failOnCall}`;
-    const { storage: warmStorage, sessionsDir, root, islandsPath, retainedRecent } = await createCompactedFixture(id);
-    const activeStorage = mode === 'warm' ? warmStorage : new FileSessionStorage({ sessionsDir });
-    const origStat = fs.stat.bind(fs);
-    let statCalls = 0;
-    let injectedEbusy = false;
-
-    vi.spyOn(fs, 'stat').mockImplementation((async (...args: Parameters<typeof fs.stat>) => {
-      if (String(args[0]) === islandsPath) {
-        statCalls += 1;
-        if (!injectedEbusy && statCalls === failOnCall) {
-          injectedEbusy = true;
-          throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
-        }
-      }
-      return origStat(...args);
-    }) as typeof fs.stat);
-
-    const nextMessages: KodaXMessage[] = [
-      ...retainedRecent,
-      { role: 'user', content: `saved despite ${mode} EBUSY #${failOnCall}` },
-    ];
-    try {
-      await activeStorage.saveHostOwnedSnapshot(id, {
-        gitRoot: root,
-        title: 'Compacted',
-        messages: nextMessages,
-      });
-    } finally {
-      vi.restoreAllMocks();
+  vi.spyOn(fs, 'stat').mockImplementation((async (...args: Parameters<typeof fs.stat>) => {
+    if (String(args[0]) === islandsPath && ++statCalls === failOnCall) {
+      injectedEbusy = true;
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
     }
+    return origStat(...args);
+  }) as typeof fs.stat);
 
-    expect(injectedEbusy).toBe(true);
-    const loaded = (await new FileSessionStorage({ sessionsDir }).load(id))!;
-    expect(loaded.messages.at(-1)).toMatchObject({ role: 'user', content: `saved despite ${mode} EBUSY #${failOnCall}` });
+  const nextMessages: KodaXMessage[] = [
+    ...retainedRecent,
+    { role: 'user', content: `saved despite ${mode} EBUSY #${failOnCall}` },
+  ];
+  try {
+    await activeStorage.saveHostOwnedSnapshot(id, {
+      gitRoot: root,
+      title: 'Compacted',
+      messages: nextMessages,
+    });
+  } finally {
+    vi.restoreAllMocks();
+  }
+
+  expect(injectedEbusy).toBe(true);
+  const loaded = (await new FileSessionStorage({ sessionsDir }).load(id))!;
+  expect(loaded.messages.at(-1)).toMatchObject({ role: 'user', content: `saved despite ${mode} EBUSY #${failOnCall}` });
+});
+
+it('saves main.jsonl and withholds cache certification when strict archive stat() throws EBUSY during full mutateTitle', async () => {
+  const id = 'compacted-title-strict-ebusy';
+  const { storage, sessionsDir, mainPath, islandsPath } = await createCompactedFixture(id);
+  const origStat = fs.stat.bind(fs);
+  let statCalls = 0;
+  let injectedEbusy = false;
+
+  vi.spyOn(fs, 'stat').mockImplementation((async (...args: Parameters<typeof fs.stat>) => {
+    // 1st stat is preArchiveSidecars, 2nd stat is beforeStrictSidecars inside full write.
+    if (String(args[0]) === islandsPath && ++statCalls === 2) {
+      injectedEbusy = true;
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    }
+    return origStat(...args);
+  }) as typeof fs.stat);
+
+  try {
+    await storage.mutateTitle(id, () => ({ title: 'Renamed Under EBUSY', titleSource: 'custom' }));
+  } finally {
+    vi.restoreAllMocks();
+  }
+
+  expect(injectedEbusy).toBe(true);
+  expect((await new FileSessionStorage({ sessionsDir }).load(id))?.title).toBe('Renamed Under EBUSY');
+  expect(await readConversationPageCacheManifest(mainPath)).toBeUndefined();
+});
+
+it.each([
+  { mode: 'warm' as const, disruption: 'removed' as const },
+  { mode: 'warm' as const, disruption: 'replaced' as const },
+  { mode: 'cold' as const, disruption: 'removed' as const },
+  { mode: 'cold' as const, disruption: 'replaced' as const },
+])('propagates data_changed without recreating or overwriting main.jsonl when $mode save sees main file $disruption during boundary check', async ({ mode, disruption }) => {
+  const id = `boundary-conflict-${mode}-${disruption}`;
+  const { storage: warmStorage, sessionsDir, root, mainPath, retainedRecent } = await createCompactedFixture(id);
+  const activeStorage = mode === 'warm' ? warmStorage : new FileSessionStorage({ sessionsDir });
+  const origStat = fs.stat.bind(fs);
+  let disrupted = false;
+  let sawReadDone = false;
+  const origReadFile = fs.readFile.bind(fs);
+
+  vi.spyOn(fs, 'readFile').mockImplementation((async (...args: Parameters<typeof fs.readFile>) => {
+    const result = await origReadFile(...args);
+    if (String(args[0]) === mainPath) sawReadDone = true;
+    return result;
+  }) as typeof fs.readFile);
+
+  vi.spyOn(fs, 'stat').mockImplementation((async (...args: Parameters<typeof fs.stat>) => {
+    if (sawReadDone && !disrupted && String(args[0]) === mainPath) {
+      disrupted = true;
+      if (disruption === 'removed') {
+        await fs.unlink(mainPath);
+      } else {
+        const tmp = `${mainPath}.ext-replace`;
+        const current = await origReadFile(mainPath, 'utf8');
+        await fs.writeFile(tmp, current.replace('old user 5', 'ext user 5'), 'utf8');
+        await fs.rename(tmp, mainPath);
+      }
+    }
+    return origStat(...args);
+  }) as typeof fs.stat);
+
+  const nextMessages: KodaXMessage[] = [
+    ...retainedRecent,
+    { role: 'user', content: `incoming ${mode} ${disruption}` },
+  ];
+  try {
+    await expect(activeStorage.saveHostOwnedSnapshot(id, {
+      gitRoot: root,
+      title: 'Compacted',
+      messages: nextMessages,
+    })).rejects.toMatchObject({ code: 'data_changed' });
+  } finally {
+    vi.restoreAllMocks();
+  }
+
+  expect(disrupted).toBe(true);
+  if (disruption === 'removed') {
+    await expect(fs.stat(mainPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  } else {
+    const content = await fs.readFile(mainPath, 'utf8');
+    expect(content).toContain('ext user 5');
+    expect(content).not.toContain(`incoming ${mode} ${disruption}`);
   }
 });
+
+async function runMoveSidecarRace(
+  storage: FileSessionStorage,
+  id: string,
+  movedMainPath: string,
+  movedIslandsPath: string,
+  externalId: string,
+  move: () => Promise<boolean>,
+): Promise<void> {
+  const origRename = fs.rename.bind(fs);
+  let injected = false;
+  vi.spyOn(fs, 'rename').mockImplementation((async (oldPath, newPath) => {
+    await origRename(oldPath, newPath);
+    if (!injected && String(newPath) === movedIslandsPath) {
+      injected = true;
+      await appendExternalArchivedEntry(movedIslandsPath, externalId, `External during move ${id}`);
+    }
+  }) as typeof fs.rename);
+
+  try {
+    expect(await move()).toBe(true);
+  } finally {
+    vi.restoreAllMocks();
+  }
+
+  expect(injected).toBe(true);
+  expect(await readConversationPageCacheManifest(movedMainPath)).toBeUndefined();
+  expect(await storage.prepareSessionAppend(id)).toBeNull();
+}
 
 it('clears stale appendState and Filter Hash after archive() and unarchive() so prepareSessionAppend never returns pre-move baselines', async () => {
   const id = 'archive-move-invalidation';
@@ -1703,51 +1811,76 @@ it('clears stale appendState and Filter Hash after archive() and unarchive() so 
   expect(await storage.prepareSessionAppend(id)).not.toBeNull();
 
   const archivedMainPath = path.join(path.dirname(mainPath), 'archived', `${id}.jsonl`);
-  const archivedIslandsPath = archivedMainPath.replace(/\.jsonl$/, '.islands.jsonl');
-  const origRename = fs.rename.bind(fs);
-  let injectedOnArchive = false;
-  vi.spyOn(fs, 'rename').mockImplementation((async (oldPath, newPath) => {
-    await origRename(oldPath, newPath);
-    if (!injectedOnArchive && String(newPath) === archivedIslandsPath) {
-      injectedOnArchive = true;
-      await appendExternalArchivedEntry(archivedIslandsPath, 'entry_archive_move_race', 'External during archive');
-    }
-  }) as typeof fs.rename);
-
-  try {
-    expect(await storage.archive(id)).toBe(true);
-  } finally {
-    vi.restoreAllMocks();
-  }
-
-  expect(injectedOnArchive).toBe(true);
-  expect(await readConversationPageCacheManifest(archivedMainPath)).toBeUndefined();
-  expect(await storage.prepareSessionAppend(id)).toBeNull();
+  await runMoveSidecarRace(
+    storage,
+    id,
+    archivedMainPath,
+    archivedMainPath.replace(/\.jsonl$/, '.islands.jsonl'),
+    'entry_archive_move_race',
+    () => storage.archive(id),
+  );
 
   // Heal via one save on the archived path so unarchive starts with a fresh prepared baseline.
   const loadedArchived = (await storage.load(id))!;
   await storage.mutateTitle(id, () => ({ title: `${loadedArchived.title} (Archived)`, titleSource: 'custom' }));
   expect(await storage.prepareSessionAppend(id)).not.toBeNull();
 
-  const activeIslandsPath = mainPath.replace(/\.jsonl$/, '.islands.jsonl');
-  let injectedOnUnarchive = false;
-  vi.spyOn(fs, 'rename').mockImplementation((async (oldPath, newPath) => {
-    await origRename(oldPath, newPath);
-    if (!injectedOnUnarchive && String(newPath) === activeIslandsPath) {
-      injectedOnUnarchive = true;
-      await appendExternalArchivedEntry(activeIslandsPath, 'entry_unarchive_move_race', 'External during unarchive');
+  await runMoveSidecarRace(
+    storage,
+    id,
+    mainPath,
+    mainPath.replace(/\.jsonl$/, '.islands.jsonl'),
+    'entry_unarchive_move_race',
+    () => storage.unarchive(id),
+  );
+});
+
+it('builds post-move page cache from moved main.jsonl bytes so same-ID body edits after archive() or unarchive() never publish stale text', async () => {
+  const id = 'archive-move-main-body-edit';
+  const { storage, sessionsDir, mainPath } = await createCompactedFixture(id);
+  const archivedMainPath = path.join(path.dirname(mainPath), 'archived', `${id}.jsonl`);
+
+  const runMoveBodyEdit = async (
+    movedMainPath: string,
+    fromText: string,
+    toText: string,
+    move: () => Promise<boolean>,
+  ) => {
+    const origRename = fs.rename.bind(fs);
+    let mutated = false;
+    vi.spyOn(fs, 'rename').mockImplementation((async (oldPath, newPath) => {
+      await origRename(oldPath, newPath);
+      if (!mutated && String(newPath) === movedMainPath) {
+        mutated = true;
+        const raw = await fs.readFile(movedMainPath, 'utf8');
+        expect(raw).toContain(fromText);
+        await fs.writeFile(movedMainPath, raw.replaceAll(fromText, toText), 'utf8');
+      }
+    }) as typeof fs.rename);
+
+    try {
+      expect(await move()).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
     }
-  }) as typeof fs.rename);
 
-  try {
-    expect(await storage.unarchive(id)).toBe(true);
-  } finally {
-    vi.restoreAllMocks();
-  }
+    expect(mutated).toBe(true);
+    const cold = new FileSessionStorage({ sessionsDir });
+    const loaded = (await cold.load(id))!;
+    expect(JSON.stringify(loaded.messages)).toContain(toText);
+    const page = await cold.readConversationPageCache(id, {
+      limit: 50,
+      maxPageBytes: 256 * 1024,
+      maxInlineEntryBytes: 64 * 1024,
+      reservedBytes: 0,
+    });
+    const pageJson = JSON.stringify(page?.entries ?? []);
+    expect(pageJson).toContain(toText);
+    expect(pageJson).not.toContain(fromText);
+  };
 
-  expect(injectedOnUnarchive).toBe(true);
-  expect(await readConversationPageCacheManifest(mainPath)).toBeUndefined();
-  expect(await storage.prepareSessionAppend(id)).toBeNull();
+  await runMoveBodyEdit(archivedMainPath, 'old user 5', 'chg user 5', () => storage.archive(id));
+  await runMoveBodyEdit(mainPath, 'chg user 5', 'rev user 5', () => storage.unarchive(id));
 });
 
 it('heals legacy compacted sessions with mismatched filter hashes or matching hashes missing archive_marker', async () => {
