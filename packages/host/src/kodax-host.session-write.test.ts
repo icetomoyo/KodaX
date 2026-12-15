@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, expect, it, vi } from 'vitest';
+import { persistCompactedSessionHistory } from '@kodax-ai/agent';
 import { awaitNoteWork } from '@kodax-ai/coding';
 import {
   KodaXBaseProvider,
   registerModelProvider,
+  type KodaXMessage,
   type KodaXProviderConfig,
   type KodaXStreamResult,
 } from '@kodax-ai/llm';
@@ -51,7 +53,16 @@ async function listCacheDataFiles(mainPath: string, sessionId: string): Promise<
     .sort();
 }
 
-async function openHostAt(home: string, onAgentStream?: () => Promise<void> | void) {
+async function openHostAt(
+  home: string,
+  onAgentStream?: () => Promise<void> | void,
+  options?: {
+    readonly streamAgent?: (
+      ...args: Parameters<KodaXBaseProvider['stream']>
+    ) => Promise<KodaXStreamResult>;
+    readonly answerTool?: (name: string) => Promise<{ readonly content: string }>;
+  },
+) {
   class ScriptedProvider extends KodaXBaseProvider {
     readonly name = PROVIDER;
     readonly supportsThinking = false;
@@ -62,9 +73,13 @@ async function openHostAt(home: string, onAgentStream?: () => Promise<void> | vo
       contextWindow: 2_000_000,
     };
 
-    async stream(...[, tools]: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+    async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+      const [, tools] = args;
       if (!tools.some((tool) => tool.name === 'probe_noop')) {
         return { textBlocks: [{ type: 'text', text: 'Short summary' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+      }
+      if (options?.streamAgent) {
+        return options.streamAgent(...args);
       }
       await onAgentStream?.();
       return { textBlocks: [{ type: 'text', text: 'ack' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
@@ -85,7 +100,7 @@ async function openHostAt(home: string, onAgentStream?: () => Promise<void> | vo
       scriptCallable: false,
     }],
   });
-  client.answerToolCalls(async () => ({ content: 'ok' }));
+  client.answerToolCalls(async (call) => options?.answerTool ? options.answerTool(call.name) : { content: 'ok' });
 
   const close = async () => {
     try {
@@ -480,3 +495,193 @@ it('persists a concurrent same-content user input with a different inputId on ad
   expect(postAdmissionInputIds).toContain('external-B');
   expect(postAdmissionInputIds).toContain(submittedInputId);
 }, 30_000);
+
+it('preserves exact Provider stream inputs across tool calls, Host restarts, rewind, and compacted archives', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'kodax-provider-equiv-')));
+  const workspace = path.join(root, 'workspace');
+  const home = path.join(root, 'home');
+  const sessionsDir = path.join(home, 'sessions');
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  vi.stubEnv('KODAX_SESSION_WRITE_HOST_TEST_KEY', 'offline-test');
+
+  const captured: Array<{
+    readonly messages: readonly KodaXMessage[];
+    readonly toolCount: number;
+    readonly systemLength: number;
+  }> = [];
+  let toolStep = 0;
+  let streamCall = 0;
+
+  const streamAgent = async (
+    ...[messages, tools, system]: Parameters<KodaXBaseProvider['stream']>
+  ): Promise<KodaXStreamResult> => {
+    captured.push({
+      messages: structuredClone(messages),
+      toolCount: tools.length,
+      systemLength: system.length,
+    });
+    streamCall += 1;
+    if (streamCall === 1) {
+      return {
+        textBlocks: [],
+        thinkingBlocks: [],
+        toolBlocks: [{ type: 'tool_use', id: 'call_pre_1', name: 'probe_noop', input: {} }],
+        stopReason: 'tool_use',
+      };
+    }
+    if (streamCall === 6) {
+      return {
+        textBlocks: [],
+        thinkingBlocks: [],
+        toolBlocks: [{ type: 'tool_use', id: 'call_post_2', name: 'probe_noop', input: {} }],
+        stopReason: 'tool_use',
+      };
+    }
+    return {
+      textBlocks: [{ type: 'text', text: `reply-${streamCall}` }],
+      thinkingBlocks: [],
+      toolBlocks: [],
+      stopReason: 'end_turn',
+    };
+  };
+  const answerTool = async () => {
+    toolStep += 1;
+    return { content: toolStep === 1 ? 'TOOL-FACT-PRE-77' : 'TOOL-FACT-POST-88' };
+  };
+
+  let active = await openHostAt(home, undefined, { streamAgent, answerTool });
+  let closed = false;
+  const closeActive = async () => {
+    if (closed) return;
+    closed = true;
+    await active.close();
+  };
+  const restartHost = async () => {
+    await closeActive();
+    active = await openHostAt(home, undefined, { streamAgent, answerTool });
+    closed = false;
+  };
+  cleanup.push(async () => {
+    try {
+      await closeActive();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  const { session } = await active.client.call('session.create', {
+    requestId: createRequestId(),
+    projectRoot: workspace,
+  });
+  await active.client.call('session.settings.update', {
+    requestId: createRequestId(),
+    sessionId: session.id,
+    patch: {
+      workMode: 'agent',
+      toolMode: 'direct',
+      permissionMode: 'full-access',
+      provider: PROVIDER,
+      model: PROVIDER,
+    },
+  });
+
+  const submit = async (text: string) => {
+    const res = await active.client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text,
+      leases: { hostTools: active.leaseId },
+    });
+    expect((await active.client.call('run.wait', { runId: res.input.runId! })).run.outcome?.status).toBe('completed');
+    await awaitNoteWork(5_000);
+  };
+
+  // Turn 1 (user token + tool call/result) + Turn 2 (linear follow-up).
+  await submit('Remember token TOKEN-ALPHA-942 and run probe_noop.');
+  await submit('Confirm both facts.');
+
+  // Cold Host restart #1, then create a branch and rewind back to Turn 2 leaf.
+  await restartHost();
+  await submit('WRONG-BRANCH-SECRET-999');
+
+  const storage = new FileSessionStorage({ sessionsDir });
+  const beforeRewind = (await storage.load(session.id))!;
+  const turn2Assistant = beforeRewind.lineage!.entries.find(
+    (e) => e.type === 'message' && e.message.role === 'assistant' && JSON.stringify(e.message.content).includes('reply-3'),
+  );
+  expect(turn2Assistant).toBeDefined();
+  await storage.rewind(session.id, turn2Assistant!.id);
+
+  // Turn 4 continues on the original branch; abandoned branch must be excluded from Provider input.
+  await submit('Continue on original branch.');
+
+  // Persist a real compaction transaction (archiving pre-compaction island to .islands.jsonl).
+  const beforeCompact = (await storage.load(session.id))!;
+  const summaryText = 'Compacted summary: TOKEN-ALPHA-942 and TOOL-FACT-PRE-77.';
+  await persistCompactedSessionHistory({
+    storage,
+    sessionId: session.id,
+    compactedMessages: [
+      { role: 'system', content: `[对话历史摘要]\n\n${summaryText}` },
+      ...beforeCompact.messages.slice(-2),
+    ],
+    update: {
+      preCompactionMessages: beforeCompact.messages,
+      anchor: {
+        summary: summaryText,
+        tokensBefore: 1200,
+        tokensAfter: 300,
+        entriesRemoved: Math.max(0, beforeCompact.messages.length - 2),
+        reason: 'manual',
+      },
+    },
+  });
+
+  // Turn 5 (post-compaction tool call) -> Cold Host restart #2 -> Turn 6 (final recall).
+  await submit('Run post-compaction check.');
+  await restartHost();
+  await submit('Final verification.');
+
+  expect(captured).toHaveLength(8);
+  expect(toolStep).toBe(2);
+  // Consistent tool definitions & system prompt across all 8 Provider stream calls.
+  for (const call of captured) {
+    expect(call.toolCount).toBe(captured[0]!.toolCount);
+    expect(call.systemLength).toBe(captured[0]!.systemLength);
+  }
+
+  const serialize = (messages: readonly KodaXMessage[]) => JSON.stringify(messages);
+  // Call #2: paired pre-compaction tool_use & tool_result.
+  expect(serialize(captured[1]!.messages)).toContain('call_pre_1');
+  expect(serialize(captured[1]!.messages)).toContain('TOOL-FACT-PRE-77');
+  // Call #5 (after restart + rewind): retains original facts, excludes abandoned branch.
+  expect(serialize(captured[4]!.messages)).toContain('TOKEN-ALPHA-942');
+  expect(serialize(captured[4]!.messages)).toContain('TOOL-FACT-PRE-77');
+  expect(serialize(captured[4]!.messages)).not.toContain('WRONG-BRANCH-SECRET-999');
+  // Call #8 (after compaction + tool call + second cold restart): retains summary + paired post-compaction tool result, zero rewound leakage.
+  const finalPayload = serialize(captured[7]!.messages);
+  expect(finalPayload).toContain(summaryText);
+  expect(finalPayload).toContain('call_post_2');
+  expect(finalPayload).toContain('TOOL-FACT-POST-88');
+  expect(finalPayload).not.toContain('WRONG-BRANCH-SECRET-999');
+
+  // Full historical recall & paged conversation cache retain archived pre-compaction originals while excluding the rewound branch.
+  const cold = new FileSessionStorage({ sessionsDir });
+  const fullSnapshot = await cold.readFullSnapshot(session.id);
+  const fullJson = JSON.stringify(fullSnapshot?.lineage?.entries ?? []);
+  expect(fullJson).toContain('TOKEN-ALPHA-942');
+  expect(fullJson).toContain('TOOL-FACT-PRE-77');
+  const page = await cold.readConversationPageCache(session.id, {
+    limit: 50,
+    maxPageBytes: 256 * 1024,
+    maxInlineEntryBytes: 64 * 1024,
+    reservedBytes: 0,
+  });
+  const pageJson = JSON.stringify(page?.entries ?? []);
+  expect(pageJson).toContain('TOKEN-ALPHA-942');
+  expect(pageJson).toContain('TOOL-FACT-PRE-77');
+  expect(pageJson).toContain('TOOL-FACT-POST-88');
+  expect(pageJson).not.toContain('WRONG-BRANCH-SECRET-999');
+}, 60_000);

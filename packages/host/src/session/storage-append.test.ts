@@ -2,14 +2,23 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { applySessionCompaction, createSessionLineage, type KodaXMessage } from '@kodax-ai/agent';
+import { applySessionCompaction, createSessionLineage, persistCompactedSessionHistory, type KodaXMessage } from '@kodax-ai/agent';
 import { saveRequiredSessionSnapshot } from '../../../coding/src/agent-runtime/middleware/session-snapshot.js';
 import { FileSessionStorage } from './storage.js';
 import { deriveProjectKeyFromRoot } from './project-key.js';
-import { readConversationPageCacheManifest } from './conversation-page-cache.js';
+import { conversationPageIdentityFilterContains, readConversationPageCacheManifest } from './conversation-page-cache.js';
 import { CACHE_MANIFEST_SUFFIX } from './conversation-page-cache-files.js';
 import { listCliResumeSessions, readEffectiveSessionMetadata } from './resume-discovery.js';
-import { conversationIdentityFilterHash, readPersistedSessionFile } from './lineage-merge.js';
+import {
+  conversationIdentityFilterHash,
+  readPersistedSessionFile,
+} from './lineage-merge.js';
+import {
+  createConversationPageIdentityFilter,
+  writeConversationPageCache,
+} from './conversation-page-cache.js';
+import { readStableSessionBundleAtPath } from './bundle-io.js';
+import { buildSessionConversationHistory } from './conversation-history.js';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -1005,13 +1014,20 @@ it('tracks exact UTF-8 uiHistoryAppendBytes without digit-width undercount and e
   })).rejects.toMatchObject({ code: 'data_changed' });
 });
 
-it('upgrades legacy sessions without lineageIdentityFilterHash before appending UI deltas so strict torn recovery works', async () => {
-  const { sessionsDir, mainPath } = await setup('ui-delta-legacy-upgrade');
+async function patchSessionHead(
+  mainPath: string,
+  mutate: (head: Record<string, unknown>) => void,
+): Promise<void> {
   const lines = (await fs.readFile(mainPath, 'utf8')).trim().split('\n');
   const head = JSON.parse(lines[0]!) as Record<string, unknown>;
-  delete head.lineageIdentityFilterHash;
+  mutate(head);
   lines[0] = JSON.stringify(head);
   await fs.writeFile(mainPath, lines.join('\n') + '\n', 'utf8');
+}
+
+it('upgrades legacy sessions without lineageIdentityFilterHash before appending UI deltas so strict torn recovery works', async () => {
+  const { sessionsDir, mainPath } = await setup('ui-delta-legacy-upgrade');
+  await patchSessionHead(mainPath, (head) => { delete head.lineageIdentityFilterHash; });
 
   const cold = new FileSessionStorage({ sessionsDir });
   expect(await cold.load('ui-delta-legacy-upgrade')).not.toBeNull();
@@ -1114,40 +1130,49 @@ it('keeps resume-index valid after durable turn-end UI checkpoints even when pre
   expect(mainPath.endsWith('.jsonl')).toBe(true);
 });
 
-it('unifies complete Bloom Filter hashes across archived islands + archive_marker and enables no-op + linear append on compacted sessions', async () => {
-  const { storage, sessionsDir, mainPath } = await setup('compacted-linear');
+async function createCompactedFixture(id: string): Promise<{
+  storage: FileSessionStorage;
+  sessionsDir: string;
+  root: string;
+  mainPath: string;
+  islandsPath: string;
+  initialMessages: KodaXMessage[];
+  retainedRecent: KodaXMessage[];
+}> {
+  const { storage, sessionsDir, mainPath } = await setup(id);
   const root = path.dirname(sessionsDir);
   const initialMessages: KodaXMessage[] = [];
   for (let i = 0; i < 6; i += 1) {
     initialMessages.push({ role: 'user', content: `old user ${i}` });
     initialMessages.push({ role: 'assistant', content: `old assistant ${i} ` + 'x'.repeat(2048) });
   }
-  await storage.save('compacted-linear', {
+  await storage.save(id, {
     gitRoot: root,
     title: 'Compacted',
     messages: initialMessages,
     lineage: createSessionLineage(initialMessages),
   });
-
-  // Trigger real compaction so archiveOldIslands() creates .islands.jsonl and an archive_marker.
-  const preCompact = await storage.load('compacted-linear');
+  const preCompact = await storage.load(id);
   const retainedRecent = initialMessages.slice(-2);
   const compactedLineage = applySessionCompaction(
     preCompact!.lineage!,
     retainedRecent,
     { summary: 'Summary of earlier turns' },
   );
-  await storage.save('compacted-linear', {
+  await storage.save(id, {
     gitRoot: root,
     title: 'Compacted',
     messages: retainedRecent,
     lineage: compactedLineage,
   });
-
   const islandsPath = mainPath.replace(/\.jsonl$/, '.islands.jsonl');
-  expect((await fs.stat(islandsPath)).size).toBeGreaterThan(0);
+  return { storage, sessionsDir, root, mainPath, islandsPath, initialMessages, retainedRecent };
+}
 
-  // 1. Main lineageIdentityFilterHash MUST match manifest.identityFilter hash, AND cover archive_marker ID.
+it('unifies complete Bloom Filter hashes across archived islands + archive_marker on existing and first-save compacted sessions', async () => {
+  // 1. Existing session compacted via save().
+  const { storage, mainPath, islandsPath } = await createCompactedFixture('compacted-filter-parity');
+  expect((await fs.stat(islandsPath)).size).toBeGreaterThan(0);
   const mainParsed = await readPersistedSessionFile(mainPath, true);
   const archiveMarker = mainParsed?.lineageEntries.find((entry) => entry.type === 'archive_marker');
   expect(archiveMarker).toBeDefined();
@@ -1156,10 +1181,9 @@ it('unifies complete Bloom Filter hashes across archived islands + archive_marke
   expect(mainParsed?.meta?.lineageIdentityFilterHash)
     .toBe(conversationIdentityFilterHash(manifest!.identityFilter));
 
-  // 2. Prepared append MUST reject reusing the newly generated archive_marker ID.
-  const baseline = await storage.prepareSessionAppend('compacted-linear');
+  const baseline = await storage.prepareSessionAppend('compacted-filter-parity');
   expect(baseline).not.toBeNull();
-  await expect(storage.appendPreparedSessionTail('compacted-linear', {
+  await expect(storage.appendPreparedSessionTail('compacted-filter-parity', {
     baseline: baseline!,
     title: 'Compacted',
     activeEntryId: archiveMarker!.id,
@@ -1168,21 +1192,87 @@ it('unifies complete Bloom Filter hashes across archived islands + archive_marke
       id: archiveMarker!.id,
       parentId: baseline!.activeEntryId,
       timestamp: '2026-12-15T00:00:00.000Z',
-      message: { role: 'assistant', content: 'colliding id' },
+      message: { role: 'assistant', content: 'colliding marker id' },
     }],
   })).rejects.toMatchObject({ code: 'data_changed' });
 
-  // 3. Unchanged saveHostOwnedSnapshot on compacted session hits no-op (no rewrite, no rename).
-  const loadedCompacted = await storage.load('compacted-linear');
+  // 2. First save of a brand-new already-compacted session via real persistCompactedSessionHistory
+  // (no pre-existing main.jsonl on disk).
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-first-save-compacted-'));
+  roots.push(root);
+  const sessionsDir = path.join(root, 'sessions');
+  const firstStorage = new FileSessionStorage({ sessionsDir });
+  const msgs: KodaXMessage[] = [];
+  for (let i = 0; i < 6; i += 1) {
+    msgs.push({ role: 'user', content: `first-save user ${i}` });
+    msgs.push({ role: 'assistant', content: `first-save assistant ${i} ` + 'y'.repeat(1024) });
+  }
+  const firstCompactedLineage = await persistCompactedSessionHistory({
+    storage: firstStorage,
+    sessionId: 'first-save-compacted',
+    compactedMessages: [
+      { role: 'system', content: '[对话历史摘要]\n\nFirst-save summary' },
+      ...msgs.slice(-2),
+    ],
+    update: {
+      preCompactionMessages: msgs,
+      anchor: {
+        summary: 'First-save summary',
+        tokensBefore: 1000,
+        tokensAfter: 200,
+        entriesRemoved: 10,
+        reason: 'manual',
+      },
+    },
+    initialSessionData: {
+      gitRoot: root,
+      title: 'First Compacted',
+    },
+  });
+  const archivedId = firstCompactedLineage.entries[0]!.id;
+
+  const firstMainPath = path.join(sessionsDir, deriveProjectKeyFromRoot(root).key, 'first-save-compacted.jsonl');
+  const firstManifest = await readConversationPageCacheManifest(firstMainPath);
+  expect(firstManifest).toBeDefined();
+  expect(firstManifest?.entryCount).toBe(msgs.length);
+  expect(conversationPageIdentityFilterContains(firstManifest!.identityFilter, archivedId)).toBe(true);
+  const firstPage = await new FileSessionStorage({ sessionsDir }).readConversationPageCache('first-save-compacted', {
+    limit: 50,
+    maxPageBytes: 256 * 1024,
+    maxInlineEntryBytes: 64 * 1024,
+    reservedBytes: 0,
+  });
+  expect(firstPage?.entries.length).toBe(msgs.length);
+  expect(firstPage?.entries.some((e) => e.entry?.message.content === 'first-save user 0')).toBe(true);
+
+  const firstBaseline = await firstStorage.prepareSessionAppend('first-save-compacted');
+  expect(firstBaseline).not.toBeNull();
+  await expect(firstStorage.appendPreparedSessionTail('first-save-compacted', {
+    baseline: firstBaseline!,
+    title: 'First Compacted',
+    activeEntryId: archivedId,
+    lineageEntries: [{
+      type: 'message',
+      id: archivedId,
+      parentId: firstBaseline!.activeEntryId,
+      timestamp: '2026-12-15T00:00:00.000Z',
+      message: { role: 'assistant', content: 'colliding archived id' },
+    }],
+  })).rejects.toMatchObject({ code: 'data_changed' });
+});
+
+it('takes no-op and linear append on compacted sessions without rewriting main.jsonl or rebuilding cache data', async () => {
+  const { storage, sessionsDir, root, mainPath } = await createCompactedFixture('compacted-append-fastpath');
+  const loadedCompacted = await storage.load('compacted-append-fastpath');
   const beforeNoopStat = await fs.stat(mainPath, { bigint: true });
   const beforeNoopBytes = await fs.readFile(mainPath);
   const renameNoop = vi.spyOn(fs, 'rename');
   const hostOptions = {
     provider: 'anthropic',
-    session: { id: 'compacted-linear', persistedByHost: false, storage },
+    session: { id: 'compacted-append-fastpath', persistedByHost: false, storage },
     context: { executionCwd: root },
   };
-  await saveRequiredSessionSnapshot(hostOptions, 'compacted-linear', {
+  await saveRequiredSessionSnapshot(hostOptions, 'compacted-append-fastpath', {
     messages: loadedCompacted!.messages,
     title: 'Compacted',
   });
@@ -1191,16 +1281,15 @@ it('unifies complete Bloom Filter hashes across archived islands + archive_marke
   expect(renameNoop.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
   vi.restoreAllMocks();
 
-  // 4. Subsequent linear message append on compacted session appends in place (0 full rewrites, 0 cache .data rebuilds).
   const cacheDir = path.dirname(mainPath);
-  const cacheDataBefore = (await fs.readdir(cacheDir)).filter((f) => f.startsWith('compacted-linear.') && f.endsWith('.data'));
+  const cacheDataBefore = (await fs.readdir(cacheDir)).filter((f) => f.startsWith('compacted-append-fastpath.') && f.endsWith('.data'));
   const renameAppend = vi.spyOn(fs, 'rename');
   const extendedMessages: KodaXMessage[] = [
     ...loadedCompacted!.messages,
     { role: 'user', content: 'post-compaction question' },
     { role: 'assistant', content: 'post-compaction answer' },
   ];
-  await saveRequiredSessionSnapshot(hostOptions, 'compacted-linear', {
+  await saveRequiredSessionSnapshot(hostOptions, 'compacted-append-fastpath', {
     messages: extendedMessages,
     title: 'Compacted',
   });
@@ -1208,53 +1297,119 @@ it('unifies complete Bloom Filter hashes across archived islands + archive_marke
   expect((await fs.stat(mainPath, { bigint: true })).ino).toBe(beforeNoopStat.ino);
   expect(afterAppendBytes.subarray(0, beforeNoopBytes.length).equals(beforeNoopBytes)).toBe(true);
   expect(renameAppend.mock.calls.some(([, dst]) => dst === mainPath)).toBe(false);
-  const cacheDataAfter = (await fs.readdir(cacheDir)).filter((f) => f.startsWith('compacted-linear.') && f.endsWith('.data'));
+  const cacheDataAfter = (await fs.readdir(cacheDir)).filter((f) => f.startsWith('compacted-append-fastpath.') && f.endsWith('.data'));
   expect(cacheDataAfter).toEqual(cacheDataBefore);
   vi.restoreAllMocks();
 
-  // Cold read + strict snapshot + conversation page cache stay consistent.
   const cold = new FileSessionStorage({ sessionsDir });
-  expect((await cold.load('compacted-linear'))?.messages).toMatchObject(extendedMessages);
-  const full = await cold.readFullSnapshot('compacted-linear');
+  expect((await cold.load('compacted-append-fastpath'))?.messages).toMatchObject(extendedMessages);
+  const full = await cold.readFullSnapshot('compacted-append-fastpath');
   expect(full?.lineage?.entries.some((e) => e.type === 'message' && e.message.content === 'old user 0')).toBe(true);
   expect(full?.lineage?.entries.some((e) => e.type === 'message' && e.message.content === 'post-compaction answer')).toBe(true);
-  const page = await cold.readConversationPageCache('compacted-linear', {
+  const page = await cold.readConversationPageCache('compacted-append-fastpath', {
     limit: 20,
     maxInlineEntryBytes: 64 * 1024,
     reservedBytes: 0,
   });
   expect(page?.entries.some((e) => e.entry?.message.content === 'post-compaction answer')).toBe(true);
+});
 
-  // 5. Legacy compacted session with mismatched filter hash heals once on next append, then resumes linear appends.
-  const lines = (await fs.readFile(mainPath, 'utf8')).trim().split('\n');
-  const head = JSON.parse(lines[0]!) as Record<string, unknown>;
-  head.lineageIdentityFilterHash = '0'.repeat(64);
-  lines[0] = JSON.stringify(head);
-  await fs.writeFile(mainPath, lines.join('\n') + '\n', 'utf8');
+it('heals legacy compacted sessions with mismatched filter hashes or matching hashes missing archive_marker', async () => {
+  // 1. Mismatched main vs manifest filter hash heals once, then resumes linear appends.
+  const { storage, sessionsDir, root, mainPath } = await createCompactedFixture('compacted-heal-mismatch');
+  const loaded = await storage.load('compacted-heal-mismatch');
+  await patchSessionHead(mainPath, (head) => { head.lineageIdentityFilterHash = '0'.repeat(64); });
 
   const healedStorage = new FileSessionStorage({ sessionsDir });
   const healedOptions = {
     provider: 'anthropic',
-    session: { id: 'compacted-linear', persistedByHost: false, storage: healedStorage },
+    session: { id: 'compacted-heal-mismatch', persistedByHost: false, storage: healedStorage },
     context: { executionCwd: root },
   };
-  extendedMessages.push({ role: 'user', content: 'heal turn' });
-  await saveRequiredSessionSnapshot(healedOptions, 'compacted-linear', {
-    messages: extendedMessages,
-    title: 'Compacted',
-  });
+  const extended: KodaXMessage[] = [...loaded!.messages, { role: 'user', content: 'heal turn' }];
+  await saveRequiredSessionSnapshot(healedOptions, 'compacted-heal-mismatch', { messages: extended, title: 'Compacted' });
   const healedParsed = await readPersistedSessionFile(mainPath, true);
   const healedManifest = await readConversationPageCacheManifest(mainPath);
   expect(healedParsed?.meta?.lineageIdentityFilterHash)
     .toBe(conversationIdentityFilterHash(healedManifest!.identityFilter));
-
   const beforeFollowUpStat = await fs.stat(mainPath, { bigint: true });
-  extendedMessages.push({ role: 'assistant', content: 'linear after heal' });
-  await saveRequiredSessionSnapshot(healedOptions, 'compacted-linear', {
-    messages: extendedMessages,
-    title: 'Compacted',
-  });
+  extended.push({ role: 'assistant', content: 'linear after heal' });
+  await saveRequiredSessionSnapshot(healedOptions, 'compacted-heal-mismatch', { messages: extended, title: 'Compacted' });
   expect((await fs.stat(mainPath, { bigint: true })).ino).toBe(beforeFollowUpStat.ino);
+
+  // 2. Legacy Batch 4.1 state where main & manifest hashes MATCH, yet BOTH omit archive_marker.id.
+  const legacy = await createCompactedFixture('compacted-heal-missing-marker');
+  const legacyFull = await legacy.storage.readFullSnapshot('compacted-heal-missing-marker');
+  const legacyMarker = legacyFull!.lineage!.entries.find((e) => e.type === 'archive_marker')!;
+  const lineageWithoutMarker = {
+    ...legacyFull!.lineage!,
+    entries: legacyFull!.lineage!.entries.filter((e) => e.id !== legacyMarker.id),
+  };
+  const incompleteFilterHash = conversationIdentityFilterHash(
+    createConversationPageIdentityFilter(lineageWithoutMarker),
+  );
+  await patchSessionHead(legacy.mainPath, (head) => { head.lineageIdentityFilterHash = incompleteFilterHash; });
+  const bundle = await readStableSessionBundleAtPath(legacy.sessionsDir, 'compacted-heal-missing-marker', legacy.mainPath, undefined, true);
+  const history = buildSessionConversationHistory(lineageWithoutMarker, bundle.sourceRevision);
+  await writeConversationPageCache(
+    legacy.mainPath,
+    bundle.boundaryRevision,
+    bundle.sourceRevisionState,
+    history,
+    lineageWithoutMarker,
+    legacyFull!.data.runtimeInfo,
+    256 * 1024,
+  );
+
+  // prepareSessionAppend MUST refuse the incomplete legacy filter.
+  const coldLegacy = new FileSessionStorage({ sessionsDir: legacy.sessionsDir });
+  const coldLoaded = await coldLegacy.load('compacted-heal-missing-marker');
+  expect(await coldLegacy.prepareSessionAppend('compacted-heal-missing-marker')).toBeNull();
+
+  // Next Host snapshot save heals via full rewrite, restoring archive_marker coverage.
+  const beforeHealIno = (await fs.stat(legacy.mainPath, { bigint: true })).ino;
+  await saveRequiredSessionSnapshot(
+    {
+      provider: 'anthropic',
+      session: { id: 'compacted-heal-missing-marker', persistedByHost: false, storage: coldLegacy },
+      context: { executionCwd: legacy.root },
+    },
+    'compacted-heal-missing-marker',
+    {
+      messages: [...coldLoaded!.messages, { role: 'user', content: 'triggers marker heal' }],
+      title: 'Compacted',
+    },
+  );
+  expect((await fs.stat(legacy.mainPath, { bigint: true })).ino).not.toBe(beforeHealIno);
+  const repairedBaseline = await coldLegacy.prepareSessionAppend('compacted-heal-missing-marker');
+  expect(repairedBaseline).not.toBeNull();
+  await expect(coldLegacy.appendPreparedSessionTail('compacted-heal-missing-marker', {
+    baseline: repairedBaseline!,
+    title: 'Compacted',
+    activeEntryId: legacyMarker.id,
+    lineageEntries: [{
+      type: 'message',
+      id: legacyMarker.id,
+      parentId: repairedBaseline!.activeEntryId,
+      timestamp: '2026-12-15T00:00:00.000Z',
+      message: { role: 'assistant', content: 'colliding marker after heal' },
+    }],
+  })).rejects.toMatchObject({ code: 'data_changed' });
+});
+
+it('withholds conversation cache certification and prepared append authority when archived sidecar contains unsupported records', async () => {
+  const { storage, sessionsDir, mainPath, islandsPath } = await createCompactedFixture('compacted-bad-archive');
+  await fs.appendFile(islandsPath, '\n{"_type":"future_archive_record","v":99}\n', 'utf8');
+
+  // Strict read rejects the unsupported archive record.
+  await expect(new FileSessionStorage({ sessionsDir }).readFullSnapshot('compacted-bad-archive'))
+    .rejects.toMatchObject({ code: 'version_incompatible' });
+
+  // A title update (full write) succeeds leniently on main.jsonl, but MUST NOT certify a resolved cache or prepared baseline.
+  const res = await storage.mutateTitle('compacted-bad-archive', () => ({ title: 'Renamed', titleSource: 'custom' }));
+  expect(res.updated).toBe(true);
+  expect(await readConversationPageCacheManifest(mainPath)).toBeUndefined();
+  expect(await storage.prepareSessionAppend('compacted-bad-archive')).toBeNull();
 });
 
 it('does not skip unchanged-message saves when errorMetadata is explicitly cleared', async () => {
