@@ -259,7 +259,7 @@ export function archivedEntryAnchor(value: unknown): string | null | undefined {
   return typeof value === 'string' || value === null ? value : undefined;
 }
 
-function isCompactedPlaceholder(entry: KodaXSessionEntry): boolean {
+export function isCompactedPlaceholder(entry: KodaXSessionEntry): boolean {
   if (entry.type !== 'message') return false;
   if (entry.message.content === '[compacted]') return true;
   return Array.isArray(entry.message.content)

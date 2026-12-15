@@ -309,5 +309,25 @@ Remaining dominant costs at 50 MiB:
 - **Verification**: `@kodax-ai/host` `tsc -b` + root `tsc -p tsconfig.check.json --noEmit` clean; 42-file cross-package regression suite **604 passed, 3 skipped, 0 failed**.
 
 Next:
-- **Batch 5.1**: Eliminate repeated `.islands.jsonl` reads on hot no-op / linear append paths in `mergeAndWriteInternal()`.
+- **Batch 5.1**: Completed below.
 - **Batch 5.2**: Optimize `packages/coding/src/goal/session-binding.ts` `refresh()` repeated `storage.load()` reads while strictly preserving logical check frequency, read-only projection freshness, and full-read fallback on invalidation.
+
+---
+
+## 11. Batch 5.1 Design & Verification (Eliminating Repeated `.islands.jsonl` Reads)
+
+### 11.1 Design
+- Exported `isCompactedPlaceholder()` from `packages/host/src/session/lineage-merge.ts` and added `isLinearLineageExtension()` + `cleanArchiveBoundaries` (`Map<sessionId, { filePath, boundaryRevision }>`) in `packages/host/src/session/storage.ts`.
+- Whenever `mergeAndWriteInternal()` runs on a non-draft Session with `data.lineage === undefined`, an exact reference-prefix linear extension of `existing.data.lineage`, zero `isCompactedPlaceholder` entries, a `cleanArchiveBoundaries` match on the current `boundaryRevision` (`lstat` only, 0 bytes read), and `archiveOldIslands(next).archivedEntries.length === 0`, `reconcileCompactionLineage()` is proven invariant to `.islands.jsonl` and `readArchivedEntries()` is skipped (and the precomputed boundary is reused in `prepareSnapshotAppend()`).
+- Any external modification to `main.jsonl`, `.islands.jsonl`, or `.archive.jsonl` changes `boundaryRevision` and forces a fresh archive read; any full-write fallback (`append === undefined`) still strictly reads `.islands.jsonl` (`strict = true`) before certifying the page cache.
+
+### 11.2 Verification & Real-Host Scaling Audit (Batch 4.2 → Batch 5.1)
+- `@kodax-ai/host` `tsc -b` + root `tsc -p tsconfig.check.json --noEmit` — passed.
+- 42-file regression suite — **605 passed, 3 skipped, 0 failed**.
+
+| Seed Size | Scenario | `.islands.jsonl` Reads (4.2 → 5.1) | `main.jsonl` Reads | Total Written | Wall Time (4.2 → 5.1) | RSS |
+|---|---|---:|---:|---:|---:|---:|
+| **9.02 MiB** (compacted) | A | 189.26 MiB → **0.00 MiB (0 ops)** | 379.73 MiB (42 ops) | 0.41 MiB | 2.12s → **1.94s** | 857 MiB |
+| **9.02 MiB** (compacted) | B | ~216 MiB → **0.00 MiB (0 ops)** | 571.97 MiB (63 ops) | 0.47 MiB | 2.87s → **2.77s** | 629 MiB |
+| **49.30 MiB** (compacted) | A | 1,030.55 MiB → **0.00 MiB (0 ops)** | 2,317.78 MiB (47 ops) | 0.57 MiB | 8.48s → **6.61s (-22.1%)** | 3,037 MiB |
+| **49.30 MiB** (compacted) | B | ~1,180 MiB → **0.00 MiB (0 ops)** | 3,405.27 MiB (69 ops) | 0.72 MiB | 11.64s → **9.69s (-16.8%)** | 2,659 MiB |

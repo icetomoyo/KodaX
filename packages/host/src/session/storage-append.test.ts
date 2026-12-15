@@ -1314,6 +1314,91 @@ it('takes no-op and linear append on compacted sessions without rewriting main.j
   expect(page?.entries.some((e) => e.entry?.message.content === 'post-compaction answer')).toBe(true);
 });
 
+it('skips repeated .islands.jsonl reads on hot compacted-session saves and re-reads on sidecar or full-write changes', async () => {
+  const { storage, sessionsDir, root, mainPath, islandsPath } = await createCompactedFixture('compacted-zero-island-reads');
+  const loaded = (await storage.load('compacted-zero-island-reads'))!;
+  const origReadFile = fs.readFile.bind(fs);
+  let islandReads = 0;
+  vi.spyOn(fs, 'readFile').mockImplementation((async (...args: Parameters<typeof fs.readFile>) => {
+    if (String(args[0]) === islandsPath) islandReads += 1;
+    return origReadFile(...args);
+  }) as typeof fs.readFile);
+
+  // 1. Warm storage (just compacted): no-op save, linear append, mid-run UI delta, and another linear append read .islands.jsonl 0 times.
+  const hostOptions = {
+    provider: 'anthropic',
+    session: { id: 'compacted-zero-island-reads', persistedByHost: false, storage },
+    context: { executionCwd: root },
+  };
+  await saveRequiredSessionSnapshot(hostOptions, 'compacted-zero-island-reads', {
+    messages: loaded.messages,
+    title: 'Compacted',
+  });
+  const m1: KodaXMessage[] = [...loaded.messages, { role: 'user', content: 'turn 1 q' }, { role: 'assistant', content: 'turn 1 a' }];
+  await saveRequiredSessionSnapshot(hostOptions, 'compacted-zero-island-reads', {
+    messages: m1,
+    title: 'Compacted',
+  });
+  await storage.mutateUiHistory('compacted-zero-island-reads', (h) => [
+    ...h,
+    { type: 'info', text: 'mid-run checkpoint', presentationOnly: true },
+  ], { append: true });
+  const m2: KodaXMessage[] = [...m1, { role: 'user', content: 'turn 2 q' }, { role: 'assistant', content: 'turn 2 a' }];
+  await saveRequiredSessionSnapshot(hostOptions, 'compacted-zero-island-reads', {
+    messages: m2,
+    title: 'Compacted',
+  });
+  expect(islandReads).toBe(0);
+
+  // 2. Cold storage instance: at most 1 .islands.jsonl read to certify the boundary, then 0 reads on subsequent appends/no-ops.
+  const cold = new FileSessionStorage({ sessionsDir });
+  const coldLoaded = (await cold.load('compacted-zero-island-reads'))!;
+  const coldOptions = {
+    provider: 'anthropic',
+    session: { id: 'compacted-zero-island-reads', persistedByHost: false, storage: cold },
+    context: { executionCwd: root },
+  };
+  const m3: KodaXMessage[] = [...coldLoaded.messages, { role: 'user', content: 'cold turn 3 q' }];
+  await saveRequiredSessionSnapshot(coldOptions, 'compacted-zero-island-reads', {
+    messages: m3,
+    title: 'Compacted',
+  });
+  expect(islandReads).toBeLessThanOrEqual(1);
+  const readsAfterWarmup = islandReads;
+
+  const m4: KodaXMessage[] = [...m3, { role: 'assistant', content: 'cold turn 3 a' }];
+  await saveRequiredSessionSnapshot(coldOptions, 'compacted-zero-island-reads', {
+    messages: m4,
+    title: 'Compacted',
+  });
+  await saveRequiredSessionSnapshot(coldOptions, 'compacted-zero-island-reads', {
+    messages: m4,
+    title: 'Compacted',
+  });
+  expect(islandReads).toBe(readsAfterWarmup);
+
+  // 3. External mutation to .islands.jsonl invalidates the boundary witness and forces a fresh read + strict cache verification.
+  await fs.appendFile(islandsPath, `${JSON.stringify({ _type: 'archive_batch', archiveBatchId: 'external', sessionId: 'compacted-zero-island-reads', archivedAt: '2026-12-15T00:00:00.000Z', entryCount: 0 })}\n`, 'utf8');
+  const m5: KodaXMessage[] = [...m4, { role: 'user', content: 'after external island edit' }];
+  await saveRequiredSessionSnapshot(coldOptions, 'compacted-zero-island-reads', {
+    messages: m5,
+    title: 'Compacted',
+  });
+  expect(islandReads).toBeGreaterThan(readsAfterWarmup);
+
+  // 4. Full rewrite (title change) still validates .islands.jsonl strictly and preserves complete paged history.
+  const readsBeforeTitle = islandReads;
+  await cold.mutateTitle('compacted-zero-island-reads', () => ({ title: 'Compacted Renamed', titleSource: 'custom' }));
+  expect(islandReads).toBeGreaterThan(readsBeforeTitle);
+  vi.restoreAllMocks();
+
+  const verify = new FileSessionStorage({ sessionsDir });
+  const full = await verify.readFullSnapshot('compacted-zero-island-reads');
+  expect(full?.lineage?.entries.some((e) => e.type === 'message' && e.message.content === 'old user 0')).toBe(true);
+  expect(full?.lineage?.entries.some((e) => e.type === 'message' && e.message.content === 'after external island edit')).toBe(true);
+  expect((await readConversationPageCacheManifest(mainPath))?.status).toBe('resolved');
+});
+
 it('heals legacy compacted sessions with mismatched filter hashes or matching hashes missing archive_marker', async () => {
   // 1. Mismatched main vs manifest filter hash heals once, then resumes linear appends.
   const { storage, sessionsDir, root, mainPath } = await createCompactedFixture('compacted-heal-mismatch');
