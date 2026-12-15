@@ -10,7 +10,7 @@ import { mergeVisualSessionRecords, readVisualObservationRecord, sessionVisualMe
 import chalk from 'chalk';
 import { compareSessionRecency, latestSessionMessageAt, validSessionTimestamp } from './session-recency.js';
 import { replaceFileWithRetry } from './replace-file.js';
-import { type AgentActorSaveAttempt, type AgentActorSnapshot, AgentActorStoreConflictError, AgentOwnerConflictError, AgentOwnerUnknownError, appendSessionLineageLabel, archiveOldIslands, cleanupIncompleteToolCalls, countActiveLineageMessages, createSessionLineage, findPreviousUserEntryId, forkSessionLineage, generateSessionId, getSessionLineagePath, getSessionMessagesFromLineage, type KodaXExtensionSessionRecord, type KodaXMessage, type KodaXSessionEntry, type KodaXSessionLineage, type KodaXSessionRuntimeInfo, type KodaXSessionScope, type KodaXSessionStorage, type KodaXSessionUiHistoryItem, promoteSessionMetadata, rewindSessionLineage, setSessionLineageActiveEntry, withKodaXFileLock } from '@kodax-ai/agent';
+import { type AgentActorSaveAttempt, type AgentActorSnapshot, AgentActorStoreConflictError, AgentOwnerConflictError, AgentOwnerUnknownError, appendSessionLineageLabel, archiveOldIslands, cleanupIncompleteToolCalls, countActiveLineageMessages, createSessionLineage, findPreviousUserEntryId, forkSessionLineage, generateSessionId, getSessionLineagePath, getSessionMessagesFromLineage, type KodaXExtensionSessionRecord, type KodaXGoalState, type KodaXMessage, type KodaXSessionEntry, type KodaXSessionLineage, type KodaXSessionRuntimeInfo, type KodaXSessionScope, type KodaXSessionStorage, type KodaXSessionUiHistoryItem, promoteSessionMetadata, readLatestGoalState, rewindSessionLineage, setSessionLineageActiveEntry, withKodaXFileLock } from '@kodax-ai/agent';
 import type { SessionData } from './memory-storage.js';
 import { getGitRoot, KODAX_SESSIONS_DIR } from '../common/utils.js';
 import { inspectWorkspaceRuntime, isSameCanonicalRepo, resolveSessionRuntimeInfo } from './workspace-runtime.js';
@@ -981,6 +981,15 @@ export class FileSessionStorage implements KodaXSessionStorage {
     readonly filePath: string;
     readonly boundaryRevision: string;
   }>();
+  /**
+   * File-identity-validated Goal projection cache. Any external write, rewind,
+   * compaction, move, or deletion changes `mainIdentity`, forcing a full read.
+   */
+  private readonly goalStateCache = new Map<string, {
+    readonly filePath: string;
+    readonly mainIdentity: StableFileIdentity;
+    readonly goal: KodaXGoalState | null;
+  }>();
   /** When each Session this storage wrote or read was created. A Session's creation time never changes. */
   private readonly createdAts = new Map<string, string>();
 
@@ -1825,6 +1834,42 @@ export class FileSessionStorage implements KodaXSessionStorage {
     }
   }
 
+  private recordGoalStateCache(
+    id: string,
+    filePath: string,
+    mainIdentity: StableFileIdentity | undefined,
+    lineage: KodaXSessionLineage | undefined,
+  ): void {
+    if (mainIdentity === undefined) {
+      this.goalStateCache.delete(id);
+      return;
+    }
+    this.goalStateCache.set(id, {
+      filePath,
+      mainIdentity,
+      goal: lineage !== undefined ? readLatestGoalState(lineage) : null,
+    });
+  }
+
+  private advanceGoalStateCache(
+    id: string,
+    filePath: string,
+    priorIdentity: StableFileIdentity | undefined,
+    nextIdentity: StableFileIdentity | undefined,
+  ): void {
+    const cached = this.goalStateCache.get(id);
+    if (cached === undefined || cached.filePath !== filePath) return;
+    if (
+      priorIdentity !== undefined
+      && nextIdentity !== undefined
+      && sameStableFileIdentity(cached.mainIdentity, priorIdentity)
+    ) {
+      this.goalStateCache.set(id, { filePath, mainIdentity: nextIdentity, goal: cached.goal });
+    } else {
+      this.goalStateCache.delete(id);
+    }
+  }
+
   private advanceCleanArchiveBoundary(
     id: string,
     filePath: string,
@@ -2400,6 +2445,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         ) {
           await this.captureCleanArchiveBoundary(id, existing.filePath, persisted.lineage, preArchiveBoundary);
         }
+        this.recordGoalStateCache(id, existing.filePath, syncedIdentity, persisted.lineage);
         this.refreshCellStartedCheckpoint(id, persisted, existing.filePath);
         return;
       }
@@ -2465,6 +2511,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     } else {
       this.cleanArchiveBoundaries.delete(id);
     }
+    this.recordGoalStateCache(id, targetPath, postWriteIdentity ?? undefined, persisted.lineage);
     // The caller continues with the unslimmed lineage. Keep its count as the
     // append watermark even though storage moved old entries to the sidecar.
     this.syncAppendState(
@@ -2781,6 +2828,13 @@ export class FileSessionStorage implements KodaXSessionStorage {
         this.cleanArchiveBoundaries.delete(id);
       }
 
+      const nextMainIdentity = await statStableFileIdentity(cached.filePath) ?? undefined;
+      if (!newLineage.some((entry) => entry.type === 'goal')) {
+        this.advanceGoalStateCache(id, cached.filePath, cached.mainIdentity, nextMainIdentity);
+      } else {
+        this.goalStateCache.delete(id);
+      }
+
       this.appendState.set(id, {
         ...cached,
         appendRevision: randomUUID(),
@@ -2798,7 +2852,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         lineageIdentityFilter: nextLineageIdentityFilter,
         lineageIdentityFilterHash: nextLineageIdentityFilterHash,
         bundleBoundaryRevision: nextBoundary.revision,
-        mainIdentity: await statStableFileIdentity(cached.filePath) ?? undefined,
+        mainIdentity: nextMainIdentity,
       });
       this.lineageIdentityFilterHashes.set(id, nextLineageIdentityFilterHash);
       nextBaseline = this.currentPreparedSessionAppend(id) ?? undefined;
@@ -2807,6 +2861,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       if (!committed) throw error;
       this.appendState.delete(id);
       this.cleanArchiveBoundaries.delete(id);
+      this.goalStateCache.delete(id);
       reportStorageDiagnostic(
         'error',
         `Prepared Session tail for ${id} committed, but its successor boundary could not be prepared; reload before the next append.`,
@@ -3138,6 +3193,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         this.syncedMainIdentities.delete(id);
         this.appendState.delete(id);
         this.cleanArchiveBoundaries.delete(id);
+        this.goalStateCache.delete(id);
         throw error;
       }
     } else {
@@ -3166,18 +3222,21 @@ export class FileSessionStorage implements KodaXSessionStorage {
       } else {
         this.cleanArchiveBoundaries.delete(id);
       }
+      const nextMainIdentity = postAppendIdentity ?? (await statStableFileIdentity(filePath) ?? undefined);
+      this.advanceGoalStateCache(id, filePath, current, nextMainIdentity);
       // The canonical tail is unchanged, so prepared append baselines stay valid.
       this.appendState.set(id, {
         ...cached,
         checkpoint: new WeakRef({ ...existing, data: { ...existing.data, uiHistory: structuredClone([...next]) } }),
         presentationOnlyHistoryCount: nextPresentationOnlyHistoryCount,
         bundleBoundaryRevision: cached.bundleBoundaryRevision === undefined ? undefined : nextBoundary?.revision,
-        mainIdentity: postAppendIdentity ?? (await statStableFileIdentity(filePath) ?? undefined),
+        mainIdentity: nextMainIdentity,
         uiHistoryAppendBytes: appendBytes,
       });
     } catch (error: unknown) {
       this.appendState.delete(id);
       this.cleanArchiveBoundaries.delete(id);
+      this.goalStateCache.delete(id);
       reportStorageDiagnostic('warn', `Display history for ${id} was appended, but its successor boundary could not be witnessed; the next write rewrites the Session.`, error);
     }
     return true;
@@ -3220,9 +3279,13 @@ export class FileSessionStorage implements KodaXSessionStorage {
           for (const record of incoming) cached.extensionRecordIds.add(record.id);
           const snapshot = cached.checkpoint?.deref();
           if (snapshot) (snapshot.data.extensionRecords ??= []).push(...incoming);
-          try { cached.mainIdentity = await statStableFileIdentity(file) ?? undefined; }
+          try {
+            cached.mainIdentity = await statStableFileIdentity(file) ?? undefined;
+            this.advanceGoalStateCache(id, file, current, cached.mainIdentity);
+          }
           catch (error) {
             this.appendState.delete(id);
+            this.goalStateCache.delete(id);
             reportStorageDiagnostic('warn', `Unable to witness script append for ${id}.`, error);
           }
           return;
@@ -3935,11 +3998,55 @@ export class FileSessionStorage implements KodaXSessionStorage {
     };
   }
 
+  async readGoalState(id: string): Promise<
+    | { readonly found: false }
+    | { readonly found: true; readonly goal: KodaXGoalState | null }
+  > {
+    const draft = this.drafts.get(id);
+    if (draft) {
+      return {
+        found: true,
+        goal: draft.lineage ? structuredClone(readLatestGoalState(draft.lineage)) : null,
+      };
+    }
+    const cached = this.goalStateCache.get(id);
+    if (cached !== undefined) {
+      const currentIdentity = await statStableFileIdentity(cached.filePath);
+      if (currentIdentity !== null && sameStableFileIdentity(currentIdentity, cached.mainIdentity)) {
+        return { found: true, goal: structuredClone(cached.goal) };
+      }
+    }
+    const resolved = await this.readSession(id);
+    if (resolved === null) {
+      this.goalStateCache.delete(id);
+      return { found: false };
+    }
+    if (
+      resolved.filePath !== this.legacyFlatPath(id)
+      && resolved.data.errorMetadata?.consecutiveErrors
+      && resolved.data.errorMetadata.consecutiveErrors > 0
+    ) {
+      const recovered = await this.load(id);
+      if (recovered === null) {
+        this.goalStateCache.delete(id);
+        return { found: false };
+      }
+      return {
+        found: true,
+        goal: recovered.lineage ? structuredClone(readLatestGoalState(recovered.lineage)) : null,
+      };
+    }
+    const goal = resolved.data.lineage ? readLatestGoalState(resolved.data.lineage) : null;
+    this.recordGoalStateCache(id, resolved.filePath, resolved.mainIdentity, resolved.data.lineage);
+    return { found: true, goal: structuredClone(goal) };
+  }
+
   async load(id: string): Promise<SessionData | null> {
     const draft = this.drafts.get(id);
     if (draft) return cloneSessionDataForRead(draft);
     const resolved = await this.readSession(id);
     if (!resolved) {
+      this.goalStateCache.delete(id);
       return null;
     }
 
@@ -3955,6 +4062,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       resolved.activeMessageCount,
       resolved.uiHistoryAppendBytes,
     );
+    this.recordGoalStateCache(id, resolved.filePath, resolved.mainIdentity, resolved.data.lineage);
 
     const { data } = resolved;
     // Label only — used by the no-op `warnMalformedSessionData(filePath, 0)`
@@ -4019,9 +4127,11 @@ export class FileSessionStorage implements KodaXSessionStorage {
             filePath: latest.filePath,
             mainIdentity: latest.mainIdentity,
           }, latest.activeMessageCount, latest.uiHistoryAppendBytes);
+          this.recordGoalStateCache(id, latest.filePath, latest.mainIdentity, latest.data.lineage);
           current = latest.data;
           return;
         }
+        this.goalStateCache.delete(id);
         current = recovery.data;
         recovered = true;
       });
@@ -5129,6 +5239,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       this.syncedMainIdentities.delete(id);
       this.staleResumeIndexSessions.delete(id);
       this.cleanArchiveBoundaries.delete(id);
+      this.goalStateCache.delete(id);
     });
   }
 
@@ -5216,6 +5327,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           this.syncedMainIdentities.delete(id);
           this.staleResumeIndexSessions.delete(id);
           this.cleanArchiveBoundaries.delete(id);
+          this.goalStateCache.delete(id);
         });
       } catch (error: unknown) {
         failures.push(error);

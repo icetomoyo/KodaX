@@ -666,6 +666,9 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
         pendingDescendantUsage,
         storage: {
           load: id => deps.sessionManager.storage.load(id),
+          ...(deps.sessionManager.storage.readGoalState ? {
+            readGoalState: id => deps.sessionManager.storage.readGoalState!(id),
+          } : {}),
           ...(deps.sessionManager.storage.mutateLineage ? {
             mutateLineage: (id, mutation) => deps.sessionOperations.run(id, async () => {
               assertWritable();

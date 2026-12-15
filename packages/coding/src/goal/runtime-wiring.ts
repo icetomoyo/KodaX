@@ -39,8 +39,6 @@ import { goalTokenDelta } from './accounting.js';
 interface GoalRuntimeCommonDeps {
   /** Session-owned pending usage survives the lifetime of an individual Run binding. */
   readonly pendingDescendantUsage?: Map<string, number>;
-  /** Returns the current session lineage. May throw if no lineage. */
-  readonly getLineage: () => KodaXSessionLineage;
   /**
    * Returns the latest LLM token usage from the just-completed turn.
    * Wired by the host to the runner-driven `tokenStateRef.current.lastUsage`.
@@ -67,9 +65,22 @@ interface GoalRuntimeCommonDeps {
 }
 
 export type GoalRuntimeBindingDeps = GoalRuntimeCommonDeps & (
-  | { readonly setLineage: (next: KodaXSessionLineage) => void;
-      readonly saveSession: () => Promise<void> }
-  | { readonly persistGoal: (goal: KodaXGoalState | null, event: KodaXGoalEventType) => Promise<void> }
+  | {
+      /** Returns the current session lineage. May throw if no lineage. */
+      readonly getLineage: () => KodaXSessionLineage;
+      readonly setLineage: (next: KodaXSessionLineage) => void;
+      readonly saveSession: () => Promise<void>;
+    }
+  | {
+      /** Returns the current session lineage. May throw if no lineage. */
+      readonly getLineage: () => KodaXSessionLineage;
+      readonly persistGoal: (goal: KodaXGoalState | null, event: KodaXGoalEventType) => Promise<void>;
+    }
+  | {
+      /** Read-only Goal projection avoiding full lineage loads on Host bindings. */
+      readonly getGoal: () => KodaXGoalState | null;
+      readonly persistGoal: (goal: KodaXGoalState | null, event: KodaXGoalEventType) => Promise<void>;
+    }
 );
 
 export interface GoalRuntimeBinding {
@@ -144,8 +155,12 @@ export function buildGoalRuntimeBinding(
     }
   }
 
+  const readCurrentGoal = (): KodaXGoalState | null => (
+    'getGoal' in deps ? deps.getGoal() : readLatestGoalState(deps.getLineage())
+  );
+
   const pendingDescendant = deps.pendingDescendantUsage ?? new Map<string, number>();
-  const initialGoalId = readLatestGoalState(deps.getLineage())?.id;
+  const initialGoalId = readCurrentGoal()?.id;
   for (const goalId of pendingDescendant.keys()) {
     if (goalId !== initialGoalId) pendingDescendant.delete(goalId);
   }
@@ -155,7 +170,7 @@ export function buildGoalRuntimeBinding(
     else pendingDescendant.delete(goalId);
   };
   const flushDescendantUsage = async (): Promise<void> => {
-    const goal = readLatestGoalState(deps.getLineage());
+    const goal = readCurrentGoal();
     if (!goal) return;
     const tokens = pendingDescendant.get(goal.id) ?? 0;
     if (tokens === 0) return;
@@ -166,11 +181,10 @@ export function buildGoalRuntimeBinding(
     acknowledgeDescendantTokens(goal.id, tokens);
   };
   const goalContext: GoalToolsContext = {
-    readGoal: async () => readLatestGoalState(deps.getLineage()),
+    readGoal: async () => readCurrentGoal(),
 
     createGoal: async (input: GoalCreateInput): Promise<KodaXGoalState> => {
-      const lineage = deps.getLineage();
-      const existing = readLatestGoalState(lineage);
+      const existing = readCurrentGoal();
       if (existing && existing.status !== 'complete') {
         throw new Error(
           `cannot create a new goal: one is already active (status: ${existing.status}). Clear or pause it first.`,
@@ -191,7 +205,7 @@ export function buildGoalRuntimeBinding(
 
     requestComplete: async (): Promise<GoalCompleteResult> => {
       await flushDescendantUsage();
-      const goal = readLatestGoalState(deps.getLineage());
+      const goal = readCurrentGoal();
       if (!goal) {
         return { ok: false, reason: 'no active goal to complete' };
       }
@@ -205,7 +219,7 @@ export function buildGoalRuntimeBinding(
 
     requestBlocked: async (blockerKind: string): Promise<GoalBlockedResult> => {
       await flushDescendantUsage();
-      const goal = readLatestGoalState(deps.getLineage());
+      const goal = readCurrentGoal();
       if (!goal) {
         return {
           ok: false,
@@ -259,15 +273,15 @@ export function buildGoalRuntimeBinding(
 
   // A replaced goal starts from zero, so pending tokens are keyed by goal id.
   const captureDescendantUsage = (): ((usage: KodaXTokenUsage) => void) => {
-    const goal = readLatestGoalState(deps.getLineage());
+    const goal = readCurrentGoal();
     const goalId = deps.getPermissionMode?.() !== 'plan' && goal?.status === 'active' ? goal.id : undefined;
     return usage => {
-      if (goalId === undefined || readLatestGoalState(deps.getLineage())?.id !== goalId) return;
+      if (goalId === undefined || readCurrentGoal()?.id !== goalId) return;
       pendingDescendant.set(goalId, (pendingDescendant.get(goalId) ?? 0) + goalTokenDelta(usage));
     };
   };
   const lifecycleCtx: GoalLifecycleContext = {
-    getGoal: () => readLatestGoalState(deps.getLineage()),
+    getGoal: () => readCurrentGoal(),
     getLatestUsage: deps.getLatestUsage,
     getTurnStartMs: deps.getTurnStartMs,
     getPermissionMode: deps.getPermissionMode,

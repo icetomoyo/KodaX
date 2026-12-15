@@ -1,13 +1,15 @@
 import {
   appendGoalEntry,
   createSessionLineage,
+  readLatestGoalState,
+  type KodaXGoalState,
   type KodaXSessionStorage,
 } from '@kodax-ai/agent';
 import { buildGoalRuntimeBinding, type GoalRuntimeBinding } from './runtime-wiring.js';
 
 /** Bind a Run to its Host-owned journal without replacing transcript or UI state. */
 export async function buildSessionGoalRuntimeBinding(input: {
-  readonly storage: Pick<KodaXSessionStorage, 'load' | 'mutateLineage'>;
+  readonly storage: Pick<KodaXSessionStorage, 'load' | 'mutateLineage' | 'readGoalState'>;
   readonly sessionId: string;
   readonly hasPendingUserInput: () => boolean;
   readonly getPermissionMode: () => string | undefined;
@@ -16,9 +18,18 @@ export async function buildSessionGoalRuntimeBinding(input: {
 }): Promise<GoalRuntimeBinding | undefined> {
   const mutateLineage = input.storage.mutateLineage;
   if (!mutateLineage) return undefined;
-  const initial = await input.storage.load(input.sessionId);
-  if (!initial) throw new Error('Session unavailable while binding goal tools.');
-  let lineage = initial.lineage ?? createSessionLineage(initial.messages);
+  const readGoalState = input.storage.readGoalState;
+  const loadGoal = async (missingMessage: string): Promise<KodaXGoalState | null> => {
+    if (readGoalState) {
+      const projection = await readGoalState.call(input.storage, input.sessionId);
+      if (!projection.found) throw new Error(missingMessage);
+      return projection.goal;
+    }
+    const current = await input.storage.load(input.sessionId);
+    if (!current) throw new Error(missingMessage);
+    return readLatestGoalState(current.lineage ?? createSessionLineage(current.messages));
+  };
+  let currentGoal = await loadGoal('Session unavailable while binding goal tools.');
   let pending: Promise<unknown> = Promise.resolve();
   const exclusive = <T>(operation: () => Promise<T>): Promise<T> => {
     const result = pending.then(operation);
@@ -27,24 +38,22 @@ export async function buildSessionGoalRuntimeBinding(input: {
     return result;
   };
   const refresh = async (): Promise<void> => {
-    const current = await input.storage.load(input.sessionId);
-    if (!current) throw new Error('Session unavailable while reading goal state.');
-    lineage = current.lineage ?? createSessionLineage(current.messages);
+    currentGoal = await loadGoal('Session unavailable while reading goal state.');
   };
   const binding = buildGoalRuntimeBinding({
     pendingDescendantUsage: input.pendingDescendantUsage,
-    getLineage: () => lineage,
+    getGoal: () => currentGoal,
     persistGoal: async (goal, event) => {
       input.assertWritable();
-      let committed = lineage;
+      let committedGoal = currentGoal;
       const found = await mutateLineage.call(input.storage, input.sessionId, current => {
         input.assertWritable();
         const next = appendGoalEntry(current, goal, event);
-        committed = next;
+        committedGoal = readLatestGoalState(next);
         return next;
       });
       if (!found) throw new Error('Session unavailable while persisting goal state.');
-      lineage = committed;
+      currentGoal = committedGoal;
     },
     getLatestUsage: () => undefined,
     getTurnStartMs: () => undefined,

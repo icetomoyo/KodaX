@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { createSessionLineage, type KodaXSessionData } from '@kodax-ai/agent';
+import { describe, expect, it, vi } from 'vitest';
+import { createSessionLineage, readLatestGoalState, type KodaXSessionData } from '@kodax-ai/agent';
 import { buildSessionGoalRuntimeBinding } from './session-binding.js';
 import { withGoalBeforeNextTurn } from './lifecycle.js';
 
@@ -130,5 +130,43 @@ describe('Host session goal binding', () => {
     cancelled = true;
     await expect(binding!.goalContext.createGoal({ objective: 'Verify.' })).rejects.toThrow('Cancelled');
     expect(binding!.lifecycleCtx.getGoal()).toBeNull();
+  });
+
+  it('prefers readGoalState over full load() during bind and refresh while preserving goal lifecycle and missing-session errors', async () => {
+    const messages = [{ role: 'user' as const, content: 'Task.' }];
+    let data: KodaXSessionData | null = { messages, title: '', gitRoot: '', lineage: createSessionLineage(messages) };
+    const load = vi.fn(async () => data);
+    const readGoalState = vi.fn(async () => (
+      data === null
+        ? { found: false as const }
+        : { found: true as const, goal: readLatestGoalState(data.lineage!) }
+    ));
+    const binding = (await buildSessionGoalRuntimeBinding({
+      sessionId: 'session',
+      storage: {
+        load,
+        readGoalState,
+        mutateLineage: async (_id, mutate) => {
+          if (!data) return false;
+          data = { ...data, lineage: mutate(data.lineage!) };
+          return true;
+        },
+      },
+      hasPendingUserInput: () => false,
+      getPermissionMode: () => 'full-access',
+      assertWritable() {},
+    }))!;
+
+    expect(load).not.toHaveBeenCalled();
+    expect(readGoalState).toHaveBeenCalledTimes(1);
+    await binding.goalContext.createGoal({ objective: 'Ship Batch 5.2', tokenBudget: 5000 });
+    await binding.refresh!();
+    expect(binding.lifecycleCtx.getGoal()).toMatchObject({ objective: 'Ship Batch 5.2', status: 'active' });
+    expect(await binding.goalContext.requestComplete()).toEqual({ ok: true });
+    expect(await binding.goalContext.readGoal()).toMatchObject({ status: 'complete' });
+    expect(load).not.toHaveBeenCalled();
+
+    data = null;
+    await expect(binding.refresh!()).rejects.toThrow('Session unavailable while reading goal state');
   });
 });

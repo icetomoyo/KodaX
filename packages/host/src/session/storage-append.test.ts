@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { applySessionCompaction, createSessionLineage, persistCompactedSessionHistory, type KodaXMessage } from '@kodax-ai/agent';
+import { appendGoalEntry, applySessionCompaction, createSessionLineage, persistCompactedSessionHistory, type KodaXGoalState, type KodaXMessage } from '@kodax-ai/agent';
 import { saveRequiredSessionSnapshot } from '../../../coding/src/agent-runtime/middleware/session-snapshot.js';
 import { FileSessionStorage } from './storage.js';
 import { deriveProjectKeyFromRoot } from './project-key.js';
@@ -1397,6 +1397,76 @@ it('skips repeated .islands.jsonl reads on hot compacted-session saves and re-re
   expect(full?.lineage?.entries.some((e) => e.type === 'message' && e.message.content === 'old user 0')).toBe(true);
   expect(full?.lineage?.entries.some((e) => e.type === 'message' && e.message.content === 'after external island edit')).toBe(true);
   expect((await readConversationPageCacheManifest(mainPath))?.status).toBe('resolved');
+});
+
+it('serves readGoalState with zero main.jsonl reads across linear appends and UI deltas, and refreshes on external goal edits, rewind, or deletion', async () => {
+  const { storage, sessionsDir, mainPath } = await setup('goal-projection-freshness');
+  const root = path.dirname(sessionsDir);
+  const initialMessages: KodaXMessage[] = [{ role: 'user', content: 'start' }, { role: 'assistant', content: 'ready' }];
+  await storage.save('goal-projection-freshness', {
+    gitRoot: root,
+    title: 'Goal Session',
+    messages: initialMessages,
+  });
+
+  // Draft projection works without touching disk.
+  await storage.createDraft('goal-draft', { gitRoot: root, title: 'Draft', messages: [] });
+  expect(await storage.readGoalState('goal-draft')).toEqual({ found: true, goal: null });
+
+  // Warm storage already populated goalStateCache on save(): readGoalState reads main.jsonl 0 times across linear appends & UI deltas.
+  const reads = spyMainFileReads(mainPath);
+  expect(await storage.readGoalState('goal-projection-freshness')).toEqual({ found: true, goal: null });
+  expect(reads.total).toBe(0);
+
+  const hostOptions = {
+    provider: 'anthropic',
+    session: { id: 'goal-projection-freshness', persistedByHost: false, storage },
+    context: { executionCwd: root },
+  };
+  await saveRequiredSessionSnapshot(hostOptions, 'goal-projection-freshness', {
+    messages: [...initialMessages, { role: 'user', content: 'step 2' }],
+    title: 'Goal Session',
+  });
+  await storage.mutateUiHistory('goal-projection-freshness', (h) => [
+    ...h,
+    { type: 'info', text: 'progress', presentationOnly: true },
+  ], { append: true });
+  const readsBeforeRefresh = reads.total;
+  expect(await storage.readGoalState('goal-projection-freshness')).toEqual({ found: true, goal: null });
+  expect(reads.total).toBe(readsBeforeRefresh);
+
+  // External storage instance creates a Goal -> mainIdentity changes -> readGoalState sees it immediately.
+  const other = new FileSessionStorage({ sessionsDir });
+  const goal1: KodaXGoalState = {
+    version: 1,
+    id: 'goal-1',
+    objective: 'Complete external task',
+    status: 'active',
+    tokenBudget: 10_000,
+    tokensUsed: 0,
+    timeUsedSeconds: 0,
+    blockerTurnCount: 0,
+    lastBlockerKind: null,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+  };
+  await other.mutateLineage('goal-projection-freshness', (lineage) => appendGoalEntry(lineage, goal1, 'created'));
+  expect(await storage.readGoalState('goal-projection-freshness')).toEqual({ found: true, goal: goal1 });
+  const readsAfterExternalCreate = reads.total;
+  // Subsequent refresh with no disk changes reads 0 times.
+  expect(await storage.readGoalState('goal-projection-freshness')).toEqual({ found: true, goal: goal1 });
+  expect(reads.total).toBe(readsAfterExternalCreate);
+
+  // External rewind back to initial assistant leaf drops the goal attached to step 2 -> readGoalState sees null immediately.
+  const loaded = (await other.load('goal-projection-freshness'))!;
+  const assistantLeaf = loaded.lineage!.entries.filter((e) => e.type === 'message')[1]!;
+  await other.rewind('goal-projection-freshness', assistantLeaf.id);
+  expect(await storage.readGoalState('goal-projection-freshness')).toEqual({ found: true, goal: null });
+
+  // External deletion returns { found: false }.
+  await other.delete('goal-projection-freshness');
+  expect(await storage.readGoalState('goal-projection-freshness')).toEqual({ found: false });
+  vi.restoreAllMocks();
 });
 
 it('heals legacy compacted sessions with mismatched filter hashes or matching hashes missing archive_marker', async () => {

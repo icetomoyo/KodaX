@@ -331,3 +331,28 @@ Next:
 | **9.02 MiB** (compacted) | B | ~216 MiB → **0.00 MiB (0 ops)** | 571.97 MiB (63 ops) | 0.47 MiB | 2.87s → **2.77s** | 629 MiB |
 | **49.30 MiB** (compacted) | A | 1,030.55 MiB → **0.00 MiB (0 ops)** | 2,317.78 MiB (47 ops) | 0.57 MiB | 8.48s → **6.61s (-22.1%)** | 3,037 MiB |
 | **49.30 MiB** (compacted) | B | ~1,180 MiB → **0.00 MiB (0 ops)** | 3,405.27 MiB (69 ops) | 0.72 MiB | 11.64s → **9.69s (-16.8%)** | 2,659 MiB |
+
+---
+
+## 12. Batch 5.2 Design & Verification (Verified Read-Only Goal Projection)
+
+### 12.1 Design (Zero Decision Semantics Change)
+- **Three invariants enforced**:
+  1. *Reduce physical reads, keep logical checks*: `runner-goal-adapter.ts` (`beforeNextTurn`, `stopHook`) and all `goalContext` / `flushDescendantUsage` calls retain their exact `refresh()` cadence.
+  2. *Read-only Goal projection*: Added optional `KodaXSessionStorage.readGoalState(id)` in `packages/agent/src/types.ts`, `getGoal` mode in `buildGoalRuntimeBinding()` (`packages/coding/src/goal/runtime-wiring.ts`), projection consumption in `buildSessionGoalRuntimeBinding()` (`packages/coding/src/goal/session-binding.ts`), and forwarding in `packages/host/src/runtime/run-admission.ts` (falling back to full `load()` for custom storages without `readGoalState`).
+  3. *File-identity freshness & full-read fallback*: `FileSessionStorage.readGoalState(id)` validates `statStableFileIdentity(filePath)` against `goalStateCache` (zero TTL). Cache entries are populated on `load()` and `mergeAndWriteInternal()`, advanced across zero-goal-change appends (`appendUiHistoryDelta`, non-goal `appendPreparedSessionTail`, `appendSessionRecords`), and immediately fall back to full `readSession()` (or `load()` when `consecutiveErrors > 0`) on any external write, Goal change, `rewind()`, move/archive, or deletion.
+
+### 12.2 Verification & Full Multi-Size Real-Host Audit (Batch 5.1 → Batch 5.2)
+- `@kodax-ai/agent`, `@kodax-ai/coding`, `@kodax-ai/host` `tsc -b` + root `tsc -p tsconfig.check.json --noEmit` — passed.
+- 51-file Goal + storage + session-view regression suite — **737 passed, 3 skipped, 0 failed**.
+
+| Seed Size | Scenario | `main.jsonl` Reads (5.1 → 5.2) | `.islands.jsonl` Reads | Total Written | Wall Time (4.1 → 5.2) | Peak RSS (4.1 → 5.2) |
+|---|---|---:|---:|---:|---:|---:|
+| **1.01 MiB** (uncompacted) | A | 53.47 → **35.90 MiB (-32.9%, 35 ops)** | 0.00 MiB | 0.47 MiB | 0.99s → **1.02s** | 475 → **413 MiB** |
+| **1.01 MiB** (uncompacted) | B | 84.89 → **55.41 MiB (-34.7%, 51 ops)** | 0.00 MiB | 0.67 MiB | 1.28s → **1.34s** | 520 MiB |
+| **9.02 MiB** (compacted) | A | 379.73 → **244.03 MiB (-35.7%, 27 ops)** | 0.00 MiB | 0.40 MiB | 4.98s → **1.62s (-67.5%)** | 1,225 → **834 MiB** |
+| **9.02 MiB** (compacted) | B | 571.97 → **381.24 MiB (-33.3%, 42 ops)** | 0.00 MiB | 0.48 MiB | 6.45s → **2.47s (-61.7%)** | 825 MiB |
+| **49.30 MiB** (compacted) | A | 2,317.78 → **1,577.96 MiB (-31.9%, 32 ops)** | 0.00 MiB | 0.55 MiB | 21.98s → **5.18s (-76.4%)** | 3,194 → **1,048 MiB (-67.2%)** |
+| **49.30 MiB** (compacted) | B | 3,405.27 → **2,220.73 MiB (-34.8%, 45 ops)** | 0.00 MiB | 0.70 MiB | 26.55s → **7.10s (-73.3%)** | 3,194 → **1,864 MiB (-41.6%)** |
+
+Remaining dominant `main.jsonl` reads at 50 MiB are single locked `readSession()` reads inside `saveHostOwnedSnapshot()` (~20–33 ops), `mutateUiHistory()` (~2–4 ops), and per-turn `loadAdmitted()` / `resolveInitialMessages()` (3 ops/turn); `host.close()` retains 1 Actor Snapshot rewrite (`49.37 MiB`).

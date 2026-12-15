@@ -660,6 +660,16 @@ export interface KodaXSessionStorage {
   save(id: string, data: KodaXSessionData): Promise<void>;
   load(id: string): Promise<KodaXSessionData | null>;
   /**
+   * Read-only projection of the latest Goal state on the Session's active branch.
+   * Returns `{ found: false }` when the Session does not exist, or `{ found: true, goal }`.
+   * Implementations may validate file identity to avoid re-reading unchanged transcripts
+   * while falling back to a full authoritative read on any external change.
+   */
+  readGoalState?(id: string): Promise<
+    | { readonly found: false }
+    | { readonly found: true; readonly goal: KodaXGoalState | null }
+  >;
+  /**
    * Atomically save a snapshot against an existing Host-owned Session under
    * the canonical write lock, preserving persisted `title` (when non-empty),
    * `gitRoot`, and `runtimeInfo` without a separate pre-save `load()`.
