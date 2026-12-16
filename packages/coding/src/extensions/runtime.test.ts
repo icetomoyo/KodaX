@@ -1838,3 +1838,193 @@ describe('tool:after post-processing hook', () => {
     await secondary.dispose();
   });
 });
+
+describe('FEATURE_344 S01 extension providerId and skill registration provenance', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-ext-s01-'));
+  });
+
+  afterEach(async () => {
+    const runtime = getActiveExtensionRuntime();
+    if (runtime) {
+      await runtime.dispose();
+    }
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('tracks extension providerId, registrationGeneration, dedupes canonical paths, and isolates runtimes (FEATURE_344 S01)', async () => {
+    const skillDirA = path.join(tempDir, 'skills-a');
+    const skillDirB = path.join(tempDir, 'skills-b');
+    await mkdir(skillDirA, { recursive: true });
+    await mkdir(skillDirB, { recursive: true });
+
+    const extAPath = path.join(tempDir, 'finance-ext.mjs');
+    const extBPath = path.join(tempDir, 'other-ext.mjs');
+    await writeFile(
+      extAPath,
+      `export const id = 'org.example.finance';
+      export default function(api) {
+        api.registerSkillPath('./skills-a');
+        api.registerSkillPath(${JSON.stringify(skillDirA)});
+      }`,
+      'utf8',
+    );
+    await writeFile(
+      extBPath,
+      `export const id = 'org.example.other';
+      export default function(api) {
+        api.registerSkillPath('./skills-b');
+      }`,
+      'utf8',
+    );
+
+    const runtimeA = createExtensionRuntime();
+    const runtimeB = createExtensionRuntime();
+    try {
+      await runtimeA.loadExtension(extAPath, { loadSource: 'config' });
+      await runtimeB.loadExtension(extBPath, { loadSource: 'discovery' });
+
+      // Deduplicated to 1 entry on runtimeA, completely isolated from runtimeB
+      const entriesA1 = runtimeA.listSkillPathRegistrations();
+      expect(entriesA1).toHaveLength(1);
+      expect(entriesA1[0]).toMatchObject({
+        path: skillDirA,
+        providerId: 'org.example.finance',
+        loadSource: 'config',
+        extensionPath: extAPath,
+        label: 'finance-ext.mjs',
+      });
+      const gen1 = entriesA1[0]!.registrationGeneration!;
+      expect(gen1).toBeGreaterThan(0);
+
+      expect(runtimeB.listSkillPathRegistrations()).toEqual([
+        expect.objectContaining({
+          path: skillDirB,
+          providerId: 'org.example.other',
+          loadSource: 'discovery',
+        }),
+      ]);
+
+      // Combined runtime exposes both runtimes' registrations
+      const combined = combineExtensionRuntimes(runtimeA, runtimeB);
+      expect(combined.listSkillPathRegistrations().map((e) => e.providerId)).toEqual([
+        'org.example.finance',
+        'org.example.other',
+      ]);
+
+      // Unchanged reload increments registrationGeneration monotonically and keeps path registered
+      await runtimeA.reloadExtensions();
+      const entriesA2 = runtimeA.listSkillPathRegistrations();
+      expect(entriesA2).toHaveLength(1);
+      expect(entriesA2[0]!.registrationGeneration!).toBeGreaterThan(gen1);
+      expect(listPluginSkillPaths()).toContain(skillDirA);
+      expect(runtimeA.getDiagnostics().loadedExtensions[0]).toMatchObject({
+        path: extAPath,
+        providerId: 'org.example.finance',
+      });
+    } finally {
+      await runtimeA.dispose();
+      await runtimeB.dispose();
+    }
+  });
+
+  it('degrades missing, invalid, or reserved extension providerIds safely without blocking load (FEATURE_344 S01)', async () => {
+    const missingDir = path.join(tempDir, 'skills-missing');
+    const invalidDir = path.join(tempDir, 'skills-invalid');
+    const reservedDir = path.join(tempDir, 'skills-reserved');
+    await mkdir(missingDir, { recursive: true });
+    await mkdir(invalidDir, { recursive: true });
+    await mkdir(reservedDir, { recursive: true });
+
+    const missingPath = path.join(tempDir, 'missing-id.mjs');
+    const invalidPath = path.join(tempDir, 'invalid-id.mjs');
+    const reservedPath = path.join(tempDir, 'reserved-id.mjs');
+
+    await writeFile(
+      missingPath,
+      `export default function(api) {
+        api.registerTool({
+          name: 'legacy_missing_id_tool',
+          description: 'Still loads without id',
+          input_schema: { type: 'object', properties: {} },
+          handler: async () => 'ok-missing',
+        });
+        api.registerSkillPath('./skills-missing');
+      }`,
+      'utf8',
+    );
+    await writeFile(
+      invalidPath,
+      `export const id = 'Bad Provider ID!';
+      export default function(api) {
+        api.registerTool({
+          name: 'legacy_invalid_id_tool',
+          description: 'Still loads with invalid id',
+          input_schema: { type: 'object', properties: {} },
+          handler: async () => 'ok-invalid',
+        });
+        api.registerSkillPath('./skills-invalid');
+      }`,
+      'utf8',
+    );
+    await writeFile(
+      reservedPath,
+      `export const id = 'kodax.builtin';
+      export default function(api) {
+        api.registerTool({
+          name: 'legacy_reserved_id_tool',
+          description: 'Still loads with reserved id',
+          input_schema: { type: 'object', properties: {} },
+          handler: async () => 'ok-reserved',
+        });
+        api.registerSkillPath('./skills-reserved');
+      }`,
+      'utf8',
+    );
+
+    const diagnostics: KodaXDiagnostic[] = [];
+    const restoreDiagnostics = setKodaXDiagnosticSink((diagnostic) => diagnostics.push(diagnostic));
+    const runtime = createExtensionRuntime().activate();
+    try {
+      await runtime.loadExtensions([missingPath, invalidPath, reservedPath]);
+
+      const ctx: KodaXToolExecutionContext = {
+        backups: new Map(),
+        executionCwd: tempDir,
+        gitRoot: tempDir,
+      };
+      await expect(executeTool('legacy_missing_id_tool', {}, ctx)).resolves.toBe('ok-missing');
+      await expect(executeTool('legacy_invalid_id_tool', {}, ctx)).resolves.toBe('ok-invalid');
+      await expect(executeTool('legacy_reserved_id_tool', {}, ctx)).resolves.toBe('ok-reserved');
+
+      // All three skill paths registered, none granted providerId
+      const entries = runtime.listSkillPathRegistrations();
+      expect(entries).toHaveLength(3);
+      for (const entry of entries) {
+        expect(entry.providerId).toBeUndefined();
+      }
+
+      // Diagnostic warnings emitted for all three cases
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        source: 'coding:extension',
+        level: 'warn',
+        detail: expect.objectContaining({ code: 'extension_missing_provider_id' }),
+      }));
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        source: 'coding:extension',
+        level: 'warn',
+        detail: expect.objectContaining({ code: 'extension_invalid_provider_id' }),
+      }));
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        source: 'coding:extension',
+        level: 'warn',
+        detail: expect.objectContaining({ code: 'extension_reserved_provider_id' }),
+      }));
+    } finally {
+      restoreDiagnostics();
+      await runtime.dispose();
+    }
+  });
+});

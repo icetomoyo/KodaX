@@ -110,6 +110,7 @@ export interface LoadedExtensionDiagnostic {
   path: string;
   label: string;
   loadSource: ExtensionLoadSource;
+  providerId?: string;
   sessionStateKeys?: string[];
   sessionRecordCounts?: Record<string, number>;
 }
@@ -636,6 +637,8 @@ export type KodaXExtensionActivationResult =
   | Promise<void | (() => void | Promise<void>)>;
 
 export interface KodaXExtensionModule {
+  /** Optional stable extension provider identifier (`/^[a-z0-9][a-z0-9._-]{0,127}$/`, excluding reserved `kodax.builtin`). */
+  readonly id?: string;
   default?: (api: KodaXExtensionAPI) => KodaXExtensionActivationResult;
   activate?: (api: KodaXExtensionAPI) => KodaXExtensionActivationResult;
 }

@@ -35,7 +35,7 @@ interface ProductInputsDependencies {
 }
 
 export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
-  'defaultConfigHome' | 'defaultProvider' | 'isClosed' | 'persistence' | 'runs' | 'sessionAdmission'
+  'defaultConfigHome' | 'defaultProvider' | 'extensionRuntime' | 'isClosed' | 'persistence' | 'runs' | 'sessionAdmission'
   | 'sessionManager' | 'sessionOperations' | 'settingsOwner'
 >, owners: ProductInputsDependencies) {
   const { activeRunBySession, productQueue } = owners.inputState;
@@ -76,7 +76,8 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
           { code: 'permission_denied' as const },
         );
       }
-      const skill = await loadRuntimeSkill(projectRoot, reference.name, deps.defaultConfigHome, settings.skillDirs);
+      const pluginEntries = deps.extensionRuntime(sessionId)?.listSkillPathRegistrations?.();
+      const skill = await loadRuntimeSkill(projectRoot, reference.name, deps.defaultConfigHome, settings.skillDirs, pluginEntries);
       if (skill) {
         if (allowedSkills !== undefined && !allowedSkills.includes(skill.name)) {
           throw Object.assign(
@@ -101,7 +102,8 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
           { code: 'permission_denied' as const },
         );
       }
-      const skill = await loadRuntimeSkill(projectRoot, name, deps.defaultConfigHome, settings.skillDirs);
+      const pluginEntries = deps.extensionRuntime(sessionId)?.listSkillPathRegistrations?.();
+      const skill = await loadRuntimeSkill(projectRoot, name, deps.defaultConfigHome, settings.skillDirs, pluginEntries);
       if (!skill) throw Object.assign(new Error(`Default Skill is unavailable: ${name}`), { code: 'default_skill_unavailable' });
       known.push({ skill, argumentsText: text });
     }

@@ -1,6 +1,7 @@
 import { bindActiveHookLookup } from './active-hooks.js';
 export { emitActiveExtensionEvent, runActiveExtensionHook } from './active-hooks.js';
 import path from 'path';
+import { realpathSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { withToolRegistrySnapshot } from '../tools/registry.js';
 import { isAgentHomeCredentialPath, isProtectedAgentHomeReadTarget } from '../permissions/agent-home-policy.js';
@@ -19,7 +20,10 @@ import {
   registerModelProvider,
 } from '@kodax-ai/llm';
 import {
+  BUILTIN_SKILL_PROVIDER_ID,
+  isValidExtensionProviderId,
   registerPluginSkillPath,
+  type PluginSkillPathEntry,
 } from '@kodax-ai/agent';
 import {
   emitKodaXDiagnostic,
@@ -111,6 +115,7 @@ interface LoadedExtensionRecord {
   path: string;
   label: string;
   loadSource: ExtensionLoadSource;
+  providerId?: string;
   disposeAll: () => Promise<void>;
   deactivate: () => Promise<void>;
   /** Kept for an extension given as a function, so a reload can activate it again. */
@@ -149,6 +154,18 @@ function getExtensionLabel(entryPath: string): string {
   return entryName === 'extension' || entryName === 'index'
     ? path.basename(path.dirname(entryPath))
     : basename;
+}
+
+function comparableCanonicalPathSync(targetPath: string): string {
+  let resolved: string;
+  try {
+    resolved = typeof realpathSync.native === 'function'
+      ? realpathSync.native(targetPath)
+      : realpathSync(targetPath);
+  } catch {
+    resolved = path.resolve(targetPath);
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 interface ExtensionLoadOptions {
@@ -474,6 +491,8 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
   private readonly config: Readonly<Record<string, unknown>>;
   private readonly runtimeController: BoundExtensionRuntimeController;
   private nextRecordId = 0;
+  private nextSkillRegistrationGeneration = 0;
+  private readonly skillPathRegistrations = new Map<string, PluginSkillPathEntry>();
   private legacyController: BoundExtensionRuntimeController | null = null;
   private readonly extensionUses = new Map<LoadedExtensionRecord, number>();
   private readonly retiredExtensions = new Set<LoadedExtensionRecord>();
@@ -563,6 +582,10 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
 
   getToolRegistrationOwners(): readonly object[] { return [this]; }
 
+  listSkillPathRegistrations(): readonly PluginSkillPathEntry[] {
+    return Array.from(this.skillPathRegistrations.values(), (entry) => ({ ...entry }));
+  }
+
   private async retireExtension(record: LoadedExtensionRecord): Promise<void> {
     await record.deactivate();
     if (this.extensionUses.has(record)) this.retiredExtensions.add(record);
@@ -645,7 +668,14 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
         );
       }
 
-      await this.activateRecord(resolvedPath, activate as ExtensionActivate, loadSource, existing);
+      const rawProviderId = 'id' in module && module.id !== undefined
+        ? module.id
+        : (defaultExport && typeof defaultExport === 'object' && 'id' in defaultExport
+          ? (defaultExport as { id?: unknown }).id
+          : undefined);
+      const providerId = this.resolveExtensionProviderId(resolvedPath, rawProviderId);
+
+      await this.activateRecord(resolvedPath, activate as ExtensionActivate, loadSource, existing, false, providerId);
     } catch (error) {
       this.recordFailure(
         options.stage ?? (this.loadedExtensions.has(resolvedPath) ? 'reload' : 'load'),
@@ -665,14 +695,52 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
    * as `inline:<name>`. It has the same API as an extension file, and a reload
    * activates it again. Throws what the function throws.
    */
-  async activateExtension(name: string, activate: ExtensionActivate): Promise<void> {
+  async activateExtension(
+    name: string,
+    activate: ExtensionActivate,
+    options?: { readonly id?: string },
+  ): Promise<void> {
     const key = `inline:${name}`;
     try {
-      await this.activateRecord(key, activate, 'api', this.loadedExtensions.get(key), true);
+      const providerId = options?.id !== undefined
+        ? this.resolveExtensionProviderId(key, options.id)
+        : undefined;
+      await this.activateRecord(key, activate, 'api', this.loadedExtensions.get(key), true, providerId);
     } catch (error) {
       this.recordFailure('load', key, this.createExtensionSource(key), error);
       throw error;
     }
+  }
+
+  private resolveExtensionProviderId(extensionPath: string, rawId: unknown): string | undefined {
+    if (rawId === undefined) {
+      emitKodaXDiagnostic({
+        source: 'coding:extension',
+        level: 'warn',
+        message: `Extension "${extensionPath}" does not export a stable "id"; stripping providerId.`,
+        detail: { code: 'extension_missing_provider_id', extensionPath },
+      });
+      return undefined;
+    }
+    if (rawId === BUILTIN_SKILL_PROVIDER_ID) {
+      emitKodaXDiagnostic({
+        source: 'coding:extension',
+        level: 'warn',
+        message: `Extension "${extensionPath}" declared reserved provider id "${BUILTIN_SKILL_PROVIDER_ID}"; stripping providerId.`,
+        detail: { code: 'extension_reserved_provider_id', extensionPath, providerId: rawId },
+      });
+      return undefined;
+    }
+    if (!isValidExtensionProviderId(rawId)) {
+      emitKodaXDiagnostic({
+        source: 'coding:extension',
+        level: 'warn',
+        message: `Extension "${extensionPath}" exported an invalid provider id; stripping providerId.`,
+        detail: { code: 'extension_invalid_provider_id', extensionPath, providerId: rawId },
+      });
+      return undefined;
+    }
+    return rawId;
   }
 
   private async activateRecord(
@@ -681,17 +749,20 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
     loadSource: ExtensionLoadSource,
     existing: LoadedExtensionRecord | undefined,
     inline = false,
+    providerId?: string,
   ): Promise<void> {
     const disposables: Disposable[] = [];
     const registrations: Disposable[] = [];
     const deactivate = async () => {
       for (const unregister of registrations.splice(0).reverse()) await unregister();
     };
-    const api = this.createExtensionApi(key, disposables, loadSource, registrations);
+    const label = inline ? key : getExtensionLabel(key);
+    const api = this.createExtensionApi(key, disposables, loadSource, registrations, providerId, label);
     const nextRecord: LoadedExtensionRecord = {
       path: key,
-      label: inline ? key : getExtensionLabel(key),
+      label,
       loadSource,
+      ...(providerId !== undefined ? { providerId } : {}),
       deactivate,
       disposeAll: () => executionFrames.exit(async () => {
         await deactivate();
@@ -722,7 +793,11 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
       try {
         const record = this.loadedExtensions.get(extensionPath);
         if (record?.activate) {
-          await this.activateExtension(extensionPath.slice('inline:'.length), record.activate);
+          await this.activateExtension(
+            extensionPath.slice('inline:'.length),
+            record.activate,
+            record.providerId !== undefined ? { id: record.providerId } : undefined,
+          );
           continue;
         }
         await this.loadExtension(extensionPath, {
@@ -969,6 +1044,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
           path: loaded.path,
           label: loaded.label,
           loadSource: loaded.loadSource,
+          ...(loaded.providerId !== undefined ? { providerId: loaded.providerId } : {}),
           sessionStateKeys: sessionStateKeys && sessionStateKeys.length > 0
             ? sessionStateKeys
             : undefined,
@@ -1574,9 +1650,12 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
     disposables: Disposable[],
     loadSource: ExtensionLoadSource = 'api',
     registrations: Disposable[] = disposables,
+    providerId?: string,
+    extensionLabel: string = getExtensionLabel(extensionPath),
   ): KodaXExtensionAPI {
     const logger = this.createLogger(extensionPath);
     const source = this.createExtensionSource(extensionPath, loadSource);
+    const registeredSkillCanonicalPaths = new Map<string, { refCount: number; unregister: () => void }>();
 
     return {
       registerTool: (definition) => {
@@ -1653,12 +1732,72 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
         return () => { disposeCommand(); disposeTool?.(); };
       },
       registerSkillPath: (skillPath) => {
-        const resolvedSkillPath = path.isAbsolute(skillPath)
-          ? skillPath
-          : path.resolve(path.dirname(extensionPath), skillPath);
-        const dispose = registerPluginSkillPath(resolvedSkillPath);
-        registrations.push(dispose);
-        return dispose;
+        const trimmed = skillPath.trim();
+        if (!trimmed) {
+          throw new Error('Plugin skill path cannot be empty.');
+        }
+        const resolvedSkillPath = path.isAbsolute(trimmed)
+          ? path.resolve(trimmed)
+          : path.resolve(path.dirname(extensionPath), trimmed);
+        const canonicalKey = comparableCanonicalPathSync(resolvedSkillPath);
+        const existingRegistration = registeredSkillCanonicalPaths.get(canonicalKey);
+        if (existingRegistration) {
+          existingRegistration.refCount += 1;
+          let disposed = false;
+          return () => {
+            if (disposed) return;
+            disposed = true;
+            existingRegistration.refCount -= 1;
+            if (existingRegistration.refCount <= 0) {
+              registeredSkillCanonicalPaths.delete(canonicalKey);
+              existingRegistration.unregister();
+            }
+          };
+        }
+
+        const registrationId = `skill:${++this.nextRecordId}`;
+        const registrationGeneration = ++this.nextSkillRegistrationGeneration;
+        const entry: PluginSkillPathEntry = {
+          path: resolvedSkillPath,
+          ...(providerId !== undefined ? { providerId } : {}),
+          loadSource,
+          extensionPath,
+          label: extensionLabel,
+          registrationGeneration,
+        };
+        this.skillPathRegistrations.set(registrationId, entry);
+        const disposeGlobal = registerPluginSkillPath(resolvedSkillPath, {
+          ...(providerId !== undefined ? { providerId } : {}),
+          loadSource,
+          extensionPath,
+          label: extensionLabel,
+          registrationGeneration,
+        });
+
+        let unregistered = false;
+        const unregister = () => {
+          if (unregistered) return;
+          unregistered = true;
+          this.skillPathRegistrations.delete(registrationId);
+          disposeGlobal();
+        };
+        const state = { refCount: 1, unregister };
+        registeredSkillCanonicalPaths.set(canonicalKey, state);
+        registrations.push(() => {
+          registeredSkillCanonicalPaths.delete(canonicalKey);
+          unregister();
+        });
+
+        let disposed = false;
+        return () => {
+          if (disposed) return;
+          disposed = true;
+          state.refCount -= 1;
+          if (state.refCount <= 0) {
+            registeredSkillCanonicalPaths.delete(canonicalKey);
+            unregister();
+          }
+        };
       },
       registerAgent: async (name, content) => {
         // FEATURE_191 — `(name, content)` is the extension-author-friendly
@@ -2061,6 +2200,13 @@ export class CombinedExtensionRuntime implements ExtensionRuntimeContract {
   }
 
   getToolRegistrationOwners(): readonly object[] { return [this.secondary, this.primary]; }
+
+  listSkillPathRegistrations(): readonly PluginSkillPathEntry[] {
+    return [
+      ...this.primary.listSkillPathRegistrations(),
+      ...this.secondary.listSkillPathRegistrations(),
+    ];
+  }
 
   getDefaults(): RuntimeDefaultsSnapshot {
     const primary = this.primary.getDefaults();

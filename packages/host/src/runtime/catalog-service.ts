@@ -37,7 +37,10 @@ export function createRuntimeCatalogService(
     if (projectRoot !== undefined && path.resolve(projectRoot) !== path.resolve(root)) {
       throw Object.assign(new Error('Skill project must match the Session workspace.'), { code: 'invalid_params' });
     }
-    return { registry: await discoverSessionSkills(root, configHome, dirs), allowed };
+    return {
+      registry: await discoverSessionSkills(root, configHome, dirs, runtime?.listSkillPathRegistrations?.()),
+      allowed,
+    };
   };
   return {
     async reasoningEfforts(input) {

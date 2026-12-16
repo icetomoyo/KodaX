@@ -21,6 +21,7 @@ import type {
   CapabilitySearchSnapshot,
   KodaXExtensionSessionRecord,
   KodaXJsonValue,
+  PluginSkillPathEntry,
 } from '@kodax-ai/agent';
 import type {
   CapabilityPromptContextOptions,
@@ -177,6 +178,7 @@ export interface RunScopedToolControl {
 export interface ExtensionRuntimeContract extends CapabilityRuntimeContract {
   pinExecutionContributions?(): void;
   getToolRegistrationOwners?(): readonly object[];
+  listSkillPathRegistrations?(): readonly PluginSkillPathEntry[];
   getDefaults?(): RuntimeDefaultsSnapshot;
   bindController?(controller: BoundExtensionRuntimeController): (() => void) | void;
   hydrateSession?(sessionId: string): Promise<void>;

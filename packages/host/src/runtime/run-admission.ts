@@ -596,7 +596,12 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
       result,
       start: {
         ...(settings.skillDirs?.length && !options.context?.skillRegistry ? {
-          skillRegistry: await discoverSessionSkills(runWorkspaceRoot ?? process.cwd(), deps.defaultConfigHome, settings.skillDirs),
+          skillRegistry: await discoverSessionSkills(
+            runWorkspaceRoot ?? process.cwd(),
+            deps.defaultConfigHome,
+            settings.skillDirs,
+            deps.extensionRuntime(input.sessionId)?.listSkillPathRegistrations?.(),
+          ),
         } : {}),
         ...(trustedInput.commandInput !== undefined ? { commandInput: trustedInput.commandInput } : {}),
         ...(trustedInput.prepare ? { prepare: trustedInput.prepare } : {}),

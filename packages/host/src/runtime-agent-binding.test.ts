@@ -180,6 +180,7 @@ describe('FEATURE_267 Runtime local Agent binding', () => {
     expect(binding.effectiveSkills).toMatchObject([{
       name: 'office-reports',
       source: 'user',
+      revision: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
     }]);
     await service.startLocal({
       ownerSessionId: owner.ownerSessionId,

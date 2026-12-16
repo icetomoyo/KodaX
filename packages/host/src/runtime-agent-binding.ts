@@ -4,16 +4,20 @@ import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
+  BUILTIN_SKILL_PROVIDER_ID,
   SkillRegistry,
+  computeSkillRevision,
   emitKodaXDiagnostic,
   formatSkillsSystemPrompt,
   getDefaultSkillPaths,
+  hashLengthPrefixedParts,
   type AgentDispatchContext,
   type Agent,
   type ISkillRegistry,
   type Skill,
   type SkillContext,
   type SkillMetadata,
+  type SkillOrigin,
   type SkillResult,
   type ToolGuardrail,
 } from '@kodax-ai/agent';
@@ -220,12 +224,6 @@ function stableHash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(canonicalValue(value))).digest('hex');
 }
 
-function hashParts(parts: readonly (string | Buffer)[]): string {
-  const digest = createHash('sha256');
-  for (const part of parts) digest.update(part);
-  return digest.digest('hex');
-}
-
 function isInside(root: string, candidate: string): boolean {
   const relative = path.relative(path.resolve(root), path.resolve(candidate));
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
@@ -330,22 +328,8 @@ function skillSource(source: SkillMetadata['source']): RuntimeEffectiveSkillRef[
   return source === 'project' ? 'workspace' : source;
 }
 
-function skillFiles(skill: Skill): readonly { readonly relativePath: string; readonly path: string }[] {
-  return [
-    ...(skill.scripts ?? []).map((file) => ({ ...file, relativePath: `scripts/${file.relativePath}` })),
-    ...(skill.references ?? []).map((file) => ({ ...file, relativePath: `references/${file.relativePath}` })),
-    ...(skill.assets ?? []).map((file) => ({ ...file, relativePath: `assets/${file.relativePath}` })),
-    ...(skill.templates ?? []).map((file) => ({ ...file, relativePath: `templates/${file.relativePath}` })),
-    ...(skill.resources ?? []).map((file) => ({ ...file, relativePath: `resources/${file.relativePath}` })),
-  ].sort((left, right) => left.relativePath.localeCompare(right.relativePath));
-}
-
-async function skillRevision(skill: Skill): Promise<string> {
-  const parts: Array<string | Buffer> = [skill.name, skill.rawContent];
-  for (const file of skillFiles(skill)) {
-    parts.push(file.relativePath, await readFile(file.path));
-  }
-  return hashParts(parts);
+function skillOriginFromSource(source: SkillMetadata['source']): SkillOrigin {
+  return source === 'plugin' ? 'extension' : source;
 }
 
 class PinnedSkillRegistry implements ISkillRegistry {
@@ -413,8 +397,17 @@ async function resolveSkills(input: {
         return skill;
       });
   const refs: RuntimeEffectiveSkillRef[] = [];
+  const candidates = registry.listCandidates();
   for (const metadata of selected.sort((left, right) => left.name.localeCompare(right.name))) {
-    const revision = await skillRevision(await registry.loadFull(metadata.name));
+    const candidate = candidates.find((item) => item.metadata.path === metadata.path && item.key === metadata.name);
+    const origin = candidate?.origin ?? skillOriginFromSource(metadata.source);
+    const providerId = candidate?.provider
+      ?? (origin === 'builtin' ? BUILTIN_SKILL_PROVIDER_ID : undefined);
+    const revision = await computeSkillRevision(await registry.loadFull(metadata.name), {
+      origin,
+      ...(providerId !== undefined ? { providerId } : {}),
+      key: metadata.name,
+    });
     refs.push({ name: metadata.name, source: skillSource(metadata.source), revision });
   }
   return {
@@ -684,7 +677,7 @@ async function localAgentResources(
     const failure = result.failed.find((item) => path.basename(item.path, '.md') === ref.name);
     throw new Error(failure?.reason ?? `User Markdown Agent not found: ${ref.name}`);
   }
-  const configurationRevision = hashParts([await readFile(loaded.path)]);
+  const configurationRevision = hashLengthPrefixedParts([await readFile(loaded.path)]);
   try {
     const skills = await resolveSkills({
       configHome: host.configHome,

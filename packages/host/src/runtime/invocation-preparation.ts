@@ -8,6 +8,7 @@ import { readRuntimeConfig } from './config-values.js';
 import type { RuntimeSessionAdmission, RuntimeSessionOperationGate, RuntimeSessionSettingsOwner } from './internal-types.js';
 import { resolveEffectiveRuntimeSessionSettings } from './session-settings.js';
 import { resolveSessionPreparationRoot, sameHostPath } from './workspace-sandbox-roots.js';
+import type { PluginSkillPathEntry } from '@kodax-ai/agent';
 import { toolBash } from '@kodax-ai/coding';
 import * as hostInfrastructure from '../headless.js';
 import { randomUUID } from 'node:crypto';
@@ -15,7 +16,7 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 
 export function prepareHostInvocations({
-  ensureOpen, sessionAdmission, settingsOwner, activeCompactions, configHome, sessionOperations,
+  ensureOpen, sessionAdmission, settingsOwner, activeCompactions, configHome, sessionOperations, extensionSkillEntries,
 }: {
   readonly ensureOpen: () => void;
   readonly sessionAdmission: RuntimeSessionAdmission;
@@ -23,6 +24,7 @@ export function prepareHostInvocations({
   readonly activeCompactions: Set<string>;
   readonly configHome: string;
   readonly sessionOperations: RuntimeSessionOperationGate;
+  readonly extensionSkillEntries?: (sessionId?: string) => readonly PluginSkillPathEntry[] | undefined;
 }) {
   const reviewPreparation = createRuntimeReviewPreparationService(async (input) => {
       ensureOpen();
@@ -41,6 +43,7 @@ export function prepareHostInvocations({
   const invocationService = createRuntimeInvocationService({
     configHome,
     listCommands: listRuntimeCommands,
+    extensionSkillEntries,
     sessionSkillDirs: async sessionId => {
       await sessionAdmission.loadExecutable(sessionId);
       return (await settingsOwner.read(sessionId)).value.skillDirs;

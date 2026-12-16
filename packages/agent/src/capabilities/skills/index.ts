@@ -15,24 +15,49 @@ export type {
   SkillHooks,
   SkillSource,
   ResolvedSkillSource,
+  SkillOrigin,
+  SkillVerification,
+  SkillProvenance,
+  PluginSkillPathEntry,
+  SkillCandidate,
+  SkillExactLookupTarget,
+  SkillExactLookupResult,
   SkillContext,
   SkillDynamicContextExecutor,
   SkillResult,
   SkillArtifact,
   SkillPathsConfig,
+  SkillDiscoverySource,
   ISkillRegistry,
   IVariableResolver,
 } from './types.js';
 
 export {
+  BUILTIN_SKILL_PROVIDER_ID,
+  SKILL_PROVIDER_ID_PATTERN,
+  isValidSkillProviderId,
+  isValidExtensionProviderId,
   getDefaultSkillPaths,
   getSkillPathsFlat,
+  getSkillDiscoverySources,
 } from './types.js';
+
+export {
+  SKILL_REVISION_FORMAT_VERSION,
+  hashLengthPrefixedParts,
+  collectBundledSkillFiles,
+  computeSkillRevision,
+} from './skill-revision.js';
+export type {
+  SkillRevisionIdentity,
+  BundledSkillFileEntry,
+} from './skill-revision.js';
 
 export {
   registerPluginSkillPath,
   unregisterPluginSkillPath,
   listPluginSkillPaths,
+  listPluginSkillPathEntries,
   clearPluginSkillPaths,
 } from './plugin-paths.js';
 
@@ -51,6 +76,7 @@ export {
   discoverSkills,
   discoverSkillsWithMonorepo,
   getNestedSkillPaths,
+  lookupExactSkillCandidate,
 } from './discovery.js';
 export type { DiscoveryResult } from './discovery.js';
 

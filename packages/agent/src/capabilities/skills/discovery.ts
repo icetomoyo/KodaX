@@ -2,17 +2,28 @@
  * Skill Discovery - Multi-path skill scanning
  *
  * Discovers skills from multiple paths with priority handling.
- * Supports nested directory discovery for monorepos.
+ * Supports nested directory discovery for monorepos and retains full
+ * provenance-bearing candidates for exact resolution (FEATURE_344).
  */
 
 import { readdir, realpath, stat } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import type {
   ResolvedSkillSource,
+  SkillCandidate,
+  SkillDiscoverySource,
+  SkillExactLookupResult,
+  SkillExactLookupTarget,
   SkillMetadata,
   SkillPathsConfig,
 } from './types.js';
-import { getDefaultSkillPaths, getSkillPathsFlat } from './types.js';
+import {
+  BUILTIN_SKILL_PROVIDER_ID,
+  getDefaultSkillPaths,
+  getSkillDiscoverySources,
+  isValidExtensionProviderId,
+} from './types.js';
+import { listPluginSkillPathEntries } from './plugin-paths.js';
 import { loadSkillMetadata } from './skill-loader.js';
 import { emitKodaXDiagnostic } from '../../diagnostics.js';
 
@@ -23,9 +34,16 @@ import { emitKodaXDiagnostic } from '../../diagnostics.js';
  */
 export interface DiscoveryResult {
   skills: Map<string, SkillMetadata>;
+  /** Full candidate list across all origins/providers for exact resolution (FEATURE_344). */
+  candidates: SkillCandidate[];
   errors: Array<{ path: string; error: string }>;
   /** Stat stamp of every scanned directory and SKILL.md, taken before it was read. */
   sourceStamps: ReadonlyMap<string, string>;
+}
+
+interface ScannedSkillEntry {
+  readonly metadata: SkillMetadata;
+  readonly canonicalRoot: string;
 }
 
 /** Cheap change marker for a Skill source path; a missing path is a stable state. */
@@ -39,6 +57,100 @@ export async function readSkillSourceStamp(path: string): Promise<string> {
   }
 }
 
+function buildSkillCandidate(
+  entry: ScannedSkillEntry,
+  discoverySource: SkillDiscoverySource,
+): SkillCandidate {
+  if (discoverySource.origin === 'builtin') {
+    return {
+      key: entry.metadata.name,
+      metadata: entry.metadata,
+      canonicalRoot: entry.canonicalRoot,
+      origin: 'builtin',
+      provider: BUILTIN_SKILL_PROVIDER_ID,
+      verification: 'verified',
+    };
+  }
+
+  if (discoverySource.origin === 'extension') {
+    const validProvider = isValidExtensionProviderId(discoverySource.providerId)
+      ? discoverySource.providerId
+      : undefined;
+    return {
+      key: entry.metadata.name,
+      metadata: entry.metadata,
+      canonicalRoot: entry.canonicalRoot,
+      origin: 'extension',
+      ...(validProvider !== undefined ? { provider: validProvider } : {}),
+      verification: validProvider !== undefined ? 'verified' : 'local_unverified',
+      ...(discoverySource.label !== undefined ? { label: discoverySource.label } : {}),
+      ...(discoverySource.extensionPath !== undefined ? { extensionPath: discoverySource.extensionPath } : {}),
+      ...(discoverySource.registrationGeneration !== undefined
+        ? { registrationGeneration: discoverySource.registrationGeneration }
+        : {}),
+    };
+  }
+
+  return {
+    key: entry.metadata.name,
+    metadata: entry.metadata,
+    canonicalRoot: entry.canonicalRoot,
+    origin: discoverySource.origin,
+    verification: 'local_unverified',
+  };
+}
+
+function candidateDedupKey(candidate: SkillCandidate): string {
+  const owner = candidate.origin === 'extension' ? (candidate.extensionPath ?? '') : '';
+  return `${candidate.origin}\0${candidate.provider ?? ''}\0${candidate.key}\0${comparablePath(candidate.canonicalRoot)}\0${owner}`;
+}
+
+/**
+ * Exact lookup by `(origin, provider?, key)` bypassing legacy name-shadowing.
+ * Returns `ambiguous` when multiple distinct candidates match the same identity.
+ */
+export function lookupExactSkillCandidate(
+  candidates: readonly SkillCandidate[],
+  target: SkillExactLookupTarget,
+): SkillExactLookupResult {
+  const key = target.key;
+  if (!key) {
+    return { status: 'not_found' };
+  }
+
+  let expectedProvider: string | undefined;
+  if (target.origin === 'builtin') {
+    if (target.provider !== undefined && target.provider !== BUILTIN_SKILL_PROVIDER_ID) {
+      return { status: 'not_found' };
+    }
+    expectedProvider = BUILTIN_SKILL_PROVIDER_ID;
+  } else if (target.origin === 'extension') {
+    if (!isValidExtensionProviderId(target.provider)) {
+      return { status: 'not_found' };
+    }
+    expectedProvider = target.provider;
+  } else {
+    if (target.provider !== undefined) {
+      return { status: 'not_found' };
+    }
+    expectedProvider = undefined;
+  }
+
+  const matched = candidates.filter((candidate) => (
+    candidate.origin === target.origin
+    && candidate.key === key
+    && candidate.provider === expectedProvider
+  ));
+
+  if (matched.length === 0) {
+    return { status: 'not_found' };
+  }
+  if (matched.length === 1) {
+    return { status: 'found', candidate: matched[0]! };
+  }
+  return { status: 'ambiguous', candidates: matched };
+}
+
 /**
  * Discover all skills from configured paths
  */
@@ -47,6 +159,8 @@ export async function discoverSkills(
   customPaths?: Partial<SkillPathsConfig>
 ): Promise<DiscoveryResult> {
   const skills = new Map<string, SkillMetadata>();
+  const candidates: SkillCandidate[] = [];
+  const seenCandidates = new Set<string>();
   const errors: Array<{ path: string; error: string }> = [];
   const sourceStamps = new Map<string, string>();
   const register = (skill: SkillMetadata) => {
@@ -62,30 +176,44 @@ export async function discoverSkills(
 
   // Get skill paths
   const defaultPaths = getDefaultSkillPaths(projectRoot);
+  const useGlobalPluginFallback = customPaths?.pluginEntries === undefined
+    && customPaths?.pluginPaths === undefined;
   const config: SkillPathsConfig = {
     ...defaultPaths,
     ...customPaths,
+    ...(useGlobalPluginFallback ? { pluginEntries: listPluginSkillPathEntries() } : {}),
   };
 
-  const pathsFlat = getSkillPathsFlat(config);
+  const discoverySources = getSkillDiscoverySources(config);
 
   // Scan each path in priority order
-  for (const { path, source } of pathsFlat) {
+  for (const discoverySource of discoverySources) {
     try {
-      const discovered = await scanSkillDirectory(path, source, errors, sourceStamps);
+      const discovered = await scanSkillDirectory(
+        discoverySource.path,
+        discoverySource.source,
+        errors,
+        sourceStamps,
+      );
 
-      for (const skill of discovered) {
-        register(skill);
+      for (const entry of discovered) {
+        register(entry.metadata);
+        const candidate = buildSkillCandidate(entry, discoverySource);
+        const dedupKey = candidateDedupKey(candidate);
+        if (!seenCandidates.has(dedupKey)) {
+          seenCandidates.add(dedupKey);
+          candidates.push(candidate);
+        }
       }
     } catch (error) {
       errors.push({
-        path,
+        path: discoverySource.path,
         error: error instanceof Error ? error.message : String(error),
       });
     }
   }
 
-  return { skills, errors, sourceStamps };
+  return { skills, candidates, errors, sourceStamps };
 }
 
 function comparablePath(value: string): string {
@@ -101,13 +229,14 @@ async function scanSkillDirectory(
   source: ResolvedSkillSource,
   errors: DiscoveryResult['errors'],
   sourceStamps: Map<string, string>,
-): Promise<SkillMetadata[]> {
-  const skills: SkillMetadata[] = [];
+): Promise<ScannedSkillEntry[]> {
+  const skills: ScannedSkillEntry[] = [];
   const visited = new Set<string>();
   async function visit(directory: string): Promise<void> {
     try {
       sourceStamps.set(directory, await readSkillSourceStamp(directory));
-      const physicalPath = comparablePath(await realpath(directory));
+      const canonicalRoot = await realpath(directory);
+      const physicalPath = comparablePath(canonicalRoot);
       if (visited.has(physicalPath)) return;
       visited.add(physicalPath);
       const entries = await readdir(directory, { withFileTypes: true });
@@ -115,7 +244,7 @@ async function scanSkillDirectory(
         const skillFile = join(directory, 'SKILL.md');
         sourceStamps.set(skillFile, await readSkillSourceStamp(skillFile));
         const metadata = await loadSkillMetadata(directory, source);
-        if (metadata) skills.push(metadata);
+        if (metadata) skills.push({ metadata, canonicalRoot });
         else errors.push({ path: join(directory, 'SKILL.md'), error: 'Skill metadata could not be loaded.' });
         // A Skill's support files are not independent catalog entries.
         return;

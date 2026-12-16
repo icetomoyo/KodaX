@@ -132,6 +132,68 @@ export type SkillSource =
 /** Where a discovered Skill came from. */
 export type ResolvedSkillSource = SkillSource;
 
+/** Channel-stratified Skill origin for exact resolution (FEATURE_344). */
+export type SkillOrigin = 'builtin' | 'extension' | 'user' | 'project' | 'session';
+
+/**
+ * Host registration provenance level.
+ * `'verified'` confirms Host-managed registration origin (builtin or loaded extension
+ * declaring a valid `providerId`), NOT a cryptographic publisher signature.
+ */
+export type SkillVerification = 'verified' | 'local_unverified';
+
+export const BUILTIN_SKILL_PROVIDER_ID = 'kodax.builtin' as const;
+export const SKILL_PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+
+export function isValidSkillProviderId(value: unknown): value is string {
+  return typeof value === 'string' && SKILL_PROVIDER_ID_PATTERN.test(value);
+}
+
+export function isValidExtensionProviderId(value: unknown): value is string {
+  return isValidSkillProviderId(value) && value !== BUILTIN_SKILL_PROVIDER_ID;
+}
+
+export interface SkillProvenance {
+  readonly origin: SkillOrigin;
+  readonly provider?: string;
+  readonly verification: SkillVerification;
+  readonly label?: string;
+}
+
+/** Registration entry for an extension-provided Skill directory. */
+export interface PluginSkillPathEntry {
+  readonly path: string;
+  readonly providerId?: string;
+  readonly loadSource?: string;
+  readonly extensionPath?: string;
+  readonly label?: string;
+  readonly registrationGeneration?: number;
+}
+
+/** Full-catalog candidate preserved alongside legacy name-deduped Skills. */
+export interface SkillCandidate {
+  readonly key: string;
+  readonly metadata: SkillMetadata;
+  readonly canonicalRoot: string;
+  readonly origin: SkillOrigin;
+  readonly provider?: string;
+  readonly verification: SkillVerification;
+  readonly label?: string;
+  readonly extensionPath?: string;
+  readonly registrationGeneration?: number;
+}
+
+export interface SkillExactLookupTarget {
+  readonly origin: SkillOrigin;
+  readonly provider?: string;
+  readonly key: string;
+}
+
+export type SkillExactLookupResult =
+  | { readonly status: 'found'; readonly candidate: SkillCandidate }
+  | { readonly status: 'not_found' }
+  | { readonly status: 'ambiguous'; readonly candidates: readonly SkillCandidate[] };
+
 // === Skill Registry ===
 
 /**
@@ -166,6 +228,15 @@ export interface ISkillRegistry {
 
   /** Check whether a skill exists */
   has(name: string): boolean;
+
+  /** Full candidate list across all origins (FEATURE_344). */
+  listCandidates?(): readonly SkillCandidate[];
+
+  /** Exact lookup by (origin, provider?, key) bypassing name shadowing (FEATURE_344). */
+  findExact?(target: SkillExactLookupTarget): SkillExactLookupResult;
+
+  /** Load full skill content directly for a resolved candidate (FEATURE_344). */
+  loadCandidate?(candidate: SkillCandidate): Promise<Skill>;
 
   /** Number of discovered skills */
   readonly size: number;
@@ -278,9 +349,28 @@ export interface IVariableResolver {
 
 export interface SkillPathsConfig {
   projectPaths: string[];
+  /** Session-scoped skillDirs (tagged with origin: 'session'). */
+  sessionPaths?: string[];
   userPaths: string[];
   pluginPaths: string[];
+  /**
+   * Provenance-bearing plugin/extension skill path entries.
+   * When explicitly provided (even as `[]`), discovery uses these entries
+   * instead of the process-global `plugin-paths.ts` fallback.
+   */
+  pluginEntries?: readonly PluginSkillPathEntry[];
   builtinPath: string;
+}
+
+export interface SkillDiscoverySource {
+  readonly path: string;
+  readonly source: ResolvedSkillSource;
+  readonly origin: SkillOrigin;
+  readonly providerId?: string;
+  readonly loadSource?: string;
+  readonly extensionPath?: string;
+  readonly label?: string;
+  readonly registrationGeneration?: number;
 }
 
 // === Default Skill Paths ===
@@ -380,12 +470,57 @@ export function getSkillPathsFlat(config: SkillPathsConfig): Array<{ path: strin
   for (const p of config.projectPaths) {
     result.push({ path: p, source: 'project' });
   }
+  for (const p of config.sessionPaths ?? []) {
+    result.push({ path: p, source: 'user' });
+  }
   for (const p of config.userPaths) {
     result.push({ path: p, source: 'user' });
   }
-  for (const p of config.pluginPaths) {
+  const pluginPaths = config.pluginEntries !== undefined
+    ? config.pluginEntries.map((entry) => entry.path)
+    : config.pluginPaths;
+  for (const p of pluginPaths) {
     result.push({ path: p, source: 'plugin' });
   }
   result.push({ path: config.builtinPath, source: 'builtin' });
+  return result;
+}
+
+export function getSkillDiscoverySources(config: SkillPathsConfig): SkillDiscoverySource[] {
+  const result: SkillDiscoverySource[] = [];
+
+  for (const p of config.projectPaths) {
+    result.push({ path: p, source: 'project', origin: 'project' });
+  }
+  for (const p of config.sessionPaths ?? []) {
+    result.push({ path: p, source: 'user', origin: 'session' });
+  }
+  for (const p of config.userPaths) {
+    result.push({ path: p, source: 'user', origin: 'user' });
+  }
+  const pluginEntries: readonly PluginSkillPathEntry[] = config.pluginEntries !== undefined
+    ? config.pluginEntries
+    : config.pluginPaths.map((p) => ({ path: p }));
+  for (const entry of pluginEntries) {
+    result.push({
+      path: entry.path,
+      source: 'plugin',
+      origin: 'extension',
+      ...(entry.providerId !== undefined ? { providerId: entry.providerId } : {}),
+      ...(entry.loadSource !== undefined ? { loadSource: entry.loadSource } : {}),
+      ...(entry.extensionPath !== undefined ? { extensionPath: entry.extensionPath } : {}),
+      ...(entry.label !== undefined ? { label: entry.label } : {}),
+      ...(entry.registrationGeneration !== undefined
+        ? { registrationGeneration: entry.registrationGeneration }
+        : {}),
+    });
+  }
+  result.push({
+    path: config.builtinPath,
+    source: 'builtin',
+    origin: 'builtin',
+    providerId: BUILTIN_SKILL_PROVIDER_ID,
+  });
+
   return result;
 }

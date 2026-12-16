@@ -425,4 +425,46 @@ Updated project skill
       content: expect.stringContaining("Explicit-only skill"),
     });
   });
+
+  it("supports exact lookup bypassing shadowing without reading bundled support files during discover()", async () => {
+    const rootDir = await createTempDir("kodax-skill-exact-registry-");
+    tempDirs.push(rootDir);
+    await writeSkill(rootDir, "project", "code-review", "Project override");
+    await writeSkill(rootDir, "builtin", "code-review", "Builtin original");
+    await mkdir(join(rootDir, "builtin", "code-review", "scripts"), { recursive: true });
+    await writeFile(
+      join(rootDir, "builtin", "code-review", "scripts", "lint.mjs"),
+      'console.log("lint");\n',
+      "utf8",
+    );
+
+    const readFiles: string[] = [];
+    io.afterRead = async (file) => {
+      readFiles.push(file);
+    };
+
+    const registry = new SkillRegistry(rootDir, {
+      projectPaths: [join(rootDir, "project")],
+      userPaths: [],
+      pluginPaths: [],
+      builtinPath: join(rootDir, "builtin"),
+    });
+    await registry.discover();
+
+    // Critical S01 invariant: normal discover() must NOT read bundled support files
+    expect(readFiles.some((file) => file.includes("lint.mjs"))).toBe(false);
+
+    // Legacy name lookup stays project-shadowed
+    expect(registry.get("code-review")?.source).toBe("project");
+    expect((await registry.loadFull("code-review")).description).toBe("Project override");
+
+    // Exact lookup hits builtin directly
+    const exact = registry.findExact({ origin: "builtin", key: "code-review" });
+    expect(exact.status).toBe("found");
+    if (exact.status === "found") {
+      const fullBuiltin = await registry.loadCandidate(exact.candidate);
+      expect(fullBuiltin.source).toBe("builtin");
+      expect(fullBuiltin.description).toBe("Builtin original");
+    }
+  });
 });

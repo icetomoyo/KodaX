@@ -17,6 +17,7 @@ import {
   getDefaultSkillPaths,
   initializeSkillRegistry,
   SkillRegistry,
+  type PluginSkillPathEntry,
   type SkillContext,
   type SkillHooks,
   type Skill,
@@ -105,6 +106,8 @@ export function createRuntimeInvocationService(deps: {
   readonly reviewPreparation: RuntimeReviewPreparationService;
   /** Supplies the admitted Session context and its Host-mediated executor. */
   readonly sessionSkillDirs?: (sessionId: string) => Promise<readonly string[] | undefined>;
+  /** Host-scoped extension skill registrations (falls back to global plugin-paths when omitted). */
+  readonly extensionSkillEntries?: (sessionId?: string) => readonly PluginSkillPathEntry[] | undefined;
   readonly resolveSkillContext?: (
     input: Parameters<RuntimeInvocationService['prepareSkill']>[0],
     options?: { readonly signal?: AbortSignal },
@@ -161,7 +164,8 @@ export function createRuntimeInvocationService(deps: {
     async prepareSkill(input, options) {
       options?.signal?.throwIfAborted();
       const dirs = input.sessionId === undefined ? undefined : await deps.sessionSkillDirs?.(input.sessionId);
-      const skill = await loadRuntimeSkill(input.projectRoot, input.name, deps.configHome, dirs);
+      const pluginEntries = deps.extensionSkillEntries?.(input.sessionId);
+      const skill = await loadRuntimeSkill(input.projectRoot, input.name, deps.configHome, dirs, pluginEntries);
       if (!skill) return { kind: 'unknown' };
       const result = await expandRuntimeSkill(skill, input, await skillContext(input, options));
       options?.signal?.throwIfAborted();
@@ -171,17 +175,32 @@ export function createRuntimeInvocationService(deps: {
 }
 
 /** A Host-owned catalog, isolated from the process-wide registry. */
-export async function discoverSessionSkills(projectRoot: string, configHome: string, skillDirs: readonly string[] = []): Promise<SkillRegistry> {
+export async function discoverSessionSkills(
+  projectRoot: string,
+  configHome: string,
+  skillDirs: readonly string[] = [],
+  pluginEntries?: readonly PluginSkillPathEntry[],
+): Promise<SkillRegistry> {
   const sharedPaths = getDefaultSkillPaths(projectRoot).userPaths.filter(skillPath => basename(dirname(skillPath)) === '.agents');
-  const registry = new SkillRegistry(projectRoot, { userPaths: [...usableSkillDirs(skillDirs), join(configHome, 'skills'), ...sharedPaths] });
+  const registry = new SkillRegistry(projectRoot, {
+    sessionPaths: usableSkillDirs(skillDirs),
+    userPaths: [join(configHome, 'skills'), ...sharedPaths],
+    ...(pluginEntries !== undefined ? { pluginEntries } : {}),
+  });
   await registry.discover();
   return registry;
 }
 
 /** Pure registry read. Dynamic commands are deferred until the Run owns execution. */
-export async function loadRuntimeSkill(projectRoot: string, name: string, configHome?: string, skillDirs?: readonly string[]): Promise<Skill | undefined> {
+export async function loadRuntimeSkill(
+  projectRoot: string,
+  name: string,
+  configHome?: string,
+  skillDirs?: readonly string[],
+  pluginEntries?: readonly PluginSkillPathEntry[],
+): Promise<Skill | undefined> {
   if (configHome !== undefined) {
-    const registry = await discoverSessionSkills(projectRoot, configHome, skillDirs);
+    const registry = await discoverSessionSkills(projectRoot, configHome, skillDirs, pluginEntries);
     return registry.has(name) ? registry.loadFull(name) : undefined;
   }
   let registry = getSkillRegistry(projectRoot);

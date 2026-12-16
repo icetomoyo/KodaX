@@ -324,7 +324,15 @@ async function createKodaXRuntimeInternal(
     const activeCompactions = new Set<string>();
     const compactionControls = new Map<string, RuntimeCompactionControl>();
     const { invocations, reviewPreparation, preparationController, preparations } = prepareHostInvocations({
-      ensureOpen, sessionAdmission, settingsOwner, activeCompactions, configHome, sessionOperations,
+      ensureOpen,
+      sessionAdmission,
+      settingsOwner,
+      activeCompactions,
+      configHome,
+      sessionOperations,
+      extensionSkillEntries: (sessionId) => (
+        sessionId ? integrations.forSession(sessionId) : integrations.global
+      )?.listSkillPathRegistrations?.(),
     });
     const runService = await createRuntimeRunService({
       persistDraftMcp: sessionMcpStore.persistCurrent,

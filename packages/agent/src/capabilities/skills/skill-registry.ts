@@ -9,6 +9,9 @@
 
 import type {
   Skill,
+  SkillCandidate,
+  SkillExactLookupResult,
+  SkillExactLookupTarget,
   SkillMetadata,
   SkillContext,
   SkillResult,
@@ -16,7 +19,7 @@ import type {
   SkillPathsConfig,
 } from './types.js';
 import { emitKodaXDiagnostic } from '../../diagnostics.js';
-import { discoverSkills, readSkillSourceStamp } from './discovery.js';
+import { discoverSkills, lookupExactSkillCandidate, readSkillSourceStamp } from './discovery.js';
 import { loadFullSkill } from './skill-loader.js';
 import { resolveSkillContent } from './skill-resolver.js';
 
@@ -106,6 +109,7 @@ export function formatSkillsSystemPrompt(
 export class SkillRegistry implements ISkillRegistry {
   private readonly skillsByName = new Map<string, SkillMetadata>();
   private readonly fullSkillsByName = new Map<string, Skill>();
+  private candidatesList: SkillCandidate[] = [];
   private incompleteDiscovery = false;
   private sourceStamps: ReadonlyMap<string, string> = new Map();
   get discoveryIncomplete(): boolean { return this.incompleteDiscovery; }
@@ -127,6 +131,7 @@ export class SkillRegistry implements ISkillRegistry {
     // A published catalog and its bodies must describe the same discovery.
     this.fullSkillsByName.clear();
     this.skillsByName.clear();
+    this.candidatesList = [...result.candidates];
     for (const [name, metadata] of result.skills) {
       this.skillsByName.set(name, metadata);
     }
@@ -233,9 +238,36 @@ export class SkillRegistry implements ISkillRegistry {
     // Clear caches
     this.skillsByName.clear();
     this.fullSkillsByName.clear();
+    this.candidatesList = [];
 
     // Re-discover
     await this.discover();
+  }
+
+  /**
+   * Return the full list of discovered candidates across all origins/providers (FEATURE_344).
+   */
+  listCandidates(): readonly SkillCandidate[] {
+    return [...this.candidatesList];
+  }
+
+  /**
+   * Exact lookup by (origin, provider?, key) bypassing name-based shadowing (FEATURE_344).
+   */
+  findExact(target: SkillExactLookupTarget): SkillExactLookupResult {
+    return lookupExactSkillCandidate(this.candidatesList, target);
+  }
+
+  /**
+   * Load full skill content directly for a resolved candidate without touching the
+   * name-shadowed legacy cache (FEATURE_344).
+   */
+  async loadCandidate(candidate: SkillCandidate): Promise<Skill> {
+    const skill = await loadFullSkill(candidate.metadata.path, candidate.metadata.source);
+    if (!skill) {
+      throw new Error(`Failed to load skill candidate: ${candidate.key}`);
+    }
+    return skill;
   }
 
   /**
