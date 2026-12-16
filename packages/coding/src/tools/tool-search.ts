@@ -120,7 +120,10 @@ export function isToolDiscoverable(name: string, context: ToolSearchContext): bo
     if (name === 'run_skill_script' && (!context.skillScriptRunner || !context.executionCwd)) return false;
     if (isSessionHistoryTool(name) && !context.loadSessionHistory) return false;
     if (isMcpToolName(name)
-      && !(context.extensionRuntime?.hasCapabilityProvider?.('mcp') ?? !!context.extensionRuntime)) return false;
+      && !(context.extensionRuntime?.hasCapabilityProvider?.('mcp') ?? !!context.extensionRuntime)
+      && !(name === 'mcp_describe' && listRunScopedTools(context.extensionRuntime, 'mcp').some((tool) => tool.hasOutputSchema === true))) {
+      return false;
+    }
   }
   if (!context.toolVisibilityPolicy) return true;
   const definition = registered

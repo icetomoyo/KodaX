@@ -95,16 +95,25 @@ export async function withScriptCells<T>(
   };
   async function executeCell(code: string, bindings?: ScriptBindings): Promise<ScriptCellResult> {
     const cellId = scope.cellId ?? randomUUID();
+    let persistedRecordCount = state.extensionRecords.length;
     const persist = async (type: string, data: KodaXJsonValue): Promise<void> => {
       const record = records.appendSessionRecord('kodax.script', type, { runId, cellId, data });
       try {
         // Runtime-owned Sessions have a canonical snapshot at cell.started.
-        // A leaf only extends the journal. Preserve standalone save contracts.
+        // A leaf only extends the journal (including any records appended by
+        // the leaf itself, such as pinned visual observations). Preserve
+        // standalone save contracts.
         if (options.session?.persistedByHost === true || (options.session?.persistedByHost === false
           && options.session.storage?.appendSessionRecords && type.startsWith('call.') && !state.extensionStateDirty)) {
-          const found = await options.session.storage!.appendSessionRecords!(host.sessionId, [record]);
+          const pendingRecords = state.extensionRecords.slice(persistedRecordCount);
+          const toAppend = pendingRecords.length > 0 ? pendingRecords : [record];
+          const found = await options.session.storage!.appendSessionRecords!(host.sessionId, toAppend);
           if (!found) throw new Error('Script owner Session no longer exists.');
-        } else await save();
+          persistedRecordCount = state.extensionRecords.length;
+        } else {
+          await save();
+          persistedRecordCount = state.extensionRecords.length;
+        }
       }
       catch (error) { closed = true; throw error; }
     };

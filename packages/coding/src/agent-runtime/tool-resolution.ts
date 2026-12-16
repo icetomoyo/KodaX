@@ -137,6 +137,7 @@ export function getRuntimeActiveToolNames(
   hasCapabilityRuntime = false,
   toolConstructionMode?: boolean,
   hasAgentExecutorPlane = false,
+  hasDescribableHostTool = false,
 ): string[] {
   let result = resolveKodaXAutoRepoMode(repoIntelligenceMode) === 'off'
     ? filterRepoIntelligenceWorkingToolNames(activeToolNames)
@@ -145,7 +146,9 @@ export function getRuntimeActiveToolNames(
     result = filterRepoIntelligenceSemanticToolNames(result);
   }
   if (!hasCapabilityRuntime) {
-    result = filterMcpToolNames(result);
+    result = hasDescribableHostTool
+      ? result.filter((name) => name === 'mcp_describe' || filterMcpToolNames([name]).length > 0)
+      : filterMcpToolNames(result);
   }
   result = filterConstructionToolNames(result, toolConstructionMode);
   result = filterAgentConstructionToolNames(result, toolConstructionMode);
@@ -187,6 +190,7 @@ export function getActiveToolDefinitions(
       hasCapabilityRuntime,
       toolConstructionMode,
       hasAgentExecutorPlane,
+      (runScopedTools ?? []).some((tool) => tool.hasOutputSchema === true),
     ),
   );
   return filterModelToolAliases(allTools

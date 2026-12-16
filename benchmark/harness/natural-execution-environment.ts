@@ -46,14 +46,21 @@ export async function prepareNaturalExecutionEnvironment(workspace: string) {
   const npmPackageRoot = npmCli && !npmCli.startsWith(runtimeDirectory + path.sep)
     ? path.dirname(path.dirname(npmCli))
     : undefined;
+  const permissionFlag = process.allowedNodeEnvironmentFlags.has('--permission')
+    ? '--permission'
+    : '--experimental-permission';
+  const nodeMajor = Number(process.versions.node.split('.')[0]);
+  const isolationFlags = nodeMajor >= 24 && process.allowedNodeEnvironmentFlags.has('--test-isolation')
+    ? ['--test-isolation=none']
+    : [];
   const nodeOptions = [
-    '--experimental-permission', '--allow-child-process',
+    permissionFlag, '--allow-child-process', ...isolationFlags,
     flag('--allow-fs-read', workspace), flag('--allow-fs-read', runtimeDirectory),
     ...(npmPackageRoot ? [flag('--allow-fs-read', npmPackageRoot)] : []),
     flag('--allow-fs-write', workspace),
   ].join(' ');
   if (process.platform === 'win32' && /[%&|<>^\r\n]/u.test(nodeOptions)) throw new Error('Unsupported evaluation path for cmd environment setup');
-  const setup = process.platform === 'win32' ? `set "NODE_OPTIONS=${nodeOptions}"`
+  const setup = process.platform === 'win32' ? `set NODE_OPTIONS=${nodeOptions}`
     : `export NODE_OPTIONS='${nodeOptions.replaceAll("'", "'\"'\"'")}'`;
   const shellExecution: KodaXShellExecutionContract = {
     version: 1,

@@ -2185,6 +2185,7 @@ async function runSubstrateInContext(
         runtime?.hasCapabilityProvider?.('mcp') ?? !!runtime,
         options.context?.toolConstructionMode,
         options.context?.agentExecutorPlane !== undefined,
+        listRunScopedTools(runtime, 'mcp').some((tool) => tool.hasOutputSchema === true),
       ).filter((name) => isToolDiscoverable(name, ctx));
       result = { ...result, toolBlocks: repairToolBlockNames(result.toolBlocks, activeToolNamesForTurn) };
       const preparedResult = guardPagedInputResponse(result, userInputDegradationCache);

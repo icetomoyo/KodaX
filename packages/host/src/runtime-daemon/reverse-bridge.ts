@@ -106,6 +106,8 @@ export interface RuntimeDaemonReverseBridge {
   ): RuntimeSubscription;
   /** Whether a connection of the client is attached to send requests to. */
   isConnected(): boolean;
+  /** Captures the currently attached connection identity so callers can detect disconnect or replacement. */
+  captureConnectionAvailability(): () => boolean;
   registerCredential(input: {
     readonly leaseId: string;
     readonly providers: readonly string[];
@@ -679,6 +681,10 @@ export function createRuntimeDaemonReverseBridge(
 
   return {
     isConnected: () => !closed && activeTransport !== undefined,
+    captureConnectionAvailability() {
+      const captured = activeTransport;
+      return () => !closed && captured !== undefined && activeTransport === captured;
+    },
     attachTransport(notify) {
       requireOpen();
       if (activeTransport !== undefined) {
@@ -1373,6 +1379,7 @@ function hostToolToRunScopedDefinition(
     ...(tool.scriptCallable !== undefined ? { scriptCallable: tool.scriptCallable } : {}),
     ...(tool.reviewFacts === true ? { reviewFacts: true } : {}),
     ...(tool.deferLoading === true ? { deferLoading: true } : {}),
+    ...(tool.outputSchema !== undefined ? { hasOutputSchema: true } : {}),
   };
 }
 

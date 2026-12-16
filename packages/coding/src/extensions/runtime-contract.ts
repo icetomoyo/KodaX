@@ -159,6 +159,8 @@ export interface RunScopedToolDefinition {
   readonly reviewFacts?: boolean;
   /** `true` keeps the tool out of the model's tool list until it finds it with tool_search; calls go through tool_call. */
   readonly deferLoading?: boolean;
+  /** True when the underlying Host tool declares an outputSchema inspectable via `mcp_describe`. */
+  readonly hasOutputSchema?: boolean;
 }
 
 /**

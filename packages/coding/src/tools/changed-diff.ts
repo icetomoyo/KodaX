@@ -41,6 +41,7 @@ async function resolveWorkspaceRoot(baseDir: string, signal?: AbortSignal): Prom
     }
     return path.resolve(workspaceRoot);
   } catch (error) {
+    if (signal?.aborted) throw error;
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`changed_diff requires a git-backed workspace. ${message}`);
   }

@@ -404,6 +404,7 @@ export async function runProductExecution<T>(
       sessionId,
       profile,
       bindingSnapshot,
+      bindingAvailable: reverseBridge.captureConnectionAvailability(),
       authorization: approved as import('../client-host-authorization.js').RuntimeExecutionAuthorization | undefined,
       ...(!approved && !credential && !hostTools ? { defaultForSession: (target: string) => createContext(undefined, undefined, target, {}) } : {}),
       ...(ownLeases || !sessionId || method !== 'input.submit' ? {} : {
