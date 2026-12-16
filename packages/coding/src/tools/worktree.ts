@@ -597,14 +597,19 @@ async function removeWorktree(
         throw new Error(`Failed to remove worktree: ${message}`);
       }
 
-      if (branch) {
+      let branchDeleted = false;
+      let branchDeleteError: string | undefined;
+      if (branch && branch !== 'HEAD') {
         try {
           await execGitFile(
             ['branch', '-D', branch],
             cwd,
           );
-        } catch {
-          // The branch may not exist or may be checked out elsewhere.
+          branchDeleted = true;
+        } catch (error: unknown) {
+          // The branch may not exist or may be checked out elsewhere; report
+          // truthfully without failing the already completed worktree removal.
+          branchDeleteError = error instanceof Error ? error.message : String(error);
         }
       }
 
@@ -612,9 +617,19 @@ async function removeWorktree(
         await ctx.workspaceSandboxRoots?.unregister(sandboxRootToRevoke);
       }
 
+      const branchSummary = branchDeleted
+        ? `Branch ${branch} deleted.`
+        : branchDeleteError
+          ? `Branch ${branch} could not be deleted (${branchDeleteError}).`
+          : branch === 'HEAD'
+            ? 'Detached HEAD; no branch deleted.'
+            : 'Branch unknown; no branch deleted.';
+
       return JSON.stringify({
         restored: true,
-        message: `Worktree removed. Branch ${branch || '(unknown)'} deleted. Restored CWD.`,
+        ...(branch && branch !== 'HEAD' ? { branch, branchDeleted } : {}),
+        ...(branchDeleteError ? { branchDeleteError } : {}),
+        message: `Worktree removed. ${branchSummary} Restored CWD.`,
       });
     },
   );

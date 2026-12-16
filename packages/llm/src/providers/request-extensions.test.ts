@@ -110,3 +110,34 @@ it('uses long-timeout undici transport (headersTimeout=0, bodyTimeout=0) when gl
   expect(await res.text()).toBe('mocked-ok');
   expect(mocked).toHaveBeenCalledOnce();
 });
+
+it('repairs lone UTF-16 surrogates on the wire payload without mutating input or copying well-formed payloads (Issue 389)', async () => {
+  const { prepareProviderPayload } = await import('./request-extensions.js');
+
+  // Fast path: well-formed payload returns the exact same reference with zero copies.
+  const cleanBytes = new Uint8Array([1, 2, 3]);
+  const clean = {
+    model: 'glm-5.3',
+    messages: [{ role: 'user', content: 'Hello 🚀 世界' }],
+    binary: cleanBytes,
+  };
+  const cleanPrepared = await prepareProviderPayload(clean);
+  expect(cleanPrepared).toBe(clean);
+  expect(cleanPrepared.binary).toBe(cleanBytes);
+
+  // Repair path: lone high/low surrogates become U+FFFD without mutating original messages.
+  const brokenText = 'before \uD800 middle 🚀 end \uDC00!';
+  const dirty = {
+    model: 'glm-5.3',
+    messages: [{ role: 'user', content: [{ type: 'tool_result', content: brokenText }] }],
+    binary: cleanBytes,
+  };
+  const dirtyPrepared = await prepareProviderPayload(dirty);
+  expect(dirtyPrepared).not.toBe(dirty);
+  const repaired = (dirtyPrepared.messages[0]?.content[0] as { content: string }).content;
+  expect(repaired).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  expect(repaired).toBe('before \uFFFD middle 🚀 end \uFFFD!');
+  expect(dirtyPrepared.binary).toBe(cleanBytes);
+  // Original caller object remains untouched.
+  expect((dirty.messages[0]?.content[0] as { content: string }).content).toBe(brokenText);
+});

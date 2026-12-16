@@ -12,6 +12,8 @@ export interface CycleFinding {
   /** Number of modules in the cycle (2 = A↔B, 3 = A→B→C→A, …). */
   hopCount: number;
   severity: 'high' | 'medium' | 'low';
+  /** Present when the SCC contains additional modules beyond the shortest real cycle. */
+  sccMembers?: string[];
 }
 
 export interface CycleAnalysis {
@@ -71,6 +73,53 @@ function severityFor(hopCount: number): CycleFinding['severity'] {
   return 'low';
 }
 
+/**
+ * Reconstruct one shortest real directed cycle inside a strongly connected component
+ * (size >= 2) using BFS so every consecutive pair in `chain` is an actual import edge.
+ */
+function reconstructCycleInScc(
+  scc: readonly string[],
+  adjacency: ReadonlyMap<string, readonly string[]>,
+): string[] {
+  const sccSet = new Set(scc);
+  const start = scc[scc.length - 1]!;
+  const parent = new Map<string, string>();
+  const queue: string[] = [];
+
+  for (const neighbor of adjacency.get(start) ?? []) {
+    if (!sccSet.has(neighbor) || neighbor === start) continue;
+    if (!parent.has(neighbor)) {
+      parent.set(neighbor, start);
+      queue.push(neighbor);
+    }
+  }
+
+  for (let head = 0; head < queue.length; head++) {
+    const current = queue[head]!;
+    for (const next of adjacency.get(current) ?? []) {
+      if (!sccSet.has(next)) continue;
+      if (next === start) {
+        const path: string[] = [start];
+        let cursor: string | undefined = current;
+        while (cursor !== undefined && cursor !== start) {
+          path.push(cursor);
+          cursor = parent.get(cursor);
+        }
+        path.push(start);
+        return path.reverse();
+      }
+      if (!parent.has(next)) {
+        parent.set(next, current);
+        queue.push(next);
+      }
+    }
+  }
+
+  // Unreachable for a valid non-trivial SCC; keep a closed degenerate fallback.
+  const ordered = [...scc].reverse();
+  return [...ordered, ordered[0] ?? ''];
+}
+
 export function findCyclicDependencies(index: RepoIntelligenceIndex): CycleAnalysis {
   const modules = index.modules ?? [];
   const ids = new Set(modules.map((m) => m.moduleId));
@@ -86,14 +135,17 @@ export function findCyclicDependencies(index: RepoIntelligenceIndex): CycleAnaly
   const cycles: CycleFinding[] = tarjanScc(adjacency)
     .filter((scc) => scc.length > 1)
     .map((scc) => {
-      const ordered = [...scc].reverse(); // Tarjan pops in reverse finish order
+      const chain = reconstructCycleInScc(scc, adjacency);
+      const hopCount = Math.max(0, chain.length - 1);
+      const members = [...scc].reverse();
       return {
-        chain: [...ordered, ordered[0] ?? ''],
-        hopCount: scc.length,
-        severity: severityFor(scc.length),
+        chain,
+        hopCount,
+        severity: severityFor(Math.max(hopCount, scc.length)),
+        ...(scc.length > hopCount ? { sccMembers: members } : {}),
       };
     })
-    .sort((a, b) => b.hopCount - a.hopCount);
+    .sort((a, b) => (b.sccMembers?.length ?? b.hopCount) - (a.sccMembers?.length ?? a.hopCount));
 
   const highCount = cycles.filter((c) => c.severity === 'high').length;
   const summary =
@@ -111,7 +163,10 @@ export function renderCycleAnalysis(analysis: CycleAnalysis): string {
     `Scanned ${analysis.scanned.modules} modules, ${analysis.scanned.edges} edges.`,
   ];
   for (const cycle of analysis.cycles) {
-    lines.push(`- [${cycle.severity}] ${cycle.hopCount}-hop: ${cycle.chain.join(' -> ')}`);
+    const sccNote = cycle.sccMembers
+      ? ` (in ${cycle.sccMembers.length}-module SCC: ${cycle.sccMembers.join(', ')})`
+      : '';
+    lines.push(`- [${cycle.severity}] ${cycle.hopCount}-hop: ${cycle.chain.join(' -> ')}${sccNote}`);
   }
   return lines.join('\n');
 }

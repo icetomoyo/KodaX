@@ -720,6 +720,30 @@ describe('toolWorktreeRemove', () => {
     expect(parsed.restored).toBe(true);
   });
 
+  it('reports branch deletion failure truthfully without failing worktree removal (Issue 393)', async () => {
+    setMockExecFileImpl((_cmd: string, args: string[], _opts: unknown, cb: Function) => {
+      if (args.includes('rev-parse')) {
+        cb(null, 'kodax-wt-in-use\n', '');
+      } else if (args[0] === 'branch' && args[1] === '-D') {
+        cb(new Error("error: Cannot delete branch 'kodax-wt-in-use' checked out elsewhere"), '', '');
+      } else {
+        cb(null, '', '');
+      }
+    });
+
+    const result = await toolWorktreeRemove(
+      { action: 'remove', worktree_path: '/test/worktree', discard_changes: true },
+      mockContext,
+    );
+    const parsed = JSON.parse(result);
+    expect(parsed.restored).toBe(true);
+    expect(parsed.branchDeleted).toBe(false);
+    expect(parsed.branchDeleteError).toContain('checked out elsewhere');
+    expect(parsed.message).toContain('Worktree removed.');
+    expect(parsed.message).not.toContain('Branch kodax-wt-in-use deleted.');
+    expect(parsed.message).toContain('could not be deleted');
+  });
+
 });
 
 describe('toolWorktreeRemove with changes detection', () => {

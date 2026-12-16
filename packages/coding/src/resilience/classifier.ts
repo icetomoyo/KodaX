@@ -243,7 +243,7 @@ export function classifyResilienceError(
   }
   if (
     error instanceof KodaXRateLimitError ||
-    matchesAny(message, RATE_LIMIT_PATTERNS)
+    (!isClientRejection(error) && matchesAny(message, RATE_LIMIT_PATTERNS))
   ) {
     const retryAfter = error instanceof KodaXRateLimitError
       ? (error as { retryAfter?: number }).retryAfter

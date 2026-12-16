@@ -1098,6 +1098,26 @@ describe('KodaXBaseProvider', () => {
       randomSpy.mockRestore();
     }
   });
+
+  // Issue 323: non-429 4xx client rejections whose text mentions rate-limit/busy
+  // must not be misclassified as retryable rate limits.
+  it.each([
+    [400, 'Invalid rate limit configuration'],
+    [402, 'Account busy billing check failed'],
+    [403, 'Forbidden: rate limit tier unavailable'],
+  ])('does not retry non-429 HTTP %i even when message matches rate-limit wording', async (status, message) => {
+    const provider = new TestProvider();
+    const onRateLimit = vi.fn();
+    const task = vi.fn(async () => {
+      throw Object.assign(new Error(message), { status });
+    });
+
+    await expect(
+      provider.exposeWithRateLimit(task, undefined, 2, onRateLimit),
+    ).rejects.toThrow(message);
+    expect(task).toHaveBeenCalledTimes(1);
+    expect(onRateLimit).not.toHaveBeenCalled();
+  });
 });
 
 // Issue 144 (v0.7.57): an always-on-thinking model (localRejectEfforts

@@ -88,7 +88,7 @@ export function createRunShutdown(deps: Pick<RuntimeRunServiceDeps,
             || run.phase === "unknown"
           )
         ) {
-          cancelRun(run, reason, false);
+          cancelRun(run, reason, false, "runtime");
         }
       };
       // Ordinary Runs must settle synchronously even when another Session

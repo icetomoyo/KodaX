@@ -38,6 +38,10 @@ class RecordingSummaryProvider extends KodaXBaseProvider {
   public ephemeralSuffixes: Array<string | undefined> = [];
   public promptCacheKeys: Array<string | undefined> = [];
 
+  override supportsEphemeralSuffix(): boolean {
+    return true;
+  }
+
   async stream(
     messages: KodaXMessage[],
     tools: KodaXToolDefinition[],
@@ -251,6 +255,42 @@ describe('buildCompactionPromptSnapshot', () => {
     expect(streamSpy.mock.calls[0]?.[4]).toEqual(expect.objectContaining({
       messageCacheBreakpoint: 1,
     }));
+  });
+
+  it('appends cache compaction instructions into request-only messages when provider does not support ephemeralSuffix (Issue 482)', async () => {
+    class NonSuffixProvider extends RecordingSummaryProvider {
+      override supportsEphemeralSuffix(): boolean {
+        return false;
+      }
+    }
+    const provider = new NonSuffixProvider();
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: 'turn 1' },
+      { role: 'assistant', content: 'ok' },
+      { role: 'user', content: 'turn 2' },
+    ];
+    const snapshot = structuredClone(messages);
+
+    await generateSummary(
+      messages,
+      provider,
+      { readFiles: [], modifiedFiles: [] },
+      'PRESERVE_CUSTOM_TOKEN',
+      'MAIN SYSTEM',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { tools: [], reasoning: { effort: 'high' }, messageCacheBreakpoint: 1 },
+    );
+
+    expect(provider.ephemeralSuffixes[0]).toBeUndefined();
+    const sent = provider.messageBatches[0] ?? [];
+    expect(sent).toHaveLength(3);
+    expect(sent[2]?.role).toBe('user');
+    expect(typeof sent[2]?.content === 'string' ? sent[2].content : '').toContain('PRESERVE_CUSTOM_TOKEN');
+    expect(typeof sent[2]?.content === 'string' ? sent[2].content : '').toContain('TEXT ONLY');
+    expect(messages).toEqual(snapshot);
   });
 
   it('applies explicit summary reasoning independently of the cache envelope', async () => {

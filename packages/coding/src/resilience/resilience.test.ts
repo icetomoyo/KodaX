@@ -358,6 +358,35 @@ describe('classifyResilienceError', () => {
     const result = classifyResilienceError(new KodaXProviderError('upstream timed out', 'custom', { httpStatus: 504 }));
     expect(result.retryable).toBe(true);
   });
+
+  // Issue 323: non-429 4xx client rejections (e.g. 400/402/403) carrying quota or
+  // rate-limit wording must not escalate into retryable 60s-backoff rate limits.
+  it.each([
+    ['Account quota exceeded', 402],
+    ['API credits required for this endpoint', 402],
+    ['配额已用完，请升级套餐', 403],
+    ['Invalid rate_limit parameter in request', 400],
+  ])('keeps non-429 4xx quota/rate-limit wording non-retryable: %s (%i)', (message, httpStatus) => {
+    const result = classifyResilienceError(
+      new KodaXProviderError(message, 'custom', { httpStatus }),
+    );
+    expect(result).toMatchObject({
+      errorClass: 'non_retryable_provider_error',
+      retryable: false,
+      maxRetries: 0,
+    });
+  });
+
+  it('keeps 429 and status-less quota throttling retryable as rate_limit (Issue 323)', () => {
+    expect(
+      classifyResilienceError(
+        new KodaXProviderError('Token quota exceeded per minute', 'custom', { httpStatus: 429 }),
+      ),
+    ).toMatchObject({ errorClass: 'rate_limit', retryable: true });
+    expect(
+      classifyResilienceError(new Error('Token quota exceeded per minute')),
+    ).toMatchObject({ errorClass: 'rate_limit', retryable: true });
+  });
 });
 
 // ============== Stable Boundary Tracker Tests ==============

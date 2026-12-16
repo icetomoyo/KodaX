@@ -141,7 +141,7 @@ export function createRunTerminalResult(deps: Pick<RuntimeRunServiceDeps,
       && error instanceof Error
       && error.name === "AbortError";
     if (trustedExecutorAbort) {
-      const failureDetail = runtimeCancellationFailureDetail();
+      const failureDetail = record.failureDetail ?? runtimeCancellationFailureDetail();
       return {
         phase: "interrupted",
         failureDetail,

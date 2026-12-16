@@ -228,4 +228,21 @@ describe('toolCodeSearch', () => {
     expect(result).not.toContain('RESULT_LIMIT_REACHED');
     expect(result).toContain('target1');
   });
+
+  it('searches TypeScript .mts and .cts modules alongside .ts files (Issue 391)', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'kodax-code-search-mts-'));
+    writeFileSync(join(tempDir, 'esm-mod.mts'), 'export const ModuleTarget = "esm";\n', 'utf-8');
+    writeFileSync(join(tempDir, 'cjs-mod.cts'), 'export const ModuleTarget = "cjs";\n', 'utf-8');
+
+    const result = await toolCodeSearch({
+      query: 'ModuleTarget',
+      path: tempDir,
+    }, {
+      backups: new Map(),
+      executionCwd: tempDir,
+    });
+
+    expect(result).toContain('esm-mod.mts');
+    expect(result).toContain('cjs-mod.cts');
+  });
 });

@@ -1,6 +1,6 @@
 import { createRuntimeConflictError, runNotFoundError } from './errors.js';
 import { withRuntimeStatusFileLock, writeRuntimeJsonAtomic } from './file-locks.js';
-import type { RuntimeRunRecord, RuntimeSessionStopRecord } from './internal-types.js';
+import type { RuntimeCancellationSource, RuntimeRunRecord, RuntimeSessionStopRecord } from './internal-types.js';
 import { RUNTIME_TIME_LIMIT_STOP_REASON } from './limits.js';
 import {
   applyAuthoritativeRunStatus,
@@ -55,9 +55,10 @@ export function createRunStop(deps: Pick<RuntimeRunServiceDeps,
   const { finishRunSettlementFailure } = owners.settlement;
   const { drainNext } = owners.queue;
 
-  const abortRun = async (
+  const requestStop = async (
     runId: string,
-    reason = "runtime run aborted",
+    reason: string,
+    source: RuntimeCancellationSource,
   ): Promise<RuntimeRunStopReceipt> => {
     deps.ensureOpen();
     const run = deps.runs.get(runId);
@@ -104,6 +105,7 @@ export function createRunStop(deps: Pick<RuntimeRunServiceDeps,
       runId,
       reason,
       run?.ownedByRuntime === true ? deps.runOwner.ownerId : undefined,
+      source,
     );
     if (run === undefined) return runtimeRunStopReceipt(stop);
     applyAuthoritativeRunStatus(run, stop.status);
@@ -180,6 +182,11 @@ export function createRunStop(deps: Pick<RuntimeRunServiceDeps,
     return runtimeRunStopReceipt(stop);
   };
 
+  const abortRun = (
+    runId: string,
+    reason = "runtime run aborted",
+  ): Promise<RuntimeRunStopReceipt> => requestStop(runId, reason, "user");
+
   /**
    * Stops a Run that is still working when its time limit passes. The limit
    * covers one continuous execution: a Run continued after a restart starts a
@@ -204,11 +211,11 @@ export function createRunStop(deps: Pick<RuntimeRunServiceDeps,
       startedAtMs = undefined;
       if (!due()) return;
       // The same path as a Stop somebody asks for, so the request is durable.
-      deps.sessionOperations.run(record.sessionId, () => abortRun(record.runId, reason)).catch((error: unknown) => {
+      deps.sessionOperations.run(record.sessionId, () => requestStop(record.runId, reason, "runtime")).catch((error: unknown) => {
         emitKodaXDiagnostic({ source: "runtime.time-limit", level: "error",
           message: `Run ${record.runId} reached its time limit and its Stop could not be recorded.`, detail: error });
         // The limit still holds when the record of it cannot be written.
-        if (due()) cancelRun(record, reason, true);
+        if (due()) cancelRun(record, reason, true, "runtime");
       });
     };
     const scheduleTimer = (): void => {

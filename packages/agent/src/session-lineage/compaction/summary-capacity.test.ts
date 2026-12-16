@@ -16,6 +16,7 @@ class CapacityProvider extends KodaXBaseProvider {
   readonly calls: Array<{ prompt: string; output: number | undefined; suffix?: string }> = [];
   failOnReduction = false;
   expandReduction = false;
+  override supportsEphemeralSuffix(): boolean { return true; }
   async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[], system: string,
     _reasoning?: boolean | KodaXReasoningRequest, options?: KodaXProviderStreamOptions): Promise<KodaXStreamResult> {
     const prompt = messages.map(message => typeof message.content === 'string' ? message.content : JSON.stringify(message.content)).join('\n');

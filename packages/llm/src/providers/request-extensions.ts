@@ -88,10 +88,64 @@ function validateProviderOptions(value: unknown, depth = 0): void {
     validateProviderOptions(child, depth + 1);
   }
 }
+type WellFormedString = string & {
+  isWellFormed?: () => boolean;
+  toWellFormed?: () => string;
+};
+
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function sanitizeLoneSurrogatesString(value: string): string {
+  const str = value as WellFormedString;
+  if (typeof str.isWellFormed === 'function' && typeof str.toWellFormed === 'function') {
+    return str.isWellFormed() ? value : str.toWellFormed();
+  }
+  return LONE_SURROGATE_RE.test(value) ? value.replace(LONE_SURROGATE_GLOBAL_RE, '\uFFFD') : value;
+}
+
+/**
+ * Replace unpaired UTF-16 surrogates with U+FFFD on wire payloads so strict UTF-8
+ * provider endpoints (e.g. GLM Coding) never fail with HTTP 500 (Issue 389).
+ * Zero-allocation fast path: returns the exact input reference when every string
+ * is already well-formed, never mutates caller objects, and skips binary buffers.
+ */
+function sanitizeLoneSurrogatesValue(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') {
+    return sanitizeLoneSurrogatesString(value);
+  }
+  if (value === null || typeof value !== 'object' || depth > 64) return value;
+  if (Array.isArray(value)) {
+    let copy: unknown[] | undefined;
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      const next = sanitizeLoneSurrogatesValue(item, depth + 1);
+      if (next !== item) {
+        copy ??= value.slice();
+        copy[i] = next;
+      }
+    }
+    return copy ?? value;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  const record = value as Record<string, unknown>;
+  let copy: Record<string, unknown> | undefined;
+  for (const key of Object.keys(record)) {
+    const entry = record[key];
+    const next = sanitizeLoneSurrogatesValue(entry, depth + 1);
+    if (next !== entry) {
+      copy ??= { ...record };
+      copy[key] = next;
+    }
+  }
+  return copy ?? value;
+}
+
 /** Called on native objects before SDK serialization/signing. Auth and request targets never enter this hook. */
 export async function prepareProviderPayload<T extends object>(payload: T, shape: 'root' | 'google' | 'bedrock' | 'pi' = 'root', observe = true): Promise<T> {
   const current = requests.getStore();
-  if (!current) return payload;
+  if (!current) return sanitizeLoneSurrogatesValue(payload) as T;
   const { options, metadata } = current;
   payload = applyCachePolicy(payload, current.cache, options.cacheRetention, current.cacheDisabled, metadata.provider);
   if (options.temperature !== undefined && (!Number.isFinite(options.temperature) || options.temperature < 0)) invalid('Temperature must be a finite non-negative number.');
@@ -108,9 +162,11 @@ export async function prepareProviderPayload<T extends object>(payload: T, shape
   if (additions.output_config && typeof additions.output_config === 'object') {
     additions.output_config = { ...(original.output_config as object | undefined), ...additions.output_config };
   }
-  const prepared = container ? { ...payload, [container]: { ...(original[container] as object), ...additions } } : { ...payload, ...additions };
+  const prepared = sanitizeLoneSurrogatesValue(
+    container ? { ...payload, [container]: { ...(original[container] as object), ...additions } } : { ...payload, ...additions },
+  ) as T;
   if (observe) observePreparedProviderPayload(prepared);
-  return prepared as T;
+  return prepared;
 }
 export function observePreparedProviderPayload(prepared: object): void {
   const current = requests.getStore();
