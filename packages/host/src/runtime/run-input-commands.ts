@@ -2,7 +2,9 @@ import { currentProductExecution, productExecutionIntentKey, resolveProductExecu
 import { readRuntimeVisualInputReceipt, runtimeVisualRebindingRecords } from '../runtime-visual-input.js';
 import { inputIntentDigest } from '../session-input-queue.js';
 import { applySessionPolicy, parseRunOptions, parseSessionPolicy } from '../session-policy.js';
+import { isSideId } from '../side-chat.js';
 import { createRuntimeConflictError, RuntimeContinuationStaleError } from './errors.js';
+import { normalizeSkillTarget } from './skill-resolution-evidence.js';
 import type { RuntimeRunServiceInternal, RuntimeTrustedStartRunInput, RuntimeTrustedSubmitInput } from './internal-types.js';
 import { isActiveRunPhase, isTerminalRunPhase, runtimeRunStopReceipt, sessionStopConflict } from './run-state.js';
 import type { RuntimeKodaXOptions, RuntimeRunHandle, RuntimeRunStopReceipt } from './types.js';
@@ -34,7 +36,7 @@ interface InputCommandsDependencies {
 }
 
 export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
-  'ensureOpen' | 'isClosed' | 'persistence' | 'sessionAdmission' | 'sessionManager' | 'sessionOperations'
+  'activeCompactions' | 'ensureOpen' | 'isClosed' | 'persistence' | 'sessionAdmission' | 'sessionManager' | 'sessionOperations'
 >, owners: InputCommandsDependencies): Pick<RuntimeRunServiceInternal,
   'queuedInputs' | 'acceptInput' | 'getInput' | 'acceptedRun' | 'withdrawInput' | 'cancelSession'
   | 'submitInput'
@@ -50,6 +52,7 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
     assertProductExecutionMode,
     commitVisualWithdrawal,
     drainProductInputs,
+    prepareExactSkillInput,
     prepareSkillInput,
     releaseSteerInput,
     resolveSkillInput,
@@ -69,7 +72,42 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
     async acceptInput(input) {
       deps.ensureOpen();
       const deliveries = ["immediate", "after_turn", "steer", "redirect"] as const;
-      if (
+      const hasSkill = input.skill !== undefined;
+      const rawText = input.text ?? "";
+      if (hasSkill) {
+        if (
+          typeof input.sessionId !== "string" || !input.sessionId.trim()
+          || typeof input.inputId !== "string" || !input.inputId.trim()
+          || typeof rawText !== "string"
+        ) {
+          throw Object.assign(
+            new Error("Skill input requires a session ID, input ID, and string arguments."),
+            { code: "invalid_params" as const },
+          );
+        }
+        if (input.delivery !== undefined && input.delivery !== "immediate") {
+          throw Object.assign(
+            new Error("Skill submissions only support immediate delivery."),
+            { code: "invalid_params" as const },
+          );
+        }
+        if (input.targetRunId !== undefined) {
+          throw Object.assign(
+            new Error("Skill submissions cannot specify targetRunId."),
+            { code: "invalid_params" as const },
+          );
+        }
+        if (
+          typeof input.skill.evidence !== "string"
+          || input.skill.evidence.length < 1
+          || input.skill.evidence.length > 256
+        ) {
+          throw Object.assign(
+            new Error("Skill submission requires a non-empty evidence token (1..256 chars)."),
+            { code: "invalid_params" as const },
+          );
+        }
+      } else if (
         typeof input.sessionId !== "string" || !input.sessionId.trim()
         || typeof input.inputId !== "string" || !input.inputId.trim()
         || typeof input.text !== "string" || !input.text.trim()
@@ -84,16 +122,23 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
           0,
         );
       }
+      const normalizedSkill = input.skill === undefined
+        ? undefined
+        : {
+            target: normalizeSkillTarget(input.skill.target),
+            evidence: input.skill.evidence,
+          };
       const runOptions = parseRunOptions(input.runOptions);
       if (runOptions !== undefined && input.delivery === "steer") {
         throw Object.assign(new Error("A steer input joins a Run that is already working, so it cannot carry Run options."),
           { code: "invalid_params" as const });
       }
       const productInput: ClientSubmitInput = {
-        sessionId: input.sessionId, inputId: input.inputId, text: input.text,
+        sessionId: input.sessionId, inputId: input.inputId, text: rawText,
         ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
         ...(input.targetRunId !== undefined ? { targetRunId: input.targetRunId } : {}),
         ...(runOptions !== undefined ? { runOptions } : {}),
+        ...(normalizedSkill !== undefined ? { skill: normalizedSkill } : {}),
         ...(input.inputArtifacts !== undefined && input.inputArtifacts.length > 0
           ? { inputArtifacts: input.inputArtifacts }
           : {}),
@@ -122,7 +167,10 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
         const accepted = findAcceptedInput(productInput.sessionId, productInput.inputId);
         if (accepted !== undefined) {
           if (accepted.productInput?.digest !== inputIntentDigest(productInput, productExecutionIntentKey(currentProductExecution()))) {
-            throw createRuntimeConflictError("Input ID already belongs to a different intent.", 0);
+            throw Object.assign(
+              createRuntimeConflictError("Input ID already belongs to a different intent.", 0),
+              { data: { reason: "request_id_reused" } },
+            );
           }
           return { sessionId: accepted.sessionId, inputId: productInput.inputId, runId: accepted.runId, state: "submitted" as const };
         }
@@ -130,7 +178,10 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
           const data = visualReceipt?.data;
           if (data && typeof data.runId === 'string') {
             if (data.productIntentDigest !== inputIntentDigest(productInput, currentProductExecution()?.key)) {
-              throw createRuntimeConflictError('Input ID already belongs to a different intent.', 0);
+              throw Object.assign(
+                createRuntimeConflictError('Input ID already belongs to a different intent.', 0),
+                { data: { reason: 'request_id_reused' } },
+              );
             }
             const owner = createSessionVisualObservationOwner(deps.sessionManager.storage, input.sessionId,
               sessionVisualMediaDirectory(deps.sessionManager.storage.getSessionsDir(), input.sessionId));
@@ -141,6 +192,54 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
               return { sessionId: input.sessionId, inputId: productInput.inputId, runId: data.runId, state: 'submitted' as const };
             }
           }
+        }
+        if (normalizedSkill !== undefined) {
+          if (isSideId(input.sessionId)) {
+            throw Object.assign(
+              new Error('Side chat sessions do not support exact skill execution.'),
+              { code: 'skill_unsupported_in_scope' as const },
+            );
+          }
+          deps.persistence.assertPendingInputsReadable(input.sessionId);
+          if (
+            deps.activeCompactions.has(input.sessionId)
+            || activeRunBySession.has(input.sessionId)
+            || productQueue.list(input.sessionId).length > 0
+          ) {
+            throw Object.assign(
+              createRuntimeConflictError(
+                'Session is busy; exact skill invocation requires an idle session.',
+                0,
+              ),
+              { data: { reason: 'session_busy' } },
+            );
+          }
+          await assertProductExecutionMode(input.sessionId, currentProductExecution());
+          clearSessionSuggestion(input.sessionId, productInput.text);
+          if (runOptions !== undefined) {
+            const policy = (await deps.sessionAdmission.loadExecutable(input.sessionId)).runtimeInfo?.policy;
+            applySessionPolicy(applySessionPolicy({}, runOptions), parseSessionPolicy(policy));
+          }
+          const execution = await resolveProductExecution(productInput, currentProductExecution());
+          return withProductExecution(execution, async () => {
+            const preparedSkill = await prepareExactSkillInput(input.sessionId, normalizedSkill, productInput.text);
+            const handle = await startRun({
+              sessionId: productInput.sessionId,
+              prompt: preparedSkill.prompt,
+              options: {
+                ...(preparedSkill.model !== undefined ? { model: preparedSkill.model } : {}),
+                context: {
+                  ...(productInput.inputArtifacts !== undefined ? { inputArtifacts: productInput.inputArtifacts } : {}),
+                  rawUserInput: productInput.text,
+                  skillInvocation: preparedSkill.skillInvocation,
+                },
+              } as RuntimeKodaXOptions,
+              productInput,
+              permissionBroker: "runtime",
+              prepare: preparedSkill.prepare,
+            } as RuntimeTrustedStartRunInput, "runtime.runs.start");
+            return { sessionId: handle.sessionId, inputId: productInput.inputId, runId: handle.runId, state: "submitted" as const };
+          });
         }
         assertSessionNotCompacting(input.sessionId);
         await assertProductExecutionMode(input.sessionId, currentProductExecution());

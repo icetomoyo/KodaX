@@ -1,12 +1,20 @@
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import {
   SkillRegistry,
+  computeSkillRevision,
   emitKodaXDiagnostic,
   type Skill,
   type SkillHook,
   type SkillHooks,
 } from '@kodax-ai/agent';
-import type { KodaXOptions, KodaXShellExecutionContract, KodaXToolExecutionContext } from './types.js';
+import type {
+  KodaXOptions,
+  KodaXShellExecutionContract,
+  KodaXSkillInvocationContext,
+  KodaXSkillInvocationExactBinding,
+  KodaXToolExecutionContext,
+} from './types.js';
 import { toolBash } from './tools/bash.js';
 import { KodaXSkillInvocationError } from './skill-invocation-error.js';
 import { createToolResultRecovery } from './tool-result-recovery.js';
@@ -166,10 +174,73 @@ async function runHooks(
   return { additionalContext: additionalContext.join('\n') || undefined };
 }
 
-async function loadTrustedInvokedSkill(options: KodaXOptions, name: string): Promise<Skill> {
+const pinnedVerifiedSkills = new WeakMap<KodaXSkillInvocationContext, Skill>();
+
+/**
+ * Pins an already-verified `Skill` snapshot onto a Host-owned invocation context
+ * so `applyExplicitSkillInvocationPolicy` consumes it directly without a second
+ * name-based disk load (eliminating admission-to-policy TOCTOU).
+ */
+export function pinVerifiedSkillInvocation(invocation: KodaXSkillInvocationContext, skill: Skill): void {
+  pinnedVerifiedSkills.set(invocation, skill);
+}
+
+function comparableCanonicalPath(value: string): string {
+  const normalized = path.resolve(value);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+async function loadTrustedInvokedSkill(
+  options: KodaXOptions,
+  name: string,
+  exactBinding?: KodaXSkillInvocationExactBinding,
+): Promise<Skill> {
   const boundRegistry = options.context?.skillRegistry;
   const projectRoot = options.context?.gitRoot ?? options.context?.executionCwd ?? process.cwd();
   const registry = boundRegistry ?? new SkillRegistry(projectRoot);
+  if (exactBinding !== undefined) {
+    try {
+      if (!boundRegistry) await registry.discover();
+    } catch (cause: unknown) {
+      if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+      throw new KodaXSkillInvocationError('skill_registry_unavailable', name, { cause });
+    }
+    if (!registry.findExact || !registry.loadCandidate) {
+      throw new KodaXSkillInvocationError('skill_policy_restore_failed', name);
+    }
+    const lookup = registry.findExact({
+      origin: exactBinding.target.origin,
+      ...(exactBinding.target.provider !== undefined ? { provider: exactBinding.target.provider } : {}),
+      key: exactBinding.target.key,
+    });
+    if (lookup.status !== 'found') {
+      if (lookup.status === 'not_found' && registry.discoveryIncomplete) {
+        throw new KodaXSkillInvocationError('skill_registry_unavailable', name);
+      }
+      throw new KodaXSkillInvocationError('skill_policy_restore_failed', name);
+    }
+    if (comparableCanonicalPath(lookup.candidate.canonicalRoot) !== comparableCanonicalPath(exactBinding.canonicalRoot)) {
+      throw new KodaXSkillInvocationError('skill_policy_restore_failed', name);
+    }
+    let skill: Skill;
+    let actualRevision: string;
+    try {
+      skill = await registry.loadCandidate(lookup.candidate);
+      actualRevision = await computeSkillRevision(skill, {
+        origin: exactBinding.target.origin,
+        ...(exactBinding.target.provider !== undefined ? { providerId: exactBinding.target.provider } : {}),
+        key: exactBinding.target.key,
+      });
+    } catch (cause: unknown) {
+      if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+      throw new KodaXSkillInvocationError('skill_policy_restore_failed', name, { cause });
+    }
+    if (actualRevision !== exactBinding.expectedRevision) {
+      throw new KodaXSkillInvocationError('skill_policy_restore_failed', name);
+    }
+    return skill;
+  }
+
   let registered: boolean;
   try {
     if (!boundRegistry) await registry.discover();
@@ -341,7 +412,13 @@ async function applyExplicitSkillInvocationPolicy(options: KodaXOptions, prompt?
       { code: 'skill_invocation_blocked' as const },
     );
   }
-  const trustedSkill = invocation === skillInvocation ? await loadTrustedInvokedSkill(options, invocation.name) : undefined;
+  const isCheckpointRecovery = options.session?.generationCheckpoint !== undefined;
+  const pinnedSkill = invocation === skillInvocation && !isCheckpointRecovery
+    ? pinnedVerifiedSkills.get(skillInvocation)
+    : undefined;
+  const trustedSkill = invocation === skillInvocation
+    ? (pinnedSkill ?? await loadTrustedInvokedSkill(options, invocation.name, skillInvocation.exactBinding))
+    : undefined;
   const hooksDisabled = invocation === skillInvocation && options.context?.skillExecution?.hooks === false;
   const policy = trustedSkill ? {
     source: 'skill', path: trustedSkill.skillFilePath, allowedTools: trustedSkill.allowedTools,

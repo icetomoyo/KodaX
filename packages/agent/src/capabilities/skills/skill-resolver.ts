@@ -142,6 +142,8 @@ export function parseArguments(args: string): string[] {
   return result;
 }
 
+const TEMPLATE_VARIABLE_PATTERN = /\$ARGUMENTS|\$(\d+)(?![a-zA-Z0-9_])|\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
 /**
  * Variable resolver implementation
  */
@@ -153,51 +155,47 @@ export class VariableResolver implements IVariableResolver {
   }
 
   /**
-   * Resolve all variables in content
+   * Resolve all variables in a single pass over original template spans:
+   * - Template-authored `!`cmd`` spans substitute variables inside the command
+   *   with literal callbacks, execute via the active tier, and inline output
+   *   verbatim without re-scanning.
+   * - Non-dynamic template spans substitute `$ARGUMENTS`, `$N`, and `${VAR}`
+   *   in a single pass with function callbacks so user arguments are strictly
+   *   literal data and never re-scanned or re-interpreted.
    */
   async resolve(content: string, args: string): Promise<string> {
-    let resolved = content;
-
-    // Resolve positional arguments first
     const positionalArgs = parseArguments(args);
+    const env = this.buildEnvironment();
+    const parts: string[] = [];
+    const dynamicPattern = /!`([^`]+)`/g;
+    let cursor = 0;
 
-    // $0, $1, $2, etc.
-    resolved = this.resolvePositionalArgs(resolved, positionalArgs);
+    let match: RegExpExecArray | null;
+    while ((match = dynamicPattern.exec(content)) !== null) {
+      if (match.index > cursor) {
+        parts.push(
+          this.substituteTemplateVariables(content.slice(cursor, match.index), args, positionalArgs, env),
+        );
+      }
+      const commandTemplate = match[1]!;
+      const command = this.substituteTemplateVariables(commandTemplate, args, positionalArgs, env);
+      try {
+        parts.push(await this.executeDynamicCommand(command));
+      } catch (error) {
+        const errorMsg = error instanceof Error ? error.message : String(error);
+        parts.push(`[Error: ${errorMsg}]`);
+      }
+      cursor = match.index + match[0].length;
+    }
 
-    // $ARGUMENTS - all arguments
-    resolved = this.resolveArguments(resolved, args);
+    if (cursor < content.length) {
+      parts.push(this.substituteTemplateVariables(content.slice(cursor), args, positionalArgs, env));
+    }
 
-    // ${VAR_NAME} - environment variables
-    resolved = this.resolveEnvVars(resolved);
-
-    // !`command` - dynamic context
-    resolved = await this.resolveDynamicContext(resolved);
-
-    return resolved;
+    return parts.join('');
   }
 
-  /**
-   * Replace $0, $1, $2... with positional arguments
-   */
-  private resolvePositionalArgs(content: string, args: string[]): string {
-    // Match $0, $1, $2, etc. (not followed by alphanumeric)
-    return content.replace(/\$(\d+)(?![a-zA-Z0-9_])/g, (match, indexStr) => {
-      const index = parseInt(indexStr, 10);
-      return args[index] ?? '';
-    });
-  }
-
-  /**
-   * Replace $ARGUMENTS with all arguments
-   */
-  private resolveArguments(content: string, args: string): string {
-    return content.replace(/\$ARGUMENTS/g, args);
-  }
-
-  /**
-   * Replace ${VAR_NAME} with environment variables
-   */
-  private resolveEnvVars(content: string): string {
+  private buildEnvironment(): Record<string, string | undefined> {
     const env: Record<string, string | undefined> = {
       ...this.context.environment,
       CLAUDE_SESSION_ID: this.context.sessionId ?? '',
@@ -209,14 +207,39 @@ export class VariableResolver implements IVariableResolver {
       env.CLAUDE_SKILL_DIR = skillDir;
       env.KODAX_SKILL_DIR = skillDir;
     }
-
-    return content.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, varName: string) => {
-      return env[varName] ?? match;
-    });
+    return env;
   }
 
   /**
-   * Replace !`command` with command output (dynamic context).
+   * Single-pass substitution of `$ARGUMENTS`, `$0/$1...`, and `${VAR}` over
+   * template text using callback returns so replacement values stay literal.
+   */
+  private substituteTemplateVariables(
+    template: string,
+    args: string,
+    positionalArgs: readonly string[],
+    env: Readonly<Record<string, string | undefined>>,
+  ): string {
+    return template.replace(
+      TEMPLATE_VARIABLE_PATTERN,
+      (match: string, indexStr: string | undefined, varName: string | undefined): string => {
+        if (match === '$ARGUMENTS') {
+          return args;
+        }
+        if (indexStr !== undefined) {
+          const index = parseInt(indexStr, 10);
+          return positionalArgs[index] ?? '';
+        }
+        if (varName !== undefined) {
+          return Object.hasOwn(env, varName) && env[varName] !== undefined ? env[varName] : match;
+        }
+        return match;
+      },
+    );
+  }
+
+  /**
+   * Execute a dynamic context command via the appropriate dispatch tier.
    *
    * Three-tier dispatch (v0.7.42):
    *   1. `context.disableDynamicContext === true` → throw immediately,
@@ -225,42 +248,6 @@ export class VariableResolver implements IVariableResolver {
    *      mediates shell execution (broker, audit, deny).
    *   3. else → legacy built-in path (`isSafeDynamicContextCommand`
    *      whitelist + `execSync` with 5s timeout).
-   *
-   * The resolver inlines an `[Error: …]` placeholder for any thrown
-   * exception so a single bad token doesn't poison the whole skill load.
-   */
-  private async resolveDynamicContext(content: string): Promise<string> {
-    const dynamicPattern = /!`([^`]+)`/g;
-    const matches: Array<{ match: string; command: string }> = [];
-
-    let match;
-    while ((match = dynamicPattern.exec(content)) !== null) {
-      matches.push({ match: match[0], command: match[1]! });
-    }
-
-    if (matches.length === 0) {
-      return content;
-    }
-
-    // Execute commands and replace
-    let resolved = content;
-    for (const { match, command } of matches) {
-      try {
-        const output = await this.executeDynamicCommand(command);
-        resolved = resolved.replace(match, output);
-      } catch (error) {
-        // On error, replace with error message
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        resolved = resolved.replace(match, `[Error: ${errorMsg}]`);
-      }
-    }
-
-    return resolved;
-  }
-
-  /**
-   * Execute a dynamic context command via the appropriate dispatch tier.
-   * See `resolveDynamicContext` JSDoc for the 3-tier ordering rationale.
    */
   private async executeDynamicCommand(command: string): Promise<string> {
     // Tier 1: hard kill switch — embedder fully opts out of `!`cmd``.

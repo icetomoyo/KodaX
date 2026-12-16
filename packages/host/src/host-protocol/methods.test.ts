@@ -395,6 +395,43 @@ describe('host method definitions', () => {
     });
   });
 
+  describe('what input.submit accepts with exact skill binding (FEATURE_344 S03)', () => {
+    const parse = (value: Record<string, unknown>) =>
+      HOST_METHODS['input.submit'].params.safeParse({ requestId: 'r', sessionId: 's', ...value });
+    const validSkill = {
+      target: { kind: 'skill', origin: 'extension', provider: 'org.example.finance', key: 'expense-query' },
+      evidence: 'skv1_' + 'a'.repeat(43),
+    };
+
+    it('requires non-empty text when skill is omitted and allows empty or omitted text when skill is present', () => {
+      expect(parse({ text: 'hello' }).success).toBe(true);
+      expect(parse({}).success).toBe(false);
+      expect(parse({ text: '' }).success).toBe(false);
+      expect(parse({ text: '   ' }).success).toBe(false);
+
+      expect(parse({ skill: validSkill }).success).toBe(true);
+      expect(parse({ skill: validSkill, text: '' }).success).toBe(true);
+      expect(parse({ skill: validSkill, text: '   ' }).success).toBe(true);
+      expect(parse({ skill: validSkill, text: '/skill:other\n!`marker` $&', delivery: 'immediate' }).success).toBe(true);
+    });
+
+    it('rejects non-immediate delivery, targetRunId, invalid target, empty evidence, and unknown fields when skill is set', () => {
+      for (const delivery of ['steer', 'redirect', 'after_turn'] as const) {
+        expect(parse({ skill: validSkill, delivery }).success).toBe(false);
+      }
+      expect(parse({ skill: validSkill, targetRunId: 'run-1' }).success).toBe(false);
+      expect(parse({ skill: { ...validSkill, evidence: '' } }).success).toBe(false);
+      expect(parse({ skill: { ...validSkill, evidence: 'x'.repeat(257) } }).success).toBe(false);
+      expect(parse({ skill: { ...validSkill, extra: true } }).success).toBe(false);
+      expect(parse({
+        skill: {
+          target: { kind: 'skill', origin: 'user', provider: 'org.spoof', key: 'local-helper' },
+          evidence: validSkill.evidence,
+        },
+      }).success).toBe(false);
+    });
+  });
+
   it('hands the SDK the commands it must not send again', async () => {
     // Generated so the SDK, which loads no schemas, needs no copy kept by hand. Update it with vitest -u.
     const never = entries.filter(([, spec]) => spec.resend === 'never').map(([name]) => `  '${name}',`).sort();

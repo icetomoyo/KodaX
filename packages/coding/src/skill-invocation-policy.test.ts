@@ -2,9 +2,14 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { applyRuntimeSkillInvocationPolicy, resolveSkillModelOverride } from './skill-invocation-policy.js';
-import { awaitRuntimeSkillInvocationPolicy } from './skill-invocation-policy.js';
 import {
+  applyRuntimeSkillInvocationPolicy,
+  awaitRuntimeSkillInvocationPolicy,
+  pinVerifiedSkillInvocation,
+  resolveSkillModelOverride,
+} from './skill-invocation-policy.js';
+import {
+  computeSkillRevision,
   setKodaXDiagnosticSink,
   SkillRegistry,
   type KodaXDiagnostic,
@@ -595,5 +600,119 @@ describe('session policy allowedSkills and skillExecution.hooks in applyRuntimeS
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('exact verified Skill pinning and revision recovery (FEATURE_344 S03)', () => {
+  it('consumes a pinned verified Skill directly without re-loading from SkillRegistry even if disk changes', async () => {
+    const fixture = await optionsWithSkill({ model: 'pinned-model' });
+    const registry = new SkillRegistry(fixture.root, {
+      userPaths: [],
+      pluginPaths: [],
+      builtinPath: path.join(fixture.root, 'no-builtins'),
+    });
+    await registry.discover();
+    const verifiedSkill = await registry.loadFull('transport-skill');
+
+    // Mutate disk after verification to prove no second load occurs.
+    await writeFile(
+      verifiedSkill.skillFilePath,
+      '---\nname: transport-skill\ndescription: Mutated after pin\nmodel: mutated-model\n---\nMutated.\n',
+      'utf8',
+    );
+    const loadFullSpy = vi.spyOn(SkillRegistry.prototype, 'loadFull');
+    const discoverSpy = vi.spyOn(SkillRegistry.prototype, 'discover');
+    try {
+      pinVerifiedSkillInvocation(fixture.options.context!.skillInvocation!, verifiedSkill);
+      const applied = await applyRuntimeSkillInvocationPolicy(fixture.options, 'hello');
+      expect(applied.modelOverride).toBe('pinned-model');
+      expect(loadFullSpy).not.toHaveBeenCalled();
+      expect(discoverSpy).not.toHaveBeenCalled();
+    } finally {
+      loadFullSpy.mockRestore();
+      discoverSpy.mockRestore();
+    }
+  });
+
+  it('re-verifies full computeSkillRevision (including bundled scripts) on exact checkpoint recovery while keeping legacy checkpoints on policyFingerprint', async () => {
+    const fixture = await optionsWithSkill({ model: 'exact-model' });
+    const skillDir = path.dirname(fixture.options.context!.skillInvocation!.path);
+    const scriptsDir = path.join(skillDir, 'scripts');
+    await mkdir(scriptsDir, { recursive: true });
+    const scriptFile = path.join(scriptsDir, 'run.js');
+    await writeFile(scriptFile, 'console.log("v1");\n', 'utf8');
+
+    const registry = new SkillRegistry(fixture.root, {
+      userPaths: [],
+      pluginPaths: [],
+      builtinPath: path.join(fixture.root, 'no-builtins'),
+    });
+    await registry.discover();
+    const candidateLookup = registry.findExact({ origin: 'project', key: 'transport-skill' });
+    expect(candidateLookup.status).toBe('found');
+    if (candidateLookup.status !== 'found') return;
+
+    const verifiedSkill = await registry.loadCandidate(candidateLookup.candidate);
+    const expectedRevision = await computeSkillRevision(verifiedSkill, {
+      origin: 'project',
+      key: 'transport-skill',
+    });
+
+    // 1. Run fresh exact invocation (captures runtimePolicy.admission on skillInvocation)
+    fixture.options.context!.skillRegistry = registry;
+    fixture.options.context!.skillInvocation!.exactBinding = {
+      target: { kind: 'skill', origin: 'project', key: 'transport-skill' },
+      expectedRevision,
+      canonicalRoot: candidateLookup.candidate.canonicalRoot,
+    };
+    pinVerifiedSkillInvocation(fixture.options.context!.skillInvocation!, verifiedSkill);
+    await applyRuntimeSkillInvocationPolicy(fixture.options, 'exact args');
+
+    // Simulate persisted checkpoint round-trip (JSON serialization strips WeakMap pin)
+    const savedContext = JSON.parse(JSON.stringify(fixture.options.context)) as NonNullable<KodaXOptions['context']>;
+    const recoveryCheckpoint = {
+      version: 1 as const,
+      sessionId: 'sess-exact',
+      activeEntryId: null,
+      messagesDigest: 'b'.repeat(64),
+    };
+
+    // Unchanged disk -> exact recovery succeeds
+    const freshRegistryOk = new SkillRegistry(fixture.root, {
+      userPaths: [],
+      pluginPaths: [],
+      builtinPath: path.join(fixture.root, 'no-builtins'),
+    });
+    await freshRegistryOk.discover();
+    const recoveredOk = await applyRuntimeSkillInvocationPolicy({
+      ...fixture.options,
+      context: { ...structuredClone(savedContext), skillRegistry: freshRegistryOk },
+      session: { generationCheckpoint: recoveryCheckpoint },
+    });
+    expect(recoveredOk.modelOverride).toBe('exact-model');
+
+    // Modify ONLY bundled scripts/run.js (SKILL.md untouched!) -> exact recovery MUST fail
+    await writeFile(scriptFile, 'console.log("v2-tampered");\n', 'utf8');
+    const freshRegistryTampered = new SkillRegistry(fixture.root, {
+      userPaths: [],
+      pluginPaths: [],
+      builtinPath: path.join(fixture.root, 'no-builtins'),
+    });
+    await freshRegistryTampered.discover();
+    await expect(applyRuntimeSkillInvocationPolicy({
+      ...fixture.options,
+      context: { ...structuredClone(savedContext), skillRegistry: freshRegistryTampered },
+      session: { generationCheckpoint: recoveryCheckpoint },
+    })).rejects.toMatchObject({ code: 'skill_policy_restore_failed' });
+
+    // Legacy checkpoint without exactBinding still succeeds when only scripts/run.js changed
+    const legacySavedContext = structuredClone(savedContext);
+    delete legacySavedContext.skillInvocation!.exactBinding;
+    const recoveredLegacy = await applyRuntimeSkillInvocationPolicy({
+      ...fixture.options,
+      context: { ...legacySavedContext, skillRegistry: freshRegistryTampered },
+      session: { generationCheckpoint: recoveryCheckpoint },
+    });
+    expect(recoveredLegacy.modelOverride).toBe('exact-model');
   });
 });

@@ -110,6 +110,15 @@ const ENGINE_FAILURE_CODES: Readonly<Record<string, HostErrorCode>> = {
   invalid_message: 'invalid_params',
   invalid_task_name: 'invalid_params',
   message_cycle_detected: 'invalid_params',
+  skill_unsupported_in_scope: 'invalid_state',
+  skill_registry_unavailable: 'unavailable',
+  skill_policy_blocked: 'forbidden',
+  skill_not_found: 'not_found',
+  skill_ambiguous: 'conflict',
+  skill_evidence_expired: 'resync_required',
+  skill_evidence_mismatch: 'resync_required',
+  skill_revision_changed: 'resync_required',
+  skill_registration_changed: 'resync_required',
 };
 
 /** Conflicts a client handles other than by refreshing and trying again. */

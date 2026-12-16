@@ -1064,6 +1064,17 @@ export interface KodaXSkillInvocationRuntimePolicy {
   readonly admission?: { readonly policyFingerprint: string; readonly additionalContext: string };
 }
 
+export interface KodaXSkillInvocationExactBinding {
+  readonly target: {
+    readonly kind: 'skill';
+    readonly origin: import('@kodax-ai/agent').SkillOrigin;
+    readonly provider?: string;
+    readonly key: string;
+  };
+  readonly expectedRevision: string;
+  readonly canonicalRoot: string;
+}
+
 export interface KodaXSkillInvocationContext {
   name: string;
   path: string;
@@ -1077,6 +1088,13 @@ export interface KodaXSkillInvocationContext {
   hookEvents?: string[];
   /** Marker requesting trusted policy rehydration inside daemon/worker transports. */
   runtimePolicy?: KodaXSkillInvocationRuntimePolicy;
+  /**
+   * Durable exact-resolution identity for `input.submit({ skill })` (FEATURE_344).
+   * When present, checkpoint recovery re-verifies the full length-prefixed
+   * `computeSkillRevision()`. Absent on normal/legacy invocations so historical
+   * checkpoints keep their existing `policyFingerprint` contract.
+   */
+  exactBinding?: KodaXSkillInvocationExactBinding;
   expandedContent: string;
 }
 

@@ -160,3 +160,69 @@ describe('resolveSkillContent — embedder hook dispatch (v0.7.42)', () => {
     expect(resolved).toContain('skilltest');
   });
 });
+
+describe('resolveSkillContent — single-pass literal argument expansion (FEATURE_344 S03)', () => {
+  it('inserts user arguments literally without re-scanning dynamic commands, env vars, positional placeholders, or JS replacement tokens', async () => {
+    const execute = vi.fn(async (cmd: string) => `RAN:${cmd}`);
+    const payload = "/skill:other\n!`marker`\n${KODAX_SESSION_ID} ${KODAX_SKILL_DIR} $0 $ARGUMENTS $& $$ $' $`";
+    const resolved = await resolveSkillContent(
+      'Args: $ARGUMENTS\nFirst: $0\nSession: ${KODAX_SESSION_ID}\nSkillDir: ${KODAX_SKILL_DIR}',
+      payload,
+      {
+        workingDirectory: '/repo',
+        sessionId: 'sess-secret-42',
+        skillDir: '/skills/demo',
+        executeDynamicContext: execute,
+      },
+    );
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(resolved).toBe(
+      `Args: ${payload}\nFirst: /skill:other\n!` + '`marker`\n${KODAX_SESSION_ID}\nSession: sess-secret-42\nSkillDir: /skills/demo',
+    );
+  });
+
+  it('preserves template-authored dynamic commands with $ARGUMENTS/$0/${VAR} while keeping user arguments and command output un-rescanned', async () => {
+    const execute = vi.fn(async (cmd: string) => {
+      // Output intentionally contains template markers and JS replacement tokens; must not be re-scanned.
+      return `out[${cmd}] $& $$ ${'${KODAX_SESSION_ID}'} !\`never-run\``;
+    });
+
+    const resolved = await resolveSkillContent(
+      'Literal: $ARGUMENTS\nCmd1: !`echo $ARGUMENTS`\nCmd2: !`cat ${KODAX_SKILL_DIR}/$0`',
+      'alpha $& ${KODAX_SESSION_ID}',
+      {
+        workingDirectory: '/repo',
+        sessionId: 'sess-99',
+        skillDir: 'C:\\skills\\demo',
+        executeDynamicContext: execute,
+      },
+    );
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenNthCalledWith(1, 'echo alpha $& ${KODAX_SESSION_ID}', '/repo');
+    expect(execute).toHaveBeenNthCalledWith(2, 'cat C:/skills/demo/alpha', '/repo');
+    expect(resolved).toBe(
+      'Literal: alpha $& ${KODAX_SESSION_ID}\n'
+      + 'Cmd1: out[echo alpha $& ${KODAX_SESSION_ID}] $& $$ ${KODAX_SESSION_ID} !`never-run`\n'
+      + 'Cmd2: out[cat C:/skills/demo/alpha] $& $$ ${KODAX_SESSION_ID} !`never-run`',
+    );
+  });
+
+  it('replaces repeated identical template dynamic commands independently without corrupting earlier output', async () => {
+    let count = 0;
+    const execute = vi.fn(async () => {
+      count += 1;
+      return count === 1 ? '!`echo same` $&' : 'second';
+    });
+
+    const resolved = await resolveSkillContent(
+      'A=!`echo same` B=!`echo same`',
+      '',
+      { workingDirectory: '/repo', executeDynamicContext: execute },
+    );
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(resolved).toBe('A=!`echo same` $& B=second');
+  });
+});

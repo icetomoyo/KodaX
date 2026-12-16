@@ -3,6 +3,7 @@ import { MessageQueue, type QueuedMessage } from '@kodax-ai/agent';
 import type { ClientInputAcceptance, ClientInputAdmissionError, ClientQueuedInput, ClientSubmitInput } from '@kodax-ai/coding/client-contract';
 import { currentProductExecution, productExecutionIntentKey, retainExecutionWorkMode, type ProductExecutionContext } from './product-execution-authorization.js';
 import { sameRequester, type RuntimeRequester } from './requester-identity.js';
+import { normalizeSkillTarget } from './runtime/skill-resolution-evidence.js';
 import { arrayOf, isObject, isString, oneOf, optional, shape } from './stored-json.js';
 
 /** A submitted input as a pending-inputs file stores it. It never carries an authorization. */
@@ -89,14 +90,21 @@ export interface SessionInputState {
 }
 
 export function inputIntentDigest(input: ClientSubmitInput, executionKey?: string): string {
-  // targetRunId, inputArtifacts and runOptions are appended only when present
+  // targetRunId, inputArtifacts, runOptions and skill are appended only when present
   // so inputs without them keep the digest formula that earlier Host builds
   // persisted in Run statuses.
+  const normalizedSkill = input.skill === undefined
+    ? undefined
+    : {
+        target: normalizeSkillTarget(input.skill.target),
+        evidence: input.skill.evidence,
+      };
   return createHash('sha256').update(JSON.stringify([
     input.text, input.delivery ?? 'immediate',
     ...(input.targetRunId !== undefined ? [input.targetRunId] : []),
     ...(input.inputArtifacts !== undefined ? [input.inputArtifacts] : []),
     ...(input.runOptions !== undefined ? [{ runOptions: input.runOptions }] : []),
+    ...(normalizedSkill !== undefined ? [{ skill: normalizedSkill }] : []),
     ...(executionKey !== undefined ? [executionKey] : []),
   ])).digest('hex');
 }

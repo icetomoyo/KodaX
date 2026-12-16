@@ -169,6 +169,7 @@ export interface RuntimeAgentBindingHost {
     readonly workspaceAccess: RuntimeExecutionToolPolicy['workspace'];
     readonly network: RuntimeExecutionToolPolicy['network'];
     readonly workspaceByteLimit?: number;
+    readonly pinnedSkills?: ReadonlyMap<string, Skill>;
   }): Promise<KodaXSkillScriptRunner>;
 }
 
@@ -370,6 +371,7 @@ async function resolveSkills(input: {
   readonly registry: ISkillRegistry;
   readonly refs: readonly RuntimeEffectiveSkillRef[];
   readonly revision: string;
+  readonly pinnedSkills: ReadonlyMap<string, Skill>;
 }> {
   const projectRoot = input.workspace.mode === 'fixed' ? input.workspace.root : undefined;
   const defaults = getDefaultSkillPaths(projectRoot);
@@ -397,13 +399,16 @@ async function resolveSkills(input: {
         return skill;
       });
   const refs: RuntimeEffectiveSkillRef[] = [];
+  const pinnedSkills = new Map<string, Skill>();
   const candidates = registry.listCandidates();
   for (const metadata of selected.sort((left, right) => left.name.localeCompare(right.name))) {
     const candidate = candidates.find((item) => item.metadata.path === metadata.path && item.key === metadata.name);
     const origin = candidate?.origin ?? skillOriginFromSource(metadata.source);
     const providerId = candidate?.provider
       ?? (origin === 'builtin' ? BUILTIN_SKILL_PROVIDER_ID : undefined);
-    const revision = await computeSkillRevision(await registry.loadFull(metadata.name), {
+    const loadedSkill = await registry.loadFull(metadata.name);
+    pinnedSkills.set(metadata.name, loadedSkill);
+    const revision = await computeSkillRevision(loadedSkill, {
       origin,
       ...(providerId !== undefined ? { providerId } : {}),
       key: metadata.name,
@@ -414,6 +419,7 @@ async function resolveSkills(input: {
     registry: new PinnedSkillRegistry(registry, selected, wildcard && registry.discoveryIncomplete),
     refs,
     revision: stableHash(refs),
+    pinnedSkills,
   };
 }
 
@@ -754,6 +760,7 @@ export function createRuntimeAgentBindingService(
         ? await host.createSkillScriptRunner?.({
             registry: skills.registry, admissions: toolPolicy.skillScripts,
             workspaceAccess: toolPolicy.workspace, network: toolPolicy.network, workspaceByteLimit,
+            pinnedSkills: skills.pinnedSkills,
           })
         : undefined;
       if (hasSkillScripts && !skillScriptRunner) {
@@ -837,6 +844,7 @@ export function createRuntimeAgentBindingService(
         ? await host.createSkillScriptRunner?.({
             registry: resources.skills.registry, admissions: toolPolicy.skillScripts,
             workspaceAccess: toolPolicy.workspace, network: toolPolicy.network, workspaceByteLimit,
+            pinnedSkills: resources.skills.pinnedSkills,
           })
         : undefined;
       if (hasSkillScripts && !skillScriptRunner) {

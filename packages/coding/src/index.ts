@@ -190,6 +190,7 @@ export type {
   KodaXTaskVerificationCriterion,
   KodaXRuntimeVerificationContract,
   KodaXSkillInvocationContext,
+  KodaXSkillInvocationExactBinding,
   KodaXSkillMap,
   KodaXSkillProjectionConfidence,
   KodaXRoleRoundSummary,
@@ -1570,6 +1571,6 @@ export { SessionBackgroundShells, backgroundShellEndNotice, monitorLinesNotice }
 export type { BackgroundShell, BackgroundShellEnd, MonitorLines } from './tools/background-shells.js';
 export type { KodaXSessionScheduleInfo, KodaXSessionSchedules } from './tools/schedules.js';
 export type { KodaXSessionMessages, KodaXSessionPeer } from './tools/sessions.js';
-export { resolveSkillModelOverride } from './skill-invocation-policy.js';
+export { pinVerifiedSkillInvocation, resolveSkillModelOverride } from './skill-invocation-policy.js';
 export { KodaXSkillInvocationError, type KodaXSkillInvocationErrorCode } from './skill-invocation-error.js';
 export { createSessionVisualObservationOwner } from './media/visual-owner.js';

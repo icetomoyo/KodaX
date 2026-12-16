@@ -1135,6 +1135,18 @@ export interface ClientCreateSessionInput {
   readonly tag?: string;
 }
 
+export interface ClientSubmitSkillTarget {
+  readonly kind: 'skill';
+  readonly origin: 'builtin' | 'extension' | 'user' | 'project' | 'session';
+  readonly provider?: string;
+  readonly key: string;
+}
+
+export interface ClientSubmitSkillInput {
+  readonly target: ClientSubmitSkillTarget;
+  readonly evidence: string;
+}
+
 export interface ClientSubmitInput {
   /** 'steer' and 'redirect' additionally require targetRunId. */
   readonly delivery?: 'immediate' | 'after_turn' | 'steer' | 'redirect';
@@ -1155,6 +1167,12 @@ export interface ClientSubmitInput {
    * Part of the input's intent, as its artifacts are.
    */
   readonly runOptions?: ClientRunOptions;
+  /**
+   * Structured exact Skill invocation bound to short-lived `skill.resolve`
+   * evidence (FEATURE_344). When present, `text` is pure-data arguments and
+   * skips slash routing.
+   */
+  readonly skill?: ClientSubmitSkillInput;
 }
 
 /** Identity of an accepted input in the current Host, not a completion receipt. */

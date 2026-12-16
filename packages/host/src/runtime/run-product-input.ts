@@ -1,23 +1,26 @@
 import { assertExecutionWorkMode } from '../execution-profile.js';
 import { currentProductExecution, resolveProductExecution, withProductExecution } from '../product-execution-authorization.js';
-import { expandRuntimeSkill, loadRuntimeSkill } from '../runtime-invocations.js';
+import { discoverSessionSkills, expandRuntimeSkill, loadRuntimeSkill } from '../runtime-invocations.js';
 import { materializeRuntimeVisualArtifacts, prepareRuntimeVisualInput, runtimeVisualWithdrawalRecords } from '../runtime-visual-input.js';
 import { inputIntentDigest } from '../session-input-queue.js';
 import { parseSessionPolicy } from '../session-policy.js';
-import { isSideId } from '../side-chat.js';
+import { isSideId, sideRequester } from '../side-chat.js';
 import { persistGenerationRecovery } from './actor-generation.js';
 import { readRuntimeConfig } from './config-values.js';
 import { createRuntimeConflictError, normalizeError } from './errors.js';
 import type { RuntimeTrustedStartRunInput } from './internal-types.js';
 import { resolveEffectiveRuntimeSessionSettings } from './session-settings.js';
+import type { NormalizedSkillTarget, SkillEvidenceVerifyFailureReason } from './skill-resolution-evidence.js';
 import type { RuntimeDaemonContextOptions, RuntimeKodaXOptions } from './types.js';
 import { resolveSessionPreparationRoot } from './workspace-sandbox-roots.js';
-import { actorQueueId, emitKodaXDiagnostic, getMessageQueue } from '@kodax-ai/agent';
+import { actorQueueId, computeSkillRevision, emitKodaXDiagnostic, getMessageQueue, type Skill } from '@kodax-ai/agent';
 import {
   buildPromptMessageContent,
   type KodaXSessionData,
+  type KodaXSkillInvocationExactBinding,
   parseBareInlineSlashReferences,
   parseInlineSkillReferences,
+  pinVerifiedSkillInvocation,
   resolveSkillModelOverride,
 } from '@kodax-ai/coding';
 import type { ClientSubmitInput } from '@kodax-ai/coding/client-contract';
@@ -34,9 +37,22 @@ interface ProductInputsDependencies {
   readonly admission: ReturnType<typeof createRunAdmission>;
 }
 
+function skillEvidenceFailureMessage(reason: SkillEvidenceVerifyFailureReason): string {
+  switch (reason) {
+    case 'skill_evidence_expired':
+      return 'Skill resolution evidence expired or is unknown; resolve the skill again before submitting.';
+    case 'skill_evidence_mismatch':
+      return 'Skill resolution evidence does not match this session, principal, or target; resolve the skill again.';
+    case 'skill_revision_changed':
+      return 'Skill content changed after resolution; resolve the skill again before submitting.';
+    case 'skill_registration_changed':
+      return 'Skill registration changed after resolution; resolve the skill again before submitting.';
+  }
+}
+
 export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
   'defaultConfigHome' | 'defaultProvider' | 'extensionRuntime' | 'isClosed' | 'persistence' | 'runs' | 'sessionAdmission'
-  | 'sessionManager' | 'sessionOperations' | 'settingsOwner'
+  | 'sessionManager' | 'sessionOperations' | 'settingsOwner' | 'skillResolutionEvidence'
 >, owners: ProductInputsDependencies) {
   const { activeRunBySession, productQueue } = owners.inputState;
   const { publishRunUpdate } = owners.queue;
@@ -147,6 +163,183 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
         });
         signal.throwIfAborted();
         Object.assign(options.context!.skillInvocation!, expanded.invocation.skillInvocation);
+      },
+    };
+  };
+
+  const prepareExactSkillInput = async (
+    sessionId: string,
+    skillInput: { readonly target: NormalizedSkillTarget; readonly evidence: string },
+    text: string,
+  ): Promise<{
+    readonly prompt: string;
+    readonly model?: string;
+    readonly prepare: NonNullable<RuntimeTrustedStartRunInput['prepare']>;
+    readonly skillInvocation: NonNullable<RuntimeDaemonContextOptions['skillInvocation']>;
+  }> => {
+    if (isSideId(sessionId)) {
+      throw Object.assign(
+        new Error('Side chat sessions do not support exact skill execution.'),
+        { code: 'skill_unsupported_in_scope' as const },
+      );
+    }
+
+    const activeRequester = currentProductExecution() ?? sideRequester.getStore();
+    const principalId = activeRequester?.principalId ?? 'embedded';
+    const subject = activeRequester?.subject;
+    const evidenceStore = deps.skillResolutionEvidence;
+    if (evidenceStore === undefined) {
+      throw Object.assign(
+        new Error(skillEvidenceFailureMessage('skill_evidence_expired')),
+        { code: 'skill_evidence_expired' as const },
+      );
+    }
+
+    const initialCheck = evidenceStore.verify({
+      evidence: skillInput.evidence,
+      sessionId,
+      principalId,
+      ...(subject !== undefined ? { subject } : {}),
+      target: skillInput.target,
+    });
+    if (!initialCheck.ok) {
+      throw Object.assign(
+        new Error(skillEvidenceFailureMessage(initialCheck.reason)),
+        { code: initialCheck.reason },
+      );
+    }
+
+    const session = await deps.sessionAdmission.loadExecutable(sessionId);
+    const sessionPolicy = parseSessionPolicy(session.runtimeInfo?.policy);
+    const allowedSkills = sessionPolicy?.skills;
+    const settings = (await deps.settingsOwner.read(sessionId)).value;
+    const projectRoot = resolveSessionPreparationRoot(session, settings);
+    const pluginEntries = deps.extensionRuntime(sessionId)?.listSkillPathRegistrations?.();
+    const registry = await discoverSessionSkills(
+      projectRoot,
+      deps.defaultConfigHome,
+      settings.skillDirs,
+      pluginEntries,
+    );
+
+    const lookup = registry.findExact({
+      origin: skillInput.target.origin,
+      ...(skillInput.target.provider !== undefined ? { provider: skillInput.target.provider } : {}),
+      key: skillInput.target.key,
+    });
+    if (lookup.status === 'not_found') {
+      if (registry.discoveryIncomplete) {
+        throw Object.assign(
+          new Error(`Skill "${skillInput.target.key}" could not be verified because discovery was incomplete.`),
+          { code: 'skill_registry_unavailable' as const },
+        );
+      }
+      throw Object.assign(
+        new Error(`Skill "${skillInput.target.key}" was not found.`),
+        { code: 'skill_not_found' as const },
+      );
+    }
+    if (allowedSkills !== undefined && !allowedSkills.includes(skillInput.target.key)) {
+      throw Object.assign(
+        new Error(`Skill "${skillInput.target.key}" is blocked by the current Session policy.`),
+        { code: 'skill_policy_blocked' as const },
+      );
+    }
+    if (lookup.status === 'ambiguous') {
+      throw Object.assign(
+        new Error(`Skill "${skillInput.target.key}" matched multiple implementations.`),
+        { code: 'skill_ambiguous' as const },
+      );
+    }
+
+    const { candidate } = lookup;
+    let skill: Skill;
+    let revision: string;
+    try {
+      skill = await registry.loadCandidate(candidate);
+      revision = await computeSkillRevision(skill, {
+        origin: candidate.origin,
+        ...(candidate.provider !== undefined ? { providerId: candidate.provider } : {}),
+        key: candidate.key,
+      });
+    } catch (cause: unknown) {
+      throw Object.assign(
+        new Error(`Skill "${skillInput.target.key}" could not be read for verification.`),
+        { code: 'skill_registry_unavailable' as const, cause },
+      );
+    }
+
+    const liveCheck = evidenceStore.verify({
+      evidence: skillInput.evidence,
+      sessionId,
+      principalId,
+      ...(subject !== undefined ? { subject } : {}),
+      target: skillInput.target,
+      live: {
+        canonicalSkillRoot: candidate.canonicalRoot,
+        revision,
+        ...(candidate.registrationGeneration !== undefined
+          ? { registrationGeneration: candidate.registrationGeneration }
+          : {}),
+      },
+    });
+    if (!liveCheck.ok) {
+      throw Object.assign(
+        new Error(skillEvidenceFailureMessage(liveCheck.reason)),
+        { code: liveCheck.reason },
+      );
+    }
+
+    const exactBinding: KodaXSkillInvocationExactBinding = {
+      target: {
+        kind: 'skill',
+        origin: candidate.origin,
+        ...(candidate.provider !== undefined ? { provider: candidate.provider } : {}),
+        key: candidate.key,
+      },
+      expectedRevision: revision,
+      canonicalRoot: candidate.canonicalRoot,
+    };
+    const preparationInput = {
+      projectRoot,
+      name: skill.name,
+      argumentsText: text,
+      sessionId,
+    };
+    const prepared = await expandRuntimeSkill(skill, preparationInput, {
+      workingDirectory: projectRoot,
+      projectRoot,
+      sessionId,
+      disableDynamicContext: true,
+    });
+    const skillInvocation = {
+      ...prepared.invocation.skillInvocation,
+      exactBinding,
+    };
+    pinVerifiedSkillInvocation(skillInvocation, skill);
+    const model = resolveSkillModelOverride(settings.provider ?? deps.defaultProvider ?? '', prepared.invocation.model);
+    return {
+      prompt: text.trim().length > 0 ? text : `/skill:${skill.name}`,
+      ...(model !== undefined ? { model } : {}),
+      skillInvocation,
+      async prepare(options, signal) {
+        signal.throwIfAborted();
+        const dynamicContextDisabled = options.skillDynamicContext?.disable === true
+          || options.context?.skillExecution?.dynamicContext === false
+          || options.skillDynamicContext?.execute === undefined;
+        const expanded = await expandRuntimeSkill(skill, preparationInput, {
+          workingDirectory: options.context?.executionCwd ?? projectRoot,
+          projectRoot,
+          sessionId,
+          disableDynamicContext: dynamicContextDisabled,
+          executeDynamicContext: dynamicContextDisabled ? undefined : options.skillDynamicContext?.execute,
+        });
+        signal.throwIfAborted();
+        Object.assign(options.context!.skillInvocation!, {
+          ...expanded.invocation.skillInvocation,
+          exactBinding,
+        });
+        pinVerifiedSkillInvocation(options.context!.skillInvocation!, skill);
       },
     };
   };
@@ -322,6 +515,7 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
     resolveSkillInput,
     assertProductExecutionMode,
     prepareSkillInput,
+    prepareExactSkillInput,
     withdrawPendingVisualInput,
     releaseSteerInput,
     commitVisualWithdrawal,

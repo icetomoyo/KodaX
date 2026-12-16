@@ -595,7 +595,9 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
       interruptInputOpen: false,
       result,
       start: {
-        ...(settings.skillDirs?.length && !options.context?.skillRegistry ? {
+        ...((settings.skillDirs?.length
+          || (recovery !== undefined && options.context?.skillInvocation?.exactBinding !== undefined))
+          && !options.context?.skillRegistry ? {
           skillRegistry: await discoverSessionSkills(
             runWorkspaceRoot ?? process.cwd(),
             deps.defaultConfigHome,

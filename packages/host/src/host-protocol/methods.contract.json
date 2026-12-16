@@ -16365,8 +16365,7 @@
           "maxLength": 256
         },
         "text": {
-          "type": "string",
-          "pattern": "\\S"
+          "type": "string"
         },
         "delivery": {
           "type": "string",
@@ -16541,6 +16540,56 @@
           },
           "additionalProperties": false
         },
+        "skill": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "skill"
+                },
+                "origin": {
+                  "type": "string",
+                  "enum": [
+                    "builtin",
+                    "extension",
+                    "user",
+                    "project",
+                    "session"
+                  ]
+                },
+                "provider": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$"
+                },
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$"
+                }
+              },
+              "required": [
+                "kind",
+                "origin",
+                "key"
+              ],
+              "additionalProperties": false
+            },
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "target",
+            "evidence"
+          ],
+          "additionalProperties": false
+        },
         "_meta": {
           "type": "object",
           "propertyNames": {
@@ -16551,8 +16600,7 @@
       },
       "required": [
         "requestId",
-        "sessionId",
-        "text"
+        "sessionId"
       ],
       "additionalProperties": false
     },

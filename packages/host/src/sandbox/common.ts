@@ -58,6 +58,8 @@ export interface CreateSkillScriptRunnerInput {
   readonly network:
     | { readonly mode: 'deny' }
     | { readonly mode: 'allowlist'; readonly origins: readonly string[] };
+  /** Verified Skill snapshots keyed by skill name to avoid re-resolving by name (FEATURE_344). */
+  readonly pinnedSkills?: ReadonlyMap<string, Skill>;
 }
 
 interface AdmittedScript {
@@ -499,7 +501,7 @@ async function copySkillSnapshot(skill: Skill, root: string): Promise<void> {
 export async function snapshotAdmissions(input: CreateSkillScriptRunnerInput, root: string): Promise<Map<string, AdmittedScript>> {
   const scripts = new Map<string, AdmittedScript>();
   for (const [skillName, rawPaths] of Object.entries(input.admissions)) {
-    const skill = await input.registry.loadFull(skillName);
+    const skill = input.pinnedSkills?.get(skillName) ?? await input.registry.loadFull(skillName);
     const available = new Map((skill.scripts ?? []).map((file) => [
       `scripts/${canonicalRelative(file.relativePath, `Skill ${skillName} script`)}`, file,
     ]));

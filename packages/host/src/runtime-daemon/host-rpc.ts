@@ -752,11 +752,16 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
   },
 
   'input.submit': async ({
-    requestId, sessionId, text, delivery, targetRunId, localAttachments, attachments, budget, prompt, leases,
+    requestId, sessionId, text, delivery, targetRunId, localAttachments, attachments, budget, prompt, leases, skill,
   }, caller) => {
     if ((delivery === 'steer' || delivery === 'redirect') && targetRunId === undefined) {
       throw new HostProtocolError('invalid_params', 'A steer or redirect input names the Run it acts on.', {
         reason: 'target_run_required',
+      });
+    }
+    if (skill !== undefined && delivery !== undefined && delivery !== 'immediate') {
+      throw new HostProtocolError('invalid_params', 'Skill submissions only support immediate delivery.', {
+        reason: 'skill_delivery_not_allowed',
       });
     }
     const runOptions = budget === undefined && prompt === undefined ? undefined : defined({ budget, prompt });
@@ -773,7 +778,7 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     const accepted = await productExecution(caller, 'input.submit', defined({ sessionId, authorization }), async ({ runtime }) => {
       await admittedSide(runtime, sessionId);
       return runtime.runs.acceptInput(defined({
-        sessionId, inputId: requestId, text, delivery, targetRunId, runOptions,
+        sessionId, inputId: requestId, text: text ?? '', delivery, targetRunId, runOptions, skill,
         // An attachment keeps the name the client gave it, which the engine's type leaves out.
         inputArtifacts: inputArtifacts.length > 0 ? inputArtifacts as ClientSubmitInput['inputArtifacts'] : undefined,
       }));

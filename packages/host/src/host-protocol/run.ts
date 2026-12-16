@@ -10,6 +10,7 @@ import {
   HostPath, hostCommandParams, hostList, hostParams, hostResult, type HostMethodRegistry,
 } from './schema.js';
 import { BlobAttachment } from './blob.js';
+import { SkillTarget } from './catalog.js';
 import { RunLeases } from './lease.js';
 import { PromptSpec, RunBudget, RunEndStatus, SessionRef } from './session.js';
 
@@ -34,6 +35,12 @@ const Input = z.object({
 
 /** `steer` and `redirect` act on a Run in progress, so they name it in `targetRunId`. */
 export const Delivery = z.enum(['immediate', 'after_turn', 'steer', 'redirect']);
+
+/** Exact Skill binding verified against short-lived `skill.resolve` evidence (`kodax/2` revision 9). */
+const SubmitSkill = z.strictObject({
+  target: SkillTarget,
+  evidence: z.string().min(1).max(256),
+});
 
 /** A file on the Host's own machine that the input refers to. */
 export const LocalAttachment = z.strictObject({
@@ -198,7 +205,8 @@ export const RUN_METHODS = {
     plane: 'data',
     params: hostCommandParams({
       sessionId: SessionRef,
-      text: z.string().regex(/\S/),
+      /** Required non-empty text when `skill` is omitted; optional pure-data arguments when `skill` is set. */
+      text: z.string().optional(),
       delivery: Delivery.optional(),
       targetRunId: RunRef.optional(),
       localAttachments: z.array(LocalAttachment).min(1).max(32).optional(),
@@ -212,6 +220,33 @@ export const RUN_METHODS = {
        */
       prompt: PromptSpec.optional(),
       leases: RunLeases.optional(),
+      /** Exact Skill invocation bound to short-lived `skill.resolve` evidence (`kodax/2` revision 9). */
+      skill: SubmitSkill.optional(),
+    }).superRefine((params, ctx) => {
+      if (params.skill === undefined) {
+        if (typeof params.text !== 'string' || !/\S/.test(params.text)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['text'],
+            message: 'text must be a non-empty string when skill is omitted.',
+          });
+        }
+        return;
+      }
+      if (params.delivery !== undefined && params.delivery !== 'immediate') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['delivery'],
+          message: 'skill submissions only support immediate delivery (omit delivery or pass "immediate").',
+        });
+      }
+      if (params.targetRunId !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['targetRunId'],
+          message: 'skill submissions cannot specify targetRunId.',
+        });
+      }
     }),
     restricted: { localAttachments: 'local', budget: 'trusted', prompt: 'trusted', leases: 'trusted' },
     result: hostResult({ input: Input }),
