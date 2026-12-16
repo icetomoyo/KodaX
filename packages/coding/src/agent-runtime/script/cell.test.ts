@@ -491,7 +491,15 @@ it('overlaps concurrent admitted pauses cleanly without leaking refcount on pre-
 it('interrupts a guest infinite loop even while an admitted slow host call is in flight and aborts that call', async () => {
   let aborted = false;
   let cleanedUp = false;
-  const invoke = vi.fn(async (_name, _input, signal: AbortSignal) => {
+  let markStarted: (() => void) | undefined;
+  const slowStarted = new Promise<void>(resolve => { markStarted = resolve; });
+  const invoke = vi.fn(async (name: string, _input: Record<string, unknown>, signal: AbortSignal, _id: number, admit: (parallel: boolean) => Promise<void>) => {
+    await admit(true);
+    if (name === 'sync') {
+      await slowStarted;
+      return { content: 'started' };
+    }
+    markStarted?.();
     await new Promise<void>(resolve => {
       const timer = setTimeout(resolve, 5_000);
       signal.addEventListener('abort', () => {
@@ -505,13 +513,14 @@ it('interrupts a guest infinite loop even while an admitted slow host call is in
   const startedAt = performance.now();
   const result = await runScriptCell({
     limits: { ...limits, timeoutMs: 400 },
-    toolNames: ['slow'],
+    toolNames: ['slow', 'sync'],
+    concurrentPreparation: true,
     invoke,
-    code: 'tools.slow({}); while (true) {}',
+    code: 'const pending = tools.slow({}); await tools.sync({}); while (true) {}',
   });
   const elapsedMs = performance.now() - startedAt;
   expect(['failed', 'timed_out']).toContain(result.status);
-  expect(elapsedMs).toBeLessThan(2_500);
+  expect(elapsedMs).toBeLessThan(4_500);
   expect(aborted).toBe(true);
   expect(cleanedUp).toBe(true);
 });

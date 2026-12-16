@@ -2,6 +2,9 @@ import { EventEmitter } from 'node:events';
 import React from 'react';
 import { render } from 'ink-testing-library';
 import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('is-in-ci', () => ({ default: false }));
+
 import { render as renderOwnedTui } from './tui.js';
 import {
   SessionPicker,

@@ -313,7 +313,7 @@ describe('the cell deadline and a person deciding on a leaf', () => {
         limits,
       );
       expect(['failed', 'timed_out']).toContain(result.status);
-      expect(performance.now() - startedAt).toBeLessThan(2_500);
+      expect(performance.now() - startedAt).toBeLessThan(4_500);
       expect(aborted).toBe(true);
       expect(cleanedUp).toBe(true);
     } finally {

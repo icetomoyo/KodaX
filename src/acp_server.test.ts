@@ -511,7 +511,7 @@ describe('KodaXAcpServer product client face behaviors (T19)', () => {
     await waitForCondition('ACP permission run registration', async () => {
       const runs = await runtime.runs.list({ sessionId });
       runId = runs[0]?.runId;
-      return runId !== undefined;
+      return runId !== undefined && releaseExecutor !== undefined;
     });
     expect(runId).toBeDefined();
 
@@ -578,7 +578,7 @@ describe('KodaXAcpServer product client face behaviors (T19)', () => {
     await waitForCondition('stale-dialog run registration', async () => {
       const runs = await runtime.runs.list({ sessionId });
       runId = runs[0]?.runId;
-      return runId !== undefined;
+      return runId !== undefined && releaseExecutor !== undefined;
     });
 
     const permissionsRequest = runtime.permissions.request({

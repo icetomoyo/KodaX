@@ -457,8 +457,14 @@ it('uses saved log controls during the next actual stall sidecar execution witho
       await awaitNoteWork(5_000);
       expect(probes.verifier).toBe(before.verifier);
       expect(probes.stall).toBeGreaterThan(before.stall);
+      if (enabled) {
+        await vi.waitFor(() => {
+          expect(seen.join('\n')).toContain('[Stall Sidecar]');
+        });
+      } else {
+        expect(seen.join('\n').includes('[Stall Sidecar]')).toBe(false);
+      }
       expect(seen.join('\n')).not.toContain('[Sidecar Verifier]');
-      expect(seen.join('\n').includes('[Stall Sidecar]')).toBe(enabled);
     } finally { observation.close(); }
   }
 }, 30_000);
