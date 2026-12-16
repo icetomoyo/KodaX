@@ -78,6 +78,11 @@ export function createRunQueue(deps: Pick<RuntimeRunServiceDeps,
       );
     }
     deps.runs.set(record.runId, record);
+    if (record.productBatch) {
+      const batch = record.productBatch;
+      record.productBatch = undefined;
+      productQueue.submitBatch(record.sessionId, batch, record.runId);
+    }
     const queue = queueBySession.get(record.sessionId) ?? [];
     queue.push(record.runId);
     queueBySession.set(record.sessionId, queue);

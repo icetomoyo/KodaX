@@ -272,6 +272,8 @@ export interface RuntimeRunRecord {
   readonly productExecutionKey?: string;
   readonly productSession?: boolean;
   readonly productInput?: { readonly inputId: string; readonly digest: string };
+  /** Queued product input IDs to mark submitted once this Run is durably admitted and registered. */
+  productBatch?: readonly string[];
   /** Initial input already saved by admission, including a low-level draft Run. */
   canonicalInputId?: string;
   readonly runId: string;

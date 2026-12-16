@@ -141,6 +141,11 @@ export function createRunLaunch(deps: Pick<RuntimeRunServiceDeps,
       );
     }
     deps.runs.set(record.runId, record);
+    if (record.productBatch) {
+      const batch = record.productBatch;
+      record.productBatch = undefined;
+      productQueue.submitBatch(record.sessionId, batch, record.runId);
+    }
     deps.bus.emit("run.started", startedStatus, {
       sessionId: record.sessionId,
       runId: record.runId,

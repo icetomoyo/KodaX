@@ -524,6 +524,7 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
       ...(productInput !== undefined && inputDigest !== undefined
         ? { productInput: { inputId: productInput.inputId, digest: inputDigest } }
         : {}),
+      ...(trustedInput.productBatch !== undefined ? { productBatch: trustedInput.productBatch } : {}),
       phase: isQueued ? "queued" : "running",
       ...((execution?.key !== undefined || input.credential !== undefined || input.hostTools !== undefined
         || trustedInput.providerCredentialAccess !== undefined)
@@ -708,7 +709,6 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
       });
       if (!found) throw new Error(`Session not found while locking work mode: ${input.sessionId}`);
     }
-    if (trustedInput.productBatch) productQueue.submitBatch(input.sessionId, trustedInput.productBatch, runId);
     if (wake) wakeInbox.delivered(input.sessionId, wake.ids, true);
     // The user spoke: what a Stop or the limit held joins this turn at its first step.
     else if (productInput !== undefined && !recovery) wakeInbox.userInput(input.sessionId);
