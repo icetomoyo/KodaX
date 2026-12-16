@@ -149,12 +149,34 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
       resolve(result);
     };
     deadline = createCellDeadline(input.limits.timeoutMs, () => finish({ status: 'timed_out', error: 'Script deadline exceeded; inspect the settled calls before retrying.' }));
+    // Pause guest deadline during worker/tsx/QuickJS bootstrap so timeoutMs counts
+    // guest execution only (ADR-109); bound bootstrap itself so a hung worker fails closed.
+    let bootPaused = true;
+    deadline.enterPause();
+    const bootTimer = setTimeout(() => {
+      if (bootPaused) finish({ status: 'timed_out', error: 'Script deadline exceeded; inspect the settled calls before retrying.' });
+    }, Math.max(input.limits.timeoutMs, 15_000));
+    const clearBootPause = (): void => {
+      if (!bootPaused) return;
+      bootPaused = false;
+      clearTimeout(bootTimer);
+      deadline.leavePause();
+    };
+    const originalFinish = finish;
+    finish = result => {
+      clearTimeout(bootTimer);
+      originalFinish(result);
+    };
     input.signal?.addEventListener('abort', onAbort, { once: true });
     if (input.signal?.aborted) onAbort();
     worker.on('error', error => finish({ status: 'failed', error: error.message }));
     worker.on('exit', code => finish({ status: 'failed', error: `Script worker exited before completion (${code}).` }));
     worker.on('message', (message: { kind: string; id: number; name: string; input: string; value?: unknown; error?: string; callId?: number; offset?: number }) => {
       if (stopped) return;
+      if (message.kind === 'ready') {
+        clearBootPause();
+        return;
+      }
       if (message.kind === 'store' || message.kind === 'output' || message.kind === 'yield') {
         if (message.kind === 'yield' && yielded) return;
         try { chargeControl(Buffer.byteLength(message.name ?? '') + Buffer.byteLength(typeof message.value === 'string' ? message.value : '')); }

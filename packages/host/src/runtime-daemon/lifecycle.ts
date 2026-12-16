@@ -88,11 +88,13 @@ export async function observeRuntimeDaemonHealth(
       ...(lockOwner !== undefined ? { observedLockOwner: lockOwner } : {}),
     };
   } catch (error: unknown) {
+    const protocolMismatch = error instanceof HostProtocolError && error.reason === 'protocol_mismatch';
     return {
       state,
       pidAlive: readPidAlive(),
-      endpointReachable: isUnauthorized(error),
+      endpointReachable: isUnauthorized(error) || protocolMismatch,
       identityMatches: false,
+      ...(protocolMismatch ? { protocolMismatch: true } : {}),
       ...(lockOwner !== undefined ? { observedLockOwner: lockOwner } : {}),
     };
   }

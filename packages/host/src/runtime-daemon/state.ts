@@ -185,6 +185,8 @@ export interface RuntimeDaemonHealthObservation {
   readonly pidAlive: boolean;
   readonly endpointReachable: boolean;
   readonly identityMatches: boolean;
+  /** True when the live endpoint answered the v2 handshake in an incompatible (pre-v2) protocol. */
+  readonly protocolMismatch?: boolean;
   readonly lockOwnerPidAlive?: boolean;
   readonly observedLockOwner?: RuntimeDaemonLockOwner;
 }

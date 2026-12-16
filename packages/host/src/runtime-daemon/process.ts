@@ -241,6 +241,7 @@ function capFileToTail(file: string, maxBytes: number): void {
 export type RuntimeDaemonStartupFailureReason =
   | "cancelled"
   | "child_exit"
+  | "host_too_old"
   | "identity_mismatch"
   // A Host serving only the program that made it holds the home. Retrying
   // waits for nothing: that program must close, or this client use another home.
@@ -453,7 +454,7 @@ async function ensureSerializedRuntimeDaemonProcess(
   if (options.startupSignal?.aborted) throw runtimeDaemonStartupCancelled();
   if (initial.pidAlive && (initial.state?.status === 'stopping' || initial.state?.status === 'draining')) {
     const owner = initial.observedLockOwner;
-    if (initialHealth === 'mismatch' || owner?.runtimeId !== initial.state.runtimeId
+    if ((initialHealth === 'mismatch' && !initial.protocolMismatch) || owner?.runtimeId !== initial.state.runtimeId
       || owner.pid !== initial.state.pid || owner.kind !== 'daemon') {
       throw new RuntimeDaemonStartupError(
         'Cannot confirm the stopping Runtime daemon owner identity.', 'identity_mismatch',
@@ -474,6 +475,13 @@ async function ensureSerializedRuntimeDaemonProcess(
         ? { ...initial, state: initial.state }
         : await waitForReadyRuntimeDaemonOwner(paths, options, initial, observe, startupDeadline);
     return { paths, endpoint: runtimeDaemonEndpointFromState(observation.state), ownsHost: false, observation };
+  }
+  if (initial.protocolMismatch && initial.pidAlive && initial.state) {
+    throw new RuntimeDaemonStartupError(
+      `The Host of this home runs KodaX ${initial.state.version || 'of an unknown version'}, which speaks only an older protocol. `
+      + 'Stop it from that installation, or update that installation.',
+      'host_too_old',
+    );
   }
   if (initialHealth === "unhealthy" || initialHealth === "mismatch") {
     const ownerPid = initial.state?.pid;

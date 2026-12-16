@@ -419,6 +419,7 @@ function failureReason(error: unknown): { readonly reason: string; readonly retr
   if (fields.code === 'daemon_startup_failed') {
     switch (fields.reason) {
       case 'timeout': return { reason: 'startup_timeout', retryable: true };
+      case 'host_too_old': return { reason: 'host_too_old', retryable: false };
       case 'unhealthy': return { reason: 'host_unhealthy', retryable: true };
       case 'identity_mismatch': return { reason: 'host_unhealthy', retryable: false };
       case 'home_private': return { reason: 'home_private', retryable: false };

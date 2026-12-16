@@ -77,6 +77,7 @@ export function createRunQueue(deps: Pick<RuntimeRunServiceDeps,
         record.sessionOrder,
       );
     }
+    deps.runs.set(record.runId, record);
     const queue = queueBySession.get(record.sessionId) ?? [];
     queue.push(record.runId);
     queueBySession.set(record.sessionId, queue);

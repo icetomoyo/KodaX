@@ -1029,4 +1029,39 @@ describe("runtime daemon child startup", () => {
     ).rejects.toMatchObject({ reason: "child_exit" });
     expect(Date.now() - startedAt).toBeLessThan(350);
   });
+
+  it("refuses a live pre-v2 Host with non-retryable host_too_old instead of host_unhealthy", async () => {
+    const homeDir = mkdtempSync(path.join(os.tmpdir(), "kodax-process-host-too-old-"));
+    const localPaths = resolveRuntimeDaemonPathsFromConfigHome(path.join(homeDir, ".kodax"), "default");
+    const preV2State = {
+      runtimeId: "runtime-rc10",
+      profile: "default",
+      pid: process.pid,
+      startedAt: "2026-12-01T00:00:00.000Z",
+      endpoint: process.platform === "win32" ? "\\\\.\\pipe\\kodax-rc10" : "/tmp/kodax-rc10.sock",
+      version: "0.7.97-rc.10",
+      status: "ready" as const,
+    };
+    try {
+      await expect(
+        ensureRuntimeDaemonProcess(
+          { homeDir, startupTimeoutMs: 5_000 },
+          async () => ({
+            state: preV2State,
+            pidAlive: true,
+            endpointReachable: true,
+            identityMatches: false,
+            protocolMismatch: true,
+          }),
+        ),
+      ).rejects.toMatchObject({
+        code: "daemon_startup_failed",
+        reason: "host_too_old",
+        retryable: false,
+      });
+      expect(existsSync(localPaths.rootDir)).toBe(true);
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
 });

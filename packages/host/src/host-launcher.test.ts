@@ -241,6 +241,7 @@ describe('launchLocalHost', () => {
 
   it.each([
     ['timeout', true, 'startup_timeout', true],
+    ['host_too_old', false, 'host_too_old', false],
     ['unhealthy', true, 'host_unhealthy', true],
     ['identity_mismatch', false, 'host_unhealthy', false],
     ['home_private', false, 'home_private', false],

@@ -197,6 +197,8 @@ export async function scriptWorkerMain(): Promise<void> {
         });
       } catch (error) { promise.dispose(); finish({ kind: 'failed', error: String(error) }); }
     });
+    // Notify host that worker bootstrap & QuickJS initialization finished before guest execution starts.
+    port.postMessage({ kind: 'ready' });
     runGuest(() => {
       evaluation = vm.unwrapResult(vm.evalCode(`(async () => JSON.stringify({value: await (async () => {\n${data.code}\n})()}))()`));
       drain();

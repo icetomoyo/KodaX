@@ -110,6 +110,33 @@ describe('runtime daemon lifecycle health checks', () => {
     expect(observation).toMatchObject({ endpointReachable: true, identityMatches: false });
   });
 
+  it('marks a live pre-v2 Host answering in v1 as a reachable protocol mismatch without reclaiming ownership', async () => {
+    const paths = resolveRuntimeDaemonPaths(tempHome(), 'default');
+    const current = state({ version: '0.7.97-rc.10' });
+    writeRuntimeDaemonState(paths, current);
+    expect(tryAcquireRuntimeDaemonLock(paths, owner(current.runtimeId, current.pid))).toBeDefined();
+    const v1Dial: HostRpcDial = async (events) => ({
+      send() {
+        queueMicrotask(() => events.frame(JSON.stringify({ type: 'error', error: { code: 'invalid_request' } })));
+      },
+      close() {
+        events.end();
+      },
+    });
+    const observation = await observeRuntimeDaemonHealth(paths, {
+      isPidAlive: () => true,
+      dial: () => v1Dial,
+    });
+    expect(observation).toMatchObject({
+      state: current,
+      pidAlive: true,
+      endpointReachable: true,
+      identityMatches: false,
+      protocolMismatch: true,
+    });
+    expect(readRuntimeDaemonState(paths)).toEqual(current);
+  });
+
   it('observes the same owner becoming ready during its authenticated probe without repeating OS identity inspection', async () => {
     const paths = resolveRuntimeDaemonPaths(tempHome(), 'default');
     const starting = state({ status: 'starting' });

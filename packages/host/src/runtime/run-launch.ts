@@ -140,6 +140,7 @@ export function createRunLaunch(deps: Pick<RuntimeRunServiceDeps,
         record.sessionOrder,
       );
     }
+    deps.runs.set(record.runId, record);
     deps.bus.emit("run.started", startedStatus, {
       sessionId: record.sessionId,
       runId: record.runId,

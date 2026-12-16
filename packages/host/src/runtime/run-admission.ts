@@ -748,7 +748,6 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
           ...(record.model ? { model: record.model } : {}) });
       }
     }
-    deps.runs.set(runId, record);
     if (isQueued) {
       await enqueue(record);
     } else {
