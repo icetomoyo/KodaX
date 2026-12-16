@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import path from 'node:path';
 import {
   SkillRegistry,
+  comparableCanonicalPath,
   computeSkillRevision,
   emitKodaXDiagnostic,
   type Skill,
@@ -183,11 +183,6 @@ const pinnedVerifiedSkills = new WeakMap<KodaXSkillInvocationContext, Skill>();
  */
 export function pinVerifiedSkillInvocation(invocation: KodaXSkillInvocationContext, skill: Skill): void {
   pinnedVerifiedSkills.set(invocation, skill);
-}
-
-function comparableCanonicalPath(value: string): string {
-  const normalized = path.resolve(value);
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
 async function loadTrustedInvokedSkill(

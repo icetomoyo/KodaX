@@ -1,8 +1,9 @@
 import { currentProductExecution, productExecutionIntentKey, resolveProductExecution, withProductExecution } from '../product-execution-authorization.js';
+import { sameRequester } from '../requester-identity.js';
 import { readRuntimeVisualInputReceipt, runtimeVisualRebindingRecords } from '../runtime-visual-input.js';
 import { inputIntentDigest } from '../session-input-queue.js';
 import { applySessionPolicy, parseRunOptions, parseSessionPolicy } from '../session-policy.js';
-import { isSideId } from '../side-chat.js';
+import { isSideId, sideRequester } from '../side-chat.js';
 import { createRuntimeConflictError, RuntimeContinuationStaleError } from './errors.js';
 import { normalizeSkillTarget } from './skill-resolution-evidence.js';
 import type { RuntimeRunServiceInternal, RuntimeTrustedStartRunInput, RuntimeTrustedSubmitInput } from './internal-types.js';
@@ -166,7 +167,11 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
         }
         const accepted = findAcceptedInput(productInput.sessionId, productInput.inputId);
         if (accepted !== undefined) {
-          if (accepted.productInput?.digest !== inputIntentDigest(productInput, productExecutionIntentKey(currentProductExecution()))) {
+          const requester = currentProductExecution() ?? sideRequester.getStore();
+          if (
+            !sameRequester(accepted.origin, requester)
+            || accepted.productInput?.digest !== inputIntentDigest(productInput, productExecutionIntentKey(currentProductExecution()))
+          ) {
             throw Object.assign(
               createRuntimeConflictError("Input ID already belongs to a different intent.", 0),
               { data: { reason: "request_id_reused" } },
@@ -298,7 +303,11 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
       deps.ensureOpen();
       const record = findAcceptedInput(input.sessionId, input.inputId);
       if (record === undefined) return undefined;
-      if (record.productInput?.digest !== inputIntentDigest(input, productExecutionIntentKey(currentProductExecution()))) {
+      const requester = currentProductExecution() ?? sideRequester.getStore();
+      if (
+        !sameRequester(record.origin, requester)
+        || record.productInput?.digest !== inputIntentDigest(input, productExecutionIntentKey(currentProductExecution()))
+      ) {
         throw createRuntimeConflictError('Input ID already belongs to a different intent.', 0);
       }
       return record.runId;

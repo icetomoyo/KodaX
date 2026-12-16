@@ -4,6 +4,12 @@
  * one does not break an older client.
  */
 import { z } from 'zod/v4';
+import {
+  SKILL_KEY_MAX_LENGTH,
+  SKILL_KEY_PATTERN,
+  SKILL_PROVIDER_ID_PATTERN,
+  validateSkillTarget,
+} from '@kodax-ai/agent';
 
 import { hostList, hostParams, hostResult, type HostMethodRegistry } from './schema.js';
 import { PROJECT_CHOICE_RESTRICTED, ProjectChoice, SessionRef } from './session.js';
@@ -78,10 +84,6 @@ const skillText = <File extends z.ZodType>(file: File) => Skill.extend({
   resources: z.array(file).optional(),
 });
 
-const BUILTIN_SKILL_PROVIDER = 'kodax.builtin';
-const SKILL_PROVIDER_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/;
-const SKILL_KEY_PATTERN = /^[^\s\x00-\x1f\x7f-\x9f]+$/;
-
 /** Channel-stratified Skill origin for exact resolution (`kodax/2` revision 9). */
 export const SkillOrigin = z.enum(['builtin', 'extension', 'user', 'project', 'session']);
 
@@ -93,38 +95,19 @@ const SkillTargetShape = {
    * `extension`: required non-reserved provider id.
    * `user` | `project` | `session`: forbidden.
    */
-  provider: z.string().regex(SKILL_PROVIDER_PATTERN).optional(),
+  provider: z.string().regex(SKILL_PROVIDER_ID_PATTERN).optional(),
   /** Stable Skill key (SKILL.md canonical name, 1..128 non-whitespace non-control chars). */
-  key: z.string().min(1).max(128).regex(SKILL_KEY_PATTERN),
+  key: z.string().min(1).max(SKILL_KEY_MAX_LENGTH).regex(SKILL_KEY_PATTERN),
 };
 
 /** Exact Skill target with strict origin/provider validation. */
 export const SkillTarget = z.strictObject(SkillTargetShape).superRefine((target, ctx) => {
-  if (target.origin === 'builtin') {
-    if (target.provider !== undefined && target.provider !== BUILTIN_SKILL_PROVIDER) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['provider'],
-        message: `builtin skill targets must omit provider or set it to "${BUILTIN_SKILL_PROVIDER}".`,
-      });
-    }
-    return;
-  }
-  if (target.origin === 'extension') {
-    if (target.provider === undefined || target.provider === BUILTIN_SKILL_PROVIDER) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['provider'],
-        message: `extension skill targets require a non-reserved provider (not "${BUILTIN_SKILL_PROVIDER}").`,
-      });
-    }
-    return;
-  }
-  if (target.provider !== undefined) {
+  const validated = validateSkillTarget(target);
+  if (!validated.ok) {
     ctx.addIssue({
       code: 'custom',
-      path: ['provider'],
-      message: `${target.origin} skill targets must not specify provider.`,
+      path: [validated.field],
+      message: validated.message,
     });
   }
 });

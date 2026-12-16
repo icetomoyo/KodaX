@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import {
+  computeSkillRevision,
   createAgent,
+  registerPluginSkillPath,
   type ToolGuardrail,
 } from '@kodax-ai/agent';
 import { registerTool } from '@kodax-ai/coding';
@@ -428,5 +430,62 @@ describe('FEATURE_269 Runtime host tool authorization', () => {
       workspace: { mode: 'managed' },
       toolPolicy: policy({ hostTools: ['1host'] }),
     })).rejects.toThrow(/valid host tool names/i);
+  });
+
+  it('preserves extension providerId provenance when computing bound skill revisions', async () => {
+    const extSkillRoot = path.join(home, 'ext-bound-skills');
+    const skillDir = path.join(extSkillRoot, 'bound-ext-skill');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(path.join(skillDir, 'SKILL.md'), [
+      '---',
+      'name: bound-ext-skill',
+      'description: Extension skill with verified providerId',
+      '---',
+      'Follow extension instructions.',
+    ].join('\n'));
+    writeAgent({ tools: '[read, skill]', skills: '[bound-ext-skill]' });
+
+    const disposePlugin = registerPluginSkillPath(extSkillRoot, {
+      providerId: 'org.example.bound',
+      label: 'bound.mjs',
+      registrationGeneration: 1,
+    });
+    const service = createRuntimeAgentBindingService(host());
+    const owner = await service.openOwnerSession();
+    try {
+      const binding = await service.bindLocal({
+        ownerSessionId: owner.ownerSessionId,
+        ref: { source: 'markdown:user', name: 'office-agent' },
+        workspace: { mode: 'fixed', root: workspace },
+        toolPolicy: policy(),
+      });
+      await service.startLocal({
+        ownerSessionId: owner.ownerSessionId,
+        bindingId: binding.bindingId,
+        expectedConfigurationRevision: binding.configurationRevision,
+        expectedExecutionPolicyRevision: binding.executionPolicyRevision,
+        sessionId: 'bound-ext-session',
+        input: { type: 'text', text: 'Run bound ext skill.' },
+      });
+      const loaded = await starts[0]!.options!.context!.skillRegistry!.loadFull('bound-ext-skill');
+      const expectedWithProvider = await computeSkillRevision(loaded, {
+        origin: 'extension',
+        providerId: 'org.example.bound',
+        key: 'bound-ext-skill',
+      });
+      const withoutProvider = await computeSkillRevision(loaded, {
+        origin: 'extension',
+        key: 'bound-ext-skill',
+      });
+      expect(binding.effectiveSkills).toEqual([{
+        name: 'bound-ext-skill',
+        source: 'plugin',
+        revision: expectedWithProvider,
+      }]);
+      expect(binding.effectiveSkills[0]!.revision).not.toBe(withoutProvider);
+    } finally {
+      await service.closeOwnerSession(owner.ownerSessionId);
+      disposePlugin();
+    }
   });
 });

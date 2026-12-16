@@ -144,6 +144,8 @@ export type SkillVerification = 'verified' | 'local_unverified';
 
 export const BUILTIN_SKILL_PROVIDER_ID = 'kodax.builtin' as const;
 export const SKILL_PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+export const SKILL_KEY_MAX_LENGTH = 128;
+export const SKILL_KEY_PATTERN = /^[^\s\x00-\x1f\x7f-\x9f]+$/;
 
 export function isValidSkillProviderId(value: unknown): value is string {
   return typeof value === 'string' && SKILL_PROVIDER_ID_PATTERN.test(value);
@@ -151,6 +153,120 @@ export function isValidSkillProviderId(value: unknown): value is string {
 
 export function isValidExtensionProviderId(value: unknown): value is string {
   return isValidSkillProviderId(value) && value !== BUILTIN_SKILL_PROVIDER_ID;
+}
+
+export interface SkillTargetInput {
+  readonly kind?: 'skill';
+  readonly origin: SkillOrigin;
+  readonly provider?: string;
+  readonly key: string;
+}
+
+export interface NormalizedSkillTarget {
+  readonly kind: 'skill';
+  readonly origin: SkillOrigin;
+  readonly provider?: string;
+  readonly key: string;
+}
+
+export type SkillTargetValidationResult =
+  | { readonly ok: true; readonly target: NormalizedSkillTarget }
+  | { readonly ok: false; readonly field: 'kind' | 'origin' | 'provider' | 'key'; readonly message: string };
+
+/**
+ * Single source of truth for `(origin, provider?, key)` validation and normalization:
+ * - `builtin`: omits `provider` or sets `'kodax.builtin'`, normalized to `'kodax.builtin'`.
+ * - `extension`: requires a valid non-reserved `provider` (not `'kodax.builtin'`).
+ * - `user` | `project` | `session`: forbids `provider`.
+ */
+export function validateSkillTarget(target: SkillTargetInput): SkillTargetValidationResult {
+  if (target.kind !== undefined && target.kind !== 'skill') {
+    return { ok: false, field: 'kind', message: 'Skill target kind must be "skill".' };
+  }
+  if (
+    typeof target.key !== 'string'
+    || target.key.length < 1
+    || target.key.length > SKILL_KEY_MAX_LENGTH
+    || !SKILL_KEY_PATTERN.test(target.key)
+  ) {
+    return {
+      ok: false,
+      field: 'key',
+      message: 'Skill target key must be 1..128 characters with no whitespace or control characters.',
+    };
+  }
+  if (target.origin === 'builtin') {
+    if (target.provider !== undefined && target.provider !== BUILTIN_SKILL_PROVIDER_ID) {
+      return {
+        ok: false,
+        field: 'provider',
+        message: `builtin skill targets must omit provider or set it to "${BUILTIN_SKILL_PROVIDER_ID}".`,
+      };
+    }
+    return {
+      ok: true,
+      target: {
+        kind: 'skill',
+        origin: 'builtin',
+        provider: BUILTIN_SKILL_PROVIDER_ID,
+        key: target.key,
+      },
+    };
+  }
+  if (target.origin === 'extension') {
+    if (!isValidExtensionProviderId(target.provider)) {
+      return {
+        ok: false,
+        field: 'provider',
+        message: `extension skill targets require a valid non-reserved provider (not "${BUILTIN_SKILL_PROVIDER_ID}").`,
+      };
+    }
+    return {
+      ok: true,
+      target: {
+        kind: 'skill',
+        origin: 'extension',
+        provider: target.provider,
+        key: target.key,
+      },
+    };
+  }
+  if (target.origin === 'user' || target.origin === 'project' || target.origin === 'session') {
+    if (target.provider !== undefined) {
+      return {
+        ok: false,
+        field: 'provider',
+        message: `${target.origin} skill targets must not specify provider.`,
+      };
+    }
+    return {
+      ok: true,
+      target: {
+        kind: 'skill',
+        origin: target.origin,
+        key: target.key,
+      },
+    };
+  }
+  return {
+    ok: false,
+    field: 'origin',
+    message: `Unsupported skill origin: ${String(target.origin)}.`,
+  };
+}
+
+/**
+ * Validates and normalizes a Skill target, throwing an `invalid_params` error on failure.
+ */
+export function normalizeSkillTarget(target: SkillTargetInput & { readonly kind: 'skill' }): NormalizedSkillTarget {
+  if (target.kind !== 'skill') {
+    throw Object.assign(new Error('Skill target kind must be "skill".'), { code: 'invalid_params' as const });
+  }
+  const validated = validateSkillTarget(target);
+  if (!validated.ok) {
+    throw Object.assign(new Error(validated.message), { code: 'invalid_params' as const });
+  }
+  return validated.target;
 }
 
 export interface SkillProvenance {
@@ -417,6 +533,12 @@ export function physicalSkillRoot(candidate: string): string {
   parts[archive] = `${parts[archive]}.unpacked`;
   const unpacked = parts.join('');
   return existsSync(unpacked) ? unpacked : candidate;
+}
+
+/** Normalizes an already-canonical path for platform-appropriate equality comparisons. */
+export function comparableCanonicalPath(value: string): string {
+  const normalized = path.resolve(value);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
 /**

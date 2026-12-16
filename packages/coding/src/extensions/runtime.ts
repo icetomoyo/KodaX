@@ -21,6 +21,7 @@ import {
 } from '@kodax-ai/llm';
 import {
   BUILTIN_SKILL_PROVIDER_ID,
+  comparableCanonicalPath,
   isValidExtensionProviderId,
   registerPluginSkillPath,
   type PluginSkillPathEntry,
@@ -157,15 +158,14 @@ function getExtensionLabel(entryPath: string): string {
 }
 
 function comparableCanonicalPathSync(targetPath: string): string {
-  let resolved: string;
   try {
-    resolved = typeof realpathSync.native === 'function'
+    const resolved = typeof realpathSync.native === 'function'
       ? realpathSync.native(targetPath)
       : realpathSync(targetPath);
+    return comparableCanonicalPath(resolved);
   } catch {
-    resolved = path.resolve(targetPath);
+    return comparableCanonicalPath(targetPath);
   }
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 interface ExtensionLoadOptions {
@@ -1740,19 +1740,22 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
           ? path.resolve(trimmed)
           : path.resolve(path.dirname(extensionPath), trimmed);
         const canonicalKey = comparableCanonicalPathSync(resolvedSkillPath);
-        const existingRegistration = registeredSkillCanonicalPaths.get(canonicalKey);
-        if (existingRegistration) {
-          existingRegistration.refCount += 1;
+        const createRefRelease = (state: { refCount: number; unregister: () => void }): (() => void) => {
           let disposed = false;
           return () => {
             if (disposed) return;
             disposed = true;
-            existingRegistration.refCount -= 1;
-            if (existingRegistration.refCount <= 0) {
+            state.refCount -= 1;
+            if (state.refCount <= 0) {
               registeredSkillCanonicalPaths.delete(canonicalKey);
-              existingRegistration.unregister();
+              state.unregister();
             }
           };
+        };
+        const existingRegistration = registeredSkillCanonicalPaths.get(canonicalKey);
+        if (existingRegistration) {
+          existingRegistration.refCount += 1;
+          return createRefRelease(existingRegistration);
         }
 
         const registrationId = `skill:${++this.nextRecordId}`;
@@ -1788,16 +1791,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
           unregister();
         });
 
-        let disposed = false;
-        return () => {
-          if (disposed) return;
-          disposed = true;
-          state.refCount -= 1;
-          if (state.refCount <= 0) {
-            registeredSkillCanonicalPaths.delete(canonicalKey);
-            unregister();
-          }
-        };
+        return createRefRelease(state);
       },
       registerAgent: async (name, content) => {
         // FEATURE_191 — `(name, content)` is the extension-author-friendly

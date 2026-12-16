@@ -1171,4 +1171,107 @@ describe('FEATURE_344 S04 black-box acceptance, counterexamples, and compatibili
     })).rejects.toMatchObject({ kodaxCode: 'invalid_params' });
     expect(rev8StubRuns).toBe(0);
   }, 60_000);
+
+  it('rejects cross-subject idempotent replay of an accepted exact-skill requestId while letting the same subject recover its receipt on reconnect', async () => {
+    const root = await createTempRoot('kodax-f344-s04-replay-');
+    const home = path.join(root, 'home');
+    const workspaceRoot = path.join(root, 'workspace');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(workspaceRoot, { recursive: true });
+
+    const { providerName, turns } = createScriptedProvider();
+    writeSkill(
+      path.join(workspaceRoot, '.kodax', 'skills', 'audit-check'),
+      'name: audit-check\ndescription: Audit replay isolation',
+      'AUDIT_REPLAY_BODY [$ARGUMENTS]',
+    );
+
+    const runtime = await createKodaXHostRuntime({
+      configHome: home,
+      defaultProvider: providerName,
+    });
+    cleanup.push(() => runtime.close());
+    const workspace = createHostWorkspace(workspaceRoot);
+
+    const { url: hostUrl } = await startWsServer((socket) => {
+      const peer = createRuntimeDaemonHostRpcPeer({
+        protocol: hostRpcProtocol,
+        dispatcher: {
+          role: 'service',
+          runtime,
+        },
+        authenticate: async (auth) => {
+          if (auth?.scheme === 'jwt' && auth.token === 'jwt-caller-a') {
+            return { role: 'service', subject: 'caller-a', expiresAt: Date.now() + 600_000 };
+          }
+          if (auth?.scheme === 'jwt' && auth.token === 'jwt-caller-b') {
+            return { role: 'service', subject: 'caller-b', expiresAt: Date.now() + 600_000 };
+          }
+          throw new HostProtocolError('unauthorized', 'Unknown test credential', { reason: 'invalid_credential' });
+        },
+        limits: { maxFrameBytes: 1024 * 1024 },
+        workspace,
+        send: (frame) => socket.send(frame),
+        disconnect: () => socket.close(),
+        congested: () => false,
+      });
+      socket.on('message', (data) => peer.receive(data.toString('utf8')));
+      socket.on('close', () => peer.close());
+    });
+
+    const clientA = await connectKodaXHost({
+      url: hostUrl,
+      client: { name: 'headless-runner', version: '1.0.0', instanceId: 'runner-a-1' },
+      credential: () => 'jwt-caller-a',
+    });
+    cleanup.push(() => clientA.close());
+
+    const clientB = await connectKodaXHost({
+      url: hostUrl,
+      client: { name: 'headless-runner', version: '1.0.0', instanceId: 'runner-b-1' },
+      credential: () => 'jwt-caller-b',
+    });
+    cleanup.push(() => clientB.close());
+
+    const { session } = await clientA.call('session.create', {
+      requestId: createRequestId(),
+      project: '.',
+    });
+
+    const target = { kind: 'skill' as const, origin: 'project' as const, key: 'audit-check' };
+    const resolvedA = await clientA.call('skill.resolve', { sessionId: session.id, target });
+    expect(resolvedA.state).toBe('ready');
+
+    const sharedRequestId = 'req-replay-exact-001';
+    const submitPayload = {
+      requestId: sharedRequestId,
+      sessionId: session.id,
+      text: 'quarter-4',
+      skill: { target, evidence: resolvedA.evidence! },
+    };
+
+    const first = await clientA.call('input.submit', submitPayload);
+    expect(first.input.state).toBe('submitted');
+    expect(first.input.runId).toBeDefined();
+    const waited = await clientA.call('run.wait', { runId: first.input.runId!, timeoutMs: 30_000 });
+    expect(waited.run.outcome?.status).toBe('completed');
+    expect(turns).toHaveLength(1);
+
+    // Different subject replaying caller-a's accepted requestId + identical payload MUST be refused
+    await expect(clientB.call('input.submit', submitPayload))
+      .rejects.toMatchObject({ kodaxCode: 'conflict', reason: 'request_id_reused' });
+
+    // Same subject on the same connection recovers its own receipt with 0 extra runs
+    expect(await clientA.call('input.submit', submitPayload)).toEqual(first);
+
+    // Same subject reconnecting with a new client instance recovers its own receipt with 0 extra runs
+    const clientAReconnected = await connectKodaXHost({
+      url: hostUrl,
+      client: { name: 'headless-runner', version: '1.0.0', instanceId: 'runner-a-2' },
+      credential: () => 'jwt-caller-a',
+    });
+    cleanup.push(() => clientAReconnected.close());
+    expect(await clientAReconnected.call('input.submit', submitPayload)).toEqual(first);
+    expect(turns).toHaveLength(1);
+  }, 60_000);
 });

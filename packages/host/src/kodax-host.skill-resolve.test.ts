@@ -273,11 +273,11 @@ describe('kodax/2 rev 9 skill.resolve black-box contract (FEATURE_344 S02)', () 
     expect(sessionOnlyResolved.state).toBe('ready');
     expect(sessionOnlyResolved.resolved?.provenance).toEqual({ origin: 'session', verification: 'local_unverified' });
 
-    // 7. Policy-blocked skill: omits resolved/evidence/expiresAt completely
+    // 7. Policy-blocked skill: omits resolved/evidence/expiresAt completely and prevents existence oracle
     const { session: restrictedSession } = await client.call('session.create', {
       requestId: createRequestId(),
       projectRoot: workspaceA,
-      policy: { skills: ['only-in-a'] },
+      policy: { skills: ['only-in-a', 'allowed-but-missing'] },
     });
     const blocked = await client.call('skill.resolve', {
       sessionId: restrictedSession.id,
@@ -285,11 +285,17 @@ describe('kodax/2 rev 9 skill.resolve black-box contract (FEATURE_344 S02)', () 
     });
     expect(blocked).toEqual({ state: 'policy_blocked', scope: 'session' });
 
-    const missingInRestricted = await client.call('skill.resolve', {
+    const excludedNonexistent = await client.call('skill.resolve', {
       sessionId: restrictedSession.id,
-      target: { kind: 'skill', origin: 'project', key: 'does-not-exist' },
+      target: { kind: 'skill', origin: 'project', key: 'nonexistent-secret-skill' },
     });
-    expect(missingInRestricted).toEqual({ state: 'not_found', scope: 'session' });
+    expect(excludedNonexistent).toEqual({ state: 'policy_blocked', scope: 'session' });
+
+    const allowedMissing = await client.call('skill.resolve', {
+      sessionId: restrictedSession.id,
+      target: { kind: 'skill', origin: 'project', key: 'allowed-but-missing' },
+    });
+    expect(allowedMissing).toEqual({ state: 'not_found', scope: 'session' });
 
     // 8. Side chat -> unsupported_in_scope
     const { session: side } = await client.call('session.side.open', {

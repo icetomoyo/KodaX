@@ -9,7 +9,7 @@ import { inputIntentDigest } from '../session-input-queue.js';
 import { applySessionPolicy, parseRunOptions, parseSessionPolicy, sessionPolicyLimits } from '../session-policy.js';
 import { SESSION_WAKE_SOURCE } from '../session-wake.js';
 import { usableSessionRoots } from '../session-writable-roots.js';
-import { isSideId, SIDE_INSTRUCTIONS, sideCanDeliver, sideLetterRejection, sideToolRuntime } from '../side-chat.js';
+import { isSideId, SIDE_INSTRUCTIONS, sideCanDeliver, sideLetterRejection, sideRequester, sideToolRuntime } from '../side-chat.js';
 import { createRuntimeSessionAutoModeGuardrail } from './auto-mode.js';
 import { readRuntimeConfig } from './config-values.js';
 import { buildEffectiveRuntimeOptions } from './effective-options.js';
@@ -154,7 +154,8 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
     if (productInput !== undefined) {
       const accepted = findAcceptedInput(input.sessionId, productInput.inputId);
       if (accepted !== undefined) {
-        if (accepted.productInput?.digest !== inputDigest) {
+        const requester = trustedInput.origin ?? execution ?? sideRequester.getStore();
+        if (!sameRequester(accepted.origin, requester) || accepted.productInput?.digest !== inputDigest) {
           throw createRuntimeConflictError("Input ID already belongs to a different intent.", 0);
         }
         return {

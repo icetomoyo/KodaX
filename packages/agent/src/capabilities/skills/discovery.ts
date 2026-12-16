@@ -7,7 +7,7 @@
  */
 
 import { readdir, realpath, stat } from 'fs/promises';
-import { join, dirname, resolve } from 'path';
+import { join, dirname } from 'path';
 import type {
   ResolvedSkillSource,
   SkillCandidate,
@@ -19,9 +19,11 @@ import type {
 } from './types.js';
 import {
   BUILTIN_SKILL_PROVIDER_ID,
+  comparableCanonicalPath,
   getDefaultSkillPaths,
   getSkillDiscoverySources,
   isValidExtensionProviderId,
+  validateSkillTarget,
 } from './types.js';
 import { listPluginSkillPathEntries } from './plugin-paths.js';
 import { loadSkillMetadata } from './skill-loader.js';
@@ -102,7 +104,7 @@ function buildSkillCandidate(
 
 function candidateDedupKey(candidate: SkillCandidate): string {
   const owner = candidate.origin === 'extension' ? (candidate.extensionPath ?? '') : '';
-  return `${candidate.origin}\0${candidate.provider ?? ''}\0${candidate.key}\0${comparablePath(candidate.canonicalRoot)}\0${owner}`;
+  return `${candidate.origin}\0${candidate.provider ?? ''}\0${candidate.key}\0${comparableCanonicalPath(candidate.canonicalRoot)}\0${owner}`;
 }
 
 /**
@@ -113,33 +115,16 @@ export function lookupExactSkillCandidate(
   candidates: readonly SkillCandidate[],
   target: SkillExactLookupTarget,
 ): SkillExactLookupResult {
-  const key = target.key;
-  if (!key) {
+  const validated = validateSkillTarget(target);
+  if (!validated.ok) {
     return { status: 'not_found' };
   }
-
-  let expectedProvider: string | undefined;
-  if (target.origin === 'builtin') {
-    if (target.provider !== undefined && target.provider !== BUILTIN_SKILL_PROVIDER_ID) {
-      return { status: 'not_found' };
-    }
-    expectedProvider = BUILTIN_SKILL_PROVIDER_ID;
-  } else if (target.origin === 'extension') {
-    if (!isValidExtensionProviderId(target.provider)) {
-      return { status: 'not_found' };
-    }
-    expectedProvider = target.provider;
-  } else {
-    if (target.provider !== undefined) {
-      return { status: 'not_found' };
-    }
-    expectedProvider = undefined;
-  }
+  const { origin, provider, key } = validated.target;
 
   const matched = candidates.filter((candidate) => (
-    candidate.origin === target.origin
+    candidate.origin === origin
     && candidate.key === key
-    && candidate.provider === expectedProvider
+    && candidate.provider === provider
   ));
 
   if (matched.length === 0) {
@@ -166,7 +151,7 @@ export async function discoverSkills(
   const register = (skill: SkillMetadata) => {
     const selected = skills.get(skill.name);
     if (!selected) skills.set(skill.name, skill);
-    else if (comparablePath(selected.path) !== comparablePath(skill.path)) {
+    else if (comparableCanonicalPath(selected.path) !== comparableCanonicalPath(skill.path)) {
       emitKodaXDiagnostic({ source: 'agent:skills', level: 'warn',
         message: `Skill "${skill.name}" is shadowed by a higher-priority source.`,
         detail: { code: 'skill_shadowed', name: skill.name,
@@ -216,11 +201,6 @@ export async function discoverSkills(
   return { skills, candidates, errors, sourceStamps };
 }
 
-function comparablePath(value: string): string {
-  const normalized = resolve(value);
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
-}
-
 /**
  * Scan a directory for skills
  */
@@ -236,7 +216,7 @@ async function scanSkillDirectory(
     try {
       sourceStamps.set(directory, await readSkillSourceStamp(directory));
       const canonicalRoot = await realpath(directory);
-      const physicalPath = comparablePath(canonicalRoot);
+      const physicalPath = comparableCanonicalPath(canonicalRoot);
       if (visited.has(physicalPath)) return;
       visited.add(physicalPath);
       const entries = await readdir(directory, { withFileTypes: true });

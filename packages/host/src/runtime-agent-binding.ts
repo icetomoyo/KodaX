@@ -384,7 +384,6 @@ async function resolveSkills(input: {
       path.join(input.configHome, 'skills'),
       ...standardUserSkillPaths,
     ],
-    pluginPaths: defaults.pluginPaths,
     builtinPath: defaults.builtinPath,
   });
   await registry.discover();

@@ -10,6 +10,7 @@ import {
   upsertRuntimeCustomProvider,
 } from './config-values.js';
 import { createRuntimeCredentialUnavailableError } from './errors.js';
+import { loadExactSkillCandidate } from './exact-skill-lookup.js';
 import {
   createSkillResolutionEvidenceStore,
   normalizeSkillTarget,
@@ -24,12 +25,11 @@ import type {
 } from './types.js';
 import {
   clearCapabilityCache,
-  computeSkillRevision,
   emitKodaXDiagnostic,
   getDefaultSkillPaths,
   SkillRegistry,
   type PluginSkillPathEntry,
-  type Skill,
+  type SkillCandidate,
 } from '@kodax-ai/agent';
 import { isSameFilesystemPath, type KodaXExtensionRuntime } from '@kodax-ai/coding';
 import type { ClientProviderInfo } from '@kodax-ai/coding/client-contract';
@@ -58,6 +58,31 @@ async function discoverProjectSkills(
   });
   await registry.discover();
   return registry;
+}
+
+function buildResolvedSkill(
+  candidate: SkillCandidate,
+  target: NormalizedSkillTarget,
+  revision: string,
+): NonNullable<RuntimeSkillResolveResult['resolved']> {
+  return {
+    target,
+    description: candidate.metadata.description,
+    ...(candidate.metadata.argumentHint !== undefined ? { argumentHint: candidate.metadata.argumentHint } : {}),
+    menuVisible: candidate.metadata.hideFromCommandMenu !== true,
+    provenance: {
+      origin: candidate.origin,
+      ...(candidate.provider !== undefined ? { provider: candidate.provider } : {}),
+      verification: candidate.verification,
+      ...(candidate.origin === 'extension' && candidate.label !== undefined ? { label: candidate.label } : {}),
+    },
+    revision,
+    eligibility: {
+      explicit: true,
+      model: candidate.metadata.disableModelInvocation !== true,
+    },
+    path: candidate.canonicalRoot,
+  };
 }
 
 export function createRuntimeCatalogService(
@@ -90,77 +115,24 @@ export function createRuntimeCatalogService(
     readonly registry: SkillRegistry;
     readonly target: NormalizedSkillTarget;
     readonly scope: RuntimeSkillResolveScope;
-    readonly allowed?: readonly string[];
     readonly sessionId?: string;
     readonly requester?: RuntimeSkillResolveRequester;
   }): Promise<RuntimeSkillResolveResult> => {
-    const { registry, target, scope, allowed, sessionId, requester } = options;
-    const lookup = registry.findExact({
-      origin: target.origin,
-      ...(target.provider !== undefined ? { provider: target.provider } : {}),
-      key: target.key,
-    });
-
-    if (lookup.status === 'not_found') {
-      return {
-        state: registry.discoveryIncomplete ? 'unavailable' : 'not_found',
-        scope,
-      };
+    const { registry, target, scope, sessionId, requester } = options;
+    const outcome = await loadExactSkillCandidate(registry, target);
+    if (outcome.status !== 'ready') {
+      if (outcome.status === 'unavailable' && outcome.cause !== undefined) {
+        emitKodaXDiagnostic({
+          source: 'host:skill-resolve',
+          level: 'warn',
+          message: `Exact skill resolution could not read candidate "${outcome.candidateKey ?? target.key}".`,
+          detail: outcome.cause instanceof Error ? outcome.cause.message : String(outcome.cause),
+        });
+      }
+      return { state: outcome.status, scope };
     }
 
-    if (allowed !== undefined && !allowed.includes(target.key)) {
-      return { state: 'policy_blocked', scope };
-    }
-
-    if (lookup.status === 'ambiguous') {
-      return { state: 'ambiguous', scope };
-    }
-
-    const { candidate } = lookup;
-    let skill: Skill;
-    let revision: string;
-    try {
-      skill = await registry.loadCandidate(candidate);
-      revision = await computeSkillRevision(skill, {
-        origin: candidate.origin,
-        ...(candidate.provider !== undefined ? { providerId: candidate.provider } : {}),
-        key: candidate.key,
-      });
-    } catch (error: unknown) {
-      emitKodaXDiagnostic({
-        source: 'host:skill-resolve',
-        level: 'warn',
-        message: `Exact skill resolution could not read candidate "${candidate.key}".`,
-        detail: error instanceof Error ? error.message : String(error),
-      });
-      return { state: 'unavailable', scope };
-    }
-
-    const resolvedTarget: NormalizedSkillTarget = {
-      kind: 'skill',
-      origin: candidate.origin,
-      ...(candidate.provider !== undefined ? { provider: candidate.provider } : {}),
-      key: candidate.key,
-    };
-    const resolved = {
-      target: resolvedTarget,
-      description: candidate.metadata.description,
-      ...(candidate.metadata.argumentHint !== undefined ? { argumentHint: candidate.metadata.argumentHint } : {}),
-      menuVisible: candidate.metadata.hideFromCommandMenu !== true,
-      provenance: {
-        origin: candidate.origin,
-        ...(candidate.provider !== undefined ? { provider: candidate.provider } : {}),
-        verification: candidate.verification,
-        ...(candidate.origin === 'extension' && candidate.label !== undefined ? { label: candidate.label } : {}),
-      },
-      revision,
-      eligibility: {
-        explicit: true,
-        model: candidate.metadata.disableModelInvocation !== true,
-      },
-      path: candidate.canonicalRoot,
-    };
-
+    const resolved = buildResolvedSkill(outcome.candidate, outcome.target, outcome.revision);
     if (scope !== 'session' || sessionId === undefined) {
       return { state: 'ready', scope, resolved };
     }
@@ -170,11 +142,11 @@ export function createRuntimeCatalogService(
       sessionId,
       principalId: activeRequester?.principalId ?? 'embedded',
       ...(activeRequester?.subject !== undefined ? { subject: activeRequester.subject } : {}),
-      target: resolvedTarget,
-      canonicalSkillRoot: candidate.canonicalRoot,
-      revision,
-      ...(candidate.registrationGeneration !== undefined
-        ? { registrationGeneration: candidate.registrationGeneration }
+      target: outcome.target,
+      canonicalSkillRoot: outcome.candidate.canonicalRoot,
+      revision: outcome.revision,
+      ...(outcome.candidate.registrationGeneration !== undefined
+        ? { registrationGeneration: outcome.candidate.registrationGeneration }
         : {}),
     });
 
@@ -285,12 +257,15 @@ export function createRuntimeCatalogService(
         if (isSideId(input.sessionId)) {
           return { state: 'unsupported_in_scope', scope };
         }
+        // Check session.policy.skills before discovery to prevent host skill existence oracles.
+        if (allowed !== undefined && !allowed.includes(target.key)) {
+          return { state: 'policy_blocked', scope };
+        }
         const registry = await discoverSessionSkills(root, configHome, dirs, pluginEntries);
         return resolveFromRegistry({
           registry,
           target,
           scope,
-          allowed,
           sessionId: input.sessionId,
           requester: input.requester,
         });
