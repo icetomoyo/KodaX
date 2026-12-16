@@ -1,7 +1,7 @@
 import type { RuntimeCredentialBinding } from '../client-host-authorization.js';
 import type { InstalledAgent } from '../session-agent.js';
 import type { ReplRuntimeConfigPatch, RuntimeConfigPatchKey } from './internal-types.js';
-import type { McpServerConfig, McpServerStatus, McpServerToolList, SkillMetadata } from '@kodax-ai/agent';
+import type { McpServerConfig, McpServerStatus, McpServerToolList, SkillMetadata, SkillOrigin, SkillProvenance } from '@kodax-ai/agent';
 import type {
   ExtensionRuntimeDiagnostics,
   KodaXCustomProviderConfig,
@@ -128,6 +128,57 @@ export interface RuntimeSkillDescription extends RuntimeSkillSummary {
   readonly resources?: readonly RuntimeSkillFileSummary[];
 }
 
+export interface RuntimeSkillTarget {
+  readonly kind: 'skill';
+  readonly origin: SkillOrigin;
+  readonly provider?: string;
+  readonly key: string;
+}
+
+export interface RuntimeSkillResolveRequester {
+  readonly principalId: string;
+  readonly subject?: string;
+}
+
+export interface RuntimeSkillResolveInput {
+  readonly target: RuntimeSkillTarget;
+  readonly sessionId?: string;
+  readonly projectRoot?: string;
+  readonly requester?: RuntimeSkillResolveRequester;
+}
+
+export type RuntimeSkillResolveState =
+  | 'ready'
+  | 'not_found'
+  | 'ambiguous'
+  | 'policy_blocked'
+  | 'unsupported_in_scope'
+  | 'unavailable';
+
+export type RuntimeSkillResolveScope = 'session' | 'project';
+
+export interface RuntimeSkillResolvedDetail {
+  readonly target: RuntimeSkillTarget;
+  readonly description: string;
+  readonly argumentHint?: string;
+  readonly menuVisible: boolean;
+  readonly provenance: SkillProvenance;
+  readonly revision: string;
+  readonly eligibility: {
+    readonly explicit: boolean;
+    readonly model: boolean;
+  };
+  readonly path?: string;
+}
+
+export interface RuntimeSkillResolveResult {
+  readonly state: RuntimeSkillResolveState;
+  readonly scope: RuntimeSkillResolveScope;
+  readonly resolved?: RuntimeSkillResolvedDetail;
+  readonly evidence?: string;
+  readonly expiresAt?: number;
+}
+
 export interface RuntimeExtensionReloadResult {
   readonly ok: true;
   readonly active: boolean;
@@ -159,6 +210,9 @@ export interface RuntimeCatalogService {
   describeSkill(
     input: RuntimeSkillDescribeInput,
   ): Promise<RuntimeSkillDescription | null>;
+  resolveSkill?(
+    input: RuntimeSkillResolveInput,
+  ): Promise<RuntimeSkillResolveResult>;
   /** The Agents installed in the Host home: each is one a Session can be created as. */
   agents(): Promise<readonly InstalledAgent[]>;
   customProviders(): Promise<readonly KodaXCustomProviderConfig[]>;

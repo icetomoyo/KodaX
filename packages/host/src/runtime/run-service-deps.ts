@@ -14,6 +14,7 @@ import type {
   RuntimeSessionSettingsOwner,
   RuntimeUserInputRegistry,
 } from './internal-types.js';
+import type { SkillResolutionEvidenceStore } from './skill-resolution-evidence.js';
 import type { RuntimeAutoReviewOptions, RuntimeExecPolicyOptions } from './types.js';
 import {
   type AgentActorOwner,
@@ -76,4 +77,6 @@ export interface RuntimeRunServiceDeps {
   readonly sessionOperations: RuntimeSessionOperationGate;
   readonly persistDraftMcp: (sessionId: string) => void;
   readonly settingsOwner: RuntimeSessionSettingsOwner;
+  /** Host-scoped in-memory evidence store for exact skill admission (FEATURE_344). */
+  readonly skillResolutionEvidence?: SkillResolutionEvidenceStore;
 }

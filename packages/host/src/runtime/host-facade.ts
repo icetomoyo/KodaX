@@ -50,6 +50,7 @@ import {
 import { resolveEffectiveRuntimeSessionSettings } from './session-settings.js';
 import { withoutRuntimeSessionSnapshot } from './session-summary.js';
 import { runtimeAutoReviewPolicy } from './shell-policy.js';
+import type { SkillResolutionEvidenceStore } from './skill-resolution-evidence.js';
 import { createRuntimeStatusService } from './status-service.js';
 import type {
   CreateKodaXHostRuntimeOptions,
@@ -85,7 +86,7 @@ export function createHostFacade({
   sessionViews, configHome, integrations, artifacts, sessionManager, actorRegistry,
   pendingMemoryWork, pendingManagedTaskMaintenance, agentPlane, bindingService, sessionOperations,
   runMemoryWork, runOwner, repoIntelEngine, runs, closeRuntime, clientMemoryWork,
-  compactionControls, quiesceForHostClose,
+  compactionControls, quiesceForHostClose, skillResolutionEvidence,
 }: {
   readonly ensureOpen: () => void;
   readonly sessionAdmission: RuntimeSessionAdmission;
@@ -126,6 +127,7 @@ export function createHostFacade({
   readonly clientMemoryWork: ReturnType<typeof createHostBackgroundWork>['clientMemoryWork'];
   readonly compactionControls: Map<string, RuntimeCompactionControl>;
   readonly quiesceForHostClose: (deadlineMs: number) => Promise<HostCloseQuiesce>;
+  readonly skillResolutionEvidence: SkillResolutionEvidenceStore;
 }): KodaXRuntime {
   const inspectProject = async (sessionId: string, prewarm: boolean) => {
     ensureOpen();
@@ -182,7 +184,7 @@ export function createHostFacade({
         const session = await sessionAdmission.loadRequired(sessionId);
         const settings = (await settingsOwner.read(sessionId)).value;
         return { root: resolveSessionPreparationRoot(session, settings), dirs: settings.skillDirs, allowed: parseSessionPolicy(session.runtimeInfo?.policy)?.skills };
-      }),
+      }, skillResolutionEvidence),
       inspectRepoIntelligence: sessionId => inspectProject(sessionId, false),
       prewarmRepoIntelligence: sessionId => inspectProject(sessionId, true),
       async executionTools(sessionId) {

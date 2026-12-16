@@ -365,7 +365,7 @@ describe.each(['memory', 'stdio'] as const)('host_tool per-tool timeoutMs and le
   it('settles a mixed revision 8 answer within its wire budget and ignores a late missing blob', async () => {
     vi.stubEnv('KODAX_HOST_TOOL_MAX_RESULT_BYTES', '1024');
     const { client, sessionId, rootDir, observedResults } = await startFixture('render_frame');
-    expect(client.handshake.revision).toBe(8);
+    expect(client.handshake.revision).toBeGreaterThanOrEqual(8);
     const { lease } = await client.call('lease.register', {
       requestId: createRequestId(), kind: 'host_tool',
       tools: [{ name: 'render_frame', description: 'Render a frame', inputSchema: { type: 'object' }, sideEffect: 'none' }],
@@ -529,8 +529,8 @@ describe('protocol revision 6/7 backward compatibility', () => {
     };
   }
 
-  it.each([6, 7])('accepts revision %i string results and keeps legacy defaults on a rev 8 Host', async (revision) => {
-    expect(HOST_PROTOCOL_REVISION).toBe(8);
+  it.each([6, 7])('accepts revision %i string results and keeps legacy defaults on a rev 9 Host', async (revision) => {
+    expect(HOST_PROTOCOL_REVISION).toBe(9);
     const rootDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kodax-rev6-compat-')));
     cleanups.push(() => rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => undefined));
 

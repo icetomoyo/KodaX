@@ -78,6 +78,95 @@ const skillText = <File extends z.ZodType>(file: File) => Skill.extend({
   resources: z.array(file).optional(),
 });
 
+const BUILTIN_SKILL_PROVIDER = 'kodax.builtin';
+const SKILL_PROVIDER_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+const SKILL_KEY_PATTERN = /^[^\s\x00-\x1f\x7f-\x9f]+$/;
+
+/** Channel-stratified Skill origin for exact resolution (`kodax/2` revision 9). */
+export const SkillOrigin = z.enum(['builtin', 'extension', 'user', 'project', 'session']);
+
+const SkillTargetShape = {
+  kind: z.literal('skill'),
+  origin: SkillOrigin,
+  /**
+   * `builtin`: optional, normalized to `'kodax.builtin'`.
+   * `extension`: required non-reserved provider id.
+   * `user` | `project` | `session`: forbidden.
+   */
+  provider: z.string().regex(SKILL_PROVIDER_PATTERN).optional(),
+  /** Stable Skill key (SKILL.md canonical name, 1..128 non-whitespace non-control chars). */
+  key: z.string().min(1).max(128).regex(SKILL_KEY_PATTERN),
+};
+
+/** Exact Skill target with strict origin/provider validation. */
+export const SkillTarget = z.strictObject(SkillTargetShape).superRefine((target, ctx) => {
+  if (target.origin === 'builtin') {
+    if (target.provider !== undefined && target.provider !== BUILTIN_SKILL_PROVIDER) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['provider'],
+        message: `builtin skill targets must omit provider or set it to "${BUILTIN_SKILL_PROVIDER}".`,
+      });
+    }
+    return;
+  }
+  if (target.origin === 'extension') {
+    if (target.provider === undefined || target.provider === BUILTIN_SKILL_PROVIDER) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['provider'],
+        message: `extension skill targets require a non-reserved provider (not "${BUILTIN_SKILL_PROVIDER}").`,
+      });
+    }
+    return;
+  }
+  if (target.provider !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['provider'],
+      message: `${target.origin} skill targets must not specify provider.`,
+    });
+  }
+});
+
+const ResolvedSkillTarget = z.object(SkillTargetShape);
+
+const SkillProvenance = z.object({
+  origin: SkillOrigin,
+  provider: z.string().optional(),
+  /** `'verified'` = Host-confirmed builtin or loaded extension origin (not a publisher signature). */
+  verification: z.enum(['verified', 'local_unverified']),
+  /** Safe display label for extension origin (filename/dir name only, never a Host path). */
+  label: z.string().optional(),
+});
+
+const SkillEligibility = z.object({
+  explicit: z.boolean(),
+  model: z.boolean(),
+});
+
+const ResolvedSkill = z.object({
+  target: ResolvedSkillTarget,
+  description: z.string(),
+  argumentHint: z.string().optional(),
+  /** Whether clients should offer this Skill in command menus; not an execution gate. */
+  menuVisible: z.boolean(),
+  provenance: SkillProvenance,
+  revision: z.string(),
+  eligibility: SkillEligibility,
+});
+
+const SkillResolveState = z.enum([
+  'ready',
+  'not_found',
+  'ambiguous',
+  'policy_blocked',
+  'unsupported_in_scope',
+  'unavailable',
+]);
+
+const SkillResolveScope = z.enum(['session', 'project']);
+
 /** A tool the Runs of a Session can be offered. */
 const Tool = z.object({
   name: z.string(),
@@ -168,6 +257,27 @@ export const CATALOG_METHODS = {
     result: hostResult({ skill: skillText(SkillFile).optional() }),
     localResult: hostResult({
       skill: skillText(SkillFile.extend({ path: z.string() })).extend({ path: z.string(), skillFilePath: z.string() }).optional(),
+    }),
+  },
+  /** Resolves one Skill target without side effects and issues short-lived admission evidence in Session scope when ready. */
+  'skill.resolve': {
+    primitive: 'query',
+    plane: 'data',
+    params: hostParams({ target: SkillTarget, sessionId: SessionRef.optional(), ...ProjectScope }),
+    restricted: PROJECT_SCOPE_RESTRICTED,
+    result: hostResult({
+      state: SkillResolveState,
+      scope: SkillResolveScope,
+      resolved: ResolvedSkill.optional(),
+      evidence: z.string().optional(),
+      expiresAt: z.int().optional(),
+    }),
+    localResult: hostResult({
+      state: SkillResolveState,
+      scope: SkillResolveScope,
+      resolved: ResolvedSkill.extend({ path: z.string().optional() }).optional(),
+      evidence: z.string().optional(),
+      expiresAt: z.int().optional(),
     }),
   },
   /** The tools a Run of the Session can use. */

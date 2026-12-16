@@ -1,6 +1,7 @@
 import { discoverSessionSkills } from '../runtime-invocations.js';
 import { toClientConfig } from '../client-settings.js';
 import { listInstalledAgents } from '../session-agent.js';
+import { isSideId, sideRequester } from '../side-chat.js';
 import { listRuntimeCommands, listRuntimeModels, toRuntimeSkillDescription, toRuntimeSkillSummary } from './catalog-discovery.js';
 import {
   listRuntimeCustomProviders,
@@ -9,9 +10,28 @@ import {
   upsertRuntimeCustomProvider,
 } from './config-values.js';
 import { createRuntimeCredentialUnavailableError } from './errors.js';
-import type { RuntimeCatalogService } from './types.js';
-import { clearCapabilityCache, initializeSkillRegistry } from '@kodax-ai/agent';
-import type { KodaXExtensionRuntime } from '@kodax-ai/coding';
+import {
+  createSkillResolutionEvidenceStore,
+  normalizeSkillTarget,
+  type NormalizedSkillTarget,
+  type SkillResolutionEvidenceStore,
+} from './skill-resolution-evidence.js';
+import type {
+  RuntimeCatalogService,
+  RuntimeSkillResolveRequester,
+  RuntimeSkillResolveResult,
+  RuntimeSkillResolveScope,
+} from './types.js';
+import {
+  clearCapabilityCache,
+  computeSkillRevision,
+  emitKodaXDiagnostic,
+  getDefaultSkillPaths,
+  SkillRegistry,
+  type PluginSkillPathEntry,
+  type Skill,
+} from '@kodax-ai/agent';
+import { isSameFilesystemPath, type KodaXExtensionRuntime } from '@kodax-ai/coding';
 import type { ClientProviderInfo } from '@kodax-ai/coding/client-contract';
 import * as hostInfrastructure from '../headless.js';
 import { getProviderList } from '../headless.js';
@@ -24,22 +44,146 @@ import {
 } from '@kodax-ai/llm';
 import path from 'node:path';
 
+async function discoverProjectSkills(
+  projectRoot: string | undefined,
+  configHome: string,
+  pluginEntries?: readonly PluginSkillPathEntry[],
+): Promise<SkillRegistry> {
+  const sharedPaths = getDefaultSkillPaths(projectRoot).userPaths.filter(
+    (skillPath) => path.basename(path.dirname(skillPath)) === '.agents',
+  );
+  const registry = new SkillRegistry(projectRoot, {
+    userPaths: [path.join(configHome, 'skills'), ...sharedPaths],
+    ...(pluginEntries !== undefined ? { pluginEntries } : {}),
+  });
+  await registry.discover();
+  return registry;
+}
+
 export function createRuntimeCatalogService(
   ensureOpen: () => void,
   configFile: string | undefined,
   configHome: string,
   runtime: KodaXExtensionRuntime,
   sessionSkills: (id: string) => Promise<{ root: string; dirs?: readonly string[]; allowed?: readonly string[] }>,
+  skillEvidence: SkillResolutionEvidenceStore = createSkillResolutionEvidenceStore({ hostId: 'local' }),
 ): RuntimeCatalogService {
   const catalog = async (sessionId?: string, projectRoot?: string) => {
-    if (!sessionId) return { registry: await initializeSkillRegistry(projectRoot), allowed: undefined };
+    const pluginEntries = runtime?.listSkillPathRegistrations?.();
+    if (!sessionId) {
+      return {
+        registry: await discoverProjectSkills(projectRoot, configHome, pluginEntries),
+        allowed: undefined,
+      };
+    }
     const { root, dirs, allowed } = await sessionSkills(sessionId);
-    if (projectRoot !== undefined && path.resolve(projectRoot) !== path.resolve(root)) {
+    if (projectRoot !== undefined && !isSameFilesystemPath(projectRoot, root)) {
       throw Object.assign(new Error('Skill project must match the Session workspace.'), { code: 'invalid_params' });
     }
     return {
-      registry: await discoverSessionSkills(root, configHome, dirs, runtime?.listSkillPathRegistrations?.()),
+      registry: await discoverSessionSkills(root, configHome, dirs, pluginEntries),
       allowed,
+    };
+  };
+
+  const resolveFromRegistry = async (options: {
+    readonly registry: SkillRegistry;
+    readonly target: NormalizedSkillTarget;
+    readonly scope: RuntimeSkillResolveScope;
+    readonly allowed?: readonly string[];
+    readonly sessionId?: string;
+    readonly requester?: RuntimeSkillResolveRequester;
+  }): Promise<RuntimeSkillResolveResult> => {
+    const { registry, target, scope, allowed, sessionId, requester } = options;
+    const lookup = registry.findExact({
+      origin: target.origin,
+      ...(target.provider !== undefined ? { provider: target.provider } : {}),
+      key: target.key,
+    });
+
+    if (lookup.status === 'not_found') {
+      return {
+        state: registry.discoveryIncomplete ? 'unavailable' : 'not_found',
+        scope,
+      };
+    }
+
+    if (allowed !== undefined && !allowed.includes(target.key)) {
+      return { state: 'policy_blocked', scope };
+    }
+
+    if (lookup.status === 'ambiguous') {
+      return { state: 'ambiguous', scope };
+    }
+
+    const { candidate } = lookup;
+    let skill: Skill;
+    let revision: string;
+    try {
+      skill = await registry.loadCandidate(candidate);
+      revision = await computeSkillRevision(skill, {
+        origin: candidate.origin,
+        ...(candidate.provider !== undefined ? { providerId: candidate.provider } : {}),
+        key: candidate.key,
+      });
+    } catch (error: unknown) {
+      emitKodaXDiagnostic({
+        source: 'host:skill-resolve',
+        level: 'warn',
+        message: `Exact skill resolution could not read candidate "${candidate.key}".`,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+      return { state: 'unavailable', scope };
+    }
+
+    const resolvedTarget: NormalizedSkillTarget = {
+      kind: 'skill',
+      origin: candidate.origin,
+      ...(candidate.provider !== undefined ? { provider: candidate.provider } : {}),
+      key: candidate.key,
+    };
+    const resolved = {
+      target: resolvedTarget,
+      description: candidate.metadata.description,
+      ...(candidate.metadata.argumentHint !== undefined ? { argumentHint: candidate.metadata.argumentHint } : {}),
+      menuVisible: candidate.metadata.hideFromCommandMenu !== true,
+      provenance: {
+        origin: candidate.origin,
+        ...(candidate.provider !== undefined ? { provider: candidate.provider } : {}),
+        verification: candidate.verification,
+        ...(candidate.origin === 'extension' && candidate.label !== undefined ? { label: candidate.label } : {}),
+      },
+      revision,
+      eligibility: {
+        explicit: true,
+        model: candidate.metadata.disableModelInvocation !== true,
+      },
+      path: candidate.canonicalRoot,
+    };
+
+    if (scope !== 'session' || sessionId === undefined) {
+      return { state: 'ready', scope, resolved };
+    }
+
+    const activeRequester = requester ?? sideRequester.getStore();
+    const issued = skillEvidence.issue({
+      sessionId,
+      principalId: activeRequester?.principalId ?? 'embedded',
+      ...(activeRequester?.subject !== undefined ? { subject: activeRequester.subject } : {}),
+      target: resolvedTarget,
+      canonicalSkillRoot: candidate.canonicalRoot,
+      revision,
+      ...(candidate.registrationGeneration !== undefined
+        ? { registrationGeneration: candidate.registrationGeneration }
+        : {}),
+    });
+
+    return {
+      state: 'ready',
+      scope,
+      resolved,
+      evidence: issued.evidence,
+      expiresAt: issued.expiresAt,
     };
   };
   return {
@@ -125,6 +269,35 @@ export function createRuntimeCatalogService(
       if (!metadata || (allowed && !allowed.includes(input.name))) return null;
       return { ...toRuntimeSkillDescription(await registry.loadFull(input.name)),
         ...(metadata.hideFromCommandMenu ? { hideFromCommandMenu: true } : {}) };
+    },
+
+    async resolveSkill(input) {
+      ensureOpen();
+      const target = normalizeSkillTarget(input.target);
+      const scope: RuntimeSkillResolveScope = input.sessionId !== undefined ? 'session' : 'project';
+      const pluginEntries = runtime?.listSkillPathRegistrations?.();
+
+      if (input.sessionId !== undefined) {
+        const { root, dirs, allowed } = await sessionSkills(input.sessionId);
+        if (input.projectRoot !== undefined && !isSameFilesystemPath(input.projectRoot, root)) {
+          throw Object.assign(new Error('Skill project must match the Session workspace.'), { code: 'invalid_params' });
+        }
+        if (isSideId(input.sessionId)) {
+          return { state: 'unsupported_in_scope', scope };
+        }
+        const registry = await discoverSessionSkills(root, configHome, dirs, pluginEntries);
+        return resolveFromRegistry({
+          registry,
+          target,
+          scope,
+          allowed,
+          sessionId: input.sessionId,
+          requester: input.requester,
+        });
+      }
+
+      const registry = await discoverProjectSkills(input.projectRoot, configHome, pluginEntries);
+      return resolveFromRegistry({ registry, target, scope });
     },
 
     async agents() {

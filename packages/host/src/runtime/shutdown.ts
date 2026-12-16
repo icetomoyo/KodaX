@@ -16,6 +16,7 @@ import type {
   RuntimeSessionOperationGate,
   RuntimeUserInputRegistry,
 } from './internal-types.js';
+import type { SkillResolutionEvidenceStore } from './skill-resolution-evidence.js';
 import {
   type AgentExecutorPlane,
   emitKodaXDiagnostic,
@@ -30,7 +31,8 @@ export function createHostShutdown({
   noteWorkAbort, beginCloseTranscriptSnapshots, sessionOperations, preparations,
   closeTranscriptSnapshots, pendingManagedTaskMaintenance, pendingMemoryWork, actorRegistry,
   agentPlane, agentStore, repoIntelEngine, integrations, releaseRuntimeAgentHome,
-  sharedElicitSurface, ownerLiveness, sessionRecoveries, sessionViews, persistence, setClosing,
+  sharedElicitSurface, ownerLiveness, sessionRecoveries, sessionViews, persistence,
+  skillResolutionEvidence, setClosing,
 }: {
   readonly compactionControls: Map<string, RuntimeCompactionControl>;
   readonly preparationController: AbortController;
@@ -57,6 +59,7 @@ export function createHostShutdown({
   readonly sessionRecoveries: SessionRecoveryTracker;
   readonly sessionViews: SessionViewOwner;
   readonly persistence: RuntimePersistence;
+  readonly skillResolutionEvidence?: SkillResolutionEvidenceStore;
   readonly setClosing: (hostClosing: boolean) => void;
 }) {
   let closeAttempt: Promise<void> | undefined;
@@ -80,6 +83,7 @@ export function createHostShutdown({
       permissions.rejectAll("runtime closed");
       permissions.releaseAllSessionGrants();
       userInputs.rejectAll("runtime closed");
+      skillResolutionEvidence?.clear();
       shutdownStarted = true;
     })().finally(() => { shutdownStart = undefined; });
     return shutdownStart;

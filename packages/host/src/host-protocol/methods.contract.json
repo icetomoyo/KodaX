@@ -1401,6 +1401,392 @@
       "additionalProperties": false
     }
   },
+  "skill.resolve": {
+    "primitive": "query",
+    "plane": "data",
+    "params": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "skill"
+            },
+            "origin": {
+              "type": "string",
+              "enum": [
+                "builtin",
+                "extension",
+                "user",
+                "project",
+                "session"
+              ]
+            },
+            "provider": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$"
+            }
+          },
+          "required": [
+            "kind",
+            "origin",
+            "key"
+          ],
+          "additionalProperties": false
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?!\\/)(?!(?:.*\\/)?\\.\\.(?:\\/|$))[^\\\\]+$"
+        },
+        "projectRoot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "_meta": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    "restricted": {
+      "projectRoot": "local"
+    },
+    "result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "ready",
+            "not_found",
+            "ambiguous",
+            "policy_blocked",
+            "unsupported_in_scope",
+            "unavailable"
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "session",
+            "project"
+          ]
+        },
+        "resolved": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "skill"
+                },
+                "origin": {
+                  "type": "string",
+                  "enum": [
+                    "builtin",
+                    "extension",
+                    "user",
+                    "project",
+                    "session"
+                  ]
+                },
+                "provider": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$"
+                },
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$"
+                }
+              },
+              "required": [
+                "kind",
+                "origin",
+                "key"
+              ],
+              "additionalProperties": false
+            },
+            "description": {
+              "type": "string"
+            },
+            "argumentHint": {
+              "type": "string"
+            },
+            "menuVisible": {
+              "type": "boolean"
+            },
+            "provenance": {
+              "type": "object",
+              "properties": {
+                "origin": {
+                  "type": "string",
+                  "enum": [
+                    "builtin",
+                    "extension",
+                    "user",
+                    "project",
+                    "session"
+                  ]
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "verification": {
+                  "type": "string",
+                  "enum": [
+                    "verified",
+                    "local_unverified"
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "origin",
+                "verification"
+              ],
+              "additionalProperties": false
+            },
+            "revision": {
+              "type": "string"
+            },
+            "eligibility": {
+              "type": "object",
+              "properties": {
+                "explicit": {
+                  "type": "boolean"
+                },
+                "model": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "explicit",
+                "model"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "target",
+            "description",
+            "menuVisible",
+            "provenance",
+            "revision",
+            "eligibility"
+          ],
+          "additionalProperties": false
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "_meta": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "state",
+        "scope"
+      ],
+      "additionalProperties": false
+    },
+    "localResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "ready",
+            "not_found",
+            "ambiguous",
+            "policy_blocked",
+            "unsupported_in_scope",
+            "unavailable"
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "session",
+            "project"
+          ]
+        },
+        "resolved": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "skill"
+                },
+                "origin": {
+                  "type": "string",
+                  "enum": [
+                    "builtin",
+                    "extension",
+                    "user",
+                    "project",
+                    "session"
+                  ]
+                },
+                "provider": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$"
+                },
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$"
+                }
+              },
+              "required": [
+                "kind",
+                "origin",
+                "key"
+              ],
+              "additionalProperties": false
+            },
+            "description": {
+              "type": "string"
+            },
+            "argumentHint": {
+              "type": "string"
+            },
+            "menuVisible": {
+              "type": "boolean"
+            },
+            "provenance": {
+              "type": "object",
+              "properties": {
+                "origin": {
+                  "type": "string",
+                  "enum": [
+                    "builtin",
+                    "extension",
+                    "user",
+                    "project",
+                    "session"
+                  ]
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "verification": {
+                  "type": "string",
+                  "enum": [
+                    "verified",
+                    "local_unverified"
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "origin",
+                "verification"
+              ],
+              "additionalProperties": false
+            },
+            "revision": {
+              "type": "string"
+            },
+            "eligibility": {
+              "type": "object",
+              "properties": {
+                "explicit": {
+                  "type": "boolean"
+                },
+                "model": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "explicit",
+                "model"
+              ],
+              "additionalProperties": false
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "target",
+            "description",
+            "menuVisible",
+            "provenance",
+            "revision",
+            "eligibility"
+          ],
+          "additionalProperties": false
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "_meta": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        }
+      },
+      "required": [
+        "state",
+        "scope"
+      ],
+      "additionalProperties": false
+    }
+  },
   "tool.list": {
     "primitive": "query",
     "plane": "data",

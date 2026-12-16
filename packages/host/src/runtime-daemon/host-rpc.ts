@@ -222,6 +222,20 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
       defined({ name, sessionId, projectRoot: root })));
     return { skill: skill ? toHostSkill(skill) : undefined };
   },
+  'skill.resolve': async ({ target, sessionId, project, projectRoot }, caller) => {
+    const root = await skillCatalogProjectRoot(caller, sessionId, project, projectRoot);
+    return caller.engine('skill.resolve', ({ runtime }, { principalId, subject }) => {
+      if (!runtime.catalog.resolveSkill) {
+        throw engineFailure('method_not_found', 'Skill resolution is unavailable.');
+      }
+      return runtime.catalog.resolveSkill(defined({
+        target,
+        sessionId,
+        projectRoot: root,
+        requester: defined({ principalId, subject }),
+      }));
+    });
+  },
   'tool.list': async ({ sessionId }, { engine }) => ({
     items: await engine('tool.catalog', ({ runtime }) => {
       if (!runtime.catalog.executionTools) throw engineFailure('method_not_found', 'Host tool catalog is unavailable.');

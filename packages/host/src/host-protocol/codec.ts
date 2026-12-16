@@ -9,7 +9,7 @@ export const HOST_PROTOCOL = 'kodax/2';
  * of the two sides' revisions, so raise it only together with the change that
  * needs it.
  */
-export const HOST_PROTOCOL_REVISION = 8;
+export const HOST_PROTOCOL_REVISION = 9;
 
 /** Bounds for one revision 8 host tool result. Image bytes travel separately via blob.*. */
 export const MAX_HOST_TOOL_CONTENT_BLOCKS = 32;

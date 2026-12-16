@@ -41,6 +41,7 @@ import { createRuntimeSessionService } from './session-service.js';
 import { createRuntimeSessionSettingsOwner } from './session-settings-owner.js';
 import { createHostSessionViews } from './session-views.js';
 import { createHostShutdown } from './shutdown.js';
+import { createSkillResolutionEvidenceStore } from './skill-resolution-evidence.js';
 import type { CreateKodaXHostRuntimeOptions, KodaXRuntime, RuntimeIdentity } from './types.js';
 import { createRuntimeUserInputRegistry } from './user-input-registry.js';
 import { createHostWorkflows } from './workflow-service.js';
@@ -323,6 +324,7 @@ async function createKodaXRuntimeInternal(
     // compaction's whole-lineage commit.
     const activeCompactions = new Set<string>();
     const compactionControls = new Map<string, RuntimeCompactionControl>();
+    const skillResolutionEvidence = createSkillResolutionEvidenceStore({ hostId: identity.runtimeId });
     const { invocations, reviewPreparation, preparationController, preparations } = prepareHostInvocations({
       ensureOpen,
       sessionAdmission,
@@ -373,6 +375,7 @@ async function createKodaXRuntimeInternal(
       waitForActorHealthChange,
       sessionRecoveries,
       settingsOwner,
+      skillResolutionEvidence,
     });
     handoffsService = runService.handoffs;
     let beginCloseTranscriptSnapshots: (() => void) | undefined;
@@ -399,6 +402,7 @@ async function createKodaXRuntimeInternal(
         sessionViews.release(sessionId);
         runService.releaseSession(sessionId);
         permissions.releaseSession(sessionId);
+        skillResolutionEvidence.releaseSession(sessionId);
       },
       admission: sessionAdmission,
       registerTranscriptSnapshotCleanup: (beginClose, cleanup) => {
@@ -457,6 +461,7 @@ async function createKodaXRuntimeInternal(
       closeTranscriptSnapshots, pendingManagedTaskMaintenance, pendingMemoryWork, actorRegistry,
       agentPlane, agentStore, repoIntelEngine, integrations, releaseRuntimeAgentHome,
       sharedElicitSurface, ownerLiveness, sessionRecoveries, sessionViews, persistence,
+      skillResolutionEvidence,
       setClosing(closing) { closed = true; hostClosing = closing; },
     });
 
@@ -468,7 +473,7 @@ async function createKodaXRuntimeInternal(
       options, sessionViews, configHome, integrations, artifacts, sessionManager, actorRegistry,
       pendingMemoryWork, pendingManagedTaskMaintenance, agentPlane, bindingService,
       sessionOperations, runMemoryWork, runOwner, repoIntelEngine, runs, closeRuntime,
-      clientMemoryWork, compactionControls, quiesceForHostClose,
+      clientMemoryWork, compactionControls, quiesceForHostClose, skillResolutionEvidence,
     });
   } catch (error) {
     try { await cleanupInitialization(); }

@@ -322,6 +322,79 @@ describe('host method definitions', () => {
     });
   });
 
+  describe('what skill.resolve accepts and returns (FEATURE_344 S02)', () => {
+    const parseParams = (value: unknown) => HOST_METHODS['skill.resolve'].params.safeParse(value);
+    const parseResult = (value: unknown) => HOST_METHODS['skill.resolve'].result!.safeParse(value);
+    const parseLocalResult = (value: unknown) => HOST_METHODS['skill.resolve'].localResult!.safeParse(value);
+
+    it('enforces origin/provider/key rules strictly on params', () => {
+      for (const target of [
+        { kind: 'skill', origin: 'builtin', key: 'code-review' },
+        { kind: 'skill', origin: 'builtin', provider: 'kodax.builtin', key: 'code-review' },
+        { kind: 'skill', origin: 'extension', provider: 'org.example.finance', key: 'expense-query' },
+        { kind: 'skill', origin: 'user', key: 'local-helper' },
+        { kind: 'skill', origin: 'project', key: 'repo-guide' },
+        { kind: 'skill', origin: 'session', key: 'ephemeral-skill' },
+      ]) {
+        expect(parseParams({ target }).success).toBe(true);
+      }
+
+      for (const badTarget of [
+        { kind: 'command', origin: 'builtin', key: 'code-review' },
+        { kind: 'skill', origin: 'builtin', provider: 'org.fake', key: 'code-review' },
+        { kind: 'skill', origin: 'extension', key: 'expense-query' },
+        { kind: 'skill', origin: 'extension', provider: 'kodax.builtin', key: 'expense-query' },
+        { kind: 'skill', origin: 'extension', provider: 'Bad.Upper', key: 'expense-query' },
+        { kind: 'skill', origin: 'user', provider: 'org.spoof', key: 'local-helper' },
+        { kind: 'skill', origin: 'project', provider: 'kodax.builtin', key: 'repo-guide' },
+        { kind: 'skill', origin: 'session', provider: 'org.spoof', key: 'ephemeral-skill' },
+        { kind: 'skill', origin: 'user', key: '' },
+        { kind: 'skill', origin: 'user', key: 'x'.repeat(129) },
+        { kind: 'skill', origin: 'user', key: 'has space' },
+        { kind: 'skill', origin: 'user', key: 'has\nnewline' },
+        { kind: 'skill', origin: 'user', key: 'has\x00null' },
+        { kind: 'skill', origin: 'user', key: 'ok', extra: true },
+      ]) {
+        expect(parseParams({ target: badTarget }).success).toBe(false);
+      }
+    });
+
+    it('accepts all 6 mutually exclusive states and strips local paths from shared result', () => {
+      for (const state of ['ready', 'not_found', 'ambiguous', 'policy_blocked', 'unsupported_in_scope', 'unavailable'] as const) {
+        expect(parseResult({ state, scope: 'session' }).success).toBe(true);
+      }
+      expect(parseResult({ state: 'unknown_state', scope: 'session' }).success).toBe(false);
+
+      const readyWithPath = {
+        state: 'ready',
+        scope: 'session',
+        resolved: {
+          target: { kind: 'skill', origin: 'extension', provider: 'org.example.finance', key: 'expense-query' },
+          description: 'Query expenses',
+          menuVisible: true,
+          provenance: { origin: 'extension', provider: 'org.example.finance', verification: 'verified', label: 'finance.js' },
+          revision: 'sha256:' + 'a'.repeat(64),
+          eligibility: { explicit: true, model: true },
+          path: '/host/secret/path/expense-query',
+        },
+        evidence: 'skv1_' + 'a'.repeat(43),
+        expiresAt: 1_700_000_300_000,
+      };
+
+      const shared = parseResult(readyWithPath);
+      expect(shared.success).toBe(true);
+      if (shared.success) {
+        expect(shared.data.resolved).not.toHaveProperty('path');
+      }
+
+      const local = parseLocalResult(readyWithPath);
+      expect(local.success).toBe(true);
+      if (local.success) {
+        expect(local.data.resolved?.path).toBe('/host/secret/path/expense-query');
+      }
+    });
+  });
+
   it('hands the SDK the commands it must not send again', async () => {
     // Generated so the SDK, which loads no schemas, needs no copy kept by hand. Update it with vitest -u.
     const never = entries.filter(([, spec]) => spec.resend === 'never').map(([name]) => `  '${name}',`).sort();
