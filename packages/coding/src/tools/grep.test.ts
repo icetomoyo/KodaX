@@ -22,7 +22,7 @@ describe('toolGrep', () => {
   });
 
   function setup(files: Record<string, string>): string {
-    tempDir = mkdtempSync(join(tmpdir(), 'kodax-grep-'));
+    tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'kodax-grep-')));
     for (const [name, content] of Object.entries(files)) {
       const dir = join(tempDir, name, '..');
       mkdirSync(dir, { recursive: true });
@@ -521,7 +521,7 @@ describe('toolGrep', () => {
   });
 
   it('prunes denied subtrees before recursion and blocks symlinks, hardlinks, and escaping globs via path:read', async () => {
-    const dir = realpathSync(setup({
+    const dir = realpathSync.native(setup({
       'public/visible.txt': 'needle visible\n',
       'private/deep/secret.txt': 'needle secret\n',
     }));

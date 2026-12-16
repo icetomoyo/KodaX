@@ -265,13 +265,16 @@ describe('the cell deadline and a person deciding on a leaf', () => {
   it('still interrupts a guest infinite loop while a slow admitted tool is in flight and aborts the tool', async () => {
     let aborted = false;
     let cleanedUp = false;
-    const dispose = registerTool({
+    let markStarted: (() => void) | undefined;
+    const probeStarted = new Promise<void>(resolve => { markStarted = resolve; });
+    const disposeProbe = registerTool({
       name: 'host_decided_probe',
       description: 'Probe.',
       input_schema: { type: 'object', properties: {} },
       sideEffect: 'readonly',
       toClassifierInput: () => '',
       handler: async (_input, ctx) => {
+        markStarted?.();
         await new Promise<void>(resolve => {
           const timer = setTimeout(resolve, 5_000);
           ctx.abortSignal?.addEventListener('abort', () => {
@@ -283,15 +286,40 @@ describe('the cell deadline and a person deciding on a leaf', () => {
         return 'cancelled';
       },
     });
+    const disposeSync = registerTool({
+      name: 'host_decided_sync',
+      description: 'Wait until probe has entered host execution.',
+      input_schema: { type: 'object', properties: {} },
+      sideEffect: 'readonly',
+      toClassifierInput: () => '',
+      handler: async () => {
+        await probeStarted;
+        return 'started';
+      },
+    });
     try {
+      const pilot = createScriptPilot({
+        ctx: { backups: new Map() },
+        activeToolNames: ['host_decided_probe', 'host_decided_sync'],
+        events: { beforeToolExecute: async () => true },
+        runtimeSessionState: buildRuntimeSessionState({
+          activeTools: ['host_decided_probe', 'host_decided_sync'],
+          modelSelection: {},
+        }),
+      }, { totalBudget: 4, spentBudget: 0, currentHarness: 'H0_DIRECT' as const });
       const startedAt = performance.now();
-      const result = await pilotWith({ beforeToolExecute: async () => true })
-        .run('tools.host_decided_probe({}); while (true) {}', limits);
+      const result = await pilot.run(
+        'const pending = tools.host_decided_probe({}); await tools.host_decided_sync({}); while (true) {}',
+        limits,
+      );
       expect(['failed', 'timed_out']).toContain(result.status);
       expect(performance.now() - startedAt).toBeLessThan(2_500);
       expect(aborted).toBe(true);
       expect(cleanedUp).toBe(true);
-    } finally { dispose(); }
+    } finally {
+      disposeSync();
+      disposeProbe();
+    }
   });
 });
 

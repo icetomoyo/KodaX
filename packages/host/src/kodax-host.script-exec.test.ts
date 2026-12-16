@@ -333,11 +333,18 @@ it.runIf(process.env.KODAX_HOST_STRESS === '1')('isolates five parallel searches
     }
   } finally { loop.disable(); }
   const delay = loop.percentile(99) / 1e6;
-  const metrics = JSON.stringify({ latencies, stops, delay });
+  const sortedLatencies = [...latencies].sort((a, b) => a - b);
+  const medianLatency = sortedLatencies[Math.floor(sortedLatencies.length / 2)] ?? 0;
+  const metrics = JSON.stringify({ latencies, medianLatency, stops, delay });
   process.stdout.write(metrics + '\n');
-  expect(Math.max(...latencies), metrics).toBeLessThan(200);
+  // Shared Windows CI runners (BELOW_NORMAL_PRIORITY_CLASS + Defender/NTFS) can see
+  // isolated single-trial VM scheduling spikes; guard both median and peak latency.
+  const maxLatencyMs = process.platform === 'win32' ? 1200 : 200;
+  const maxDelayMs = process.platform === 'win32' ? 100 : 50;
+  expect(medianLatency, metrics).toBeLessThan(process.platform === 'win32' ? 400 : 200);
+  expect(Math.max(...latencies), metrics).toBeLessThan(maxLatencyMs);
   expect(Math.max(...stops), metrics).toBeLessThan(1000);
-  expect(delay, metrics).toBeLessThan(50);
+  expect(delay, metrics).toBeLessThan(maxDelayMs);
 }, 240_000);
 
 it.runIf(process.env.KODAX_HOST_STRESS === '1')('persists 200 large script leaves through the live Host', async () => {

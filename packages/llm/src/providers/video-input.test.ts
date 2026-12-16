@@ -1156,7 +1156,7 @@ describe('FEATURE_338 MV03: tool-result video hoisting across all protocols', ()
   });
 
   it('hoists tool_result videos in Anthropic-compat into same user message after all tool_result blocks, keeping cache_control off video and official anthropic fail-closed', async () => {
-    vi.stubEnv('KIMI_API_KEY', 'offline');
+    vi.stubEnv('KIMI_CODE_API_KEY', 'offline');
     vi.stubEnv('ANTHROPIC_API_KEY', 'offline');
     const dir = await makeTempDir('kodax-mv03-anthropic-');
     const mp4Path = path.join(dir, 'demo.mp4');
@@ -1345,7 +1345,7 @@ describe('FEATURE_338 MV03: tool-result video hoisting across all protocols', ()
 
   it('drops hoisted tool_result videos when the owning tool_result is orphaned in OpenAI-compat and Anthropic-compat', async () => {
     vi.stubEnv('LOCAL_VIDEO_KEY', 'offline');
-    vi.stubEnv('KIMI_API_KEY', 'offline');
+    vi.stubEnv('KIMI_CODE_API_KEY', 'offline');
     const dir = await makeTempDir('kodax-mv03-orphan-');
     const mp4Path = path.join(dir, 'orphan.mp4');
     await writeFile(mp4Path, makeIsoBmff('isom', ['mp41']));

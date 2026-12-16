@@ -94,15 +94,16 @@ mod tests {
     #[test]
     fn lowers_only_the_calling_thread() {
         use windows_sys::Win32::System::Threading::{
-            GetCurrentProcess, GetCurrentThread, GetPriorityClass, GetThreadPriority, NORMAL_PRIORITY_CLASS,
+            GetCurrentProcess, GetCurrentThread, GetPriorityClass, GetThreadPriority,
             THREAD_PRIORITY_IDLE,
         };
+        let before_process = unsafe { GetPriorityClass(GetCurrentProcess()) };
         let lowered = std::thread::spawn(|| {
             lower_this_thread().expect("lowered");
             unsafe { GetThreadPriority(GetCurrentThread()) }
         });
         assert_eq!(lowered.join().unwrap(), THREAD_PRIORITY_IDLE);
-        assert_eq!(unsafe { GetPriorityClass(GetCurrentProcess()) }, NORMAL_PRIORITY_CLASS);
+        assert_eq!(unsafe { GetPriorityClass(GetCurrentProcess()) }, before_process);
     }
 
     #[cfg(target_os = "linux")]

@@ -362,6 +362,8 @@ jobs:
       - name: Windows recovery, credentials and permission contracts
         env:
           KODAX_WINDOWS_TEST_TIER: ${{ matrix.tier }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: npm run test:windows -- ${{ matrix.shard && format('--shard={0}', matrix.shard) || '' }}
 
       - name: Install isolated PTY acceptance tools

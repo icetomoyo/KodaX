@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { executeToolMock } = vi.hoisted(() => ({
@@ -45,22 +48,30 @@ describe("executeWithPermission", () => {
   });
 
   it("auto-allows safe read-only bash in accept-edits mode", async () => {
-    const onConfirm = vi.fn(async () => ({ confirmed: false }));
-    const permissionContext = createPermissionContext({
-      permissionMode: "accept-edits",
-      onConfirm,
-    });
+    const cleanRepo = fs.mkdtempSync(path.join(os.tmpdir(), "kodax-perm-accept-"));
+    try {
+      fs.mkdirSync(path.join(cleanRepo, ".git"), { recursive: true });
+      fs.writeFileSync(path.join(cleanRepo, ".git", "config"), "[core]\n\tbare = false\n");
+      const onConfirm = vi.fn(async () => ({ confirmed: false }));
+      const permissionContext = createPermissionContext({
+        permissionMode: "accept-edits",
+        onConfirm,
+        gitRoot: cleanRepo,
+      });
 
-    const result = await executeWithPermission(
-      "bash",
-      { command: "git status --short" },
-      {} as never,
-      permissionContext,
-    );
+      const result = await executeWithPermission(
+        "bash",
+        { command: "git status --short" },
+        {} as never,
+        permissionContext,
+      );
 
-    expect(result).toBe("[executed]");
-    expect(onConfirm).not.toHaveBeenCalled();
-    expect(executeToolMock).toHaveBeenCalledTimes(1);
+      expect(result).toBe("[executed]");
+      expect(onConfirm).not.toHaveBeenCalled();
+      expect(executeToolMock).toHaveBeenCalledTimes(1);
+    } finally {
+      fs.rmSync(cleanRepo, { recursive: true, force: true });
+    }
   });
 
   it("still blocks bash write operations in plan mode", async () => {

@@ -133,7 +133,8 @@ describe('spawnKodaXHostClient', () => {
 
     const first = hostPid(home)!;
     expect(first).not.toBe(process.pid);
-    process.kill(first);
+    process.kill(first, 'SIGKILL');
+    await expect.poll(() => isRuntimeDaemonPidAlive(first), { timeout: 15_000 }).toBe(false);
     // The client starts another Host on the same home, which has the Session.
     const { items } = await client.call('session.list', {});
     expect(items.map(item => item.id)).toEqual([session.id]);

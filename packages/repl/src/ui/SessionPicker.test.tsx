@@ -108,6 +108,10 @@ describe('SessionPicker', () => {
       },
     );
     try {
+      // Wait for initial mount & input subscription before emitting keystrokes on busy CI runners.
+      await vi.waitFor(() => {
+        expect(stdout.chunks.length).toBeGreaterThan(0);
+      });
       stdin.emit('data', Buffer.from('zzz'));
       await vi.waitFor(() => {
         // The renderer moves the cursor over blanks; read those moves back as spaces.

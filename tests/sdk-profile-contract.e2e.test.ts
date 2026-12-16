@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
+import { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -110,7 +111,7 @@ const hostOnlyExtension = `export default api => {
 };`;
 
 async function auditHome(prefix: string, url: string): Promise<string> {
-  const homeDir = await mkdtemp(join(tmpdir(), prefix));
+  const homeDir = realpathSync.native(await mkdtemp(join(tmpdir(), prefix)));
   await mkdir(join(homeDir, '.kodax', 'extensions'), { recursive: true });
   await writeFile(join(homeDir, '.kodax', 'extensions', 'host-only.mjs'), hostOnlyExtension);
   await writeFile(join(homeDir, '.kodax', 'config.json'), JSON.stringify({ provider: 'audit-loopback', model: 'fixture',
@@ -307,7 +308,7 @@ it.each(['tools', 'persona-only'] as const)('retains the original root %s ceilin
     } }] }, 'tool_calls');
     else finish(response, { content: 'Root recovery ceiling verified.' });
   });
-  const homeDir = await mkdtemp(join(tmpdir(), 'kodax-root-profile-recovery-'));
+  const homeDir = realpathSync.native(await mkdtemp(join(tmpdir(), 'kodax-root-profile-recovery-')));
   await mkdir(join(homeDir, '.kodax'), { recursive: true });
   await writeFile(join(homeDir, 'evidence.txt'), 'ORIGINAL_READ_SCOPE');
   await writeFile(join(homeDir, '.kodax', 'config.json'), JSON.stringify({ provider: 'root-recovery-loopback', model: 'fixture', customProviders: [{

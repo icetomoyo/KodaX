@@ -1883,9 +1883,27 @@ describe('FEATURE_328 S1 — isBashReadCommandAutoAllowed Git repo, config, and 
 
   it('auto-allows git status/diff/log in the real KodaX workspace', () => {
     const workspace = process.cwd();
-    expect(isBashReadCommandAutoAllowed('git status', workspace)).toBe(true);
-    expect(isBashReadCommandAutoAllowed('git diff', workspace)).toBe(true);
-    expect(isBashReadCommandAutoAllowed('git log -1', workspace)).toBe(true);
+    const realConfigPath = path.join(workspace, '.git', 'config');
+    const realConfig = fs.existsSync(realConfigPath) ? fs.readFileSync(realConfigPath, 'utf-8') : '';
+    const hasCiIncludeIf = /^\[includeIf\b/im.test(realConfig);
+    if (!hasCiIncludeIf) {
+      expect(isBashReadCommandAutoAllowed('git status', workspace)).toBe(true);
+      expect(isBashReadCommandAutoAllowed('git diff', workspace)).toBe(true);
+      expect(isBashReadCommandAutoAllowed('git log -1', workspace)).toBe(true);
+      return;
+    }
+    // CI checkouts (actions/checkout@v6) inject [includeIf "gitdir:..."] for temporary
+    // credentials into .git/config, which git-read-safety intentionally refuses. Verify the
+    // real KodaX .gitmodules and cleaned .git/config layout in an isolated copy instead.
+    const cleanedConfig = realConfig.replace(/^\[includeIf[^\]]*\][\s\S]*?(?=\r?\n\[|$)/gim, '');
+    const gitmodulesPath = path.join(workspace, '.gitmodules');
+    const fixture = createGitRepoFixture({
+      config: cleanedConfig,
+      ...(fs.existsSync(gitmodulesPath) ? { gitmodules: fs.readFileSync(gitmodulesPath, 'utf-8') } : {}),
+    });
+    expect(isBashReadCommandAutoAllowed('git status', fixture)).toBe(true);
+    expect(isBashReadCommandAutoAllowed('git diff', fixture)).toBe(true);
+    expect(isBashReadCommandAutoAllowed('git log -1', fixture)).toBe(true);
   });
 
   it('rejects auto-allow when .git is a symlink', () => {

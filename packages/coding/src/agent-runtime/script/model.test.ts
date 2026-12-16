@@ -294,7 +294,7 @@ it('describes the guest-only cell deadline accurately in script_exec and script_
 });
 
 it('keeps script_wait running across guest timeoutMs for an admitted host tool and drains immediately on cancel', async () => {
-  const shortLimits = { timeoutMs: 350, memoryBytes: 16 * 1024 * 1024, maxCalls: 4, maxTransferBytes: 64 * 1024 };
+  const shortLimits = { timeoutMs: 600, memoryBytes: 16 * 1024 * 1024, maxCalls: 4, maxTransferBytes: 64 * 1024 };
   let aborted = false;
   let cleanedUp = false;
   const agent = withScriptModelTool({ name: 'worker', instructions: '' }, { backups: new Map() }, [],
@@ -325,20 +325,20 @@ it('keeps script_wait running across guest timeoutMs for an admitted host tool a
     const wait = agent.tools!.find(tool => tool.name === 'script_wait') as RunnableTool;
 
     const started = JSON.parse(String((await exec.execute({
-      code: 'const r = await tools.slow({ ms: 850 }); return r.content;',
+      code: 'const r = await tools.slow({ ms: 1600 }); return r.content;',
       yield_time_ms: 0,
     }, { agent })).content));
     expect(started).toMatchObject({ status: 'running', cleanupComplete: false });
 
-    // Observe past guest timeoutMs (350ms): the admitted tool must remain running cleanly.
+    // Observe past guest timeoutMs (600ms): the admitted tool must remain running cleanly.
     const mid = JSON.parse(String((await wait.execute({
-      cell_id: started.cellId, cursor: started.cursor, yield_time_ms: 450,
+      cell_id: started.cellId, cursor: started.cursor, yield_time_ms: 800,
     }, { agent })).content));
     expect(mid).toMatchObject({ status: 'running', cleanupComplete: false });
     expect(JSON.stringify(mid)).not.toMatch(/[\u4e00-\u9fff]/);
 
     const finished = JSON.parse(String((await wait.execute({
-      cell_id: started.cellId, cursor: mid.cursor, yield_time_ms: 2_000,
+      cell_id: started.cellId, cursor: mid.cursor, yield_time_ms: 3_000,
     }, { agent })).content));
     expect(finished).toMatchObject({ status: 'completed', cleanupComplete: true, value: 'slow-done' });
 
@@ -347,7 +347,7 @@ it('keeps script_wait running across guest timeoutMs for an admitted host tool a
       code: 'return (await tools.slow({ ms: 5000 })).content;',
       yield_time_ms: 0,
     }, { agent })).content));
-    await new Promise(resolve => setTimeout(resolve, 450));
+    await new Promise(resolve => setTimeout(resolve, 750));
     const cancelled = JSON.parse(String((await wait.execute({
       cell_id: second.cellId, cursor: second.cursor, cancel: true, yield_time_ms: 2_000,
     }, { agent })).content));

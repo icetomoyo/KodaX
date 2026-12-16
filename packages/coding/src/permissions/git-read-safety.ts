@@ -79,7 +79,8 @@ export function resolveStaticDir(rawTarget: string, baseDir: string): string | n
   if (!rawTarget || rawTarget === '-' || /[$%]/.test(rawTarget)) {
     return null;
   }
-  return resolveExecutionPath(expandHomePath(rawTarget), baseDir);
+  const normalized = process.platform === 'win32' ? rawTarget.replace(/\\/g, '/') : rawTarget;
+  return resolveExecutionPath(expandHomePath(normalized), baseDir);
 }
 
 function normalizePathKey(targetPath: string): string {

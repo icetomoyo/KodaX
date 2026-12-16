@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -152,7 +153,7 @@ describe('FEATURE_338 MV01: video input lowering and end-to-end runtime tracer b
   });
 
   it('MV03: model calls read("demo.mp4") on OpenAI-compat video route and receives hoisted video_url on next turn', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'kodax-mv03-e2e-'));
+    const dir = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'kodax-mv03-e2e-')));
     tempDirs.push(dir);
     const mp4Path = path.join(dir, 'demo.mp4');
     const mp4Bytes = makeMinimalMp4();
@@ -269,13 +270,13 @@ describe('FEATURE_338 MV01: video input lowering and end-to-end runtime tracer b
   }, 30000);
 
   it('MV03: model calls read("demo.mp4") on Anthropic-compat video route (kimi-code/k3) and receives hoisted video block in the same user message', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'kodax-mv03-anth-e2e-'));
+    const dir = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'kodax-mv03-anth-e2e-')));
     tempDirs.push(dir);
     const mp4Path = path.join(dir, 'demo.mp4');
     const mp4Bytes = makeMinimalMp4();
     await writeFile(mp4Path, mp4Bytes);
 
-    vi.stubEnv('KIMI_API_KEY', 'test-only');
+    vi.stubEnv('KIMI_CODE_API_KEY', 'test-only');
     const requests: Array<Record<string, unknown>> = [];
     let turn = 0;
     vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
@@ -529,7 +530,7 @@ describe('FEATURE_338 MV01: video input lowering and end-to-end runtime tracer b
   }, 30000);
 
   it('MV04: strips stale Anthropic nativeHistory after rolling video eviction in runSubstrate (kimi-code/k3)', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'kodax-mv04-anth-native-'));
+    const dir = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'kodax-mv04-anth-native-')));
     tempDirs.push(dir);
     const clip1 = path.join(dir, 'v1.mp4');
     const clip2 = path.join(dir, 'v2.mp4');
@@ -538,7 +539,7 @@ describe('FEATURE_338 MV01: video input lowering and end-to-end runtime tracer b
     await writeFile(clip2, Buffer.concat([makeMinimalMp4(), Buffer.from('V2')]));
     await writeFile(clip3, Buffer.concat([makeMinimalMp4(), Buffer.from('V3')]));
 
-    vi.stubEnv('KIMI_API_KEY', 'test-only');
+    vi.stubEnv('KIMI_CODE_API_KEY', 'test-only');
     const requests: Array<Record<string, unknown>> = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
       requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);

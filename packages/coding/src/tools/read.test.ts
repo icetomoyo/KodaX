@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -29,7 +29,7 @@ describe('toolRead', () => {
   let tempDir = '';
 
   beforeEach(async () => {
-    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-read-'));
+    tempDir = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-read-')));
   });
 
   afterEach(async () => {
