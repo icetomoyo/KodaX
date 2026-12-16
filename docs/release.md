@@ -106,16 +106,16 @@ on one commit.
 
 ## v0.8.0-alpha.1 release preparation
 
-Release state: `0.8.0-alpha.1` is the first pre-release candidate of the
-`v0.8.0` line on `KodaX-next-dev` (not yet tagged or published to npm; public
-npm `latest` remains `@kodax-ai/kodax@0.7.97`). All planned `v0.8.0` features
-are implemented (`FEATURE_262`, `309`, `312`–`314`, `316`, `318`–`319`,
-`321`–`335`, `337`–`343`; `FEATURE_336` moved to `v0.8.1`), and all seven
-workspace manifests plus `package-lock.json` are aligned on `0.8.0-alpha.1`.
+Release state: `0.8.0-alpha.1` is the first pre-release of the `v0.8.0` line on
+`main` (merged from `KodaX-next-dev`; public npm `latest` remains
+`@kodax-ai/kodax@0.7.97`). All planned `v0.8.0` features are implemented
+(`FEATURE_262`, `309`, `312`–`314`, `316`, `318`–`319`, `321`–`335`,
+`337`–`344`; `FEATURE_336` moved to `v0.8.1`), and all seven workspace manifests
+plus `package-lock.json` are aligned on `0.8.0-alpha.1`.
 
 Major changes over `v0.7.97`:
 
-- **Host protocol v2 only (`kodax/2`, revision 8) & Host library**: Host
+- **Host protocol v2 only (`kodax/2`, revision 9) & Host library**: Host
   protocol v1, the v1 Product Client / Runtime entries (`ensureKodaXClient`,
   `connectKodaXClient`, `createKodaXRuntime`, `createKodaXArtifactPort`, etc.),
   `dist/runtime-daemon-schema.json`, the hidden `kodax daemon` alias, and
@@ -125,9 +125,11 @@ Major changes over `v0.7.97`:
   via `kodax host connect --stdio` (`FEATURE_341`), embed an in-process Host via
   `createKodaXHost` from `@kodax-ai/kodax/runtime` (`FEATURE_321`), return
   multimodal `host_tool` images across processes via `blobId` (`FEATURE_342`),
-  and verify non-Node clients against `@kodax-ai/kodax/protocol/contract.json`
+  verify non-Node clients against `@kodax-ai/kodax/protocol/contract.json`
   and `@kodax-ai/kodax/protocol/conformance.json` plus release assets
-  (`FEATURE_343`).
+  (`FEATURE_343`), and perform exact provenance-verified Skill resolution via
+  read-only `skill.resolve` and conditional `input.submit({ skill })`
+  (`FEATURE_344`, revision 9).
 - **Five core workspace packages**: Host engine, protocol v2, transports,
   sandbox, config and Session storage live in `@kodax-ai/host` (`packages/host`,
   zero dependency on `@kodax-ai/repl`), with zero runtime and static/type
@@ -157,24 +159,29 @@ Major changes over `v0.7.97`:
   tokenless OIDC `publish-npm` (`--provenance`, `--tag=alpha` for `-alpha.*`)
   after GitHub Release creation.
 
-Pre-release prerequisites before tagging `v0.8.0-alpha.1`:
+Pre-release verification for `v0.8.0-alpha.1`:
 
-- Configure the one-time `npmjs.com` Trusted Publisher for `@kodax-ai/kodax`
-  (`icetomoyo/KodaX`, workflow `release.yml`, blank environment).
+- `npmjs.com` Trusted Publisher for `@kodax-ai/kodax` (`icetomoyo/KodaX`,
+  workflow `release.yml`, blank environment) is configured for automated OIDC
+  `publish-npm` with `--provenance` and `--tag=alpha`.
 - Verified pre-release gates on `0.8.0-alpha.1`: `ci.yml`/`release.yml` consumer
   smoke imports updated to `createKodaXHost` (with dead `if: matrix.gates`
-  removed from `packaged-electron-daemon`), `npm run typecheck` (`src` + `tests`)
-  clean, `npm run build` + `npm run test:bundle` + `npm run test:host-cutover`
-  green, and `tracker-consistency` / `docs-drift` / `supply-chain-security` /
-  `release-workflow` green. Remaining before final stable tagging: full Vitest
-  suite baseline alignment and `FEATURE_323` / `FEATURE_333` manual checklists.
+  removed from `packaged-electron-daemon`), `npm run typecheck` (`src` + `tests`),
+  `npm run build`, `npm run test:bundle`, `npm run test:host-cutover`,
+  `npm run test:native`, `npm run test:unit`, `npm run test:contract`,
+  `npm run test:system`, `KODAX_WINDOWS_TEST_TIER=portable npm run test:windows`,
+  and `tracker-consistency` / `docs-drift` / `supply-chain-security` /
+  `release-workflow` gates aligned and verified locally before dispatching
+  `release.yml`. Remaining before final `v0.8.0` stable tagging: `FEATURE_323` /
+  `FEATURE_333` manual checklists.
 - Keep the published `0.7.97-rc.10` tarball pinned in the in-place upgrade gate
   (`tests/bundled-historical-host-upgrade.test.mjs`) to prove the v2 launcher
   refuses a live pre-v2 Host cleanly without killing it or losing its Session.
 - `kodax_manual` (`packages/coding/src/self-knowledge/manual-topics.json`) and
   its drift/registry tests cover the `0.8.0-alpha.1` workspace layout, v2
-  revision 8 contracts (`kodax host connect --stdio`, cross-process multimodal
-  `host_tool` results, protocol contract/conformance JSON exports), video input,
+  revision 9 contracts (`kodax host connect --stdio`, cross-process multimodal
+  `host_tool` results, protocol contract/conformance JSON exports, read-only
+  `skill.resolve` and conditional `input.submit({ skill })`), video input,
   MCP progress/resources, ACP flags, Session wake, `session.goal.update`,
   compaction `memorySeed`, A2A v1 in-place reads, and supply-chain security.
 

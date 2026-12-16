@@ -10,7 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ## [0.8.0-alpha.1] - 2026-12-16
 
-First pre-release of the `v0.8.0` line on `KodaX-next-dev`: Host library & v2-only protocol (`kodax/2` revision 8, v1 removed), shared Host stdio bridge, cross-process multimodal `host_tool` image results, language-neutral Host protocol contract & conformance fixtures, five-core-package monorepo (`packages/host` extracted with zero import cycles), TUI v2 & REPL interaction unification, Session wake, notes-only memory, two-state `toolMode` (`script` default), native video input, live MCP progress & resource templates, first-class ACP server persistence, Stage 1+2 Session persistence write/read amplification optimization, and npm 12 supply-chain security with OIDC Trusted Publishing.
+First pre-release of the `v0.8.0` line: Host library & v2-only protocol (`kodax/2` revision 9, v1 removed), exact Runtime Skill resolution & conditional managed admission (`FEATURE_344`), shared Host stdio bridge, cross-process multimodal `host_tool` image results, language-neutral Host protocol contract & conformance fixtures, five-core-package monorepo (`packages/host` extracted with zero import cycles), TUI v2 & REPL interaction unification, Session wake, notes-only memory, two-state `toolMode` (`script` default), native video input, live MCP progress & resource templates, first-class ACP server persistence, Stage 1+2 Session persistence write/read amplification optimization, and npm 12 supply-chain security with OIDC Trusted Publishing.
 
 ### Security & Release
 
@@ -188,12 +188,29 @@ First pre-release of the `v0.8.0` line on `KodaX-next-dev`: Host library & v2-on
 
 ### Added
 
-- **Language-neutral Host v2 protocol contract & conformance fixtures (`FEATURE_343`, protocol v2 revision 8)**:
+- **Exact Runtime Skill resolution & conditional managed admission (`FEATURE_344`, protocol v2 revision 9)**:
+  - Added read-only `skill.resolve` returning six mutually exclusive deterministic
+    states (`ready`, `blocked`, `not_found`, `ambiguous`, `unavailable`,
+    `unsupported`), provenance verification (`verified` vs `local_unverified`),
+    shadowing-bypass lookup by `(origin, provider?, key)`, `menuVisible` vs
+    `eligibility` separation, and short-lived Host-scoped `evidence` tokens.
+  - Extended `input.submit` with optional structured `skill: { target, evidence }`
+    and conditional pure-data `text`: bypasses slash routing, expands user
+    arguments literally in a single pass (preserving template-authored dynamic
+    commands and Host approval gates), performs TOCTOU-free admission under the
+    Session critical section (failing closed on `extension.reload`, `SKILL.md` /
+    script edits, or tightened `session.policy.skills`), and recovers accepted
+    receipts unconditionally via `input.get`.
+  - Added optional `KodaXExtensionModule.id` (`providerId`), monotonic
+    `registrationGeneration`, and length-prefixed `computeSkillRevision()`
+    computed on demand only on exact-resolution paths; older rev 8 Hosts reject
+    `input.submit({ skill })` fail-closed via `z.strictObject`.
+- **Language-neutral Host v2 protocol contract & conformance fixtures (`FEATURE_343`, protocol v2 revision 8, updated to revision 9)**:
   - Published machine-readable `host-protocol.contract.json` and executable
     `host-protocol.conformance.json` fixtures via `@kodax-ai/kodax/protocol/contract.json`
     and `@kodax-ai/kodax/protocol/conformance.json`, accompanied by the
     language-neutral specification (`public_docs/sdk/host-protocol-spec.md` and
-    `.zh-CN.md`) and audited GitHub Release assets (`kodax-host-protocol-v2-rev8.*.json`).
+    `.zh-CN.md`) and audited GitHub Release assets (`kodax-host-protocol-v2-rev9.*.json`).
   - Covers all six server notifications, closed error/close codes, UTF-16 code-unit
     offsets, lease validation, and open-object forward-compatibility rules.
 - **Cross-process multimodal `host_tool` image results (`FEATURE_342`, protocol v2 revision 8)**:
@@ -1014,6 +1031,25 @@ First pre-release of the `v0.8.0` line on `KodaX-next-dev`: Host library & v2-on
 
 ### Fixed
 
+- **Pre-release reliability & protocol fixes (`Issues #321, #323, #389, #391, #392, #393, #482`)**:
+  - Distinguished user-initiated cancellation from runtime shutdown and internal
+    aborts (`#321`), aligned non-429 quota/rate-limit error taxonomy (`#323`),
+    sanitized lone UTF-16 surrogates in tool output before provider serialization
+    (`#389`), added `.mts` / `.cts` file coverage to `code_search` (`#391`),
+    preserved compaction prompt placement on the trailing user message (`#482`),
+    and resolved remaining pre-release edge cases (`#392`, `#393`).
+  - Restored `bindingAvailable` connection-identity tracking on reverse-bridge
+    reconnect so stale connection bindings rebind cleanly during input recovery.
+  - Preserved `mcp_describe` activation whenever a lent `host_tool` declares
+    `outputSchema` (while keeping all `mcp_*` tools hidden when neither MCP nor
+    an `outputSchema`-bearing host tool is active).
+  - Flushed leaf-appended `extensionRecords` (such as pinned `kodax.visual`
+    observations) atomically alongside `kodax.script` `call.settled` in the
+    Stage 2 `appendSessionRecords` fast path so Script leaf images survive outer
+    cell settlement failures.
+  - Propagated `AbortError` directly from `changed_diff` instead of reporting an
+    aborted git check as a non-git workspace, and updated the natural eval
+    harness for Node 24 (`--permission` + `--test-isolation=none`).
 - **Session persistence write/read amplification & commit-phase hardening (`Issue 483`, Stage 1 + Stage 2)**:
   - Eliminated redundant full `main.jsonl` rewrites and `.conversation-cache` rebuilds on hot turns via linear snapshot appends, unchanged-snapshot short-circuiting, locked `appendInputMessage()` admission, lossless `deflate` manifest compression (`CACHE_VERSION = 12`), chained UI delta appends with a 1 MiB fold budget and torn-EOF recovery, unified complete Bloom Filter invariance on compacted `.islands.jsonl` sessions, `saveHostOwnedSnapshot()` single-read persistence, verified read-only `readGoalState()` projection, and commit-phase file-identity conflict guards across all full-write/rename paths (reducing multi-turn Session writes by >96% at 1 MiB and >99.9% on compacted 10–50 MiB sessions with zero full rewrites).
 - Prompt cache warming (`FEATURE_316`) hardening across `@kodax-ai/llm`,

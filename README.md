@@ -304,7 +304,7 @@ try {
 }
 ```
 
-The Host owns execution, settings and persistence (`kodax/2` protocol revision 8); the UI submits inputs and follows the Session view. Sessions default to `toolMode: 'script'` (toggleable with `--script` / `--no-script` or REPL `/script [on|off]`). See the [SDK overview](public_docs/sdk/overview.md), the [Host client guide](public_docs/sdk/host-client.md), the [Host protocol specification](public_docs/sdk/host-protocol-spec.md) and the [Host protocol reference](public_docs/sdk/host-protocol-reference.md).
+The Host owns execution, settings and persistence (`kodax/2` protocol revision 9); the UI submits inputs and follows the Session view. Sessions default to `toolMode: 'script'` (toggleable with `--script` / `--no-script` or REPL `/script [on|off]`). See the [SDK overview](public_docs/sdk/overview.md), the [Host client guide](public_docs/sdk/host-client.md), the [Host protocol specification](public_docs/sdk/host-protocol-spec.md) and the [Host protocol reference](public_docs/sdk/host-protocol-reference.md).
 
 ### SDK subpaths
 
