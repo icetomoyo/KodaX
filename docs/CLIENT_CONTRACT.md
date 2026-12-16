@@ -1,8 +1,10 @@
 # KodaX Client 接口契约
 
-本文面向 CLI、SDK 和未来 Web 客户端。产品客户端通过 `KodaXProductClient` 读取 Host 事实、提交意图；Host 执行并保存工作。显示层不读取或写入 Session 文件，不另建运行状态权威。
+> **`v0.8.0-alpha.1` 说明（2026-12-14）**：Host 协议 v1 与旧 `KodaXProductClient` 包装层已在 `0.8.0-alpha.1`（`FEATURE_314 T15`）移除。当前 CLI、SDK 与 Web 客户端统一经 `KodaXHostClient`（`@kodax-ai/kodax/client` / `/browser`、`kodax host connect --stdio` 或进程内 `createKodaXHost` from `/runtime`）调用 `kodax/2`（revision 8）协议。完整 v2 方法见 [Host 协议参考](../public_docs/sdk/host-protocol-reference.md) 与 [Host 协议规范](../public_docs/sdk/host-protocol-spec.zh-CN.md)，迁移对照见 [SDK 迁移说明](SDK_MIGRATION.md)。下文保留历史 v1 契约演进记录，不代表已删除的 v1 接口仍可用。
 
-FEATURE_309 的 v0.8.0 开发版已移除下面历史 v1 清单中的 `memory.forProject` controller。客户端使用 Host v2 管理项目和用户笔记，见[笔记记忆迁移](SDK_MIGRATION.md#笔记记忆v080未发布)。
+本文面向 CLI、SDK 和未来 Web 客户端。产品客户端读取 Host 事实、提交意图；Host 执行并保存工作。显示层不读取或写入 Session 文件，不另建运行状态权威。
+
+FEATURE_309 的 `v0.8.0-alpha.1` 开发版已移除下面历史 v1 清单中的 `memory.forProject` controller。客户端使用 Host v2 管理项目和用户笔记，见[笔记记忆迁移](SDK_MIGRATION.md#笔记记忆v080未发布)。
 
 当前契约核对至 2026-10-29 源码 `b70d2d30`；tag 后新增能力与层级差异见
 [SDK 一致性清单](SDK_MIGRATION.md#2026-10-29-改动对齐随-v0797-alpha11-发布)。这不是 npm 发布声明。

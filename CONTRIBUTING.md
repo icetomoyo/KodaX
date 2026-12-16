@@ -8,7 +8,7 @@ Thank you for your interest in contributing to KodaX / InfCodeX.
 
 ### Prerequisites
 
-- **Node.js** >= 20.16.0
+- **Node.js** >= 22.4.0
 - **npm** (npm workspaces)
 - **TypeScript** >= 5.7.0 (root uses 5.9.x)
 
@@ -112,9 +112,13 @@ KodaX/
 │   │   ├── tools/           # Tool definitions and execution helpers
 │   │   └── repo-intelligence/ # Repointel protocol integration
 │   │
-│   └── repl/                # @kodax-ai/repl - Interactive terminal UI
-│       ├── ui/              # Ink/React components
-│       └── interactive/     # Commands, REPL logic
+│   ├── host/                # @kodax-ai/host - Host engine, kodax/2 protocol, transports, sandbox & storage
+│   │
+│   ├── repl/                # @kodax-ai/repl - Interactive terminal UI
+│   │   ├── ui/              # Ink/React components
+│   │   └── interactive/     # Commands, REPL logic
+│   │
+│   └── artifacts/           # @kodax-ai/artifacts - Optional Artifact SDK workspace
 │
 ├── src/
 │   └── kodax_cli.ts         # Main CLI entry point

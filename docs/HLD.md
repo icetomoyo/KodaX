@@ -14,10 +14,16 @@ before printing and never dispatches management operations. See the
 > daemons are retired. Internal Runtime and independent libraries remain. See
 > [migration and ownership limits](SDK_MIGRATION.md#统一-host-sdk-收口随-v0797-alpha12-发布).
 
-Last updated: 2026-12-07. Current development tree: FEATURE_298/299/301/302/303/304/305/306 on package
-`0.7.97`, the stable release of the v0.7.97 line; publication is separate.
+Last updated: 2026-12-14. Current development / pre-release tree: `0.8.0-alpha.1`
+(Host protocol v2 `kodax/2` revision 8, v1 removed in `FEATURE_314`, five core
+packages with `@kodax-ai/host` extracted in `FEATURE_322`, notes-only memory in
+`FEATURE_309`, first-class ACP in `FEATURE_340`, shared stdio bridge /
+multimodal `host_tool` / language-neutral protocol contract in `FEATURE_341`–`343`,
+and npm 12 / OIDC publishing in `FEATURE_262`; public npm `latest` remains `0.7.97`).
 
-Product integrations use `KodaXProductClient` through `/client`. Read the
+Product integrations use `KodaXHostClient` over `kodax/2` through `/client`
+(or `createKodaXHost` from `/runtime`; legacy v1 `KodaXProductClient` was
+removed in `0.8.0-alpha.1`). Read the [Host protocol reference](../public_docs/sdk/host-protocol-reference.md),
 [Client contract](CLIENT_CONTRACT.md) and [SDK migration guide](SDK_MIGRATION.md)
 for current guarantees. Version-labelled release paragraphs below are historical
 context, not promises that retired Runtime surfaces still exist. Historical

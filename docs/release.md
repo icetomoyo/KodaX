@@ -104,6 +104,80 @@ on one commit.
   refused. All CI and Release `npm ci` steps run with `--ignore-scripts` and
   root `package.json#allowScripts` explicitly denies `esbuild` and `fsevents`.
 
+## v0.8.0-alpha.1 release preparation
+
+Release state: `0.8.0-alpha.1` is the first pre-release candidate of the
+`v0.8.0` line on `KodaX-next-dev` (not yet tagged or published to npm; public
+npm `latest` remains `@kodax-ai/kodax@0.7.97`). All planned `v0.8.0` features
+are implemented (`FEATURE_262`, `309`, `312`–`314`, `316`, `318`–`319`,
+`321`–`335`, `337`–`343`; `FEATURE_336` moved to `v0.8.1`), and all seven
+workspace manifests plus `package-lock.json` are aligned on `0.8.0-alpha.1`.
+
+Major changes over `v0.7.97`:
+
+- **Host protocol v2 only (`kodax/2`, revision 8) & Host library**: Host
+  protocol v1, the v1 Product Client / Runtime entries (`ensureKodaXClient`,
+  `connectKodaXClient`, `createKodaXRuntime`, `createKodaXArtifactPort`, etc.),
+  `dist/runtime-daemon-schema.json`, the hidden `kodax daemon` alias, and
+  legacy `kodax -s` management forms are removed (`FEATURE_314`). Applications
+  connect via `@kodax-ai/kodax/client` (`ensureKodaXHostClient`,
+  `connectKodaXHost`, `spawnKodaXHostClient`), bridge to the shared local Host
+  via `kodax host connect --stdio` (`FEATURE_341`), embed an in-process Host via
+  `createKodaXHost` from `@kodax-ai/kodax/runtime` (`FEATURE_321`), return
+  multimodal `host_tool` images across processes via `blobId` (`FEATURE_342`),
+  and verify non-Node clients against `@kodax-ai/kodax/protocol/contract.json`
+  and `@kodax-ai/kodax/protocol/conformance.json` plus release assets
+  (`FEATURE_343`).
+- **Five core workspace packages**: Host engine, protocol v2, transports,
+  sandbox, config and Session storage live in `@kodax-ai/host` (`packages/host`,
+  zero dependency on `@kodax-ai/repl`), with zero runtime and static/type
+  workspace import cycles enforced in CI (`FEATURE_322`, S2/S7/S8).
+- **Runtime & tool contracts**: two-state `toolMode` (`'script'` default,
+  `'direct'` opt-out, ADR-101), guest-only Script cell deadline and monotonic
+  `SessionPolicy.maxBashTimeoutSeconds` (ADR-109), deferred tool loading and
+  `toolCallId` lease correlation (ADR-105), Auto reviewer `reviewFacts` /
+  `describeForReview` (ADR-103), tool-driven `endRun` / `handoff` and
+  `run.pause`/`run.resume` (ADR-098/102), `readOnlyRoots` and default-hidden
+  temporary sessions (ADR-099), extension `tool:after` / `path:read` and
+  `provider.verify` (ADR-100), subagent `actorPath`/`actorTurnId` identity,
+  `HostTool.timeoutMs` + `lease.cancel`, `RunBudget.maxTokens`/`wrapUpOnLastIter`,
+  and `web_fetch` `allowPrivateNetwork` (ADR-107), native video input across
+  four protocols (ADR-108), live MCP progress and resource URI templates
+  (ADR-110), first-class ACP persistence and controls (ADR-111), Session wake
+  (ADR-096), notes-only memory (`@kodax-ai/kodax/experimental-memory` removed,
+  `FEATURE_309`), TUI v2 and REPL unification (`FEATURE_324`/`333`),
+  `dist/search-worker.cjs` search offloading, and Stage 1+2 Session persistence
+  write/read amplification optimization with commit-phase file-identity guards
+  (`Issue 483`, `CACHE_VERSION = 12`, >96% write reduction at 1 MiB and >99.9%
+  on compacted 10–50 MiB sessions).
+- **Supply-chain security & OIDC publishing (`FEATURE_262`)**: Node floor is
+  `>= 22.4.0` (ADR-080), root `package.json#allowScripts` denies `esbuild` and
+  `fsevents`, every CI/Release `npm ci` runs with `--ignore-scripts`, CI adds
+  `npm-12-compat` (Node 24 + `npm@12`), and `release.yml` automatically runs
+  tokenless OIDC `publish-npm` (`--provenance`, `--tag=alpha` for `-alpha.*`)
+  after GitHub Release creation.
+
+Pre-release prerequisites before tagging `v0.8.0-alpha.1`:
+
+- Configure the one-time `npmjs.com` Trusted Publisher for `@kodax-ai/kodax`
+  (`icetomoyo/KodaX`, workflow `release.yml`, blank environment).
+- Verified pre-release gates on `0.8.0-alpha.1`: `ci.yml`/`release.yml` consumer
+  smoke imports updated to `createKodaXHost` (with dead `if: matrix.gates`
+  removed from `packaged-electron-daemon`), `npm run typecheck` (`src` + `tests`)
+  clean, `npm run build` + `npm run test:bundle` + `npm run test:host-cutover`
+  green, and `tracker-consistency` / `docs-drift` / `supply-chain-security` /
+  `release-workflow` green. Remaining before final stable tagging: full Vitest
+  suite baseline alignment and `FEATURE_323` / `FEATURE_333` manual checklists.
+- Keep the published `0.7.97-rc.10` tarball pinned in the in-place upgrade gate
+  (`tests/bundled-historical-host-upgrade.test.mjs`) to prove the v2 launcher
+  refuses a live pre-v2 Host cleanly without killing it or losing its Session.
+- `kodax_manual` (`packages/coding/src/self-knowledge/manual-topics.json`) and
+  its drift/registry tests cover the `0.8.0-alpha.1` workspace layout, v2
+  revision 8 contracts (`kodax host connect --stdio`, cross-process multimodal
+  `host_tool` results, protocol contract/conformance JSON exports), video input,
+  MCP progress/resources, ACP flags, Session wake, `session.goal.update`,
+  compaction `memorySeed`, A2A v1 in-place reads, and supply-chain security.
+
 ## v0.7.97 release preparation
 
 Release state: `v0.7.97` is the stable release of the v0.7.97 line. It

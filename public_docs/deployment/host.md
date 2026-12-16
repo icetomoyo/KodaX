@@ -1,7 +1,7 @@
 # Run a KodaX Host for remote clients
 
-> Unreleased. The network listener described here ships with the v2 Host
-> protocol in a future release. Today it is on the development line only.
+> Pre-release (`v0.8.0-alpha.1`). The network listener described here ships
+> with the v2 Host protocol (`kodax/2`, revision 8).
 
 This guide is for whoever runs KodaX Hosts for other people: a platform that
 gives each user a cloud workspace, a backend that drives agents, or one person

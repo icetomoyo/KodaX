@@ -1,7 +1,8 @@
 # Remote access to your own Host
 
-> Unreleased. Device pairing ships with the v2 Host protocol in a future
-> release, and needs a web UI to open: KodaX Space will ship one.
+> Pre-release (`v0.8.0-alpha.1`). Device pairing ships with the v2 Host
+> protocol (`kodax/2`, revision 8), and needs a web UI to open: KodaX Space
+> will ship one.
 
 You can reach the KodaX Host on your computer from a phone or another
 browser: the page comes from your Host, and the phone pairs once with a

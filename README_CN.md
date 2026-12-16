@@ -302,7 +302,7 @@ try {
 }
 ```
 
-Host 使用 `kodax/2` 协议（revision 6）负责执行、设置和持久化；UI 提交输入并跟随 Session 视图。会话默认在 `toolMode: 'script'`（隔离的 QuickJS `script_exec` 单元）下运行，空闲时可通过 `--script` / `--no-script`、`/script [on|off]` 或 `session.update` 切换为 `direct`。详见 [SDK 概览](public_docs/sdk/overview.zh-CN.md)、[Host 客户端指南](public_docs/sdk/host-client.zh-CN.md)和 [Client 契约](docs/CLIENT_CONTRACT.md)。
+Host 使用 `kodax/2` 协议（revision 8）负责执行、设置和持久化；UI 提交输入并跟随 Session 视图。会话默认在 `toolMode: 'script'`（隔离的 QuickJS `script_exec` 单元）下运行，空闲时可通过 `--script` / `--no-script`、`/script [on|off]` 或 `session.settings.update` 切换为 `direct`。详见 [SDK 概览](public_docs/sdk/overview.zh-CN.md)、[Host 客户端指南](public_docs/sdk/host-client.zh-CN.md)、[Host 协议规范](public_docs/sdk/host-protocol-spec.zh-CN.md)和 [Client 契约](docs/CLIENT_CONTRACT.md)。
 
 ### SDK 子路径
 
@@ -338,20 +338,22 @@ Host 使用 `kodax/2` 协议（revision 6）负责执行、设置和持久化；
 
 ## 架构
 
-四个 Package，一个发布包。
+五个核心 Package（加可选 `artifacts` 工作区），一个发布包。
 
 ```
 KodaX/
 ├── packages/
-│   ├── llm/      # LLM 抽象层——16 个内置提供商别名 + 自定义注册
-│   ├── agent/    # Agent 框架——Runner、扇出、会话谱系、MCP、Skills、追踪
-│   ├── coding/   # 编程 Agent——50+ 工具、角色提示、仓库智能
-│   └── repl/     # 交互式终端 UI（Ink/React）
-├── src/          # CLI 入口 + SDK 子路径重导出
-└── docs/         # ADR、HLD、DD、PRD、功能设计、测试指南
+│   ├── llm/       # LLM 抽象层——16 个内置提供商别名 + 自定义注册
+│   ├── agent/     # Agent 框架——Runner、扇出、会话谱系、MCP、Skills、追踪
+│   ├── coding/    # 编程 Agent——50+ 工具、角色提示、仓库智能
+│   ├── host/      # Host 引擎、kodax/2 协议、传输层、沙箱、配置与会话存储
+│   ├── repl/      # 交互式终端 UI（Ink/React）
+│   └── artifacts/ # 可选 Artifact SDK（文档/媒体渲染与视觉证据）
+├── src/           # CLI、ACP、启动入口 + SDK 子路径重导出
+└── docs/          # ADR、HLD、DD、PRD、功能设计、测试指南
 ```
 
-四个 Package 作为单一 `@kodax-ai/kodax` 包发布，提供 18 个 SDK 子路径。每个 Package 均可独立使用——无循环依赖，无隐式耦合。
+所有工作区作为单一 `@kodax-ai/kodax` 包发布，提供 18 个 SDK 导出入口（根入口 + 17 个子路径）。每个工作区均可独立使用——零循环依赖，无隐式耦合。
 
 完整依赖图和 SDK 接口图详见 [docs/HLD.md](docs/HLD.md)。
 

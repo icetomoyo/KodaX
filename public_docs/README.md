@@ -2,20 +2,29 @@
 
 Documentation for KodaX users, product-client integrators and trusted Host developers.
 
-This development tree (`v0.8.0` / `KodaX-next-dev`) runs Host protocol v2
-(`kodax/2`, revision `7`) with two-state `toolMode` (`script` default, `direct`
-opt-out; `--script` / `--no-script`, `/script [on|off]`, collapsible `script_exec`
-cards), deferred tool loading with `toolCallId` lease correlation (ADR-105),
-Auto reviewer target facts (`reviewFacts` / `describeForReview`, ADR-103),
-tool-driven `endRun` / `handoff` (ADR-102), `readOnlyRoots` / `writableRoots`
-(ADR-099), extension `path:read` hooks (ADR-100), `provider.verify`,
-Cross-Scene Taste Elevation with the built-in `visual-craft` skill (ADR-106),
-subagent identity / long-running `host_tool` cancellation / Run budgets /
-`allowPrivateNetwork` (ADR-107), native multimodal video input (ADR-108), and
-guest-only Script cell deadlines with session-scoped `maxBashTimeoutSeconds`
-(ADR-109). It builds on the unified Product Client contract under
-FEATURE_298/299/301/303/304/305/306 and includes all `v0.7.97` stable fixes
-(`v0.7.97` is the current stable release).
+This pre-release tree (`v0.8.0-alpha.1` on `KodaX-next-dev`) runs Host protocol
+v2 exclusively (`kodax/2`, revision `8`; v1 removed in `FEATURE_314`) across
+five core workspace packages (`@kodax-ai/host` extracted in `FEATURE_322`,
+Node `>= 22.4.0`), with shared local Host stdio bridging (`kodax host connect --stdio`,
+`FEATURE_341`), cross-process multimodal `host_tool` image results (`FEATURE_342`),
+language-neutral Host protocol contract & conformance fixtures (`FEATURE_343`),
+notes-only memory (`FEATURE_309`), Session wake
+(`FEATURE_323`), TUI v2 & REPL unification (`FEATURE_324`/`333`), two-state
+`toolMode` (`script` default, `direct` opt-out; `--script` / `--no-script`,
+`/script [on|off]`, collapsible `script_exec` cards, ADR-101), deferred tool
+loading with `toolCallId` lease correlation (ADR-105), Auto reviewer target
+facts (`reviewFacts` / `describeForReview`, ADR-103), tool-driven `endRun` /
+`handoff` and `run.pause`/`run.resume` (ADR-098/102), `readOnlyRoots` /
+`writableRoots` (ADR-099), extension `tool:after` / `path:read` hooks and
+`provider.verify` (ADR-100), Cross-Scene Taste Elevation with the built-in
+`visual-craft` skill (ADR-106), subagent identity / long-running `host_tool`
+cancellation / Run budgets / `allowPrivateNetwork` (ADR-107), native multimodal
+video input (ADR-108), guest-only Script cell deadlines with session-scoped
+`maxBashTimeoutSeconds` (ADR-109), live MCP progress & resource URI templates
+(ADR-110), first-class ACP server persistence & controls (ADR-111), in-place
+`session.goal.update`, and npm 12 supply-chain security with OIDC Trusted
+Publishing (`FEATURE_262`). It includes all `v0.7.97` stable fixes (`v0.7.97`
+remains public npm `latest`).
 
 `v0.7.97` stable (beyond rc.11) hardens the Windows shell (`powershell` and
 `pwsh` commands run as a UTF-16LE Base64 `-EncodedCommand`; `cmd.exe` fails
@@ -213,8 +222,8 @@ latency remains tracked in Issue 371.
 
 ## Deployment
 
-- [Run a KodaX Host](./deployment/host.md) — host.json, tokens, lifecycle, health, containers and services, web UI safety (unreleased).
-- [Remote access](./deployment/remote-access.md) — reach your own Host from a phone through a tunnel and device pairing (unreleased).
+- [Run a KodaX Host](./deployment/host.md) — host.json, tokens, lifecycle, health, containers and services, web UI safety (`v0.8.0-alpha.1`).
+- [Remote access](./deployment/remote-access.md) — reach your own Host from a phone through a tunnel and device pairing (`v0.8.0-alpha.1`).
 
 ## Guides
 

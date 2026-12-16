@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-14_
+_Last Updated: 2026-12-16_
 
 ---
 
@@ -63,10 +63,11 @@ No production accounting change is claimed here. See the
 ## Issue 483: Host Session turns still trigger redundant full-file rewrites and large cache manifest writes
 
 - Priority: High
-- Status: ready
+- Status: Resolved
 - Introduced: `b13efc9d3` (Stage 1 linear snapshot append; exposed by end-to-end Host write audit)
 - Created: 2026-12-14
-- Fixed: -
+- Fixed: unreleased (`v0.8.0-alpha.1`, `378487857`)
+- Resolved: 2026-12-16
 
 ### Original Problem
 
@@ -1089,7 +1090,7 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
-| 483 | High | ready | Host Session turns still trigger redundant full-file rewrites and large cache manifest writes | `b13efc9d3` (Stage 1 end-to-end audit) | - | 2026-12-14 | - |
+| 483 | High | Resolved | Host Session turns still trigger redundant full-file rewrites and large cache manifest writes | `b13efc9d3` (Stage 1 end-to-end audit) | `v0.8.0-alpha.1` (`378487857`) | 2026-12-14 | 2026-12-16 |
 | 482 | Medium | Open | Automatic compaction sends its summary instruction only through the ephemeral suffix | shared-prefix compaction request | - | 2026-12-09 | - |
 | 481 | Medium | Resolved | A tool outside the built-in list never resets the loop circuit breaker (Open on `v0.7.97`) | `792bf1483` | `v0.8.0` (`FEATURE_332`) | 2026-12-07 | 2026-12-06 |
 | 480 | Medium | Resolved | A tripped loop circuit breaker ends the Run with no reason a client can show (Open on `v0.7.97`) | `792bf1483` | `v0.8.0` (`FEATURE_331`) | 2026-12-07 | 2026-12-05 |
@@ -3510,8 +3511,8 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 
 ## Summary
-- Total: 356 (47 Open including 1 needs-info, 2 ready, 305 Resolved, 0 Partially Resolved, 1 Won't Fix)
-- Ready: 2 (420, 483)
+- Total: 356 (47 Open including 1 needs-info, 1 ready, 306 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Ready: 1 (420)
 - Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 

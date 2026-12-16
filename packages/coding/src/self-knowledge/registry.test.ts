@@ -912,4 +912,46 @@ describe('FEATURE_218 manual registry', () => {
     expect(compaction).toContain('active branch only');
     expect(customProviders).toContain('multimodalSupport');
   });
+
+  it('documents v0.8.0-alpha.1 Host workspace, video input, MCP progress, ACP, wake, compaction seed, and supply-chain contracts', () => {
+    const install = resolveKodaXManual({ topic: 'install' }).content;
+    const customProviders = resolveKodaXManual({ topic: 'custom-providers' }).content;
+    const commands = resolveKodaXManual({ topic: 'commands' }).content;
+    const tools = resolveKodaXManual({ topic: 'tools' }).content;
+    const extensions = resolveKodaXManual({ topic: 'extensions' }).content;
+    const mcp = resolveKodaXManual({ topic: 'mcp' }).content;
+    const a2a = resolveKodaXManual({ topic: 'a2a' }).content;
+    const sessions = resolveKodaXManual({ topic: 'sessions' }).content;
+    const compaction = resolveKodaXManual({ topic: 'compaction' }).content;
+    const sdk = resolveKodaXManual({ topic: 'sdk' }).content;
+
+    expect(install).toContain('allowScripts');
+    expect(install).toContain('OIDC provenance');
+    expect(customProviders).toContain('videoInput: true');
+    expect(customProviders).toContain('maxVideoBytes');
+    expect(commands).toContain('--append-system-prompt-file');
+    expect(commands).toContain('--skill-dir');
+    expect(commands).toContain('kodax host connect --stdio');
+    expect(tools).toContain('Native video input (ADR-108)');
+    expect(tools).toContain('SessionPolicy.maxBashTimeoutSeconds');
+    expect(tools).toContain('rolling retention');
+    expect(extensions).toContain('`--extension` flag was removed');
+    expect(extensions).not.toContain('launch-only\noverride');
+    expect(mcp).toContain('notifications/progress');
+    expect(mcp).toContain('mcp_read_resource');
+    expect(mcp).toContain('session.mcpServers.update');
+    expect(a2a).toContain('existing version-1');
+    expect(sessions).toContain('session.goal.update');
+    expect(sessions).toContain('Session wake (ADR-096)');
+    expect(sessions).toContain('includeTemporary: true');
+    expect(compaction).toContain('boundCompactMemorySeed');
+    expect(sdk).toContain('@kodax-ai/host');
+    expect(sdk).toContain('v0.8.0-alpha.1');
+    expect(sdk).toContain('revision 8');
+    expect(sdk).toContain('protocol/contract.json');
+    expect(sdk).toContain('protocol/conformance.json');
+    expect(sdk).toContain('run.pause');
+    expect(sdk).toContain('LocalSettings.skillDirs');
+    expect(sdk).toContain('session.goal.update');
+  });
 });

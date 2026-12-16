@@ -6,6 +6,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+---
+
+## [0.8.0-alpha.1] - 2026-12-16
+
+First pre-release of the `v0.8.0` line on `KodaX-next-dev`: Host library & v2-only protocol (`kodax/2` revision 8, v1 removed), shared Host stdio bridge, cross-process multimodal `host_tool` image results, language-neutral Host protocol contract & conformance fixtures, five-core-package monorepo (`packages/host` extracted with zero import cycles), TUI v2 & REPL interaction unification, Session wake, notes-only memory, two-state `toolMode` (`script` default), native video input, live MCP progress & resource templates, first-class ACP server persistence, Stage 1+2 Session persistence write/read amplification optimization, and npm 12 supply-chain security with OIDC Trusted Publishing.
+
 ### Security & Release
 
 - **FEATURE_262 (npm 12 install-time security & automatic GitHub Actions OIDC npm publishing)**:
@@ -24,6 +30,20 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking
 
+- **Minimum direct-upgrade migration floor raised to `>= v0.7.79` (`S3`)**:
+  - Removed pre-v0.7.46 flat-pool session auto-migration, pre-v0.7.46 `permissionMode`
+    startup self-heal writers, pre-v0.7.49 `.workflow.json` fallback, offline
+    `kodax a2a migrate` / `migrate-tasks`, and pre-v0.7.79 bare `.lock.reclaim`
+    cleanup while keeping all `v0.7.96`/`v0.7.97 -> 0.8.0` migrations intact.
+  - Existing version-1 `<KODAX_HOME>/integrations/a2a.json` files remain readable
+    and upcast in memory, writing back as version 2 on the first saved change.
+- **Retired 0.7.x `@deprecated` API aliases and dead fields removed (`S4`)**:
+  - Removed `ReasoningDepth`, `AutoModeRulesEvaluator`, `degradedContinue`,
+    `activeAgentTasks` (use `activeAgentTurns`), `createWindowsTrustedTextMutationHost`
+    (use `createTrustedTextMutationHost`), retired `semantic_prefetch` tracing
+    mode, unused `CompactionConfig` percentage fields (`keepRecentPercent`,
+    `protectionPercent`, `rollingSummaryPercent`), and five never-emitted 0.7.x
+    ACP permission outcomes.
 - FEATURE_322 narrows the `@kodax-ai/kodax/client` and `/runtime` exports.
   Use `KodaXHostClient`, `HostCallParams` and `HostCallResult` for v2 calls.
   The v1 product facade types, execution binding services and standalone
@@ -168,6 +188,87 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- **Language-neutral Host v2 protocol contract & conformance fixtures (`FEATURE_343`, protocol v2 revision 8)**:
+  - Published machine-readable `host-protocol.contract.json` and executable
+    `host-protocol.conformance.json` fixtures via `@kodax-ai/kodax/protocol/contract.json`
+    and `@kodax-ai/kodax/protocol/conformance.json`, accompanied by the
+    language-neutral specification (`public_docs/sdk/host-protocol-spec.md` and
+    `.zh-CN.md`) and audited GitHub Release assets (`kodax-host-protocol-v2-rev8.*.json`).
+  - Covers all six server notifications, closed error/close codes, UTF-16 code-unit
+    offsets, lease validation, and open-object forward-compatibility rules.
+- **Cross-process multimodal `host_tool` image results (`FEATURE_342`, protocol v2 revision 8)**:
+  - Host tools lent across process boundaries (including over shared stdio) can
+    return image results via `blobId` in a single round-trip, automatically
+    pinning into `.media`, participating in `VisualObservation` rolling retention,
+    and projecting cleanly into `script_exec`.
+- **Shared local Host stdio bridge (`FEATURE_341`)**:
+  - Added `kodax host connect --stdio` so non-Node hosts (such as Rust/Python
+    desktop apps) can connect to the user's shared local Host over an
+    auth-free framed stdio channel without reimplementing launcher/IPC
+    discovery or locking `~/.kodax`.
+- **First-class ACP server capabilities (`FEATURE_340`, ADR-111, protocol v2 revision 7)**:
+  - `newSession` immediately creates a Host `draft: true` Session with a stable
+    `sessionId` and deferred `pendingDraftMcp` persistence (zero empty-draft
+    orphan files). Added `loadSession` (bounded chronological replay via
+    `history.read` + `item.read`), `unstable_resumeSession`, `unstable_listSessions`,
+    and `session.mcpServers.update` (local-only, canonical-JSON no-op, busy
+    `conflict`).
+  - Exposed standard ACP `configOptions` (`mode`, `model`, `thought_level`) and
+    compatible `models` with automatic `thought_level` reconciliation on model
+    switch; removed `[ACP Server Error]` swallowing in favor of exact `StopReason`
+    and JSON-RPC error mapping (`-32000`, `-32002`, `-32602`, `-32603` with
+    structured `data.details`).
+  - Added standing instructions (`_meta.kodax.systemPrompt.append`, CLI
+    `--append-system-prompt-file <path>`, `PromptSpec` raised to 32,000 chars,
+    `session.policy.update` `ifPrompt` guard), per-session isolated `--skill-dir`
+    (`LocalSettings.skillDirs` + `skill.list` `sessionId`/`userInvocable`),
+    multimodal image prompts (`promptCapabilities.image: true`), `/compact`
+    interception, and `available_commands_update`.
+- **Host workspace package extraction (`FEATURE_322`)**:
+  - Extracted the Host engine, protocol v2, transports, sandbox, config and
+    Session storage into `@kodax-ai/host` (`packages/host`, strictly independent
+    of `@kodax-ai/repl`), split the monolithic `sdk-runtime.ts`, and enforced
+    zero runtime and static/type workspace import cycles in CI.
+- **MCP live tool call progress and resource reads (`FEATURE_319`, ADR-110, protocol v2 revision 7)**:
+  - Live `notifications/progress` updates render on active tool items while
+    running and are never persisted to history.
+  - `mcp_search` and `mcp_describe` surface resource URI templates;
+    `mcp_read_resource` reads expanded URIs losslessly and cancels on Run stop.
+- **Script cell guest-only deadline and foreground `bash` timeout ceiling (`FEATURE_339`, ADR-109, protocol v2 revision 7)**:
+  - The 60 s `script_exec` deadline counts QuickJS guest execution slices only
+    (admitted host calls run under their own timeouts while pure guest loops
+    still interrupt within the deadline).
+  - Added monotonic `SessionPolicy.maxBashTimeoutSeconds` (`1..3600` s, default
+    300 s) propagated across Host, Session, Run, and child Actors.
+- **Native multimodal video input (`FEATURE_338`, ADR-108)**:
+  - Added path-referenced `KodaXVideoBlock`, local video `read` support across
+    10 container extensions (`.mp4`, `.mpeg`, `.mpg`, `.mov`, `.avi`, `.flv`,
+    `.webm`, `.wmv`, `.3gp`, `.3gpp`; 4 KiB magic-byte verification, `.ts`/`.mts`/`.cts`
+    excluded, 20 MiB default cap) and uniform tool-result video hoisting across
+    OpenAI-compat, Anthropic-compat, Google Native, and Bedrock Converse.
+  - Added custom-provider `videoInput` / `maxVideoBytes` (with `kodax setup --custom`
+    support and validation rejecting `api: 'responses'`, `mistral`, `pi-messages`,
+    and official Anthropic endpoints), multi-turn rolling video retention
+    (`>30 MiB` or `>2` videos -> `<=20 MiB` and `<=1`), 4xx omission retry, and
+    REPL `@path` video attachments.
+- **Host v2 subagent identity, long-running `host_tool` cancellation, Run budgets & `web_fetch` hardening (`FEATURE_337`, ADR-107, protocol v2 revision 7)**:
+  - Added `actorPath` / `actorTurnId` to `tool:before`, `tool:after`, and
+    `path:read` for child Actors; non-specialist child Agents inherit the parent
+    Session's `workMode`.
+  - Hardened `capabilities.filesystem: 'none'` to exclude filesystem and shell
+    tools; added per-tool `HostTool.timeoutMs` (`1_000..3_600_000` ms) and
+    one-way `lease.cancel` with `{ signal }` cancellation in `answerToolCalls`.
+  - Added `RunBudget.maxTokens` (`token_limit`) and `wrapUpOnLastIter`
+    (`iteration_limit_wrapped_up`), blocked credential-bearing URLs in
+    `web_fetch`, and added monotonic `SessionPolicy.allowPrivateNetwork`.
+- **In-place Goal revision (`session.goal.update`)**:
+  - Added Host v2 `session.goal.update` for updating a Session's goal in place.
+- **Search worker offloading, async locks/bash spillover & Host loop monitoring**:
+  - Offloaded `grep`, `glob`, and `code_search` traversal to `dist/search-worker.cjs`,
+    converted file locks and Bash capture spillover to async I/O, added per-turn
+    tool-output budgets and Host event-loop delay monitoring, and hardened
+    compaction recovery, stall wrap-up, `host_tool` actor identity threading,
+    Node 24 readline secret-prompt handling, and `/work-mode script` patching.
 - Bounded `memorySeed` passthrough on compaction (zero extra LLM calls, zero
   protocol revision bump):
   - `boundCompactMemorySeed` in `@kodax-ai/agent` caps `objective` (`<= 1000`
@@ -913,6 +1014,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- **Session persistence write/read amplification & commit-phase hardening (`Issue 483`, Stage 1 + Stage 2)**:
+  - Eliminated redundant full `main.jsonl` rewrites and `.conversation-cache` rebuilds on hot turns via linear snapshot appends, unchanged-snapshot short-circuiting, locked `appendInputMessage()` admission, lossless `deflate` manifest compression (`CACHE_VERSION = 12`), chained UI delta appends with a 1 MiB fold budget and torn-EOF recovery, unified complete Bloom Filter invariance on compacted `.islands.jsonl` sessions, `saveHostOwnedSnapshot()` single-read persistence, verified read-only `readGoalState()` projection, and commit-phase file-identity conflict guards across all full-write/rename paths (reducing multi-turn Session writes by >96% at 1 MiB and >99.9% on compacted 10–50 MiB sessions with zero full rewrites).
 - Prompt cache warming (`FEATURE_316`) hardening across `@kodax-ai/llm`,
   `@kodax-ai/coding`, and `src/sdk-runtime.ts`:
   - Decoupled `stopPromptCacheWarming` (stop idle timer only, preserving

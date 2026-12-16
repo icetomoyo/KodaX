@@ -304,7 +304,7 @@ try {
 }
 ```
 
-The Host owns execution, settings and persistence (`kodax/2` protocol revision 6); the UI submits inputs and follows the Session view. Sessions default to `toolMode: 'script'` (toggleable with `--script` / `--no-script` or REPL `/script [on|off]`). See the [SDK overview](public_docs/sdk/overview.md), the [Host client guide](public_docs/sdk/host-client.md) and the [Host protocol reference](public_docs/sdk/host-protocol-reference.md).
+The Host owns execution, settings and persistence (`kodax/2` protocol revision 8); the UI submits inputs and follows the Session view. Sessions default to `toolMode: 'script'` (toggleable with `--script` / `--no-script` or REPL `/script [on|off]`). See the [SDK overview](public_docs/sdk/overview.md), the [Host client guide](public_docs/sdk/host-client.md), the [Host protocol specification](public_docs/sdk/host-protocol-spec.md) and the [Host protocol reference](public_docs/sdk/host-protocol-reference.md).
 
 ### SDK subpaths
 
@@ -340,20 +340,22 @@ The Host owns execution, settings and persistence (`kodax/2` protocol revision 6
 
 ## Architecture
 
-Four packages, one published bundle.
+Five core packages (plus the optional `artifacts` workspace), one published bundle.
 
 ```
 KodaX/
 ├── packages/
-│   ├── llm/      # LLM abstraction — 16 built-in provider aliases + custom registration
-│   ├── agent/    # Agent framework — Runner, fan-out, session-lineage, MCP, skills, tracing
-│   ├── coding/   # Coding agent — 50+ tools, role prompts, repo-intelligence
-│   └── repl/     # Interactive terminal UI (Ink/React)
-├── src/          # CLI entry point + SDK subpath re-exports
-└── docs/         # ADR, HLD, DD, PRD, feature designs, test guides
+│   ├── llm/       # LLM abstraction — 16 built-in provider aliases + custom registration
+│   ├── agent/     # Agent framework — Runner, fan-out, session-lineage, MCP, skills, tracing
+│   ├── coding/    # Coding agent — 50+ tools, role prompts, repo-intelligence
+│   ├── host/      # Host engine, kodax/2 protocol, transports, sandbox, config & session storage
+│   ├── repl/      # Interactive terminal UI (Ink/React)
+│   └── artifacts/ # Optional Artifact SDK (document/media rendering & visual evidence)
+├── src/           # CLI, ACP, bootstrap + SDK subpath re-exports
+└── docs/          # ADR, HLD, DD, PRD, feature designs, test guides
 ```
 
-All four ship as a single `@kodax-ai/kodax` package with 18 SDK subpaths. Each package is independently usable — no circular dependencies, no hidden coupling.
+All packages ship as a single `@kodax-ai/kodax` npm package with 18 SDK exports (root + 17 subpaths). Each workspace is independently usable — zero circular dependencies, no hidden coupling.
 
 For the full dependency diagram and SDK surface map, see [docs/HLD.md](docs/HLD.md).
 
