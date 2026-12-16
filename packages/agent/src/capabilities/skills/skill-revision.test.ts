@@ -161,4 +161,31 @@ describe('computeSkillRevision', () => {
     const linkedRev = await computeSkillRevision(reloaded!, { origin: 'project', key: 'finance-check' });
     expect(linkedRev).toBe(baseRev);
   });
+
+  it('hashes the exact SKILL.md bytes loaded by loadFullSkill even if SKILL.md mutates A -> B -> A on disk before computeSkillRevision', async () => {
+    const root = await createTempDir('kodax-skill-rev-toctou-');
+    tempDirs.push(root);
+    const skillDir = await writeFixtureSkill(root);
+    const skillFile = join(skillDir, 'SKILL.md');
+    const contentA = '---\nname: finance-check\ndescription: Version A\n---\n\nRun A.\n';
+    const contentB = '---\nname: finance-check\ndescription: Version B\n---\n\nRun B.\n';
+
+    await writeFile(skillFile, contentA, 'utf8');
+    const skillA = await loadFullSkill(skillDir, 'project');
+    const revA = await computeSkillRevision(skillA!, { origin: 'project', key: 'finance-check' });
+
+    await writeFile(skillFile, contentB, 'utf8');
+    const skillB = await loadFullSkill(skillDir, 'project');
+    const expectedRevB = await computeSkillRevision(skillB!, { origin: 'project', key: 'finance-check' });
+    expect(expectedRevB).not.toBe(revA);
+
+    // Simulate A -> B -> A swap on disk after loadFullSkill(B) and before computeSkillRevision(skillB)
+    await writeFile(skillFile, contentA, 'utf8');
+    const revBWhenDiskRevertedToA = await computeSkillRevision(skillB!, {
+      origin: 'project',
+      key: 'finance-check',
+    });
+    expect(revBWhenDiskRevertedToA).toBe(expectedRevB);
+    expect(revBWhenDiskRevertedToA).not.toBe(revA);
+  });
 });

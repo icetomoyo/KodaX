@@ -77,6 +77,7 @@ export {
   loadSkillFileContent,
   assertPathWithinSkillRoot,
   enforceSkillBoundary,
+  getLoadedSkillFileBytes,
 } from './skill-loader.js';
 
 // Discovery
@@ -86,7 +87,7 @@ export {
   getNestedSkillPaths,
   lookupExactSkillCandidate,
 } from './discovery.js';
-export type { DiscoveryResult } from './discovery.js';
+export type { DiscoveryError, DiscoveryResult } from './discovery.js';
 
 // Resolver
 export {

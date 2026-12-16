@@ -13,13 +13,14 @@ import type {
   SkillExactLookupResult,
   SkillExactLookupTarget,
   SkillMetadata,
+  SkillOrigin,
   SkillContext,
   SkillResult,
   ISkillRegistry,
   SkillPathsConfig,
 } from './types.js';
 import { emitKodaXDiagnostic } from '../../diagnostics.js';
-import { discoverSkills, lookupExactSkillCandidate, readSkillSourceStamp } from './discovery.js';
+import { discoverSkills, lookupExactSkillCandidate, readSkillSourceStamp, type DiscoveryError } from './discovery.js';
 import { loadFullSkill } from './skill-loader.js';
 import { resolveSkillContent } from './skill-resolver.js';
 
@@ -111,8 +112,19 @@ export class SkillRegistry implements ISkillRegistry {
   private readonly fullSkillsByName = new Map<string, Skill>();
   private candidatesList: SkillCandidate[] = [];
   private incompleteDiscovery = false;
+  private discoveryErrors: readonly DiscoveryError[] = [];
   private sourceStamps: ReadonlyMap<string, string> = new Map();
   get discoveryIncomplete(): boolean { return this.incompleteDiscovery; }
+  isScopeIncomplete(origin: SkillOrigin, provider?: string): boolean {
+    return this.discoveryErrors.some((entry) => {
+      if (entry.origin === undefined) return true;
+      if (entry.origin !== origin) return false;
+      if (origin === 'extension') {
+        return entry.provider === provider;
+      }
+      return true;
+    });
+  }
   private readonly projectRoot?: string;
   private readonly customPaths?: Readonly<Partial<SkillPathsConfig>>;
 
@@ -127,6 +139,7 @@ export class SkillRegistry implements ISkillRegistry {
   async discover(): Promise<void> {
     const result = await discoverSkills(this.projectRoot, this.customPaths);
     this.incompleteDiscovery = result.errors.length > 0;
+    this.discoveryErrors = [...result.errors];
     this.sourceStamps = result.sourceStamps;
     // A published catalog and its bodies must describe the same discovery.
     this.fullSkillsByName.clear();
@@ -239,6 +252,7 @@ export class SkillRegistry implements ISkillRegistry {
     this.skillsByName.clear();
     this.fullSkillsByName.clear();
     this.candidatesList = [];
+    this.discoveryErrors = [];
 
     // Re-discover
     await this.discover();

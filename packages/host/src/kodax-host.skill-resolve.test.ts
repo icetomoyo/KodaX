@@ -308,12 +308,35 @@ describe('kodax/2 rev 9 skill.resolve black-box contract (FEATURE_344 S02)', () 
     });
     expect(sideResolved).toEqual({ state: 'unsupported_in_scope', scope: 'session' });
 
-    // 9. discoveryIncomplete when target not found -> unavailable
-    const unavailable = await client.call('skill.resolve', {
+    // 9. discoveryIncomplete: broken sibling in SAME scope returns unavailable even on single found,
+    //    while unrelated origins (builtin, extension) remain ready!
+    writeSkill(
+      path.join(workspaceIncomplete, '.kodax', 'skills', 'healthy-sibling'),
+      'name: healthy-sibling\ndescription: Healthy sibling next to broken project skill',
+    );
+    const unavailableMissing = await client.call('skill.resolve', {
       projectRoot: workspaceIncomplete,
       target: { kind: 'skill', origin: 'project', key: 'missing-under-incomplete' },
     });
-    expect(unavailable).toEqual({ state: 'unavailable', scope: 'project' });
+    expect(unavailableMissing).toEqual({ state: 'unavailable', scope: 'project' });
+
+    const unavailableFoundInSameScope = await client.call('skill.resolve', {
+      projectRoot: workspaceIncomplete,
+      target: { kind: 'skill', origin: 'project', key: 'healthy-sibling' },
+    });
+    expect(unavailableFoundInSameScope).toEqual({ state: 'unavailable', scope: 'project' });
+
+    const builtinStillReady = await client.call('skill.resolve', {
+      projectRoot: workspaceIncomplete,
+      target: { kind: 'skill', origin: 'builtin', key: 'code-review' },
+    });
+    expect(builtinStillReady.state).toBe('ready');
+
+    const extensionStillReady = await client.call('skill.resolve', {
+      projectRoot: workspaceIncomplete,
+      target: { kind: 'skill', origin: 'extension', provider: 'org.example.finance', key: 'expense-query' },
+    });
+    expect(extensionStillReady.state).toBe('ready');
 
     // 10. Project-scoped ready query NEVER issues evidence or expiresAt
     const projectScopeReady = await client.call('skill.resolve', {

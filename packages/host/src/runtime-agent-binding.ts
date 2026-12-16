@@ -10,7 +10,6 @@ import {
   emitKodaXDiagnostic,
   formatSkillsSystemPrompt,
   getDefaultSkillPaths,
-  hashLengthPrefixedParts,
   type AgentDispatchContext,
   type Agent,
   type ISkillRegistry,
@@ -19,6 +18,7 @@ import {
   type SkillMetadata,
   type SkillOrigin,
   type SkillResult,
+  type SkillRevisionIdentity,
   type ToolGuardrail,
 } from '@kodax-ai/agent';
 import {
@@ -170,6 +170,7 @@ export interface RuntimeAgentBindingHost {
     readonly network: RuntimeExecutionToolPolicy['network'];
     readonly workspaceByteLimit?: number;
     readonly pinnedSkills?: ReadonlyMap<string, Skill>;
+    readonly expectedRevisions?: ReadonlyMap<string, { readonly revision: string; readonly identity: SkillRevisionIdentity }>;
   }): Promise<KodaXSkillScriptRunner>;
 }
 
@@ -372,6 +373,7 @@ async function resolveSkills(input: {
   readonly refs: readonly RuntimeEffectiveSkillRef[];
   readonly revision: string;
   readonly pinnedSkills: ReadonlyMap<string, Skill>;
+  readonly expectedRevisions: ReadonlyMap<string, { readonly revision: string; readonly identity: SkillRevisionIdentity }>;
 }> {
   const projectRoot = input.workspace.mode === 'fixed' ? input.workspace.root : undefined;
   const defaults = getDefaultSkillPaths(projectRoot);
@@ -399,6 +401,7 @@ async function resolveSkills(input: {
       });
   const refs: RuntimeEffectiveSkillRef[] = [];
   const pinnedSkills = new Map<string, Skill>();
+  const expectedRevisions = new Map<string, { readonly revision: string; readonly identity: SkillRevisionIdentity }>();
   const candidates = registry.listCandidates();
   for (const metadata of selected.sort((left, right) => left.name.localeCompare(right.name))) {
     const candidate = candidates.find((item) => item.metadata.path === metadata.path && item.key === metadata.name);
@@ -407,11 +410,13 @@ async function resolveSkills(input: {
       ?? (origin === 'builtin' ? BUILTIN_SKILL_PROVIDER_ID : undefined);
     const loadedSkill = await registry.loadFull(metadata.name);
     pinnedSkills.set(metadata.name, loadedSkill);
-    const revision = await computeSkillRevision(loadedSkill, {
+    const identity: SkillRevisionIdentity = {
       origin,
       ...(providerId !== undefined ? { providerId } : {}),
       key: metadata.name,
-    });
+    };
+    const revision = await computeSkillRevision(loadedSkill, identity);
+    expectedRevisions.set(metadata.name, { revision, identity });
     refs.push({ name: metadata.name, source: skillSource(metadata.source), revision });
   }
   return {
@@ -419,6 +424,7 @@ async function resolveSkills(input: {
     refs,
     revision: stableHash(refs),
     pinnedSkills,
+    expectedRevisions,
   };
 }
 
@@ -682,7 +688,7 @@ async function localAgentResources(
     const failure = result.failed.find((item) => path.basename(item.path, '.md') === ref.name);
     throw new Error(failure?.reason ?? `User Markdown Agent not found: ${ref.name}`);
   }
-  const configurationRevision = hashLengthPrefixedParts([await readFile(loaded.path)]);
+  const configurationRevision = createHash('sha256').update(await readFile(loaded.path)).digest('hex');
   try {
     const skills = await resolveSkills({
       configHome: host.configHome,
@@ -760,6 +766,7 @@ export function createRuntimeAgentBindingService(
             registry: skills.registry, admissions: toolPolicy.skillScripts,
             workspaceAccess: toolPolicy.workspace, network: toolPolicy.network, workspaceByteLimit,
             pinnedSkills: skills.pinnedSkills,
+            expectedRevisions: skills.expectedRevisions,
           })
         : undefined;
       if (hasSkillScripts && !skillScriptRunner) {
@@ -844,6 +851,7 @@ export function createRuntimeAgentBindingService(
             registry: resources.skills.registry, admissions: toolPolicy.skillScripts,
             workspaceAccess: toolPolicy.workspace, network: toolPolicy.network, workspaceByteLimit,
             pinnedSkills: resources.skills.pinnedSkills,
+            expectedRevisions: resources.skills.expectedRevisions,
           })
         : undefined;
       if (hasSkillScripts && !skillScriptRunner) {

@@ -15,6 +15,7 @@ import type {
   SkillExactLookupResult,
   SkillExactLookupTarget,
   SkillMetadata,
+  SkillOrigin,
   SkillPathsConfig,
 } from './types.js';
 import {
@@ -31,6 +32,13 @@ import { emitKodaXDiagnostic } from '../../diagnostics.js';
 
 // === Skill Discovery ===
 
+export interface DiscoveryError {
+  path: string;
+  error: string;
+  origin?: SkillOrigin;
+  provider?: string;
+}
+
 /**
  * Result of skill discovery
  */
@@ -38,9 +46,30 @@ export interface DiscoveryResult {
   skills: Map<string, SkillMetadata>;
   /** Full candidate list across all origins/providers for exact resolution (FEATURE_344). */
   candidates: SkillCandidate[];
-  errors: Array<{ path: string; error: string }>;
+  errors: DiscoveryError[];
   /** Stat stamp of every scanned directory and SKILL.md, taken before it was read. */
   sourceStamps: ReadonlyMap<string, string>;
+}
+
+interface DiscoveryErrorScope {
+  readonly origin: SkillOrigin;
+  readonly provider?: string;
+}
+
+function discoverySourceErrorScope(discoverySource: SkillDiscoverySource): DiscoveryErrorScope {
+  if (discoverySource.origin === 'builtin') {
+    return { origin: 'builtin', provider: BUILTIN_SKILL_PROVIDER_ID };
+  }
+  if (discoverySource.origin === 'extension') {
+    const validProvider = isValidExtensionProviderId(discoverySource.providerId)
+      ? discoverySource.providerId
+      : undefined;
+    return {
+      origin: 'extension',
+      ...(validProvider !== undefined ? { provider: validProvider } : {}),
+    };
+  }
+  return { origin: discoverySource.origin };
 }
 
 interface ScannedSkillEntry {
@@ -146,7 +175,7 @@ export async function discoverSkills(
   const skills = new Map<string, SkillMetadata>();
   const candidates: SkillCandidate[] = [];
   const seenCandidates = new Set<string>();
-  const errors: Array<{ path: string; error: string }> = [];
+  const errors: DiscoveryError[] = [];
   const sourceStamps = new Map<string, string>();
   const register = (skill: SkillMetadata) => {
     const selected = skills.get(skill.name);
@@ -173,12 +202,14 @@ export async function discoverSkills(
 
   // Scan each path in priority order
   for (const discoverySource of discoverySources) {
+    const errorScope = discoverySourceErrorScope(discoverySource);
     try {
       const discovered = await scanSkillDirectory(
         discoverySource.path,
         discoverySource.source,
         errors,
         sourceStamps,
+        errorScope,
       );
 
       for (const entry of discovered) {
@@ -194,6 +225,7 @@ export async function discoverSkills(
       errors.push({
         path: discoverySource.path,
         error: error instanceof Error ? error.message : String(error),
+        ...errorScope,
       });
     }
   }
@@ -209,6 +241,7 @@ async function scanSkillDirectory(
   source: ResolvedSkillSource,
   errors: DiscoveryResult['errors'],
   sourceStamps: Map<string, string>,
+  errorScope: DiscoveryErrorScope,
 ): Promise<ScannedSkillEntry[]> {
   const skills: ScannedSkillEntry[] = [];
   const visited = new Set<string>();
@@ -225,7 +258,7 @@ async function scanSkillDirectory(
         sourceStamps.set(skillFile, await readSkillSourceStamp(skillFile));
         const metadata = await loadSkillMetadata(directory, source);
         if (metadata) skills.push({ metadata, canonicalRoot });
-        else errors.push({ path: join(directory, 'SKILL.md'), error: 'Skill metadata could not be loaded.' });
+        else errors.push({ path: join(directory, 'SKILL.md'), error: 'Skill metadata could not be loaded.', ...errorScope });
         // A Skill's support files are not independent catalog entries.
         return;
       }
@@ -238,21 +271,26 @@ async function scanSkillDirectory(
             await visit(entryPath);
           }
         } catch (error) {
-          recordDiscoveryError(errors, entryPath, error);
+          recordDiscoveryError(errors, entryPath, error, errorScope);
         }
       }
     } catch (error) {
-      recordDiscoveryError(errors, directory, error);
+      recordDiscoveryError(errors, directory, error, errorScope);
     }
   }
   await visit(dirPath);
   return skills;
 }
 
-function recordDiscoveryError(errors: DiscoveryResult['errors'], path: string, error: unknown): void {
+function recordDiscoveryError(
+  errors: DiscoveryResult['errors'],
+  path: string,
+  error: unknown,
+  errorScope: DiscoveryErrorScope,
+): void {
   // Optional absent sources and ordinary non-Skill folders remain harmless.
   if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return;
-  errors.push({ path, error: error instanceof Error ? error.message : String(error) });
+  errors.push({ path, error: error instanceof Error ? error.message : String(error), ...errorScope });
 }
 
 /**

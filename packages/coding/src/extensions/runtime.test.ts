@@ -2027,4 +2027,129 @@ describe('FEATURE_344 S01 extension providerId and skill registration provenance
       await runtime.dispose();
     }
   });
+
+  it('commits registerSkillPath only after async activate() succeeds and preserves active registrations on reload failure (FEATURE_344)', async () => {
+    const skillDir1 = path.join(tempDir, 'async-skills-1');
+    const skillDir2 = path.join(tempDir, 'async-skills-2');
+    const skillDirCancelled = path.join(tempDir, 'async-skills-cancelled');
+    await mkdir(skillDir1, { recursive: true });
+    await mkdir(skillDir2, { recursive: true });
+    await mkdir(skillDirCancelled, { recursive: true });
+
+    const runtime = createExtensionRuntime();
+    try {
+      // 1. Suspended async activate() must NOT publish registration early
+      let resolveActivation!: () => void;
+      let started!: () => void;
+      const activationStarted = new Promise<void>((resolve) => { started = resolve; });
+      const activationGate = new Promise<void>((resolve) => { resolveActivation = resolve; });
+
+      const pendingLoad = runtime.activateExtension(
+        'async-ok',
+        async (api) => {
+          api.registerSkillPath(skillDir1);
+          const disposeCancelled = api.registerSkillPath(skillDirCancelled);
+          disposeCancelled();
+          started();
+          await activationGate;
+        },
+        { id: 'org.example.async' },
+      );
+
+      await activationStarted;
+      expect(runtime.listSkillPathRegistrations()).toEqual([]);
+      expect(listPluginSkillPaths()).not.toContain(skillDir1);
+      expect(listPluginSkillPaths()).not.toContain(skillDirCancelled);
+
+      resolveActivation();
+      await pendingLoad;
+
+      expect(runtime.listSkillPathRegistrations()).toEqual([
+        expect.objectContaining({ path: skillDir1, providerId: 'org.example.async' }),
+      ]);
+      expect(listPluginSkillPaths()).toContain(skillDir1);
+      expect(listPluginSkillPaths()).not.toContain(skillDirCancelled);
+
+      // 2. Rejected async activate() must NEVER publish registration
+      let rejectActivation!: (error: Error) => void;
+      let failStarted!: () => void;
+      const failActivationStarted = new Promise<void>((resolve) => { failStarted = resolve; });
+      const failGate = new Promise<void>((_resolve, reject) => { rejectActivation = reject; });
+
+      const failingLoad = runtime.activateExtension(
+        'async-fail',
+        async (api) => {
+          api.registerSkillPath(skillDir2);
+          failStarted();
+          await failGate;
+        },
+        { id: 'org.example.async-fail' },
+      );
+
+      await failActivationStarted;
+      expect(runtime.listSkillPathRegistrations().map((e) => e.path)).toEqual([skillDir1]);
+      expect(listPluginSkillPaths()).not.toContain(skillDir2);
+
+      rejectActivation(new Error('activation failed'));
+      await expect(failingLoad).rejects.toThrow('activation failed');
+      expect(runtime.listSkillPathRegistrations().map((e) => e.path)).toEqual([skillDir1]);
+      expect(listPluginSkillPaths()).not.toContain(skillDir2);
+
+      // 3. Hot-reload failure keeps previous active registration intact
+      const extFile = path.join(tempDir, 'reloadable-skill-ext.mjs');
+      await writeFile(
+        extFile,
+        `export const id = 'org.example.reloadable';\nexport default function(api) { api.registerSkillPath(${JSON.stringify(skillDir1)}); }\n`,
+        'utf8',
+      );
+      await runtime.loadExtension(extFile, { loadSource: 'config' });
+      const beforeReload = runtime.listSkillPathRegistrations().find((e) => e.providerId === 'org.example.reloadable');
+      expect(beforeReload?.path).toBe(skillDir1);
+
+      await writeFile(
+        extFile,
+        `export const id = 'org.example.reloadable';\nexport default async function(api) {\n  api.registerSkillPath(${JSON.stringify(skillDir2)});\n  await Promise.resolve();\n  throw new Error('reload boom');\n}\n`,
+        'utf8',
+      );
+      await runtime.reloadExtensions({ continueOnError: true });
+
+      const afterFailedReload = runtime.listSkillPathRegistrations().find((e) => e.providerId === 'org.example.reloadable');
+      expect(afterFailedReload?.path).toBe(skillDir1);
+      expect(afterFailedReload?.registrationGeneration).toBe(beforeReload?.registrationGeneration);
+      expect(listPluginSkillPaths()).not.toContain(skillDir2);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('emits a diagnostic warning only for unexpected realpathSync failures in registerSkillPath while staying silent on ENOENT', async () => {
+    const diagnostics: KodaXDiagnostic[] = [];
+    const restoreDiagnostics = setKodaXDiagnosticSink((diagnostic) => diagnostics.push(diagnostic));
+    const runtime = createExtensionRuntime();
+    try {
+      await runtime.activateExtension(
+        'path-diag-enoent',
+        (api) => {
+          api.registerSkillPath(path.join(tempDir, 'does-not-exist-yet'));
+        },
+        { id: 'org.example.enoent' },
+      );
+      expect(diagnostics.filter((d) => d.source === 'coding:extensions' && d.level === 'warn')).toEqual([]);
+
+      await runtime.activateExtension(
+        'path-diag-invalid',
+        (api) => {
+          api.registerSkillPath(path.join(tempDir, 'invalid\0path'));
+        },
+        { id: 'org.example.invalidpath' },
+      );
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        source: 'coding:extensions',
+        level: 'warn',
+      }));
+    } finally {
+      restoreDiagnostics();
+      await runtime.dispose();
+    }
+  });
 });

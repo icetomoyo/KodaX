@@ -7,7 +7,7 @@
 
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { enforceSkillBoundary } from './skill-loader.js';
+import { enforceSkillBoundary, getLoadedSkillFileBytes } from './skill-loader.js';
 import type { Skill, SkillOrigin } from './types.js';
 
 export const SKILL_REVISION_FORMAT_VERSION = '1' as const;
@@ -71,7 +71,7 @@ export async function computeSkillRevision(
     identity.origin,
     identity.providerId ?? '',
     identity.key,
-    await readFile(bounded.skillFilePath),
+    getLoadedSkillFileBytes(bounded) ?? await readFile(bounded.skillFilePath),
   ];
   for (const file of collectBundledSkillFiles(bounded)) {
     parts.push(file.relativePath, await readFile(file.path));

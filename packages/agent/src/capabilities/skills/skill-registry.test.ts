@@ -467,4 +467,39 @@ Updated project skill
       expect(fullBuiltin.description).toBe("Builtin original");
     }
   });
+
+  it("tracks scope-aware discovery incompleteness by (origin, provider?) without cross-origin contamination", async () => {
+    const rootDir = await createTempDir("kodax-skill-scoped-incomplete-");
+    tempDirs.push(rootDir);
+    await writeSkill(rootDir, "project", "good-project", "Good project skill");
+    await mkdir(join(rootDir, "project", "broken-project"), { recursive: true });
+    await writeFile(join(rootDir, "project", "broken-project", "SKILL.md"), "not valid frontmatter", "utf8");
+
+    await writeSkill(rootDir, "ext-a", "ext-a-skill", "Ext A skill");
+    await mkdir(join(rootDir, "ext-a", "broken-ext-a"), { recursive: true });
+    await writeFile(join(rootDir, "ext-a", "broken-ext-a", "SKILL.md"), "broken", "utf8");
+
+    await writeSkill(rootDir, "ext-b", "ext-b-skill", "Ext B skill");
+    await writeSkill(rootDir, "builtin", "builtin-skill", "Builtin skill");
+    await writeSkill(rootDir, "user", "user-skill", "User skill");
+
+    const registry = new SkillRegistry(rootDir, {
+      projectPaths: [join(rootDir, "project")],
+      userPaths: [join(rootDir, "user")],
+      pluginEntries: [
+        { path: join(rootDir, "ext-a"), providerId: "org.example.a" },
+        { path: join(rootDir, "ext-b"), providerId: "org.example.b" },
+      ],
+      builtinPath: join(rootDir, "builtin"),
+    });
+    await registry.discover();
+
+    expect(registry.discoveryIncomplete).toBe(true);
+    expect(registry.isScopeIncomplete("project")).toBe(true);
+    expect(registry.isScopeIncomplete("extension", "org.example.a")).toBe(true);
+    expect(registry.isScopeIncomplete("extension", "org.example.b")).toBe(false);
+    expect(registry.isScopeIncomplete("builtin", "kodax.builtin")).toBe(false);
+    expect(registry.isScopeIncomplete("user")).toBe(false);
+    expect(registry.isScopeIncomplete("session")).toBe(false);
+  });
 });

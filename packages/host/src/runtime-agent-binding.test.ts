@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -487,5 +488,18 @@ describe('FEATURE_269 Runtime host tool authorization', () => {
       await service.closeOwnerSession(owner.ownerSessionId);
       disposePlugin();
     }
+  });
+
+  it('computes Markdown Agent configurationRevision as plain SHA-256 hex of the agent file bytes', async () => {
+    writeAgent({ tools: '[read]', skills: '[]' });
+    const agentFile = path.join(home, '.kodax', 'agents', 'office-agent.md');
+    const expectedPlainSha256 = createHash('sha256').update(readFileSync(agentFile)).digest('hex');
+
+    const service = createRuntimeAgentBindingService(host());
+    const resolved = await service.resolveLocal({
+      ref: { source: 'markdown:user', name: 'office-agent' },
+      workspace: { mode: 'managed' },
+    });
+    expect(resolved.configurationRevision).toBe(expectedPlainSha256);
   });
 });

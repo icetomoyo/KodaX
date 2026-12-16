@@ -67,6 +67,15 @@ export function parseSkillMarkdown(content: string): {
 // === Skill Boundary Guard ===
 
 const skillFileRoots = new WeakMap<SkillFile, string>();
+const loadedSkillFileBytes = new WeakMap<Skill, Buffer>();
+
+/**
+ * Returns the exact raw `SKILL.md` bytes read when `loadFullSkill()` parsed this `Skill`,
+ * so revision hashing and snapshotting operate on the exact parsed bytes without a second read.
+ */
+export function getLoadedSkillFileBytes(skill: Skill): Buffer | undefined {
+  return loadedSkillFileBytes.get(skill);
+}
 
 function stripWindowsVerbatimPrefix(value: string): string {
   if (process.platform !== 'win32') return value;
@@ -180,6 +189,11 @@ export async function enforceSkillBoundary(skill: Skill): Promise<Skill> {
   if (otherFiles) bounded.otherFiles = otherFiles;
   else delete bounded.otherFiles;
 
+  const rawBytes = loadedSkillFileBytes.get(skill);
+  if (rawBytes !== undefined) {
+    loadedSkillFileBytes.set(bounded, rawBytes);
+  }
+
   return bounded;
 }
 
@@ -283,7 +297,8 @@ export async function loadFullSkill(
   try {
     const skillRootReal = await realpath(skillDir);
     await assertPathWithinRealRoot(skillRootReal, skillFilePath);
-    const rawContent = await readFile(skillFilePath, 'utf-8');
+    const rawBytes = await readFile(skillFilePath);
+    const rawContent = rawBytes.toString('utf-8');
     const { frontmatter, body } = parseSkillMarkdown(rawContent);
 
     // Load support files. Support both Agent Skills-style folders
@@ -316,6 +331,7 @@ export async function loadFullSkill(
       ...(otherFiles.length > 0 && { otherFiles }),
     };
 
+    loadedSkillFileBytes.set(skill, rawBytes);
     return skill;
   } catch (error) {
     emitKodaXDiagnostic({

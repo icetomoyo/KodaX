@@ -208,10 +208,16 @@ async function loadTrustedInvokedSkill(
       ...(exactBinding.target.provider !== undefined ? { provider: exactBinding.target.provider } : {}),
       key: exactBinding.target.key,
     });
+    if (lookup.status === 'ambiguous') {
+      throw new KodaXSkillInvocationError('skill_policy_restore_failed', name);
+    }
+    const scopeIncomplete = registry.isScopeIncomplete
+      ? registry.isScopeIncomplete(exactBinding.target.origin, exactBinding.target.provider)
+      : registry.discoveryIncomplete === true;
+    if (scopeIncomplete) {
+      throw new KodaXSkillInvocationError('skill_registry_unavailable', name);
+    }
     if (lookup.status !== 'found') {
-      if (lookup.status === 'not_found' && registry.discoveryIncomplete) {
-        throw new KodaXSkillInvocationError('skill_registry_unavailable', name);
-      }
       throw new KodaXSkillInvocationError('skill_policy_restore_failed', name);
     }
     if (comparableCanonicalPath(lookup.candidate.canonicalRoot) !== comparableCanonicalPath(exactBinding.canonicalRoot)) {

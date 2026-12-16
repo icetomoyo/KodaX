@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SkillRegistry } from '@kodax-ai/agent';
+import { computeSkillRevision, SkillRegistry } from '@kodax-ai/agent';
 import { awaitNoteWork } from '@kodax-ai/coding';
 import {
   KodaXBaseProvider,
@@ -623,6 +623,63 @@ describe('kodax/2 rev 9 conditional input.submit({ skill }) black-box contract (
     expect(retry2.input).toMatchObject({ id: requestId, state: 'submitted', runId });
     expect((await client2.call('run.list', { sessionId: session.id })).items).toHaveLength(1);
   }, 60_000);
+
+  it('rejects input.submit({ skill }) with unavailable when a broken sibling taints the target scope while allowing unrelated origins (FEATURE_344)', async () => {
+    const root = await createTempRoot('kodax-f344-submit-scope-');
+    const home = path.join(root, 'home');
+    const workspace = path.join(root, 'workspace');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    writeSkill(
+      path.join(workspace, '.kodax', 'skills', 'proj-healthy'),
+      'name: proj-healthy\ndescription: Healthy project skill',
+      'Healthy project body.',
+    );
+
+    const { providerName } = createScriptedProvider();
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({
+      client: { name: 'submit-scope-test', version: '1.0.0', instanceId: 'scope-1' },
+    });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+
+    const projectTarget = { kind: 'skill' as const, origin: 'project' as const, key: 'proj-healthy' };
+    const builtinTarget = { kind: 'skill' as const, origin: 'builtin' as const, key: 'code-review' };
+    const resolvedProject = await client.call('skill.resolve', { sessionId: session.id, target: projectTarget });
+    const resolvedBuiltin = await client.call('skill.resolve', { sessionId: session.id, target: builtinTarget });
+    expect(resolvedProject.state).toBe('ready');
+    expect(resolvedBuiltin.state).toBe('ready');
+
+    // Add a broken sibling inside project scope after resolve
+    const brokenProjectDir = path.join(workspace, '.kodax', 'skills', 'broken-sibling');
+    mkdirSync(brokenProjectDir, { recursive: true });
+    writeFileSync(path.join(brokenProjectDir, 'SKILL.md'), 'broken frontmatter', 'utf8');
+
+    // Same-scope project submit MUST reject as unavailable (not ready)
+    await expect(client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'run project',
+      skill: { target: projectTarget, evidence: resolvedProject.evidence! },
+    })).rejects.toMatchObject({ kodaxCode: 'unavailable' });
+
+    // Unrelated builtin origin MUST still submit cleanly
+    const submittedBuiltin = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'run builtin',
+      skill: { target: builtinTarget, evidence: resolvedBuiltin.evidence! },
+    });
+    expect(submittedBuiltin.input.state).toBe('submitted');
+    const waited = await client.call('run.wait', { runId: submittedBuiltin.input.runId!, timeoutMs: 30_000 });
+    expect(waited.run.outcome?.status).toBe('completed');
+  }, 60_000);
 });
 
 describe('snapshotAdmissions pinnedSkills alignment (FEATURE_344 S03)', () => {
@@ -660,5 +717,44 @@ describe('snapshotAdmissions pinnedSkills alignment (FEATURE_344 S03)', () => {
     const entry = admitted.get('demo-script\0scripts/run.js');
     expect(entry).toBeDefined();
     expect(readFileSync(entry!.snapshotPath, 'utf8')).toBe('console.log("pinned");\n');
+  });
+
+  it('rejects post-resolve bundled script drift in snapshotAdmissions and cleans up the partial snapshot (FEATURE_344)', async () => {
+    const root = await createTempRoot('kodax-f344-snap-drift-');
+    const skillDir = path.join(root, '.kodax', 'skills', 'demo-script');
+    writeSkill(skillDir, 'name: demo-script\ndescription: Demo script skill', 'Pinned snapshot body.');
+    const scriptsDir = path.join(skillDir, 'scripts');
+    mkdirSync(scriptsDir, { recursive: true });
+    const scriptPath = path.join(scriptsDir, 'run.js');
+    writeFileSync(scriptPath, 'console.log("original");\n', 'utf8');
+
+    const registry = new SkillRegistry(root, {
+      userPaths: [],
+      pluginPaths: [],
+      builtinPath: path.join(root, 'no-builtins'),
+    });
+    await registry.discover();
+    const pinned = await registry.loadFull('demo-script');
+    const identity = { origin: 'project' as const, key: 'demo-script' };
+    const verifiedRevision = await computeSkillRevision(pinned, identity);
+
+    // Mutate bundled script on disk AFTER resolve/pin and BEFORE snapshotAdmissions
+    writeFileSync(scriptPath, 'console.log("updated");\n', 'utf8');
+
+    const snapshotDir = path.join(root, 'snapshots');
+    await expect(snapshotAdmissions(
+      {
+        registry,
+        admissions: { 'demo-script': ['scripts/run.js'] },
+        snapshotRoot: snapshotDir,
+        workspaceAccess: 'none',
+        network: { mode: 'deny' },
+        pinnedSkills: new Map([['demo-script', pinned]]),
+        expectedRevisions: new Map([['demo-script', { revision: verifiedRevision, identity }]]),
+      },
+      snapshotDir,
+    )).rejects.toThrow(/drift|revision/i);
+
+    expect(existsSync(path.join(snapshotDir, 'demo-script'))).toBe(false);
   });
 });

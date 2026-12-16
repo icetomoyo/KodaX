@@ -163,7 +163,16 @@ function comparableCanonicalPathSync(targetPath: string): string {
       ? realpathSync.native(targetPath)
       : realpathSync(targetPath);
     return comparableCanonicalPath(resolved);
-  } catch {
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      emitKodaXDiagnostic({
+        source: 'coding:extensions',
+        level: 'warn',
+        message: `Failed to canonicalize extension skill path "${targetPath}"; falling back to lexical path.`,
+        detail: error,
+      });
+    }
     return comparableCanonicalPath(targetPath);
   }
 }
@@ -753,11 +762,15 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
   ): Promise<void> {
     const disposables: Disposable[] = [];
     const registrations: Disposable[] = [];
+    const skillCommitState = {
+      committed: false,
+      pending: [] as Array<() => void>,
+    };
     const deactivate = async () => {
       for (const unregister of registrations.splice(0).reverse()) await unregister();
     };
     const label = inline ? key : getExtensionLabel(key);
-    const api = this.createExtensionApi(key, disposables, loadSource, registrations, providerId, label);
+    const api = this.createExtensionApi(key, disposables, loadSource, registrations, providerId, label, skillCommitState);
     const nextRecord: LoadedExtensionRecord = {
       path: key,
       label,
@@ -777,6 +790,10 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
         disposables.push(cleanup);
       }
       if (existing) await this.retireExtension(existing);
+      skillCommitState.committed = true;
+      for (const publish of skillCommitState.pending.splice(0)) {
+        publish();
+      }
     } catch (error) {
       await nextRecord.disposeAll();
       throw error;
@@ -1652,6 +1669,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
     registrations: Disposable[] = disposables,
     providerId?: string,
     extensionLabel: string = getExtensionLabel(extensionPath),
+    skillCommitState: { committed: boolean; pending: Array<() => void> } = { committed: true, pending: [] },
   ): KodaXExtensionAPI {
     const logger = this.createLogger(extensionPath);
     const source = this.createExtensionSource(extensionPath, loadSource);
@@ -1758,31 +1776,45 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
           return createRefRelease(existingRegistration);
         }
 
-        const registrationId = `skill:${++this.nextRecordId}`;
-        const registrationGeneration = ++this.nextSkillRegistrationGeneration;
-        const entry: PluginSkillPathEntry = {
-          path: resolvedSkillPath,
-          ...(providerId !== undefined ? { providerId } : {}),
-          loadSource,
-          extensionPath,
-          label: extensionLabel,
-          registrationGeneration,
-        };
-        this.skillPathRegistrations.set(registrationId, entry);
-        const disposeGlobal = registerPluginSkillPath(resolvedSkillPath, {
-          ...(providerId !== undefined ? { providerId } : {}),
-          loadSource,
-          extensionPath,
-          label: extensionLabel,
-          registrationGeneration,
-        });
-
+        let cancelled = false;
+        let published = false;
         let unregistered = false;
+        let registrationId: string | undefined;
+        let disposeGlobal: (() => void) | undefined;
+
+        const publish = () => {
+          if (cancelled || published || unregistered) return;
+          published = true;
+          registrationId = `skill:${++this.nextRecordId}`;
+          const registrationGeneration = ++this.nextSkillRegistrationGeneration;
+          const entry: PluginSkillPathEntry = {
+            path: resolvedSkillPath,
+            ...(providerId !== undefined ? { providerId } : {}),
+            loadSource,
+            extensionPath,
+            label: extensionLabel,
+            registrationGeneration,
+          };
+          this.skillPathRegistrations.set(registrationId, entry);
+          disposeGlobal = registerPluginSkillPath(resolvedSkillPath, {
+            ...(providerId !== undefined ? { providerId } : {}),
+            loadSource,
+            extensionPath,
+            label: extensionLabel,
+            registrationGeneration,
+          });
+        };
+
         const unregister = () => {
           if (unregistered) return;
           unregistered = true;
-          this.skillPathRegistrations.delete(registrationId);
-          disposeGlobal();
+          cancelled = true;
+          if (published) {
+            if (registrationId !== undefined) {
+              this.skillPathRegistrations.delete(registrationId);
+            }
+            disposeGlobal?.();
+          }
         };
         const state = { refCount: 1, unregister };
         registeredSkillCanonicalPaths.set(canonicalKey, state);
@@ -1790,6 +1822,12 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
           registeredSkillCanonicalPaths.delete(canonicalKey);
           unregister();
         });
+
+        if (skillCommitState.committed) {
+          publish();
+        } else {
+          skillCommitState.pending.push(publish);
+        }
 
         return createRefRelease(state);
       },

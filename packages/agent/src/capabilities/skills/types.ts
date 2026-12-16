@@ -318,6 +318,8 @@ export type SkillExactLookupResult =
 export interface ISkillRegistry {
   /** At least one trusted source could not be scanned; absence is not conclusive. */
   readonly discoveryIncomplete?: boolean;
+  /** Whether discovery recorded unreadable/broken entries within `(origin, provider?)` (FEATURE_344). */
+  isScopeIncomplete?(origin: SkillOrigin, provider?: string): boolean;
   /** Read-only view of discovered skill metadata */
   readonly skills: ReadonlyMap<string, SkillMetadata>;
 

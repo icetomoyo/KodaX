@@ -1,10 +1,22 @@
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
-import { type ISkillRegistry, killChildProcessTree, readProcessStartIdentity, type RunnerToolCall, type Skill } from '@kodax-ai/agent';
+import {
+  collectBundledSkillFiles,
+  enforceSkillBoundary,
+  getLoadedSkillFileBytes,
+  hashLengthPrefixedParts,
+  type ISkillRegistry,
+  killChildProcessTree,
+  readProcessStartIdentity,
+  type RunnerToolCall,
+  type Skill,
+  SKILL_REVISION_FORMAT_VERSION,
+  type SkillRevisionIdentity,
+} from '@kodax-ai/agent';
 import { KodaXShellSandboxBackend, KodaXShellSandboxObservation, KodaXShellSandboxProcessControl } from '@kodax-ai/coding';
 import { rewriteWindowsGitSafeDirectoryArgv, windowsGitBrokerHelpersSource, windowsGitTrustRoots } from '../windows-git-sandbox.js';
 import type { SandboxSetupErrorCode } from '../windows-elevated-setup.js';
@@ -49,6 +61,11 @@ export interface SandboxRuntimeDoctorResult {
   readonly setupRequired: boolean;
 }
 
+export interface ExpectedSkillRevision {
+  readonly revision: string;
+  readonly identity: SkillRevisionIdentity;
+}
+
 export interface CreateSkillScriptRunnerInput {
   readonly registry: ISkillRegistry;
   readonly admissions: Readonly<Record<string, readonly string[]>>;
@@ -60,6 +77,8 @@ export interface CreateSkillScriptRunnerInput {
     | { readonly mode: 'allowlist'; readonly origins: readonly string[] };
   /** Verified Skill snapshots keyed by skill name to avoid re-resolving by name (FEATURE_344). */
   readonly pinnedSkills?: ReadonlyMap<string, Skill>;
+  /** Expected revisions keyed by skill name to verify copied snapshot bytes against post-resolve drift (FEATURE_344). */
+  readonly expectedRevisions?: ReadonlyMap<string, ExpectedSkillRevision>;
 }
 
 interface AdmittedScript {
@@ -480,21 +499,47 @@ export function isInside(root: string, candidate: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-async function copySkillSnapshot(skill: Skill, root: string): Promise<void> {
+async function copySkillSnapshot(
+  skill: Skill,
+  root: string,
+  expected?: ExpectedSkillRevision,
+): Promise<void> {
+  const targetSkill = expected ? await enforceSkillBoundary(skill) : skill;
   await mkdir(root, { recursive: true, mode: 0o700 });
-  const files = [
-    ...(skill.scripts ?? []).map((file) => ({ folder: 'scripts', file })),
-    ...(skill.references ?? []).map((file) => ({ folder: 'references', file })),
-    ...(skill.assets ?? []).map((file) => ({ folder: 'assets', file })),
-    ...(skill.templates ?? []).map((file) => ({ folder: 'templates', file })),
-    ...(skill.resources ?? []).map((file) => ({ folder: 'resources', file })),
-  ];
-  await writeFile(path.join(root, 'SKILL.md'), await readFile(skill.skillFilePath), { mode: 0o600 });
-  for (const { folder, file } of files) {
-    const relative = canonicalRelative(file.relativePath, `Skill ${skill.name} support file`);
-    const target = path.join(root, folder, ...relative.split('/'));
-    await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-    await writeFile(target, await readFile(file.path), { mode: 0o600 });
+  try {
+    const skillMdBytes = getLoadedSkillFileBytes(targetSkill) ?? await readFile(targetSkill.skillFilePath);
+    await writeFile(path.join(root, 'SKILL.md'), skillMdBytes, { mode: 0o600 });
+    const parts: Array<string | Buffer> | undefined = expected
+      ? [
+          `version=${SKILL_REVISION_FORMAT_VERSION}`,
+          expected.identity.origin,
+          expected.identity.providerId ?? '',
+          expected.identity.key,
+          skillMdBytes,
+        ]
+      : undefined;
+    for (const file of collectBundledSkillFiles(targetSkill)) {
+      const slashIndex = file.relativePath.indexOf('/');
+      const folder = file.relativePath.slice(0, slashIndex);
+      const relative = canonicalRelative(
+        file.relativePath.slice(slashIndex + 1),
+        `Skill ${targetSkill.name} support file`,
+      );
+      const target = path.join(root, folder, ...relative.split('/'));
+      await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+      const fileBytes = await readFile(file.path);
+      await writeFile(target, fileBytes, { mode: 0o600 });
+      parts?.push(file.relativePath, fileBytes);
+    }
+    if (expected && parts) {
+      const actualRevision = `sha256:${hashLengthPrefixedParts(parts)}`;
+      if (actualRevision !== expected.revision) {
+        throw new Error(`Skill "${targetSkill.name}" snapshot drifted from verified revision ${expected.revision}.`);
+      }
+    }
+  } catch (error: unknown) {
+    await rm(root, { recursive: true, force: true });
+    throw error;
   }
 }
 
@@ -506,7 +551,7 @@ export async function snapshotAdmissions(input: CreateSkillScriptRunnerInput, ro
       `scripts/${canonicalRelative(file.relativePath, `Skill ${skillName} script`)}`, file,
     ]));
     const skillRoot = path.join(root, skillName.replace(/[^A-Za-z0-9._-]/g, '_'));
-    await copySkillSnapshot(skill, skillRoot);
+    await copySkillSnapshot(skill, skillRoot, input.expectedRevisions?.get(skillName));
     for (const rawPath of rawPaths) {
       const relativePath = canonicalRelative(rawPath, `toolPolicy.skillScripts.${skillName}`);
       if (!available.has(relativePath)) throw new Error(`Skill "${skillName}" has no script "${relativePath}".`);

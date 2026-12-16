@@ -715,4 +715,77 @@ describe('exact verified Skill pinning and revision recovery (FEATURE_344 S03)',
     });
     expect(recoveredLegacy.modelOverride).toBe('exact-model');
   });
+
+  it('rejects exact checkpoint recovery as skill_registry_unavailable when same scope is incomplete even if candidate is found, while ignoring unrelated broken origins', async () => {
+    const fixture = await optionsWithSkill({ model: 'exact-model' });
+    const registry = new SkillRegistry(fixture.root, {
+      userPaths: [path.join(fixture.root, 'user-skills')],
+      pluginPaths: [],
+      builtinPath: path.join(fixture.root, 'no-builtins'),
+    });
+    await registry.discover();
+    const candidateLookup = registry.findExact({ origin: 'project', key: 'transport-skill' });
+    expect(candidateLookup.status).toBe('found');
+    if (candidateLookup.status !== 'found') return;
+
+    const verifiedSkill = await registry.loadCandidate(candidateLookup.candidate);
+    const expectedRevision = await computeSkillRevision(verifiedSkill, {
+      origin: 'project',
+      key: 'transport-skill',
+    });
+
+    fixture.options.context!.skillRegistry = registry;
+    fixture.options.context!.skillInvocation!.exactBinding = {
+      target: { kind: 'skill', origin: 'project', key: 'transport-skill' },
+      expectedRevision,
+      canonicalRoot: candidateLookup.candidate.canonicalRoot,
+    };
+    pinVerifiedSkillInvocation(fixture.options.context!.skillInvocation!, verifiedSkill);
+    await applyRuntimeSkillInvocationPolicy(fixture.options, 'exact args');
+
+    const savedContext = JSON.parse(JSON.stringify(fixture.options.context)) as NonNullable<KodaXOptions['context']>;
+    const recoveryCheckpoint = {
+      version: 1 as const,
+      sessionId: 'sess-exact-scope',
+      activeEntryId: null,
+      messagesDigest: 'c'.repeat(64),
+    };
+
+    // Unrelated origin (user) has a broken skill -> project exact recovery MUST still succeed
+    const brokenUserDir = path.join(fixture.root, 'user-skills', 'broken-user');
+    await mkdir(brokenUserDir, { recursive: true });
+    await writeFile(path.join(brokenUserDir, 'SKILL.md'), 'broken user skill', 'utf8');
+    const unrelatedBrokenRegistry = new SkillRegistry(fixture.root, {
+      userPaths: [path.join(fixture.root, 'user-skills')],
+      pluginPaths: [],
+      builtinPath: path.join(fixture.root, 'no-builtins'),
+    });
+    await unrelatedBrokenRegistry.discover();
+    expect(unrelatedBrokenRegistry.discoveryIncomplete).toBe(true);
+
+    const recoveredAcrossBrokenUser = await applyRuntimeSkillInvocationPolicy({
+      ...fixture.options,
+      context: { ...structuredClone(savedContext), skillRegistry: unrelatedBrokenRegistry },
+      session: { generationCheckpoint: recoveryCheckpoint },
+    });
+    expect(recoveredAcrossBrokenUser.modelOverride).toBe('exact-model');
+
+    // Same origin (project) gets a broken sibling -> project exact recovery MUST fail with skill_registry_unavailable
+    const brokenProjectDir = path.join(fixture.root, '.kodax', 'skills', 'broken-sibling');
+    await mkdir(brokenProjectDir, { recursive: true });
+    await writeFile(path.join(brokenProjectDir, 'SKILL.md'), 'broken project sibling', 'utf8');
+    const sameScopeBrokenRegistry = new SkillRegistry(fixture.root, {
+      userPaths: [path.join(fixture.root, 'user-skills')],
+      pluginPaths: [],
+      builtinPath: path.join(fixture.root, 'no-builtins'),
+    });
+    await sameScopeBrokenRegistry.discover();
+    expect(sameScopeBrokenRegistry.findExact({ origin: 'project', key: 'transport-skill' }).status).toBe('found');
+
+    await expect(applyRuntimeSkillInvocationPolicy({
+      ...fixture.options,
+      context: { ...structuredClone(savedContext), skillRegistry: sameScopeBrokenRegistry },
+      session: { generationCheckpoint: recoveryCheckpoint },
+    })).rejects.toMatchObject({ code: 'skill_registry_unavailable' });
+  });
 });

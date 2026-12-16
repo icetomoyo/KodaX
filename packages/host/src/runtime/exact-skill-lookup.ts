@@ -34,11 +34,14 @@ export async function loadExactSkillCandidate(
     key: target.key,
   });
 
-  if (lookup.status === 'not_found') {
-    return { status: registry.discoveryIncomplete ? 'unavailable' : 'not_found' };
-  }
   if (lookup.status === 'ambiguous') {
     return { status: 'ambiguous' };
+  }
+  if (registry.isScopeIncomplete(target.origin, target.provider)) {
+    return { status: 'unavailable' };
+  }
+  if (lookup.status === 'not_found') {
+    return { status: 'not_found' };
   }
 
   const { candidate } = lookup;
