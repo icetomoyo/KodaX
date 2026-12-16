@@ -516,6 +516,29 @@ export function buildCompactionPromptSnapshot(args: {
   };
 }
 
+function appendCacheInstructionToMessages(
+  messages: readonly KodaXMessage[],
+  instruction: string,
+): KodaXMessage[] {
+  const last = messages.at(-1);
+  if (last?.role !== 'user') {
+    return [
+      ...messages,
+      {
+        role: 'user',
+        content: instruction,
+        _synthetic: true,
+      },
+    ];
+  }
+  const content = typeof last.content === 'string'
+    ? last.content.length > 0
+      ? `${last.content}\n\n${instruction}`
+      : instruction
+    : [...last.content, { type: 'text' as const, text: instruction }];
+  return [...messages.slice(0, -1), { ...last, content }];
+}
+
 export async function generateSummary(
   messages: KodaXMessage[],
   provider: KodaXBaseProvider,
@@ -562,9 +585,14 @@ export async function generateSummary(
     provider.replaysHistoricalThinking?.(modelOverride)
     ?? provider.getEffectiveReplayReasoningContent?.(modelOverride)
     ?? false;
+  const lowersEphemeralSuffix =
+    typeof provider.supportsEphemeralSuffix === 'function'
+    && provider.supportsEphemeralSuffix();
   const request: CompactionProviderRequest = cacheContext
     ? {
-        messages,
+        messages: lowersEphemeralSuffix
+          ? messages
+          : appendCacheInstructionToMessages(messages, cacheInstruction),
         tools: cacheContext.tools,
         system: promptSnapshot.systemPrompt,
         reasoning,
@@ -576,7 +604,7 @@ export async function generateSummary(
         ...(cacheContext.messageCacheBreakpoint !== undefined
           ? { messageCacheBreakpoint: cacheContext.messageCacheBreakpoint }
           : {}),
-        ephemeralSuffix: { content: cacheInstruction },
+        ...(lowersEphemeralSuffix ? { ephemeralSuffix: { content: cacheInstruction } } : {}),
       }
     : {
         messages: [{ role: 'user', content: promptSnapshot.userPrompt }],

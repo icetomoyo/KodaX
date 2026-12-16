@@ -1044,7 +1044,9 @@ export abstract class KodaXBaseProvider {
 
   protected isRateLimitError(error: unknown): boolean {
     if (!(error instanceof Error)) return false;
-    if (extractHttpStatus(error) === 429) return true;
+    const status = extractHttpStatus(error);
+    if (status === 429) return true;
+    if (status !== undefined && status >= 400 && status < 500) return false;
     // FEATURE_130 (v0.7.36): overload wording and 503/529 also enter the retry
     // path; classifyRateLimitReason labels them `reason="overloaded"`. Patterns
     // are bounded so words like "generate", "output limit" or a request id that

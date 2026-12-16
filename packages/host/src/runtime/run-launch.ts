@@ -102,7 +102,7 @@ export function createRunLaunch(deps: Pick<RuntimeRunServiceDeps,
 
   const launchRecord = async (record: RuntimeRunRecord): Promise<void> => {
     if (!record.start || deps.isClosed()) {
-      cancelRun(record, "runtime closed", false);
+      cancelRun(record, "runtime closed", false, "runtime");
       return;
     }
     record.phase = "running";
@@ -455,6 +455,7 @@ export function createRunLaunch(deps: Pick<RuntimeRunServiceDeps,
             ? upstreamReason
             : "external abort requested",
         true,
+        "runtime",
       );
     };
     if (upstreamSignal?.aborted) {

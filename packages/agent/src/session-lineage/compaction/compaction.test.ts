@@ -37,6 +37,10 @@ class FakeSummaryProvider extends KodaXBaseProvider {
   public reasoningRequests: Array<boolean | KodaXReasoningRequest | undefined> = [];
   public callCount = 0;
 
+  override supportsEphemeralSuffix(): boolean {
+    return true;
+  }
+
   constructor(
     private readonly summaryText: string | readonly string[] = [
       '## Goal',

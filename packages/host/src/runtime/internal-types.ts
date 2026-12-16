@@ -542,6 +542,8 @@ export interface RuntimeInternalEventService {
   ): RuntimeSubscription;
 }
 
+export type RuntimeCancellationSource = "user" | "runtime";
+
 export interface RuntimePersistence {
   readonly sideChats: SideChats;
   readonly configHome: string;
@@ -572,6 +574,7 @@ export interface RuntimePersistence {
     runId: string,
     reason: string,
     ownedUnknownOwnerId?: string,
+    source?: RuntimeCancellationSource,
   ): PersistedRuntimeRunStop;
   loadRunStatus(runId: string): PersistedRuntimeRunStatus | undefined;
   loadRunStatuses(): readonly PersistedRuntimeRunStatus[];

@@ -381,7 +381,7 @@ export function createRuntimePersistence(
         } });
       });
     },
-    requestRunStop(runId, reason, ownedUnknownOwnerId) {
+    requestRunStop(runId, reason, ownedUnknownOwnerId, source = "user") {
       const file = statusFile(runId);
       return withRuntimeStatusFileLock(file, () => {
         const existing = readPersistedRuntimeRunStatus(file);
@@ -447,7 +447,7 @@ export function createRuntimePersistence(
               stageChangedAt: requestedAt,
               activeSubtaskCount: 0,
               endedAt: requestedAt,
-              failureDetail: runtimeCancellationFailureDetail(),
+              failureDetail: runtimeCancellationFailureDetail(source),
               stop: {
                 requestedAt,
                 state: "confirmed",
@@ -470,7 +470,7 @@ export function createRuntimePersistence(
               stage: "unknown",
               stageChangedAt: requestedAt,
               error: "stop_outcome_unconfirmed",
-              failureDetail: runtimeCancellationFailureDetail(),
+              failureDetail: runtimeCancellationFailureDetail(source),
               stop: {
                 requestedAt,
                 state: "unknown",

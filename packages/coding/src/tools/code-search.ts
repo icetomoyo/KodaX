@@ -10,7 +10,7 @@ import {
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
 const SEARCHABLE_EXTENSIONS = new Set([
-  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
+  '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs',
   '.json', '.md', '.yml', '.yaml',
   '.py', '.java', '.go', '.rs', '.c', '.cc', '.cpp', '.cxx', '.h', '.hpp',
 ]);

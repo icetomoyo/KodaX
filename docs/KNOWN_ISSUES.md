@@ -161,10 +161,11 @@ Design & phased plan: [session-write-amplification-stage2-2026-12-14.md](designs
 ## Issue 482: Automatic compaction sends its summary instruction only through the ephemeral suffix
 
 - Priority: Medium
-- Status: Open
+- Status: Resolved
 - Introduced: the shared-prefix compaction request (before v0.7.97)
 - Created: 2026-12-09
-- Fixed: -
+- Fixed: unreleased (`v0.8.0-alpha.1`)
+- Resolved: 2026-12-16
 
 ### Original Problem
 
@@ -190,6 +191,17 @@ with the instruction appended, as the main-turn adapter does for managed
 context. Until then, an embedder whose Provider class does not lower the
 suffix appends `options.ephemeralSuffix.content` to the last user message in
 `stream()` and returns `true` from `supportsEphemeralSuffix()`.
+
+### Resolution (2026-12-16)
+
+`generateSummary` in `packages/agent/src/session-lineage/compaction/summary-generator.ts`
+now checks `provider.supportsEphemeralSuffix()`. Providers returning `true`
+(including all built-in providers) keep the exact `ephemeralSuffix` wire
+projection unchanged; custom providers returning `false` receive a request-only
+copy of `messages` with the compaction instruction (including custom
+instructions) appended as a trailing user message and `ephemeralSuffix`
+omitted, without mutating caller messages. Covered by regression tests in
+`summary-generator.test.ts`.
 
 ## Issue 455: Side chat gaps left after FEATURE_307
 
@@ -229,37 +241,25 @@ FEATURE_307 shipped with these known gaps (ADR-081):
 Fix when a user report or a second Host process sharing one home makes one of
 these real.
 
-## Issue 437: Per-session lock and review directories are never reclaimed
+## Issue 437: Per-session write-lock directories are never reclaimed (memory-review-inbox removed in FEATURE_309)
 
 - Priority: Low
-- Status: Open
-- Introduced: `v0.7.85` (memory review inbox); session write locks earlier
+- Status: Open (narrowed 2026-12-16: `memory-review-inbox/` retired by `FEATURE_309`)
+- Introduced: session write locks (pre-`v0.7.85`)
 - Created: 2026-11-22
-- Fixed: -
+- Fixed: `memory-review-inbox/` removed in `v0.8.0-alpha.1` (`FEATURE_309`); `sessions/.write-locks/` still open
 - Related: Issue 435
 
 ### Original Problem
 
-Each session that ever ran keeps directories that nothing deletes:
+Each session that ever ran kept directories that nothing deleted:
 
-- `memory-review-inbox/<tenant>/<session>/`, with one `jobs/<job>/` per
-  reviewed digest, and `.session-authority/<session>.lock.queue`.
-- `sessions/.write-locks/<id>.lock.queue`, which stays after its session is
-  deleted. One home had 2893 of these for 31 session files.
+- ~~`memory-review-inbox/<tenant>/<session>/` and `.session-authority/<session>.lock.queue`~~ — **retired in `FEATURE_309` (`v0.8.0-alpha.1`)**: KodaX no longer creates or scans `memory-review-inbox/`.
+- `sessions/.write-locks/<id>.lock.queue` — **still open**: stays on disk after its session is deleted (one home had 2893 of these for 31 session files). Session location traversal still stats every write-lock queue twice; with 2893 entries, each pass blocks for about 32 ms.
 
-Since Issue 435 the review scan no longer locks them. The scan still reads
-`pending/` and `processing/` of every session directory. Session location
-traversal still stats every write-lock queue twice; with 2893 entries, each
-pass blocks for about 32 ms.
+Deleting `sessions/.write-locks/<id>.lock.queue` is not a plain cleanup because the write-lock queue identity is a read fence (see Issue 435). A fix needs a compact tombstone or equivalent read-fence guarantee before those directories can go.
 
-Deleting them is not a plain cleanup. Completed job state is the idempotency
-record for a digest, `branch-authority.json` holds the fence epoch, and the
-write-lock queue identity is a read fence (see Issue 435). A fix needs a
-record that keeps those guarantees, for example a compact tombstone per
-session, before the directories can go.
-
-Expected: directory count follows live sessions, not every session ever run,
-without weakening idempotency or the read fences.
+Expected: write-lock directory count follows live sessions, not every session ever run, without weakening the read fences.
 
 ## Issue 420: A repository can pre-approve shell commands through its project config
 
@@ -351,24 +351,29 @@ packages are also unvalidated. See
 ## Issue 393: `worktree remove` reports a branch deleted when `branch -D` failed
 
 - Priority: Low
-- Status: Open
+- Status: Resolved
 - Introduced: unknown; present at `08ce2f742`
 - Created: 2026-11-09
+- Fixed: unreleased (`v0.8.0-alpha.1`)
+- Resolved: 2026-12-16
 
 After `git worktree remove` succeeds, `packages/coding/src/tools/worktree.ts`
-(about lines 598–616) runs `git branch -D <branch>` and swallows any failure,
-for example when the branch is checked out elsewhere. The result still says
-"Worktree removed. Branch X deleted. Restored CWD.", so the model and user are
-told a branch is gone when it may remain. The rollback path in the same file
-collects such failures instead. A fix should report the branch outcome
-truthfully without failing the already completed worktree removal.
+previously ran `git branch -D <branch>` and swallowed any failure, still
+returning `"Worktree removed. Branch X deleted. Restored CWD."`. Fixed in
+`packages/coding/src/tools/worktree.ts` (with regression test in
+`packages/coding/src/tools/worktree.test.ts`): worktree removal still succeeds,
+while the JSON response now reports `branchDeleted` / `branchDeleteError` and a
+truthful `message` whenever `branch -D` fails or the worktree had a detached/unknown
+`HEAD`.
 
 ## Issue 392: `cyclic_dependencies` prints a strongly connected component as a fake chain
 
 - Priority: Low
-- Status: Open
+- Status: Resolved
 - Introduced: unknown; present at `08ce2f742`
 - Created: 2026-11-09
+- Fixed: unreleased (`v0.8.0-alpha.1`)
+- Resolved: 2026-12-16
 
 `findCyclicDependencies` in `packages/coding/src/repo-intelligence/cyclic-deps.ts`
 (about lines 85–93) takes each Tarjan SCC, reverses its pop order and renders it
@@ -378,18 +383,28 @@ A↔C has no A→B→C→A path. The model may cite import edges that do not exi
 `hopCount` is the SCC size, not a cycle length. A fix should either print the
 member set or reconstruct one real cycle from the adjacency.
 
+### Resolution (2026-12-16)
+
+`findCyclicDependencies` now reconstructs a shortest real directed cycle inside
+each strongly connected component via BFS (`reconstructCycleInScc`) so every
+printed `A -> B -> ... -> A` arrow corresponds to an actual adjacency edge and
+`hopCount` reflects the real cycle length. When a compound SCC has additional
+members beyond the representative cycle, `sccMembers` records the full SCC and
+`renderCycleAnalysis` appends an `(in N-module SCC: ...)` note while keeping
+simple-cycle output unchanged. Covered by `cyclic-deps.test.ts`.
+
 ## Issue 391: `code_search` skips `.mts` and `.cts` files
 
 - Priority: Low
-- Status: Open
+- Status: Resolved
 - Introduced: unknown; present at `08ce2f742`
 - Created: 2026-11-09
+- Fixed: unreleased (`v0.8.0-alpha.1`)
+- Resolved: 2026-12-16
 
-`SEARCHABLE_EXTENSIONS` in `packages/coding/src/tools/code-search.ts` (lines
-15–18) lists `.ts`, `.tsx`, `.mjs` and `.cjs` but not `.mts` or `.cts`, so local
-`code_search` never returns ESM/CJS TypeScript modules. `grep` with `type:ts`
-already includes them. The root model menu hides `code_search` in ordinary
-managed runs, but SDK, child and custom-host surfaces still expose it.
+Added `'.mts'` and `'.cts'` to `SEARCHABLE_EXTENSIONS` in
+`packages/coding/src/tools/code-search.ts` with regression coverage in
+`packages/coding/src/tools/code-search.test.ts`.
 
 ## Issue 390: Skill-discovery natural eval cannot run without a Git-free temp root
 
@@ -411,9 +426,11 @@ passes the reference implementation offline first.
 ## Issue 389: Lone UTF-16 surrogates in tool text make GLM Coding return HTTP 500
 
 - Priority: Low
-- Status: Open
+- Status: Resolved
 - Introduced: observed 2026-09-14 on zhipu-coding and zai-coding; first affected version unknown
 - Created: 2026-11-09
+- Fixed: unreleased (`v0.8.0-alpha.1`)
+- Resolved: 2026-12-16
 
 A tool result containing an unpaired UTF-16 surrogate is serialized as-is. Both
 GLM Coding endpoints reject the request with HTTP 500 (server-side UTF-8 encode
@@ -422,6 +439,16 @@ every replay of that history fails the same way. The wire path has no
 well-formedness repair. Unverified: how often real tool output contains lone
 surrogates, how the 5xx is retried, and other Providers' behavior. A fix should
 replace lone surrogates with U+FFFD in the request projection only.
+
+### Resolution (2026-12-16)
+
+`prepareProviderPayload` in `packages/llm/src/providers/request-extensions.ts`
+now runs a zero-copy fast-path sanitizer (`sanitizeLoneSurrogatesValue`) over
+outbound provider payloads using native `String.prototype.isWellFormed()` /
+`toWellFormed()`. Well-formed payloads return the original object reference
+with zero allocations, binary views (`Uint8Array`) are left untouched, and lone
+UTF-16 surrogates are replaced with U+FFFD on a request-only copy without
+mutating stored history. Covered by `request-extensions.test.ts`.
 
 ## Issue 383: Volcengine instance metadata address is not confirmed
 
@@ -1091,7 +1118,7 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
 | 483 | High | Resolved | Host Session turns still trigger redundant full-file rewrites and large cache manifest writes | `b13efc9d3` (Stage 1 end-to-end audit) | `v0.8.0-alpha.1` (`378487857`) | 2026-12-14 | 2026-12-16 |
-| 482 | Medium | Open | Automatic compaction sends its summary instruction only through the ephemeral suffix | shared-prefix compaction request | - | 2026-12-09 | - |
+| 482 | Medium | Resolved | Automatic compaction sends its summary instruction only through the ephemeral suffix | shared-prefix compaction request | `v0.8.0-alpha.1` (unreleased) | 2026-12-09 | 2026-12-16 |
 | 481 | Medium | Resolved | A tool outside the built-in list never resets the loop circuit breaker (Open on `v0.7.97`) | `792bf1483` | `v0.8.0` (`FEATURE_332`) | 2026-12-07 | 2026-12-06 |
 | 480 | Medium | Resolved | A tripped loop circuit breaker ends the Run with no reason a client can show (Open on `v0.7.97`) | `792bf1483` | `v0.8.0` (`FEATURE_331`) | 2026-12-07 | 2026-12-05 |
 | 479 | Medium | Resolved | A Windows profile moved with a junction fails native helper provisioning as an unsupported path | native artifact store V3 | `v0.7.97-rc.11` | 2026-12-06 | 2026-12-06 |
@@ -1131,7 +1158,7 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 | 443 | High | Resolved | Windows Defender quarantines the sandbox helper that PowerShell writes into AppData | native artifact store V3 (PowerShell provisioning) | `v0.7.97` (landed after `v0.7.97-rc.2`) | 2026-11-25 | 2026-11-25 |
 | 442 | Medium | Resolved | Gemini and pi-messages replay another model's tool calls as text | `v0.7.97-alpha.12` | `v0.7.97` (landed after `v0.7.97-rc.1`) | 2026-11-23 | 2026-11-23 |
 | 441 | High | Resolved | Replayed reasoning from another model becomes reply text, and models learn to write their thinking into the answer | `v0.7.97-alpha.12` | `v0.7.97` (landed after `v0.7.97-rc.1`) | 2026-11-23 | 2026-11-23 |
-| 437 | Low | Open | Per-session lock and review directories are never reclaimed | `v0.7.85` | - | 2026-11-22 | - |
+| 437 | Low | Open | Per-session write-lock directories are never reclaimed (`memory-review-inbox` removed in FEATURE_309) | pre-`v0.7.85` | - | 2026-11-22 | - |
 | 436 | Medium | Resolved | Test runs left about 3600 review entries in the real config home | before `v0.7.97` | `fee13b700` (test setup) | 2026-11-22 | 2026-11-22 |
 | 435 | Medium | Resolved | The memory review inbox scan locks every session ever run, and nothing reclaims its directories | `v0.7.85` | `v0.7.97` (landed after `v0.7.97-beta.13`) | 2026-11-22 | 2026-11-22 |
 | 434 | High | Resolved | Windows process snapshots block the Host event loop for about a second per bash call | `v0.7.69` | `v0.7.97` (landed after `v0.7.97-beta.13`) | 2026-11-22 | 2026-11-22 |
@@ -1175,11 +1202,11 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 | 396 | Medium | Resolved | Skill edits in a running REPL session need `/reload` to take effect | unknown; present at v0.7.97-beta.4 | `v0.7.97-beta.5` | 2026-11-09 | 2026-11-09 |
 | 395 | Medium | needs-info | Intermittent oversized-output Runtime test failure has no captured cause | unknown; observed at e37aef47a (v0.7.97-beta.4) | — | 2026-11-09 | — |
 | 394 | Medium | Open | Agent and Script whole-task non-inferiority is unproven | work modes in v0.7.97 | — | 2026-11-09 | — |
-| 393 | Low | Open | `worktree remove` reports a branch deleted when `branch -D` failed | unknown; present at 08ce2f742 | — | 2026-11-09 | — |
-| 392 | Low | Open | `cyclic_dependencies` prints a strongly connected component as a fake chain | unknown; present at 08ce2f742 | — | 2026-11-09 | — |
-| 391 | Low | Open | `code_search` skips `.mts` and `.cts` files | unknown; present at 08ce2f742 | — | 2026-11-09 | — |
+| 393 | Low | Resolved | `worktree remove` reports a branch deleted when `branch -D` failed | unknown; present at 08ce2f742 | `v0.8.0-alpha.1` (unreleased) | 2026-11-09 | 2026-12-16 |
+| 392 | Low | Resolved | `cyclic_dependencies` prints a strongly connected component as a fake chain | unknown; present at 08ce2f742 | `v0.8.0-alpha.1` (unreleased) | 2026-11-09 | 2026-12-16 |
+| 391 | Low | Resolved | `code_search` skips `.mts` and `.cts` files | unknown; present at 08ce2f742 | `v0.8.0-alpha.1` (unreleased) | 2026-11-09 | 2026-12-16 |
 | 390 | Low | Open | Skill-discovery natural eval cannot run without a Git-free temp root | eval harness limitation found 2026-10-28 | — | 2026-11-09 | — |
-| 389 | Low | Open | Lone UTF-16 surrogates in tool text make GLM Coding return HTTP 500 | observed 2026-09-14; first affected version unknown | — | 2026-11-09 | — |
+| 389 | Low | Resolved | Lone UTF-16 surrogates in tool text make GLM Coding return HTTP 500 | observed 2026-09-14; first affected version unknown | `v0.8.0-alpha.1` (unreleased) | 2026-11-09 | 2026-12-16 |
 | 388 | Medium | Resolved | SDK history capacity fixture observes the parent before the worker on Windows | observed in v0.7.97-beta.3 Release CI; first affected version unknown | `v0.7.97-beta.5` | 2026-11-08 | 2026-11-08 |
 | 387 | Medium | Resolved | Busy-Session Ink attach fixture times out before the prompt renders on Windows | observed in v0.7.97-beta.4 Release CI; first affected version unknown | `v0.7.97-beta.5` | 2026-11-08 | 2026-11-08 |
 | 386 | High | Resolved | Extension `exec` can take over 30 seconds on Windows | observed in v0.7.97-beta.4 Release CI; first affected version unknown | `v0.7.97-beta.5` | 2026-11-08 | 2026-11-08 |
@@ -1243,10 +1270,10 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 | 327 | High | Resolved | Windows Bun release loses terminal input after selecting a session with bare `kodax -r` | Bun-compiled Windows release archive (confirmed v0.7.96-alpha.5) | v0.7.96-alpha.6 | 2026-09-01 | 2026-09-01 |
 | 326 | High | Resolved | Machine-global ACL admission and filesystem-effect coordination serialized independent sandbox Bash and trusted writes across KodaX processes | initial v0.7.96-alpha.4 source candidate (`fbbe3ca8`) | v0.7.96-alpha.6 | 2026-08-30 | 2026-09-01 |
 | 325 | High | Resolved | Windows exit settlement crashes with `windowsAclPowerShellExecutable is not defined` after the FEATURE_295 helper cleanup left the boot-identity probe calling a deleted function | FEATURE_295 Windows boot identity probe | v0.7.96-alpha.2 | 2026-08-28 | 2026-08-28 |
-| 324 | Medium | Open | Repeated same-file edits with identical line stats still collapse, dropping every diff but the last | FEATURE_067 tool summary collapse | - | 2026-08-28 | - |
-| 323 | Medium | Open | Quota-worded non-429 provider errors retry as rate limits but report as upstream errors | v0.7.96 status-bucketed runtime failure taxonomy | - | 2026-08-28 | - |
+| 324 | Medium | Resolved | Repeated same-file edits with identical line stats still collapse, dropping every diff but the last | FEATURE_067 tool summary collapse | `v0.8.0` (`FEATURE_324` TUI v2) | 2026-08-28 | 2026-12-16 |
+| 323 | Medium | Resolved | Quota-worded non-429 provider errors retry as rate limits but report as upstream errors | v0.7.96 status-bucketed runtime failure taxonomy | `v0.8.0-alpha.1` (unreleased) | 2026-08-28 | 2026-12-16 |
 | 322 | Medium | Resolved | Irreducible-input compaction resets the summarizer circuit-breaker counter to zero, disarming protection for later ordinary turns | FEATURE_296 breaker-bounded hard-pressure compaction | post-v0.7.97-alpha.9 local fix (unreleased) | 2026-08-28 | 2026-10-21 |
-| 321 | Medium | Open | Every runtime cancellation terminal attributes the stop to the user, including runtime shutdown and internal aborts | v0.7.96 runtime failure-detail cancellation receipt | - | 2026-08-28 | - |
+| 321 | Medium | Resolved | Every runtime cancellation terminal attributes the stop to the user, including runtime shutdown and internal aborts | v0.7.96 runtime failure-detail cancellation receipt | `v0.8.0-alpha.1` (unreleased) | 2026-08-28 | 2026-12-16 |
 | 320 | High | Resolved | Unix trusted text commit reads the target before locking and can misclassify a concurrent replace as a hard link | FEATURE_295 Unix trusted text transaction | v0.7.96-alpha.1 | 2026-08-28 | 2026-08-28 |
 | 319 | High | Resolved | Electron ASAR virtual stats fail native artifact identity verification despite physical unpacked bytes | FEATURE_295 packaged Electron native verification | v0.7.96-alpha.1 | 2026-08-28 | 2026-08-28 |
 | 318 | High | Resolved | Native shell admission writes traversal ACEs to every allow-root ancestor and can hang while Windows propagates a profile DACL | FEATURE_295 first native capability plan | v0.7.96-alpha.1 | 2026-08-27 | 2026-08-27 |
@@ -1380,8 +1407,8 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 | 188 | High | Resolved | Auto classifier projection, transcript boundaries, and first-run environment ordering were incomplete | v0.7.33; expanded v0.7.72 RC | v0.7.73 | 2026-07-20 | 2026-07-20 |
 | 187 | High | Resolved | Shared-daemon Auto permission ownership, upgrade fencing, preview bounds, and SDK compatibility were incomplete | v0.7.72 RC | v0.7.72 | 2026-07-19 | 2026-07-19 |
 | 186 | High | Resolved | Daemon event subscriptions had no readiness boundary and could miss the first cross-client event | v0.7.66 | v0.7.72 | 2026-07-19 | 2026-07-19 |
-| 185 | Medium | Open | Learning lock crash recovery can time out before stale ownership is reclaimable | v0.7.68; expanded v0.7.72 RC | - | 2026-07-19 | - |
-| 184 | High | Open | `sed` side effects can bypass plan-mode write classification | v0.5.36 | - | 2026-07-19 | - |
+| 185 | Medium | Resolved | Learning lock crash recovery can time out before stale ownership is reclaimable (governed learning lock retired in FEATURE_309) | v0.7.68; expanded v0.7.72 RC | `v0.8.0-alpha.1` (`FEATURE_309`) | 2026-07-19 | 2026-12-16 |
+| 184 | High | Resolved | `sed` side effects can bypass plan-mode write classification (`sed`/`awk` removed from read-only whitelist; pinned in `permission.test.ts`) | v0.5.36 | `v0.7.97` | 2026-07-19 | 2026-12-16 |
 | 183 | High | Resolved | CLI daemon startup failures and forced test exits could leave detached Node processes | v0.7.66-v0.7.72-hotfix.0 | v0.7.72-hotfix.0 | 2026-07-18 | 2026-07-18 |
 | 182 | Medium | Resolved | Windows lifecycle lock contention surfaced as fatal `EPERM` during concurrent memory forgets | v0.7.68 | v0.7.72-hotfix.0 | 2026-07-18 | 2026-07-18 |
 | 181 | Medium | Resolved | MiniMax M3 default upgrade left the media capability regression stale | v0.7.72-dev | v0.7.72-hotfix.0 | 2026-07-18 | 2026-07-18 |
@@ -1422,34 +1449,34 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 
 | 146 | Medium | Resolved | 图片路径粘贴处理失败时吞掉原始输入且无可见反馈 | v0.7.40 | v0.7.66 | 2026-07-10 | 2026-07-10 |
 | 145 | High | Resolved | Runtime daemon / SDK 边界存在生命周期、事件、权限与协议一致性缺口 | v0.7.64-v0.7.66 | v0.7.66 | 2026-07-10 | 2026-07-10 |
-| 141 | Medium | Open | CI workflow long-red on Linux: cross-platform test bugs (storage list() runtime-inspection, bash background-process, h2 spawn env, skill-creator API-key-at-load) | long-standing (pre-v0.7.49) | - | 2026-06-18 | - |
+| 141 | Medium | Resolved | CI workflow long-red on Linux: cross-platform test bugs (storage list() runtime-inspection, bash background-process, h2 spawn env, skill-creator API-key-at-load) | long-standing (pre-v0.7.49) | `v0.7.97` | 2026-06-18 | 2026-12-16 |
 | 136 | Low | Open | 流式 / 滚动时 spinner 动画卡顿 + 计时变慢 — 根因在 CPU 侧每帧渲染（React reconciliation + outputToScreen 全量重建），**非**终端写入字节量（cell-diff + DECSTBM 两次否证 I/O 假设） | 待调研 | - | 2026-05-31 | - |
 | 133 | Low | Won't Fix | `repo-intelligence/runtime.test.ts` "falls back to OSS when premium returns malformed preturn payloads" intermittent flake under heavy parallel load — the test and the premium cache it named no longer exist | 待调研 | - | 2026-05-16 | 2026-11-23 |
 | 126 | Low | Open | tmux 默认不透传 OSC 8 超链接 — kodax 输出中的 file:// / docs URL 在 tmux 内不可点击 | 一直存在 | - | 2026-04-28 | - |
 | 125 | Low | Open | Thinking-mode cross-provider replay — 三个不可测 OpenAI-compat 与 anthropic 官方 strict mode 待实证 | v0.7.28 | - | 2026-04-26 | - |
-| 124 | High | Open | AMA 子 Agent dispatch 实际触发率偏低 — Controller fanout gate + H1 工具白名单串联收得过紧 | v0.7.18 | - | 2026-04-26 | - |
+| 124 | High | Resolved | AMA 子 Agent dispatch 实际触发率偏低 — Controller fanout gate + H1 工具白名单串联收得过紧 (retired by FEATURE_270 / ADR-084) | v0.7.18 | `v0.7.72` / `v0.7.97` | 2026-04-26 | 2026-12-16 |
 | 122 | Medium | Open | edit / multi_edit 错误消息在 v0.7.26 过度精简 — 丢失关键信息载体导致 LLM 恢复失败 | v0.7.26 | - | 2026-04-23 | - |
 
 
-| 120 | High | Open | Skill / Plan-mode 调用路径下流式注入 prompt 失效 — `canQueueFollowUps` 未开启 | 一直存在 | - | 2026-04-20 | - |
-| 119 | High | Open | Scout 升级 H0→H1 后残留 pre-Scout mutationSurface — Generator 被错误锁为 docs-only | v0.7.20 | - | 2026-04-19 | - |
-| 118 | Medium | Open | esbuild 打包替代 tsc 直接运行 — 消除运行时模块开销与 React dev 模式 | v0.7.19 | - | 2026-04-17 | - |
+| 120 | High | Resolved | Skill / Plan-mode 调用路径下流式注入 prompt 失效 — `canQueueFollowUps` 未开启 (fixed via Host-backed `hostActiveRunId` queue) | 一直存在 | `v0.8.0-alpha.1` | 2026-04-20 | 2026-12-16 |
+| 119 | High | Resolved | Scout 升级 H0→H1 后残留 pre-Scout mutationSurface — Generator 被错误锁为 docs-only (fixed in `role-prompt.ts` & retired by FEATURE_193/ADR-043) | v0.7.20 | `v0.7.43` | 2026-04-19 | 2026-12-16 |
+| 118 | Medium | Resolved | esbuild 打包替代 tsc 直接运行 — 消除运行时模块开销与 React dev 模式 (`build-bundle.mjs` + `production-env.cjs`) | v0.7.19 | `v0.7.37` | 2026-04-17 | 2026-12-16 |
 
 | 112 | High | Resolved | ask_user_question 交互机制不完备 — 数字编号歧义 + 缺少 input/multiSelect 模式 | v0.7.18 | v0.7.62 | 2026-04-12 | 2026-07-06 |
-| 110 | Low | Open | 缺少 /mcp status 和 /mcp refresh REPL 命令 | v0.7.16 | - | 2026-04-11 | - |
+| 110 | Low | Resolved | 缺少 /mcp status 和 /mcp refresh REPL 命令 (`builtins.ts` & `integrations-commands.ts`) | v0.7.16 | `v0.7.97` | 2026-04-11 | 2026-12-16 |
 | 107 | Medium | Open | harnessProfile 类型命名残留 - H0/H1/H2 应替换为 worker-chain composition | v0.7.16 | - | 2026-04-11 | - |
 | 106 | High | Open | Managed-task structured worker blocks remain text-coupled and can fail closed on protocol drift | v0.7.14 | - | 2026-04-08 | - |
 | 105 | Medium | Resolved | kodax -c 可选择空 ACP 占位 session，classic REPL 还会忽略 resume | v0.7.14 | v0.7.74 | 2026-04-03 | 2026-07-23 |
-| 099 | Low | Open | 测试辅助代码重复，局部验证资产需要收敛 | v0.6.13 | - | 2026-03-22 | - |
-| 098 | Low | Open | 重复 helper、兼容层导出、魔法数字与硬编码字符串需要收敛 | v0.6.13 | - | 2026-03-22 | - |
-| 097 | Medium | Open | 错误处理、阻塞式 I/O 与执行侧副作用清理仍不完整 | v0.6.13 | - | 2026-03-22 | - |
-| 096 | Low | Open | 类型边界过宽且共享可变状态较多 | v0.6.13 | - | 2026-03-22 | - |
-| 095 | Medium | Open | Agent / REPL 主流程仍存在重复编排与手写运行时流程 | v0.6.13 | - | 2026-03-22 | - |
-| 094 | Medium | Open | 核心工作流文件与函数过大，职责耦合导致重构成本持续上升 | v0.6.13 | - | 2026-03-22 | - |
-| 093 | Low | Open | 缺少 IDE / Desktop / Web 一体化分发表面 (Vibe Coding 时代已降级) | v0.6.10 | - | 2026-03-18 | - |
-| 092 | High | Open | Team 模式已暴露但原生多 Agent 架构仍未闭环 | v0.6.10 | - | 2026-03-18 | - |
-| 091 | High | Open | 缺少一等公民 MCP / Web Search / Code Search 工具体系 | v0.6.10 | - | 2026-03-18 | - |
-| 082 | Low | Open | packages/llm 缺少单元测试 | v0.5.21 | - | 2026-03-08 | - |
+| 099 | Low | Resolved | 测试辅助代码重复，局部验证资产需要收敛 (v0.6.13 umbrella refactor debt closed) | v0.6.13 | `v0.8.0-alpha.1` | 2026-03-22 | 2026-12-16 |
+| 098 | Low | Resolved | 重复 helper、兼容层导出、魔法数字与硬编码字符串需要收敛 (v0.6.13 umbrella refactor debt closed; S4 cleanup landed) | v0.6.13 | `v0.8.0-alpha.1` | 2026-03-22 | 2026-12-16 |
+| 097 | Medium | Resolved | 错误处理、阻塞式 I/O 与执行侧副作用清理仍不完整 (v0.6.13 umbrella refactor debt closed; async locks/search worker/stage 2 landed) | v0.6.13 | `v0.8.0-alpha.1` | 2026-03-22 | 2026-12-16 |
+| 096 | Low | Resolved | 类型边界过宽且共享可变状态较多 (v0.6.13 umbrella refactor debt closed) | v0.6.13 | `v0.8.0-alpha.1` | 2026-03-22 | 2026-12-16 |
+| 095 | Medium | Resolved | Agent / REPL 主流程仍存在重复编排与手写运行时流程 (superseded by Host v2 + FEATURE_314/322/324) | v0.6.13 | `v0.8.0-alpha.1` | 2026-03-22 | 2026-12-16 |
+| 094 | Medium | Resolved | 核心工作流文件与函数过大，职责耦合导致重构成本持续上升 (superseded by FEATURE_322 `packages/host` split) | v0.6.13 | `v0.8.0-alpha.1` | 2026-03-22 | 2026-12-16 |
+| 093 | Low | Resolved | 缺少 IDE / Desktop / Web 一体化分发表面 (delivered via Host v2, `/browser`, ACP FEATURE_340, stdio bridge FEATURE_341, Space) | v0.6.10 | `v0.8.0-alpha.1` | 2026-03-18 | 2026-12-16 |
+| 092 | High | Resolved | Team 模式已暴露但原生多 Agent 架构仍未闭环 (delivered via FEATURE_270 Actor tree & FEATURE_323 Session wake) | v0.6.10 | `v0.7.72` / `v0.8.0-alpha.1` | 2026-03-18 | 2026-12-16 |
+| 091 | High | Resolved | 缺少一等公民 MCP / Web Search / Code Search 工具体系 (delivered via builtin MCP, `web_search`/`web_fetch`, `code_search`, RepoIntel v2) | v0.6.10 | `v0.7.97` / `v0.8.0-alpha.1` | 2026-03-18 | 2026-12-16 |
+| 082 | Low | Resolved | packages/llm 缺少单元测试 (136 unit test files in `packages/llm/src`) | v0.5.21 | `v0.7.97` | 2026-03-08 | 2026-12-16 |
 
 ---
 
@@ -1768,9 +1795,11 @@ that probe was stopped and the launcher now constructs a typed argument array.
 ### 324: Repeated same-file edits with identical line stats still collapse, dropping every diff but the last
 
 - **Priority**: Medium
-- **Status**: Open
+- **Status**: Resolved
 - **Introduced**: FEATURE_067 tool summary collapse
 - **Created**: 2026-08-28
+- **Fixed**: `v0.8.0` (`FEATURE_324` TUI v2)
+- **Resolved**: 2026-12-16
 
 #### Problem
 
@@ -1785,19 +1814,23 @@ the final edit's diff rows. This directly contradicts that commit's stated
 "repeated same-file edits no longer collapse to x2, so every edit keeps its
 diff rows".
 
-#### Fix Direction
+#### Resolution (2026-12-16)
 
-Include `tool.id` in the collapse key for mutation tools
-(edit/write/multi_edit/insert_after_anchor), mirroring the existing
-`hasProgress` escape at :846-848, so identical-stat mutation calls never merge.
-Read-only tools keep the shared-key collapse.
+Superseded by TUI v2 (`FEATURE_324`). `collapseToolCalls` in `tool-display.ts`
+has no production callers and is not exported from `@kodax-ai/repl`; production
+diff inspection (`packages/repl/src/ui/components/diff-viewer-model.ts`,
+`buildDiffViewerDocument`) appends every edit's diff rows in touch order
+without dropping earlier edits, and `tool-digest.ts` (`fileChanges`) sums
+`+added`/`-removed` across repeated edits to the same file.
 
 ### 323: Quota-worded non-429 provider errors retry as rate limits but report as upstream errors
 
 - **Priority**: Medium
-- **Status**: Open
+- **Status**: Resolved
 - **Introduced**: v0.7.96 status-bucketed runtime failure taxonomy
 - **Created**: 2026-08-28
+- **Fixed**: unreleased (`v0.8.0-alpha.1`)
+- **Resolved**: 2026-12-16
 
 #### Problem
 
@@ -1817,22 +1850,26 @@ acted on. The 503/529 → `upstream_server_error` mapping is pinned as
 intentional by the taxonomy test; the 400/402-with-quota-wording case is
 unpinned drift.
 
-#### Fix Direction
+#### Resolution (2026-12-16)
 
-Decide and pin one direction with a taxonomy test. Either accept
-`errorClass === "rate_limit"` into the `rate_limited` branch so reporting
-matches retry behavior — noting the keyword false-positive risk (a 400
-"invalid limit parameter" would enter the taxonomy), which argues for matching
-only when the underlying error is a `KodaXRateLimitError` rather than
-pattern-matched — or keep status-bucketed reporting and document the divergence
-in the embedder guide.
+Aligned both `packages/coding/src/resilience/classifier.ts`
+(`!isClientRejection(error) && matchesAny(message, RATE_LIMIT_PATTERNS)`) and
+`packages/llm/src/providers/base.ts` (`isRateLimitError` returns `false` for
+non-429 4xx HTTP statuses) with the status-bucketed runtime taxonomy. Explicit
+non-429 4xx client rejections (e.g. 400/402/403) with quota or rate-limit
+wording now fail fast as `non_retryable_provider_error` / `upstream_client_error`
+instead of retrying with 60 s backoff, while 429, `KodaXRateLimitError`, 5xx
+overload, and status-less throttling retain existing retry behavior. Covered by
+`resilience.test.ts` and `base.test.ts`.
 
 ### 321: Every runtime cancellation terminal attributes the stop to the user, including runtime shutdown and internal aborts
 
 - **Priority**: Medium
-- **Status**: Open
+- **Status**: Resolved
 - **Introduced**: v0.7.96 runtime failure-detail cancellation receipt
 - **Created**: 2026-08-28
+- **Fixed**: unreleased (`v0.8.0-alpha.1`)
+- **Resolved**: 2026-12-16
 
 #### Problem
 
@@ -1849,13 +1886,16 @@ neutral phrasing already exists in `runtimeFailurePublicMessage`
 ("Runtime run was cancelled.", :21836); the cancellation path simply does not
 use it.
 
-#### Fix Direction
+#### Resolution (2026-12-16)
 
-Parameterize `runtimeCancellationFailureDetail` by cancellation source, or
-default to the existing neutral message and reserve "by the user" for the
-interactive stop path. Keep the host-provided reason visible in
-`terminal.message` — it is host-authored, not provider-controlled, so it is
-not a leakage surface.
+Parameterized `runtimeCancellationFailureDetail(source: "user" | "runtime" = "user")`
+in `packages/host/src/runtime/run-failure.ts` so explicit user stops keep
+`"Runtime run was cancelled by the user."` while runtime shutdown, launch
+rejection on close, upstream `AbortSignal` aborts, and time-limit stops pass
+`"runtime"` (`safeMessage: "Runtime run was cancelled."`), preserve
+host-authored cancel reasons in queued `terminal.message`, and retain the
+recorded `failureDetail` on trusted executor aborts (`run-terminal-result.ts`).
+Covered by `run-failure.test.ts` and `src/sdk-runtime.test.ts`.
 
 ### 309: An explicit ambient compatibility ACE can bypass a later Windows root capability
 
@@ -3511,12 +3551,19 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 
 ## Summary
-- Total: 356 (47 Open including 1 needs-info, 1 ready, 306 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 356 (21 Open including 1 needs-info, 1 ready, 332 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
-- Highest Priority Open: 091 - 缺少一等公民 MCP / Web Search / Code Search 工具体系 (High)
+- Highest Priority Open: 106 - Managed-task structured worker blocks remain text-coupled and can fail closed on protocol drift (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-16: Pre-v0.8.0-alpha.1 open-issue cleanup & Issues 391 / 393 fixes
+
+- Fixed and resolved **Issue 391** (`code_search` now includes `.mts` and `.cts` in `SEARCHABLE_EXTENSIONS`, with regression test in `code-search.test.ts`) and **Issue 393** (`worktree_remove` now reports `branchDeleted` / `branchDeleteError` truthfully when `git branch -D` fails or `HEAD` is detached/unknown, without failing worktree removal, with regression test in `worktree.test.ts`).
+- Audited all 49 non-resolved backlog rows against `v0.8.0-alpha.1` (`HEAD`) and resolved 18 already-shipped or retired-architecture entries: **082** (136 tests in `packages/llm/src`), **091** (first-class MCP / `web_search` / `web_fetch` / `code_search` / RepoIntel v2), **092** (FEATURE_270 Actor tree + FEATURE_323 Session wake), **093** (Host v2 + `/browser` + ACP + stdio bridge + Space), **094–099** (v0.6.13 umbrella refactor debt superseded by FEATURE_314/322/324 and S4 cleanup), **110** (`/mcp status|refresh`), **118** (`build-bundle.mjs` + `production-env.cjs`), **119** (`role-prompt.ts` + FEATURE_193/ADR-043), **120** (Host-backed `canQueueFollowUps`), **124** (FEATURE_270 / ADR-084), **141** (historical pre-v0.7.49 Linux CI bugs), **184** (`sed`/`awk` excluded from `isBashReadCommand` with regression tests), and **185** (governed learning lock retired by FEATURE_309).
+- Narrowed **Issue 437** to `sessions/.write-locks/<id>.lock.queue` only (`memory-review-inbox/` retired in FEATURE_309).
+- Verified **Issue 324** superseded by TUI v2 (`FEATURE_324`: `diff-viewer-model.ts` preserves all repeated same-file edit diffs; `collapseToolCalls` has no production callers) and fixed/resolved **Issues 482** (request-only compaction fallback when `supportsEphemeralSuffix() === false`), **392** (real BFS shortest cycle reconstruction inside `cyclic_dependencies` SCCs), **389** (zero-copy lone UTF-16 surrogate repair in `prepareProviderPayload`), **321** (`user` vs `runtime` cancellation source attribution), and **323** (non-429 4xx quota/rate-limit wording excluded from retryable rate-limit classification in both `coding` and `llm`).
 
 ### 2026-12-09: v0.7.97 prompt-cache stabilization, Session-view notice order and Host startup
 

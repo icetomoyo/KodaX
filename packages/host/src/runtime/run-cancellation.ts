@@ -1,5 +1,9 @@
 import type { RuntimeRunRecord } from './internal-types.js';
-import { runtimeCancellationFailureDetail, runtimeRunAnswer } from './run-failure.js';
+import {
+  runtimeCancellationFailureDetail,
+  runtimeRunAnswer,
+  type RuntimeCancellationSource,
+} from './run-failure.js';
 import {
   createRuntimePublicError,
   hasBlockingShellCleanups,
@@ -45,6 +49,7 @@ export function createRunCancellation(deps: Pick<RuntimeRunServiceDeps,
     record: RuntimeRunRecord,
     reason: string,
     drain: boolean,
+    source: RuntimeCancellationSource = "user",
   ): RuntimeRunResult => {
     if (record.generationSuspended) return resultFromStatus(statusFromRecord(record));
     if (
@@ -60,7 +65,7 @@ export function createRunCancellation(deps: Pick<RuntimeRunServiceDeps,
     }
     delete record.actorHealthBaseState;
     const requestedAt = new Date().toISOString();
-    const cancellationDetail = runtimeCancellationFailureDetail();
+    const cancellationDetail = runtimeCancellationFailureDetail(source);
     record.failureDetail = cancellationDetail;
     record.stop ??= {
       requestedAt,
@@ -116,7 +121,7 @@ export function createRunCancellation(deps: Pick<RuntimeRunServiceDeps,
     markRunTerminal(deps.bus, deps.persistence, record, "cancelled", {
       code: "cancelled",
       effectOutcome: "none",
-      message: cancellationDetail.safeMessage,
+      message: source === "runtime" && reason ? reason : cancellationDetail.safeMessage,
       failureKind: cancellationDetail.failureKind,
     });
     const result: RuntimeRunResult = {

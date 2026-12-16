@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { findCyclicDependencies } from './cyclic-deps.js';
+import { findCyclicDependencies, renderCycleAnalysis } from './cyclic-deps.js';
 import type { ModuleCapsule, RepoIntelligenceIndex } from './semantic-types.js';
 
 function mod(moduleId: string, dependencies: string[]): ModuleCapsule {
@@ -82,5 +82,32 @@ describe('findCyclicDependencies', () => {
     ]));
     expect(result.cycles).toHaveLength(0);
     expect(result.scanned.edges).toBe(1); // external-lib edge dropped
+  });
+
+  it('reconstructs only real directed edges for a compound SCC instead of printing a fake chain (Issue 392)', () => {
+    // A <-> B and A <-> C form one 3-module SCC, but there is NO B -> C or C -> B edge.
+    const deps: Record<string, string[]> = {
+      a: ['b', 'c'],
+      b: ['a'],
+      c: ['a'],
+    };
+    const result = findCyclicDependencies(index([
+      mod('a', deps.a!),
+      mod('b', deps.b!),
+      mod('c', deps.c!),
+    ]));
+
+    expect(result.cycles).toHaveLength(1);
+    const cycle = result.cycles[0]!;
+    expect(cycle.chain[0]).toBe(cycle.chain.at(-1));
+    expect(cycle.hopCount).toBe(cycle.chain.length - 1);
+    for (let i = 0; i < cycle.chain.length - 1; i++) {
+      const from = cycle.chain[i]!;
+      const to = cycle.chain[i + 1]!;
+      expect(deps[from]).toContain(to);
+    }
+    expect(cycle.sccMembers).toEqual(expect.arrayContaining(['a', 'b', 'c']));
+    const rendered = renderCycleAnalysis(result);
+    expect(rendered).toContain('3-module SCC');
   });
 });

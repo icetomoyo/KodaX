@@ -1,5 +1,10 @@
 import { normalizeError } from './errors.js';
-import type { RuntimeFailureClassification, RuntimeFailureFacts, RuntimeRunRecord } from './internal-types.js';
+import type {
+  RuntimeCancellationSource,
+  RuntimeFailureClassification,
+  RuntimeFailureFacts,
+  RuntimeRunRecord,
+} from './internal-types.js';
 import type {
   RuntimeFailureDetail,
   RuntimeFailureStage,
@@ -656,12 +661,18 @@ function runtimeCredentialValues(run: RuntimeRunRecord): readonly string[] {
   );
 }
 
-export function runtimeCancellationFailureDetail(): RuntimeFailureDetail {
+export type { RuntimeCancellationSource };
+
+export function runtimeCancellationFailureDetail(
+  source: RuntimeCancellationSource = "user",
+): RuntimeFailureDetail {
   return {
     failureKind: "cancelled",
     stage: "runtime_control",
     providerErrorCode: "cancelled",
-    safeMessage: "Runtime run was cancelled by the user.",
+    safeMessage: source === "runtime"
+      ? "Runtime run was cancelled."
+      : "Runtime run was cancelled by the user.",
   };
 }
 
