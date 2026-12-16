@@ -9,7 +9,8 @@ the Host checks requests against. How to connect and call them is in
 [Run a platform on a Host](host-platform.md).
 
 - **Kind**: a *query* reads and is safe to repeat. A *command* changes state
-  once per `requestId`. A *subscription* starts or ends a stream of patches.
+  and uses `requestId` to identify retries while the Host retains the record.
+  A *subscription* starts or ends a stream of patches.
   A *notification* gets no answer. The *handshake* opens the connection.
 - **Resend**: what the SDK does with a command the link lost on the way.
   *auto*: sent again under the same `requestId`. *never*: the call fails with
@@ -238,7 +239,7 @@ Kind: command · Resend: auto · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `provider` | object | yes | Every field, with examples, is in `public_docs/configuration/custom-providers.md`. |
 
 | Result field | Type | Always | Notes |
@@ -253,7 +254,7 @@ Kind: command · Resend: auto · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `name` | string | yes |  |
 
 Empty result.
@@ -266,7 +267,7 @@ Kind: command · Resend: never · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `provider` | string | yes |  |
 | `model` | string | no |  |
 | `efforts` | string[] | yes |  |
@@ -289,7 +290,7 @@ Kind: command · Resend: never · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `provider` | string | no |  |
 | `draft` | object | no |  |
 | `model` | string | no |  |
@@ -332,7 +333,7 @@ Kind: command · Resend: auto · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `provider` | string | yes |  |
 | `key` | string | yes | On one line. Kept in the Host's `auth.json` and never sent back. |
 | `ifRevision` | string | no | The `revision` the change was made against. |
@@ -353,7 +354,7 @@ Kind: command · Resend: auto · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `provider` | string | yes |  |
 | `ifRevision` | string | no | The `revision` the change was made against. |
 
@@ -373,7 +374,7 @@ Kind: command · Resend: auto · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `provider` | string | no |  |
 | `model` | string | no |  |
 
@@ -438,7 +439,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `name` | string | yes |  |
 | `args` | string[] | no | What the person typed after the name, word by word. |
@@ -604,7 +605,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `leases` | object | no | Only owner and service may send it. |
 | `leases.credential` | string | no | The model calls of the Run get their provider keys from this lease. |
@@ -662,7 +663,7 @@ Kind: command · Resend: auto · Who: owner
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `registration` | object | yes |  |
 | `ifRevision` | string or null | no |  |
 | `ifOwner` | string or null | no |  |
@@ -693,7 +694,7 @@ Kind: command · Resend: auto · Who: owner
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `agentId` | string | yes |  |
 | `enabled` | boolean | yes |  |
 | `claimOwner` | string | no |  |
@@ -726,7 +727,7 @@ Kind: command · Resend: auto · Who: owner
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `agentId` | string | yes |  |
 | `ifRevision` | string or null | no |  |
 | `ifOwner` | string or null | no |  |
@@ -817,7 +818,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `mcpServers` | object | yes | Only owner may send it. |
 
@@ -834,7 +835,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `project` | string | no |  |
 | `projectRoot` | string | no | Only owner may send it. |
 | `title` | string | no |  |
@@ -920,7 +921,7 @@ Kind: command · Resend: auto · Who: owner, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `policy` | object | yes |  |
 | `policy.tools` | string[] | no | The only tools a Run may use, by name. Absent leaves the Host's own limit. |
@@ -967,7 +968,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 
 Empty result.
@@ -980,7 +981,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 
 Empty result.
@@ -993,7 +994,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `title` | string | no | Manual title. Omit to regenerate a title from the recent conversation. |
 
@@ -1027,7 +1028,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 
 Empty result.
@@ -1040,7 +1041,7 @@ Kind: command · Resend: auto · Who: owner, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `ifRevision` | string | yes |  |
 | `tag` | string | yes |  |
@@ -1108,7 +1109,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `instructions` | string | no | What the summary should take care to keep. |
 | `leases` | object | no | The summary is a model call, which gets its provider key from `leases.credential`. Only owner and service may send it. |
@@ -1164,7 +1165,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `entry` | string | yes |  |
 | `label` | string | no |  |
@@ -1190,7 +1191,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `entry` | string | yes |  |
 | `summarize` | boolean | no |  |
@@ -1226,7 +1227,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `text` | string | yes |  |
 | `source` | string | no | What printed the notice, such as the name of a command. |
@@ -1266,7 +1267,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `objective` | string | yes |  |
 | `tokenBudget` | integer | no |  |
@@ -1292,7 +1293,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `goalId` | string | no |  |
 | `objective` | string | no |  |
@@ -1319,7 +1320,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 
 | Result field | Type | Always | Notes |
@@ -1343,7 +1344,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `tokenBudget` | integer | no |  |
 
@@ -1368,7 +1369,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 
 Empty result.
@@ -1381,7 +1382,7 @@ Kind: command · Resend: never · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `tokens` | integer | yes |  |
 
@@ -1395,7 +1396,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `turn` | string | no | Keeps the conversation up to the end of this turn. Not to be sent with `entry`. |
 | `before` | boolean | no | Sent with `turn`: keeps what came before the turn and leaves the turn out. |
@@ -1432,7 +1433,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `title` | string | no |  |
 | `reason` | string | no | Why the conversation is being left, kept at the head of the summary. |
@@ -1467,7 +1468,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `turn` | string | no | Goes back to the end of this turn. Not to be sent with `entry` or `ifActiveEntryId`. |
 | `entry` | string | no | Goes back to this entry of the tree. Sent with `ifActiveEntryId`. |
@@ -1503,7 +1504,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 
 | Result field | Type | Always | Notes |
@@ -1568,7 +1569,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `patch` | object | yes |  |
 | `patch.provider` | string or null | no |  |
@@ -1621,7 +1622,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `ifRunId` | string | yes |  |
 
@@ -1635,7 +1636,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `shellId` | string | no |  |
 
@@ -1808,7 +1809,7 @@ Kind: query · Who: owner, user, service
 
 ### `input.submit`
 
-The input's id is the `requestId`, so a client that lost the answer reads `input.get` under the id it sent. Sent again, the same input starts nothing new.
+The input's id is the `requestId`, so a client that lost the answer reads `input.get` under the id it sent. The Host deduplicates the same input within its Session while the acceptance record is retained.
 
 `budget` and `prompt` are for the Run of this input alone. They narrow what the Session allows and cannot widen it. An input that carries either starts a Run of its own: it is not joined with other waiting inputs, and it cannot `steer`, because a steer joins a Run that is already working.
 
@@ -1816,7 +1817,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `text` | string | no | Required non-empty text when `skill` is omitted; optional pure-data arguments when `skill` is set. |
 | `delivery` | "immediate" or "after_turn" or "steer" or "redirect" | no |  |
@@ -1881,7 +1882,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `inputId` | string | yes |  |
 
@@ -1984,7 +1985,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `runId` | string | yes |  |
 
 Empty result.
@@ -1997,7 +1998,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `runId` | string | yes |  |
 | `reason` | string | no | Optional human-readable pause reason shown in `run.waiting.reason`. |
 
@@ -2024,7 +2025,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `runId` | string | yes |  |
 | `note` | string | no | Optional note describing what the person did before handing control back. |
 | `attachments` | object[] | no | Latest images uploaded with `blob.*`. |
@@ -2064,7 +2065,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `tool` | string | yes | The tool, by the name the Host knows it under. |
 | `input` | object | yes |  |
@@ -2096,7 +2097,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `runId` | string | yes |  |
 | `leases` | object | no | Only owner and service may send it. |
 | `leases.credential` | string | no | The model calls of the Run get their provider keys from this lease. |
@@ -2127,7 +2128,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `args` | string[] | no | What the person typed after `/review`, word by word. |
 | `leases` | object | no | Only owner and service may send it. |
@@ -2161,7 +2162,7 @@ Kind: command · Resend: never · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `prompt` | string | yes |  |
 | `cron` | string | no |  |
@@ -2200,7 +2201,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `scheduleId` | string | yes |  |
 
@@ -2218,7 +2219,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `mediaType` | string | yes |  |
 | `byteLength` | integer | yes |  |
@@ -2237,7 +2238,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `blobId` | string | yes |  |
 | `offset` | integer | yes |  |
@@ -2255,7 +2256,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `blobId` | string | yes |  |
 
@@ -2327,7 +2328,7 @@ Kind: command · Resend: auto · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `interactionId` | string | yes |  |
 | `response` | object | yes | One of the forms in the rows below. |
 | `response.kind` | "question" or "question_multi" or "question_input" or "permission" or "handoff" or "skip" or "dismiss" | yes | Names the form; the other fields depend on it. |
@@ -2378,7 +2379,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `grantId` | string | yes |  |
 | `ifRevision` | string | no |  |
 
@@ -2657,7 +2658,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `taskName` | string | yes |  |
 | `objective` | string | yes |  |
@@ -2689,7 +2690,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `actorPath` | string | yes |  |
 | `objective` | string | yes |  |
@@ -2711,7 +2712,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `actorPath` | string | yes |  |
 | `text` | string | yes |  |
@@ -2727,7 +2728,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `actorPath` | string | yes |  |
 | `turnId` | string | yes |  |
@@ -2814,7 +2815,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `name` | string | no | A built-in or saved workflow. |
 | `request` | string | no | What the workflow should do, for the Host to write a script for. |
@@ -2841,7 +2842,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `workflowId` | string | yes |  |
 
@@ -2855,7 +2856,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `workflowId` | string | yes |  |
 
@@ -2869,7 +2870,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 | `workflowId` | string | yes |  |
 
@@ -3002,7 +3003,7 @@ Kind: command · Resend: never · Who: owner
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 
 Empty result.
 
@@ -3033,7 +3034,7 @@ Kind: command · Resend: never · Who: owner
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `shutdownHost` | boolean | no |  |
 
 | Result field | Type | Always | Notes |
@@ -3118,7 +3119,7 @@ Kind: command · Resend: auto · Who: owner
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `sessionId` | string | yes |  |
 
 | Result field | Type | Always | Notes |
@@ -3141,7 +3142,7 @@ Kind: command · Resend: auto · Who: owner
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `name` | string | yes |  |
 
 | Result field | Type | Always | Notes |
@@ -3175,7 +3176,7 @@ Kind: command · Resend: auto · Who: owner
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `deviceId` | string | yes |  |
 
 Empty result.
@@ -3208,7 +3209,7 @@ Kind: command · Resend: auto · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `patch` | object | yes |  |
 | `patch.provider` | string or null | no |  |
 | `patch.model` | string or null | no |  |
@@ -3254,7 +3255,7 @@ Kind: command · Resend: auto · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
@@ -3326,7 +3327,7 @@ Kind: command · Resend: auto · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `name` | string | yes |  |
 | `config` | object | yes |  |
 
@@ -3342,7 +3343,7 @@ Kind: command · Resend: auto · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `name` | string | yes |  |
 
 Empty result.
@@ -3355,7 +3356,7 @@ Kind: command · Resend: never · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
@@ -3400,7 +3401,7 @@ Kind: command · Resend: auto · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `server` | string | no |  |
 
 | Result field | Type | Always | Notes |
@@ -3443,7 +3444,7 @@ Kind: command · Resend: never · Who: owner, user
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
@@ -3526,7 +3527,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `project` | string | no |  |
 | `projectRoot` | string | no | Only owner may send it. |
 | `scope` | "user" or "project" | yes |  |
@@ -3563,7 +3564,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `project` | string | no |  |
 | `projectRoot` | string | no | Only owner may send it. |
 | `scope` | "user" or "project" | yes |  |
@@ -3601,7 +3602,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `project` | string | no |  |
 | `projectRoot` | string | no | Only owner may send it. |
 | `scope` | "user" or "project" | yes |  |
@@ -3634,7 +3635,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `project` | string | no |  |
 | `projectRoot` | string | no | Only owner may send it. |
 | `scope` | "user" or "project" | yes |  |
@@ -3654,7 +3655,7 @@ Kind: command · Resend: auto · Who: owner, service
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `kind` | "credential" or "host_tool" | yes | Names the form; the other fields depend on it. |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `providers` | string[] | yes | With `kind: "credential"`. The providers whose keys the client lends. |
 | `expiresAt` | integer | no | With `kind: "credential"`. |
 | `tools` | object[] | yes | With `kind: "host_tool"`. Names must be unique in the lease and must not be the name of a tool the Host has. |
@@ -3705,7 +3706,7 @@ Kind: command · Resend: auto · Who: owner, service
 
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `kind` | "credential" or "host_tool" | yes |  |
 | `leaseId` | string | yes |  |
 
@@ -3720,7 +3721,7 @@ Kind: command · Resend: auto · Who: owner, service
 | Param | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `kind` | "credential" or "host_tool" or "host_tool_review" | yes | Names the form; the other fields depend on it. |
-| `requestId` | string | yes | The command runs once per id; send the same id to retry. |
+| `requestId` | string | yes | Identifies the command. Deduplication depends on the method and its retained records. |
 | `callId` | string | yes |  |
 | `credential` | string | no | With `kind: "credential"`. |
 | `error` | string | no | Shown in the Host's diagnostics. Never put the key here. |

@@ -1,5 +1,5 @@
 import { assertExecutionWorkMode } from '../execution-profile.js';
-import { currentProductExecution, resolveProductExecution, withProductExecution } from '../product-execution-authorization.js';
+import { currentProductExecution, productExecutionRunKey, resolveQueuedExecution, withProductExecution } from '../product-execution-authorization.js';
 import { discoverSessionSkills, expandRuntimeSkill, loadRuntimeSkill } from '../runtime-invocations.js';
 import { materializeRuntimeVisualArtifacts, prepareRuntimeVisualInput, runtimeVisualWithdrawalRecords } from '../runtime-visual-input.js';
 import { inputIntentDigest } from '../session-input-queue.js';
@@ -33,7 +33,7 @@ import {
   pinVerifiedSkillInvocation,
   resolveSkillModelOverride,
 } from '@kodax-ai/coding';
-import type { ClientSubmitInput } from '@kodax-ai/coding/client-contract';
+import type { ClientSessionPolicy, ClientSubmitInput } from '@kodax-ai/coding/client-contract';
 import path from 'node:path';
 import type { RuntimeRunServiceDeps } from './run-service-deps.js';
 import type { createRunInputState } from './run-input-state.js';
@@ -45,6 +45,10 @@ interface ProductInputsDependencies {
   readonly inputState: Awaited<ReturnType<typeof createRunInputState>>;
   readonly queue: ReturnType<typeof createRunQueue>;
   readonly admission: ReturnType<typeof createRunAdmission>;
+}
+
+class SkillPolicyDeniedError extends Error {
+  readonly code = 'permission_denied';
 }
 
 function skillEvidenceFailureMessage(reason: SkillEvidenceVerifyFailureReason): string {
@@ -210,19 +214,13 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
     const known = [];
     for (const reference of references) {
       if (reference.explicitSkillSyntax && allowedSkills !== undefined && !allowedSkills.includes(reference.name)) {
-        throw Object.assign(
-          new Error(`Skill "${reference.name}" is not allowed by the current Session policy.`),
-          { code: 'permission_denied' as const },
-        );
+        throw new SkillPolicyDeniedError(`Skill "${reference.name}" is not allowed by the current Session policy.`);
       }
       const pluginEntries = deps.extensionRuntime(sessionId)?.listSkillPathRegistrations?.();
       const skill = await loadRuntimeSkill(projectRoot, reference.name, deps.defaultConfigHome, settings.skillDirs, pluginEntries);
       if (skill) {
         if (allowedSkills !== undefined && !allowedSkills.includes(skill.name)) {
-          throw Object.assign(
-            new Error(`Skill "${skill.name}" is not allowed by the current Session policy.`),
-            { code: 'permission_denied' as const },
-          );
+          throw new SkillPolicyDeniedError(`Skill "${skill.name}" is not allowed by the current Session policy.`);
         }
         known.push({ skill, argumentsText: text.slice(reference.end).trim() });
       }
@@ -236,10 +234,7 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
         throw Object.assign(new Error('Invalid default Skill reference.'), { code: 'invalid_params' });
       }
       if (allowedSkills !== undefined && !allowedSkills.includes(name)) {
-        throw Object.assign(
-          new Error(`Default Skill "${name}" is not allowed by the current Session policy.`),
-          { code: 'permission_denied' as const },
-        );
+        throw new SkillPolicyDeniedError(`Default Skill "${name}" is not allowed by the current Session policy.`);
       }
       const pluginEntries = deps.extensionRuntime(sessionId)?.listSkillPathRegistrations?.();
       const skill = await loadRuntimeSkill(projectRoot, name, deps.defaultConfigHome, settings.skillDirs, pluginEntries);
@@ -439,11 +434,30 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
   };
 
   const blockQueuedInput = (sessionId: string, inputId: string, error: unknown): boolean => {
-    const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    const code = error instanceof SkillPolicyDeniedError ? 'default_skill_unavailable'
+      : error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
     if (code !== 'execution_binding_unavailable' && code !== 'execution_binding_rejected'
       && code !== 'execution_binding_changed' && code !== 'default_skill_unavailable' && code !== 'execution_mode_mismatch') return false;
     productQueue.block(sessionId, inputId, { code, message: error instanceof Error ? error.message : 'Execution binding is unavailable.' });
     return true;
+  };
+
+  const compatibleBatch = async (sessionId: string, batch: ReturnType<typeof productQueue.batch>,
+    execution: ReturnType<typeof currentProductExecution>, policy: ClientSessionPolicy | undefined) => {
+    if (execution?.defaultSkill !== undefined) return batch.slice(0, 1);
+    const runKey = productExecutionRunKey(execution);
+    for (let i = 1; i < batch.length; i++) {
+      const item = batch[i]!;
+      try {
+        const next = await resolveQueuedExecution(item.input, item.execution, policy);
+        await assertProductExecutionMode(sessionId, next);
+        if (next?.defaultSkill !== undefined || productExecutionRunKey(next) !== runKey) return batch.slice(0, i);
+      } catch (error: unknown) {
+        if (blockQueuedInput(sessionId, item.input.inputId, error)) return batch.slice(0, i);
+        throw error;
+      }
+    }
+    return batch;
   };
 
   const drainProductInputs = (sessionId: string): Promise<void> => deps.sessionOperations.run(sessionId, async () => {
@@ -452,17 +466,17 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
     const first = batch[0];
     if (!first) return;
     const saved = await deps.sessionAdmission.loadExecutable(sessionId);
+    const policy = parseSessionPolicy(saved.runtimeInfo?.policy);
     const committed = saved.messages.find(message => messageConsumesInput(message, first.input.inputId));
     if (committed) {
       const committedIds = new Set([committed.inputId, ...(committed.inputIds ?? [])]);
       const next = batch.findIndex(value => !committedIds.has(value.input.inputId));
       if (next >= 0) batch = batch.slice(0, next);
     }
-    let execution: Awaited<ReturnType<typeof resolveProductExecution>>;
+    let execution: Awaited<ReturnType<typeof resolveQueuedExecution>>;
     let preparedSkill: Awaited<ReturnType<typeof prepareSkillInput>>;
     try {
-      execution = await resolveProductExecution(first.input, first.execution);
-      if (execution?.refresh !== undefined) execution = await execution.refresh();
+      execution = await resolveQueuedExecution(first.input, first.execution, policy);
       await assertProductExecutionMode(sessionId, execution);
       // Earlier binding builds marked recognized redirects with null instead of
       // their method name. Newly deferred plain inputs carry their own marker;
@@ -472,26 +486,11 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
           && (parseInlineSkillReferences(first.input.text).length > 0 || parseBareInlineSlashReferences(first.input.text).length > 0)));
       preparedSkill = await withProductExecution(execution, () => prepareSkillInput(sessionId, first.input.text,
         first.explicitSkill ?? undefined, legacyExplicit));
-      if (execution?.defaultSkill !== undefined) batch = batch.slice(0, 1);
-      else if (first.execution?.resolve !== undefined) {
-        let count = 1;
-        for (const item of batch.slice(1)) {
-          try {
-            const next = await resolveProductExecution(item.input, item.execution);
-            await assertProductExecutionMode(sessionId, next);
-            if (next?.defaultSkill !== undefined || next?.key !== execution?.key) break;
-          } catch (error: unknown) {
-            if (blockQueuedInput(sessionId, item.input.inputId, error)) break;
-            throw error;
-          }
-          count += 1;
-        }
-        batch = batch.slice(0, count);
-      }
     } catch (error: unknown) {
       if (blockQueuedInput(sessionId, first.input.inputId, error)) return;
       throw error;
     }
+    batch = await compatibleBatch(sessionId, batch, execution, policy);
     const batchArtifacts = batch.flatMap(({ input }) => input.inputArtifacts ?? []);
     await withProductExecution(execution, () => startRun({
       sessionId,
@@ -516,7 +515,10 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
         : {}),
       productInput: first.input, productBatch: batch.map(({ input }) => input.inputId), permissionBroker: "runtime",
       ...(preparedSkill ? { prepare: preparedSkill.prepare } : {}),
-    } as RuntimeTrustedStartRunInput, "runtime.runs.start"));
+    } as RuntimeTrustedStartRunInput, "runtime.runs.start")).catch((error: unknown) => {
+      if (productQueue.read(sessionId, first.input.inputId)?.state !== 'queued'
+        || !blockQueuedInput(sessionId, first.input.inputId, error)) throw error;
+    });
   });
   return {
     drainProductInputs,

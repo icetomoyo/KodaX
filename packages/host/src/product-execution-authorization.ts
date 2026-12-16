@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RuntimeStartRunInput } from './embedded-runtime.js';
 import type { ExtensionRuntimeContract } from '@kodax-ai/coding';
-import type { ClientSubmitInput } from '@kodax-ai/coding/client-contract';
+import type { ClientSessionPolicy, ClientSubmitInput } from '@kodax-ai/coding/client-contract';
 import type { RuntimeExecutionAuthorization, RuntimeExecutionBindingRequest, RuntimeExecutionBindingSnapshot, RuntimeExecutionProfile } from './client-host-authorization.js';
 
 /** Captured explicitly by the queue. ALS carries it through the Host admission paths. */
@@ -9,16 +9,14 @@ export interface ProductExecutionContext {
   readonly defaultSkill?: import('./client-host-authorization.js').RuntimeDefaultSkill;
   readonly key?: string;
   readonly intentKey?: string;
+  readonly leaseRegistrationKey?: string;
   readonly profile?: RuntimeExecutionProfile;
   readonly authorization?: RuntimeExecutionAuthorization;
   readonly bindingSnapshot?: RuntimeExecutionBindingSnapshot;
   readonly resolve?: (request: RuntimeExecutionBindingRequest, signal?: AbortSignal) => Promise<ProductExecutionContext>;
-  /**
-   * Reads again the leases the Session binds, for an input that waited in the
-   * queue: they are taken when its Run starts, as the rest of the policy is.
-   */
-  readonly refresh?: () => Promise<ProductExecutionContext>;
-  /** Captures the original authenticated Main connection, never a timeout heuristic. */
+  /** Recheck this input's live grants against the policy read under the Session lock. */
+  readonly refresh?: (policy: ClientSessionPolicy | undefined) => ProductExecutionContext;
+  /** Checks the original private registrations or, without leases, the original connection. */
   readonly bindingAvailable?: () => boolean;
   readonly principalId?: string;
   /** Who the request acts for; see `RuntimeRequester`. */
@@ -32,6 +30,12 @@ export interface ProductExecutionContext {
 
 export function productExecutionIntentKey(context: ProductExecutionContext | undefined): string | undefined {
   return context?.intentKey ?? context?.key;
+}
+
+/** Only live Run sharing depends on the registration. Durable intent survives a rebind. */
+export function productExecutionRunKey(context: ProductExecutionContext | undefined): string | undefined {
+  if (context?.key === undefined || context.leaseRegistrationKey === undefined) return context?.key;
+  return JSON.stringify([context.key, context.leaseRegistrationKey]);
 }
 
 /** Replacing a connection cannot remove a mode constraint committed with pending intent. */
@@ -51,6 +55,13 @@ export async function resolveProductExecution(input: ClientSubmitInput, context:
   signal?: AbortSignal): Promise<ProductExecutionContext | undefined> {
   return context?.resolve === undefined ? context : context.resolve({ phase: 'admission', sessionId: input.sessionId,
     input: structuredClone(input) }, signal);
+}
+
+/** Equal execution keys can refer to different generations of a private lease. */
+export async function resolveQueuedExecution(input: ClientSubmitInput, context: ProductExecutionContext | undefined,
+  policy: ClientSessionPolicy | undefined, signal?: AbortSignal): Promise<ProductExecutionContext | undefined> {
+  const resolved = await resolveProductExecution(input, context, signal);
+  return resolved?.refresh ? resolved.refresh(policy) : resolved;
 }
 
 const execution = new AsyncLocalStorage<ProductExecutionContext | undefined>();

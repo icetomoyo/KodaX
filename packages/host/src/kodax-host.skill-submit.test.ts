@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -552,7 +552,7 @@ describe('kodax/2 rev 9 conditional input.submit({ skill }) black-box contract (
     writeSkill(skillDir, 'name: expense-query\ndescription: Query expenses', 'V2 edited after submit.');
     await client1.call('extension.reload', { requestId: createRequestId() });
 
-    // 1. input.get recovers receipt unconditionally
+    // 1. input.get reads the retained receipt without resolving the edited Skill.
     const got1 = await client1.call('input.get', { sessionId: session.id, inputId: requestId });
     expect(got1.input).toMatchObject({ id: requestId, state: 'submitted', runId });
 
@@ -637,6 +637,51 @@ describe('kodax/2 rev 9 conditional input.submit({ skill }) black-box contract (
     const client3 = await host3.connect({ client: { name: 'receipt-reader', version: '1' } });
     cleanup.push(() => client3.close());
     expect(await client3.call('input.get', lookup)).toEqual(got2);
+  }, 60_000);
+
+  it('can execute the same requestId again after loss of its Run record and fresh Skill resolution', async () => {
+    const root = await createTempRoot('kodax-lost-receipt-');
+    const home = path.join(root, 'home');
+    const workspace = path.join(root, 'workspace');
+    mkdirSync(home);
+    writeSkill(path.join(workspace, '.kodax', 'skills', 'review'), 'name: review\ndescription: Review', 'REVIEW_BODY');
+    const { providerName, observedContexts } = createScriptedProvider();
+    const open = async () => {
+      const host = await createKodaXHost({ home, defaultProvider: providerName });
+      cleanup.push(() => host.close());
+      const client = await host.connect({ client: { name: 'receipt-test', version: '1', instanceId: 'receipt-test' } });
+      cleanup.push(() => client.close());
+      return { host, client };
+    };
+    const first = await open();
+    const { session } = await first.client.call('session.create', { requestId: createRequestId(), projectRoot: workspace });
+    const sessionId = session.id;
+    const requestId = createRequestId();
+    const target = { kind: 'skill', origin: 'project', key: 'review' } as const;
+    const submit = async (client: typeof first.client) => {
+      const { evidence } = await client.call('skill.resolve', { sessionId, target });
+      const { input } = await client.call('input.submit', { sessionId, requestId, skill: { target, evidence: evidence! } });
+      const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 30_000 });
+      expect(run.outcome?.status).toBe('completed');
+      return input;
+    };
+    const original = await submit(first.client);
+    await first.client.close();
+    await first.host.close();
+
+    // Simulate partial storage loss offline. There is no public run.delete.
+    const status = (await readdir(home, { recursive: true })).find(file =>
+      file.endsWith(path.join('runs', original.runId!, 'status.json')));
+    if (!status) throw new Error('Missing fixture Run status');
+    await rename(path.join(home, path.dirname(status)), path.join(root, 'detached-run'));
+
+    const { client } = await open();
+    await expect(client.call('input.get', { sessionId, inputId: requestId }))
+      .rejects.toMatchObject({ kodaxCode: 'not_found', reason: 'input_not_found' });
+    expect(observedContexts).toHaveLength(1);
+    // The deterministic Run ID alone cannot distinguish the second execution.
+    expect(await submit(client)).toEqual(original);
+    expect(observedContexts).toHaveLength(2);
   }, 60_000);
 
   it('rejects input.submit({ skill }) with unavailable when a broken sibling taints the target scope while allowing unrelated origins (FEATURE_344)', async () => {

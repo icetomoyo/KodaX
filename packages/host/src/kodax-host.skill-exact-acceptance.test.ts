@@ -961,7 +961,7 @@ describe('FEATURE_344 S04 black-box acceptance, counterexamples, and compatibili
     client1Closed = true;
     await client1.close();
 
-    // Reconnect a fresh client without the revoked lease -> input.get recovers original receipt unconditionally
+    // A fresh client can read the retained receipt without the revoked lease.
     const client1b = await host1.connect({
       client: { name: 'lease-recovery', version: '1.0.0', instanceId: 'lease-rec-2' },
     });

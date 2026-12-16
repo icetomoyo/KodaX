@@ -2,7 +2,7 @@ import { discoverSessionSkills } from '../runtime-invocations.js';
 import { toClientConfig } from '../client-settings.js';
 import { resolveExecutionConfig } from '../execution-config.js';
 import { assertExecutionWorkMode, createExecutionToolPolicy } from '../execution-profile.js';
-import { currentProductExecution, productExecutionIntentKey, withProductExecution } from '../product-execution-authorization.js';
+import { currentProductExecution, productExecutionIntentKey, productExecutionRunKey, withProductExecution } from '../product-execution-authorization.js';
 import { sameRequester } from '../requester-identity.js';
 import { prepareRuntimeVisualInput } from '../runtime-visual-input.js';
 import { inputIntentDigest } from '../session-input-queue.js';
@@ -528,7 +528,7 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
       phase: isQueued ? "queued" : "running",
       ...((execution?.key !== undefined || input.credential !== undefined || input.hostTools !== undefined
         || trustedInput.providerCredentialAccess !== undefined)
-        ? { productExecutionKey: execution?.key ?? `runtime-bound:${runId}` } : {}),
+        ? { productExecutionKey: productExecutionRunKey(execution) ?? `runtime-bound:${runId}` } : {}),
       stage: isQueued ? "queued" : "executing",
       stageChangedAt: startedAt,
       startedAt,

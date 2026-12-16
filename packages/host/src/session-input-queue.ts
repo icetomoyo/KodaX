@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { MessageQueue, type QueuedMessage } from '@kodax-ai/agent';
 import type { ClientInputAcceptance, ClientInputAdmissionError, ClientQueuedInput, ClientSubmitInput } from '@kodax-ai/coding/client-contract';
-import { currentProductExecution, productExecutionIntentKey, retainExecutionWorkMode, type ProductExecutionContext } from './product-execution-authorization.js';
+import { currentProductExecution, productExecutionIntentKey, productExecutionRunKey, retainExecutionWorkMode, type ProductExecutionContext } from './product-execution-authorization.js';
 import { sameRequester, type RuntimeRequester } from './requester-identity.js';
 import { normalizeSkillTarget } from './runtime/skill-resolution-evidence.js';
 import { arrayOf, isObject, isString, oneOf, optional, shape } from './stored-json.js';
@@ -407,6 +407,8 @@ export class SessionInputQueue {
    * One drain unit: compatible plain texts merge; legacy `skill: true`
    * drains alone at a new Run boundary, and so does an input with Run options. `explicitSkill` distinguishes a
    * named method from a default/authority boundary; expansion happens at consumption.
+   * Group candidates by declaration. Check live registrations at delivery so a
+   * stale tail after a rebound head gets its admission error in this same pass.
    */
   batch(sessionId: string): readonly { readonly input: ClientSubmitInput; readonly enqueuedAt: number; readonly skill: boolean; readonly explicitSkill?: string | null; readonly plainRunBoundary?: true; readonly execution?: ProductExecutionContext }[] {
     const ordered = this.ordered(sessionId);
@@ -442,13 +444,13 @@ export class SessionInputQueue {
     let batch = this.batch(sessionId);
     if (batch.length === 0 || batch[0]!.skill || batch[0]!.input.runOptions !== undefined
       || batch[0]!.execution?.principalId !== principalId) return [];
-    if (!needsAuthorization(batch[0]!.execution) && batch[0]!.execution?.key !== executionKey) return [];
+    if (!needsAuthorization(batch[0]!.execution) && productExecutionRunKey(batch[0]!.execution) !== executionKey) return [];
     let count = 0;
     for (const item of batch) {
       const { execution } = item;
       if (execution !== undefined && (needsAuthorization(execution) || execution.profile?.requiredWorkMode !== undefined)) {
         if (!authorize || !await authorize(item.input, execution)) break;
-      } else if (item.execution?.key !== executionKey) break;
+      } else if (productExecutionRunKey(execution) !== executionKey) break;
       count += 1;
     }
     batch = batch.slice(0, count);

@@ -145,9 +145,11 @@ export interface KodaXHostClient<Scope extends HostAnswerScope = 'shared'> {
   /** What the Host granted the current connection. A reconnect may change it. */
   readonly handshake: HostInitializeResult;
   /**
-   * Rejects with `HostProtocolError`. A call that loses its link is sent again
-   * on the next connection: a query is safe to repeat, and a command repeats
-   * nothing under the same `requestId`.
+   * Rejects with `HostProtocolError`. On reconnect the client retries pending
+   * queries and `resend: 'auto'` commands (including `input.submit`) unchanged
+   * unless cancelled. Deduplication depends on retained Host records. If the
+   * outcome is unknown, query `input.get` with the original Session and input IDs.
+   * Aborting a sent call does not undo accepted work.
    */
   call<Method extends HostCallableMethod>(method: Method, ...args: CallArgs<Method>): Promise<HostCallResult<Method, Scope>>;
   /** Resolves once the first view arrived. */

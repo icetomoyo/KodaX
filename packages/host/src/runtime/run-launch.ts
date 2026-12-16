@@ -1,7 +1,8 @@
 import { assertExecutionWorkMode } from '../execution-profile.js';
-import { resolveProductExecution } from '../product-execution-authorization.js';
+import { productExecutionRunKey, resolveQueuedExecution } from '../product-execution-authorization.js';
 import { sameRequester } from '../requester-identity.js';
 import { runtimeVisualDeliveryRecords } from '../runtime-visual-input.js';
+import { parseSessionPolicy } from '../session-policy.js';
 import { sideCanDeliver, sideMessage } from '../side-chat.js';
 import { persistGenerationRecovery } from './actor-generation.js';
 import { createRuntimeConflictError } from './errors.js';
@@ -29,6 +30,7 @@ import {
   getDefaultWorkflowRunManager,
   type KodaXInterruptedRunEvidence,
   type KodaXResult,
+  type KodaXSessionData,
   resolveSkillModelOverride,
   resolveWorkMode,
   runManagedTask,
@@ -360,10 +362,13 @@ export function createRunLaunch(deps: Pick<RuntimeRunServiceDeps,
           || !isActiveRunPhase(record.phase) || record.stop !== undefined || record.abortController?.signal.aborted) return [];
         // What was asked for this Run was asked for its own input, so a waiting input is not worked on under it.
         if (record.start?.options.soleInput) return [];
+        // Policy writes take the same Session lock. Load lazily so empty safety points do no I/O.
+        let saved: KodaXSessionData | undefined;
+        let policy: ReturnType<typeof parseSessionPolicy>;
         let materialized: readonly import('@kodax-ai/agent').QueuedMessage[] | undefined;
         const consumed = await productQueue.consumePlainBatch(record.sessionId, record.runId, async inputs => {
           materialized = await owners.productInputs.materializeQueuedVisualInputs(record.sessionId, inputs);
-          const saved = await deps.sessionAdmission.loadExecutable(record.sessionId);
+          saved ??= await deps.sessionAdmission.loadExecutable(record.sessionId);
           const receipts = runtimeVisualDeliveryRecords(saved, record.sessionId, inputs.flatMap(input => input.inputId ? [input.inputId] : []), record.runId);
           if (receipts.length && !await deps.sessionManager.storage.appendSessionRecords?.(record.sessionId, receipts)) {
             throw new Error('Visual input delivery receipt could not be committed.');
@@ -371,12 +376,14 @@ export function createRunLaunch(deps: Pick<RuntimeRunServiceDeps,
           await persist(materialized);
         }, record.productExecutionKey, record.origin?.principalId, async (input, execution) => {
           try {
-            let resolved = await resolveProductExecution(input, execution, record.abortController?.signal);
-            // What the Session binds now; with other leases or a default Skill, the input waits for a Run of its own.
-            if (resolved?.refresh !== undefined) resolved = await resolved.refresh();
+            if (!saved) {
+              saved = await deps.sessionAdmission.loadExecutable(record.sessionId);
+              policy = parseSessionPolicy(saved.runtimeInfo?.policy);
+            }
+            const resolved = await resolveQueuedExecution(input, execution, policy, record.abortController?.signal);
             if (record.abortController?.signal.aborted) return false;
             assertExecutionWorkMode(resolved?.profile?.requiredWorkMode, record.workMode ?? 'coding');
-            if (resolved?.defaultSkill !== undefined || resolved?.key !== record.productExecutionKey) {
+            if (resolved?.defaultSkill !== undefined || productExecutionRunKey(resolved) !== record.productExecutionKey) {
               productQueue.deferToRunBoundary(record.sessionId, input.inputId);
               return false;
             }

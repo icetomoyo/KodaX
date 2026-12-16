@@ -12,7 +12,7 @@ import type { RuntimeMethodPlane } from '../runtime-daemon/access.js';
  * What kind of exchange a method is.
  *   handshake    — opens the connection or renews its credential
  *   query        — reads; safe to repeat
- *   command      — changes state once per `requestId`
+ *   command      — changes state, with retries identified by `requestId` under the method's retention rules
  *   subscription — starts or ends a stream of patches
  *   notification — one-way; gets no answer
  */
@@ -23,9 +23,8 @@ export interface HostMethodSpec {
   /**
    * Whether the SDK sends a command again, unchanged, after the link was lost
    * while the Host may have received it. Every command says.
-   *   auto  — sent again under the same `requestId`, it succeeds and answers
-   *           with the state as it now is. It fails with `conflict` only when
-   *           that state is not what the command asked for.
+   *   auto  — the SDK retries unchanged under the same `requestId`. The Host
+   *           applies the method's current admission and deduplication rules.
    *   never — the SDK hands `unknown_outcome` to the caller, who reads what
    *           happened.
    */
@@ -81,7 +80,7 @@ export const HostPath = z.string().min(1).max(4096);
  */
 export const WorkspacePath = z.string().min(1).max(4096).regex(/^(?!\/)(?!(?:.*\/)?\.\.(?:\/|$))[^\\]+$/);
 
-/** The start of a retry-safe command. Sending it again under the same id repeats nothing. */
+/** The request ID identifies one command intent across retries. */
 export function hostCommandParams<Shape extends z.ZodRawShape>(shape: Shape) {
   return hostParams({ requestId: HostId, ...shape });
 }

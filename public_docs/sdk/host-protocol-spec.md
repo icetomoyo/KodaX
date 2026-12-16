@@ -238,7 +238,9 @@ intact. Deleting a regular Session preserves the receipt, even after restart.
 Submitting again requires a live Session. Revision 9 has no public `run.delete`.
 If the Run record is lost from memory and storage, there is no tombstone.
 A submission under that ID can start **another Run** if current admission
-checks pass. A restored backup can likewise lack newer receipts.
+checks pass. The same Session and request IDs can produce the same `runId`
+even when the provider executes twice. A restored backup can likewise lack
+newer receipts.
 
 An identical retry by the original requester returns the retained receipt.
 The Host checks Session access, referenced leases and blobs before deduplication.
@@ -264,10 +266,25 @@ Use a fresh signal for lookup and `run.stop` to stop an admitted Run.
 
 ### Waiting inputs with private leases
 
-For ordinary `after_turn` inputs the Host rechecks Session policy, including
-`defaultSkill`, before delivery. Request leases stay private. If a required
-default Skill is missing, the Session now binds leases, or a private lease
-was revoked or replaced, `input.get` reports `queued` with `admissionError.code`
-of `default_skill_unavailable`, `execution_binding_changed` or
-`execution_binding_unavailable` respectively. The original input remains
-withdrawable. This queue fix has no separate handshake flag.
+Before delivery the Host rechecks Session policy and private leases for each
+`after_turn` input, including each member of a batch. Rebinding one input
+does not authorize the others. Valid inputs before a blocked item may proceed.
+The blocked input remains withdrawable. `input.get` returns `queued` with an
+`admissionError.code` describing the cause.
+
+| Code | Cause |
+|---|---|
+| `default_skill_unavailable` | The default or previously recognized inline Skill is unavailable or disallowed by the current policy. |
+| `execution_binding_changed` | The Session now binds leases that conflict with the request's private leases. |
+| `execution_binding_unavailable` | A required lease or connection is unavailable, including a private lease replaced under the same ID. |
+
+If the same client instance reconnects and resumes its original private leases
+before the Host checks the input for delivery, the input can proceed without
+resubmission. If the check has already blocked the input, `lease.resume` alone
+does not retry it. Check `input.get` before explicitly rebinding or withdrawing it.
+
+Re-registering a lease under the same ID creates a new registration. An
+`after_turn` input using the new registration waits for a new Run. A `steer`
+targeting the Run that uses the old registration fails with `conflict`.
+
+This queue fix has no separate handshake flag.

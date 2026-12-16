@@ -35,6 +35,7 @@ import { createHostCredentialService } from '../host-credentials.js';
 import { bindOAuthCredentials } from '../oauth-credential-binding.js';
 import { bindRequestCredentials } from '../request-credential-binding.js';
 import type { KodaXRuntime } from '../embedded-runtime.js';
+import * as invocations from '../runtime-invocations.js';
 import type { RuntimeConnectionRole } from './access.js';
 import type { HostUserLock } from './user-settings.js';
 import type { RuntimeClientLifecycleController } from './client-lifecycle.js';
@@ -6067,81 +6068,263 @@ describe('v2 Host Tool leases served by the reverse bridge', () => {
       await vi.waitFor(() => expect(view?.wake).toBeUndefined());
     });
 
-    /** A person's input that waits behind a Run of theirs the model holds. */
+    /** A queued input behind a Run held at the Provider. */
     async function queueBehindHeldRun(host: Awaited<ReturnType<typeof makeModelHost>>, user: HostRpcClient, sessionId: string,
-      leases?: { hostTools?: string; credential?: string }) {
+      { leases, starter = user, text = 'Then this.' }: {
+        leases?: { hostTools?: string; credential?: string }; starter?: HostRpcClient; text?: string;
+      } = {}) {
       const held = host.hold();
-      const { input: first } = await user.request('input.submit', { requestId: 'input-1', sessionId, text: 'Wait.' }) as InputAnswer;
+      const { input: first } = await starter.request('input.submit', { requestId: 'input-1', sessionId, text: 'Wait.' }) as InputAnswer;
       await held.called;
-      expect(await user.request('input.submit', { requestId: 'input-2', sessionId, text: 'Then this.', delivery: 'after_turn', leases }))
+      expect(await user.request('input.submit', { requestId: 'input-2', sessionId, text, delivery: 'after_turn', leases }))
         .toEqual({ input: { id: 'input-2', state: 'queued' } });
       return async () => {
         held.release();
-        await user.request('run.wait', { runId: first.runId });
+        await starter.request('run.wait', { runId: first.runId });
       };
     }
 
-    it.each([
-      { leases: undefined, change: 'skill', code: 'default_skill_unavailable' },
-      { leases: { hostTools: 'tools-1' }, change: 'skill', code: 'default_skill_unavailable' },
-      { leases: { credential: 'key-1' }, change: 'skill', code: 'default_skill_unavailable' },
-      { leases: { hostTools: 'tools-1' }, change: 'bind', code: 'execution_binding_changed' },
-      { leases: { credential: 'key-1' }, change: 'bind', code: 'execution_binding_changed' },
-      { leases: { hostTools: 'tools-1' }, change: 'revoke', code: 'execution_binding_unavailable' },
-      { leases: { credential: 'key-1' }, change: 'revoke', code: 'execution_binding_unavailable' },
-      { leases: { hostTools: 'tools-1' }, change: 'replace', code: 'execution_binding_unavailable' },
-      { leases: { credential: 'key-1' }, change: 'replace', code: 'execution_binding_unavailable' },
-    ])('blocks queued input after $change with leases $leases',
-      async ({ leases, change, code }) => {
-        const { host, backend } = await threeParties(makeModelHost());
-        await backend.request('lease.register', { requestId: 'tools-1', kind: 'host_tool', tools: [LOOKUP] });
-        await backend.request('lease.register', { requestId: 'key-1', kind: 'credential', providers: [MODEL] });
-        lendKey(backend, 'leased-key');
-        const { session } = await backend.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
-        const sessionId = session.id;
-        const releaseFirst = await queueBehindHeldRun(host, backend, sessionId, leases);
-        if (change === 'revoke' || change === 'replace') {
-          const revoke = leases?.credential ? { kind: 'credential', leaseId: 'key-1' } : { kind: 'host_tool', leaseId: 'tools-1' };
-          await backend.request('lease.revoke', { requestId: 'revoke-1', ...revoke });
-          if (change === 'replace') {
-            await backend.request('lease.register', { requestId: revoke.leaseId, kind: revoke.kind,
-              ...(leases?.credential ? { providers: [MODEL] } : { tools: [{ ...LOOKUP, name: 'track_parcel' }] }) });
-          }
-        } else {
-          const policy = change === 'bind' ? { leases: { credential: 'key-1' } } : { defaultSkill: { name: 'gone' } };
-          await backend.request('session.policy.update', { requestId: 'update-1', sessionId, policy });
-          expect(await backend.request('session.policy.get', { sessionId })).toMatchObject({ policy });
-        }
-        await releaseFirst();
-        const target = { sessionId, inputId: 'input-2' };
-        const result = await vi.waitFor(async () => {
-          const answer = await backend.request('input.get', target) as InputAnswer;
-          if (!answer.input.runId && !('admissionError' in answer.input)) throw new Error('Still waiting for admission');
-          return answer;
-        }, { timeout: 10_000, interval: 25 });
-        expect(result).toMatchObject({ input: { state: 'queued', admissionError: { code } } });
-        expect(host.runCalls()).toBe(1);
-        expect(await backend.request('input.withdraw', { requestId: 'withdraw-1', ...target }))
-          .toMatchObject({ input: { text: 'Then this.', delivery: 'after_turn' } });
-      });
-
-    it('keeps private leases on just the queued input when the Session policy changes', async () => {
-      const { host, backend, user } = await threeParties(makeModelHost());
+    async function privateLeaseSession() {
+      const { host, backend, user, service, runtime } = await threeParties(makeModelHost());
       await backend.request('lease.register', { requestId: 'tools-1', kind: 'host_tool', tools: [LOOKUP] });
       await backend.request('lease.register', { requestId: 'key-1', kind: 'credential', providers: [MODEL] });
       lendKey(backend, 'leased-key');
       const { session } = await backend.request('session.create', { requestId: 'create-1', project: 'app' }) as SessionAnswer;
-      const sessionId = session.id;
+      return { host, backend, user, service, runtime, sessionId: session.id };
+    }
+
+    async function waitForQueuedRun(client: HostRpcClient, sessionId: string) {
+      const receipt = await vi.waitFor(async () => {
+        const { input } = await client.request('input.get', { sessionId, inputId: 'input-2' }) as InputAnswer;
+        if (!input.runId && !('admissionError' in input)) throw new Error('Waiting for the queued Run');
+        return input;
+      }, { timeout: 10_000, interval: 25 });
+      expect(receipt).toMatchObject({ runId: expect.any(String) });
+      await client.request('run.wait', { runId: receipt.runId });
+      return receipt.runId;
+    }
+
+    it.each([true, false])('uses one Session snapshot for five queued inputs (join active Run: %s)', async join => {
+      const { host, runtime, backend, user, sessionId } = await privateLeaseSession();
+      const held = host.hold();
+      const leases = { hostTools: 'tools-1' };
+      const starter = join ? backend : user;
+      const { input: first } = await starter.request('input.submit', {
+        requestId: 'input-1', sessionId, text: 'Wait.', leases: join ? leases : undefined,
+      }) as InputAnswer;
+      await held.called;
+      const inputs = ['two', 'three', 'four', 'five', 'six'];
+      for (const text of inputs) {
+        await backend.request('input.submit', { requestId: 'input-' + text, sessionId, text, leases, delivery: 'after_turn' });
+      }
+      const loads = vi.spyOn(runtime.sessions, 'load');
+      held.release();
+      await vi.waitFor(() => expect(host.runCalls()).toBe(2), { timeout: 10_000, interval: 25 });
+      expect(loads).not.toHaveBeenCalled();
+      const { input } = await backend.request('input.get', { sessionId, inputId: 'input-two' }) as InputAnswer;
+      expect(input.runId === first.runId).toBe(join);
+      await backend.request('run.wait', { runId: input.runId });
+      for (const text of inputs) {
+        expect(await backend.request('input.get', { sessionId, inputId: 'input-' + text }))
+          .toMatchObject({ input: { runId: input.runId } });
+      }
+    });
+
+    it('delivers queued private leases resumed by the same instance without resubmission', async () => {
+      const { host, backend, user, service, sessionId } = await privateLeaseSession();
       await backend.request('session.settings.update', { requestId: 'direct-1', sessionId, patch: { toolMode: 'direct' } });
-      const release = await queueBehindHeldRun(host, backend, sessionId, { hostTools: 'tools-1', credential: 'key-1' });
+      const leases = { hostTools: 'tools-1', credential: 'key-1' };
+      const release = await queueBehindHeldRun(host, backend, sessionId, { starter: user, leases });
+      backend.close();
+      await backend.closed;
+      const back = await service();
+      lendKey(back, 'resumed-key');
+      await back.request('lease.resume', { kind: 'credential', leaseId: leases.credential });
+      await back.request('lease.resume', { kind: 'host_tool', leaseId: leases.hostTools });
+      await release();
+      await waitForQueuedRun(back, sessionId);
+      expect(host.lastRunRequest().text).toContain('Then this.');
+      expect(host.lastRunRequest().apiKey).toBe('resumed-key');
+      expect(host.lastRunRequest().tools).toContain('lookup_order');
+    });
+
+    it('needs an explicit rebind when the holder resumes the tools after admission was blocked', async () => {
+      const { host, backend, user, service, sessionId } = await privateLeaseSession();
+      const leases = { hostTools: 'tools-1' };
+      const release = await queueBehindHeldRun(host, backend, sessionId, { starter: user, leases });
+      backend.close();
+      await backend.closed;
+      const back = await service();
+      await release();
+      const target = { sessionId, inputId: 'input-2' };
+      const blocked = { input: { state: 'queued', admissionError: { code: 'execution_binding_unavailable' } } };
+      await vi.waitFor(async () => expect(await back.request('input.get', target)).toMatchObject(blocked));
+      await back.request('lease.resume', { kind: 'host_tool', leaseId: leases.hostTools });
+      expect(await back.request('input.get', target)).toMatchObject(blocked);
+      expect(host.runCalls()).toBe(1);
+      await back.request('input.submit', { sessionId, requestId: target.inputId, text: 'Then this.', delivery: 'after_turn', leases });
+      await waitForQueuedRun(back, sessionId);
+      expect(host.runCalls()).toBe(2);
+    });
+
+    async function revokePrivateLease(client: HostRpcClient, kind: 'host_tool' | 'credential', replace: boolean) {
+      const leaseId = kind === 'host_tool' ? 'tools-1' : 'key-1';
+      await client.request('lease.revoke', { requestId: 'revoke-1', kind, leaseId });
+      if (replace) await client.request('lease.register', { requestId: leaseId, kind,
+        ...(kind === 'host_tool' ? { tools: [{ ...LOOKUP, name: 'track_parcel' }] } : { providers: [MODEL] }) });
+    }
+
+    it.each([
+      { sessionBound: false, replaced: false },
+      { sessionBound: false, replaced: true },
+      { sessionBound: true, replaced: false },
+      { sessionBound: true, replaced: true },
+    ])('only joins an active Run with the same tool registration (session: $sessionBound, replaced: $replaced)', async ({ sessionBound, replaced }) => {
+      const { host, backend, user, sessionId } = await privateLeaseSession();
+      await backend.request('session.settings.update', { requestId: 'direct-1', sessionId, patch: { toolMode: 'direct' } });
+      const client = sessionBound ? user : backend;
+      const leases = sessionBound ? undefined : { hostTools: 'tools-1' };
+      if (sessionBound) await backend.request('session.policy.update', {
+        sessionId, requestId: 'bind-1', policy: { leases: { hostTools: 'tools-1' } },
+      });
+      const held = host.hold();
+      const original = { sessionId, requestId: 'input-1', text: 'Wait.', leases };
+      const { input: first } = await client.request('input.submit', original) as InputAnswer;
+      await held.called;
+      expect(host.lastRunRequest().tools).toContain('lookup_order');
+      if (replaced) {
+        await revokePrivateLease(backend, 'host_tool', true);
+        expect(await client.request('input.submit', original)).toMatchObject({ input: { runId: first.runId } });
+        await expect(client.request('input.submit', {
+          sessionId, requestId: 'steer-1', text: 'Steer.', leases, delivery: 'steer', targetRunId: first.runId,
+        })).rejects.toMatchObject({ kodaxCode: 'conflict' });
+      }
+      expect(await client.request('input.submit', {
+        sessionId, requestId: 'input-2', text: 'Track it.', leases, delivery: 'after_turn',
+      })).toEqual({ input: { id: 'input-2', state: 'queued' } });
+      held.release();
+      await client.request('run.wait', { runId: first.runId });
+      const secondRun = await waitForQueuedRun(client, sessionId);
+      expect(secondRun === first.runId).toBe(!replaced);
+      expect(host.lastRunRequest().text).toContain('Track it.');
+      expect(host.lastRunRequest().tools).toContain(replaced ? 'track_parcel' : 'lookup_order');
+      expect(host.lastRunRequest().tools).not.toContain(replaced ? 'lookup_order' : 'track_parcel');
+    });
+
+    it('runs a queued Skill when both private registrations survive preparation', async () => {
+      const { host, backend, user, sessionId } = await privateLeaseSession();
+      const release = await queueBehindHeldRun(host, backend, sessionId, {
+        starter: user, leases: { hostTools: 'tools-1', credential: 'key-1' }, text: '/skill:code-review check',
+      });
+      await release();
+      await waitForQueuedRun(backend, sessionId);
+      expect(host.lastRunRequest().apiKey).toBe('leased-key');
+      expect(host.lastRunRequest().text).toContain('code-review');
+    });
+
+    it.each(['host_tool', 'credential'] as const)('blocks a private %s replaced while loading a queued Skill', async kind => {
+      const { host, backend, user, sessionId } = await privateLeaseSession();
+      const leases = kind === 'host_tool' ? { hostTools: 'tools-1' } : { credential: 'key-1' };
+      const text = '/skill:code-review check';
+      const release = await queueBehindHeldRun(host, backend, sessionId, { starter: user, leases, text });
+      // Schedule the change during the real registry read, after dequeue has checked the policy.
+      const load = invocations.loadRuntimeSkill;
+      const loading = vi.spyOn(invocations, 'loadRuntimeSkill').mockImplementationOnce(async (...args) => {
+        const skill = await load(...args);
+        await revokePrivateLease(backend, kind, true);
+        return skill;
+      });
+      try {
+        await release();
+        await expectBlocked(backend, sessionId, text, 'execution_binding_unavailable');
+        expect(loading).toHaveBeenCalled();
+        expect(host.runCalls()).toBe(1);
+      } finally {
+        loading.mockRestore();
+      }
+    });
+
+    it.each(['host_tool', 'credential'] as const)('does not lend a rebound %s lease to the rest of a queued batch', async kind => {
+      const { host, backend, user, sessionId } = await privateLeaseSession();
+      const leases = kind === 'host_tool' ? { hostTools: 'tools-1' } : { credential: 'key-1' };
+      // A different principal's active Run cannot take these inputs at a safety point.
+      const release = await queueBehindHeldRun(host, backend, sessionId, { leases, starter: user });
+      const target = { sessionId, inputId: 'input-3' };
+      const queued = { sessionId, delivery: 'after_turn', leases };
+      await backend.request('input.submit', { ...queued, requestId: target.inputId, text: 'Keep this private.' });
+      await revokePrivateLease(backend, kind, true);
+      await backend.request('input.submit', { ...queued, requestId: 'input-2', text: 'Then this.' });
+      await release();
+      await waitForQueuedRun(backend, sessionId);
+      expect(host.lastRunRequest().text).toContain('Then this.');
+      expect(host.lastRunRequest().text).not.toContain('Keep this private.');
+      expect(await backend.request('input.get', target)).toMatchObject({
+        input: { state: 'queued', admissionError: { code: 'execution_binding_unavailable' } },
+      });
+      expect(await backend.request('input.withdraw', { requestId: 'withdraw-3', ...target }))
+        .toMatchObject({ input: { text: 'Keep this private.' } });
+    });
+
+    async function expectBlocked(backend: HostRpcClient, sessionId: string, text: string, code: string) {
+      const target = { sessionId, inputId: 'input-2' };
+      const result = await vi.waitFor(async () => {
+        const answer = await backend.request('input.get', target) as InputAnswer;
+        if (!answer.input.runId && !('admissionError' in answer.input)) throw new Error('Still waiting for admission');
+        return answer;
+      }, { timeout: 10_000, interval: 25 });
+      expect(result).toMatchObject({ input: { state: 'queued', admissionError: { code } } });
+      expect(await backend.request('input.withdraw', { requestId: 'withdraw-1', ...target }))
+        .toMatchObject({ input: { text, delivery: 'after_turn' } });
+    }
+
+    it.each([
+      { kind: 'host_tool', replace: false },
+      { kind: 'credential', replace: false },
+      { kind: 'host_tool', replace: true },
+      { kind: 'credential', replace: true },
+    ] as const)('blocks queued input after revoking $kind (replaced: $replace)', async ({ kind, replace }) => {
+      const { host, backend, sessionId } = await privateLeaseSession();
+      const leases = kind === 'host_tool' ? { hostTools: 'tools-1' } : { credential: 'key-1' };
+      const release = await queueBehindHeldRun(host, backend, sessionId, { leases });
+      await revokePrivateLease(backend, kind, replace);
+      await release();
+      await expectBlocked(backend, sessionId, 'Then this.', 'execution_binding_unavailable');
+      expect(host.runCalls()).toBe(1);
+    });
+
+    const missingSkill = { defaultSkill: { name: 'gone' } };
+    const bindCredential = { leases: { credential: 'key-1' } };
+    it.each([
+      { leases: { hostTools: 'tools-1' }, policy: { skills: [], defaultSkill: { name: 'code-review' } } },
+      { leases: { credential: 'key-1' }, policy: { skills: [] }, text: '/skill:code-review check' },
+      { leases: undefined, policy: { skills: [] }, text: '/code-review check' },
+      { leases: undefined, policy: missingSkill },
+      { leases: { hostTools: 'tools-1' }, policy: missingSkill },
+      { leases: { credential: 'key-1' }, policy: missingSkill },
+      { leases: { hostTools: 'tools-1' }, policy: bindCredential },
+      { leases: { credential: 'key-1' }, policy: bindCredential },
+    ])('blocks queued input with leases $leases after policy changes to $policy',
+      async ({ leases, policy, text = 'Then this.' }) => {
+        const { host, backend, sessionId } = await privateLeaseSession();
+        const release = await queueBehindHeldRun(host, backend, sessionId, { leases, text });
+        await backend.request('session.policy.update', { requestId: 'update-1', sessionId, policy });
+        expect(await backend.request('session.policy.get', { sessionId })).toMatchObject({ policy });
+        await release();
+        await expectBlocked(backend, sessionId, text, 'leases' in policy ? 'execution_binding_changed' : 'default_skill_unavailable');
+        expect(host.runCalls()).toBe(1);
+        if ('skills' in policy) {
+          await expect(backend.request('input.submit', { requestId: 'new-input', sessionId, text }))
+            .rejects.toMatchObject({ kodaxCode: 'forbidden' });
+        }
+      });
+
+    it('keeps private leases on just the queued input when the Session policy changes', async () => {
+      const { host, backend, user, sessionId } = await privateLeaseSession();
+      await backend.request('session.settings.update', { requestId: 'direct-1', sessionId, patch: { toolMode: 'direct' } });
+      const release = await queueBehindHeldRun(host, backend, sessionId, { leases: { hostTools: 'tools-1', credential: 'key-1' } });
       await backend.request('session.policy.update', { requestId: 'update-1', sessionId, policy: { tools: ['lookup_order', 'read'] } });
       await release();
-      const runId = await vi.waitFor(async () => {
-        const { input } = await backend.request('input.get', { sessionId, inputId: 'input-2' }) as InputAnswer;
-        if (!input.runId) throw new Error('Waiting for the private Run');
-        return input.runId;
-      }, { timeout: 10_000, interval: 25 });
-      await backend.request('run.wait', { runId });
+      await waitForQueuedRun(backend, sessionId);
       expect(host.lastRunRequest().apiKey).toBe('leased-key');
       expect([...host.lastRunRequest().tools].sort()).toEqual(['lookup_order', 'read']);
       const { input } = await user.request('input.submit', { requestId: 'input-3', sessionId, text: 'Again.' }) as InputAnswer;
@@ -6161,12 +6344,7 @@ describe('v2 Host Tool leases served by the reverse bridge', () => {
 
       await backend.request('session.policy.update', { requestId: 'update-1', sessionId: session.id, policy: { leases: { hostTools: 'tools-2' } } });
       await releaseFirst();
-      const runId = await vi.waitFor(async () => {
-        const { input } = await user.request('input.get', { sessionId: session.id, inputId: 'input-2' }) as InputAnswer;
-        if (input.runId === undefined) throw new Error('The queued input has no Run yet.');
-        return input.runId;
-      }, { timeout: 20_000, interval: 25 });
-      await user.request('run.wait', { runId });
+      await waitForQueuedRun(user, session.id);
       expect(host.lastRunRequest().tools).toContain('track_parcel');
       expect(host.lastRunRequest().tools).not.toContain('lookup_order');
     });

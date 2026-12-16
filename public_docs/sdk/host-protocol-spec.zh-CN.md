@@ -197,7 +197,8 @@ const { input } = await client.call('input.get', { sessionId, inputId: requestId
 租约撤销和 Host 重启均不删除该记录。删除普通 Session 后，重启仍可查历史收据，
 重新提交则要求 Session 存在。修订版 9 没有公开的 `run.delete`。若内存和持久化存储
 都失去 Run 记录，Host 不保留单独的删除标记。此时同 ID 提交通过当前准入检查后
-可能**再次启动 Run**。恢复旧备份也可能缺少后续收据。
+可能**再次启动 Run**。相同 Session 和请求 ID 即使触发两次模型执行，也可能得到
+相同的 `runId`。恢复旧备份也可能缺少后续收据。
 
 原请求者以相同意图重试可取回保留中的收据。Host 会先检查 Session 访问、引用的
 租约和 blob。变更请求者、文本、规范化目标、证据、附件、Run 选项或执行授权可能
@@ -218,8 +219,20 @@ const { input } = await client.call('input.get', { sessionId, inputId: requestId
 
 ### 带私有租约的排队输入
 
-普通 `after_turn` 输入在交付前重新核对 Session 策略，包括 `defaultSkill`。
-请求租约只用于该请求。默认 Skill 不可用、Session 新绑定租约、私有租约被撤销或替换时，
-`input.get` 返回 `queued`，对应的 `admissionError.code` 分别是
-`default_skill_unavailable`、`execution_binding_changed`、`execution_binding_unavailable`。
-原输入仍可撤回。此队列修复没有独立的握手标志。
+Host 在交付前逐条核对普通 `after_turn` 输入的 Session 策略和私有租约，合批时也一样。
+重新绑定一条输入不会授权其他输入。阻塞项之前通过核对的输入可以继续执行。
+阻塞项保留原文且可撤回，`input.get` 返回 `queued` 和对应的 `admissionError.code`。
+
+| 错误码 | 原因 |
+|---|---|
+| `default_skill_unavailable` | 默认 Skill 或入队时已识别的内联 Skill 不可用，或当前策略已禁止使用。 |
+| `execution_binding_changed` | Session 新绑定的租约与请求私有租约冲突。 |
+| `execution_binding_unavailable` | 所需租约或连接不可用，包括同 ID 替换私有租约的情况。 |
+
+同一客户端实例在交付检查前重连并恢复原私有租约，排队输入可继续执行，无需重发。
+若输入已被阻塞，单独调用 `lease.resume` 不会重试。先用 `input.get` 查证，再决定是否重新绑定或撤回。
+
+用同一 ID 重新注册租约后，使用新租约的 `after_turn` 输入会等待新 Run。
+使用新租约向仍绑定旧租约的 Run 提交 `steer` 会返回 `conflict`。
+
+此队列修复没有独立的握手标志。

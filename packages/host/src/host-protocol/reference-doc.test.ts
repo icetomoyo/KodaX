@@ -23,6 +23,8 @@ describe('the published v2 method reference', () => {
   });
 
   it('carries the doc comments of params and result fields', () => {
+    expect(page).toMatch(/\| `requestId` \| string \| yes \| .*retained records/);
+    expect(page).not.toContain('once per id');
     const list = page.slice(page.indexOf('### `workspace.list`'), page.indexOf('### `workspace.read`'));
     expect(list).toMatch(/\| `path` \| string \| no \| The workspace itself when absent\. \|/);
     expect(list).toMatch(/\| `entries\[\]\.kind` \| "file" or "directory" or "link" or "other" \| yes \| A link is not followed/);

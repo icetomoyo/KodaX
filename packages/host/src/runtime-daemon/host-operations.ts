@@ -351,7 +351,7 @@ export async function runProductExecution<T>(
   const ownLeases = params.credential !== undefined || params.hostTools !== undefined
     || authorization?.credential !== undefined || authorization?.hostTools !== undefined || authorization?.binding !== undefined;
   const sessionBinding = method === 'input.withdraw' || !requestSessionId ? undefined
-    : await sessionExecution(runtime, requestSessionId, host.reverseBridgeHub, ownLeases);
+    : sessionExecution((await runtime.sessions.load(requestSessionId)).policy, host.reverseBridgeHub, ownLeases);
   const createContext = (
     approved: Record<string, unknown> | undefined,
     intentKey?: string,
@@ -396,13 +396,22 @@ export async function runProductExecution<T>(
       ...(profile === undefined ? [] : [profile]),
       ...(bindingSnapshot === undefined ? [] : [bindingSnapshot]),
     ]);
-    const bindingAvailable = reverseBridge.captureConnectionAvailability(
-      ownLeases && credential ? requireStringField(credential, 'leaseId') : undefined,
-      ownLeases && hostTools ? requireStringField(hostTools, 'leaseId') : undefined,
-    );
+    const credentialId = credential && requireStringField(credential, 'leaseId');
+    const hostToolId = hostTools && requireStringField(hostTools, 'leaseId');
+    const bindingAvailable = ownLeases
+      ? reverseBridge.captureBindingAvailability(credentialId, hostToolId)
+      : reverseBridge.captureBindingAvailability();
+    const assertPrivateLeases = (): void => {
+      if (ownLeases && !bindingAvailable()) {
+        throw daemonError('execution_binding_unavailable', 'The original private lease or its connection is no longer available.');
+      }
+    };
     return {
       key,
       intentKey,
+      ...(credential || hostTools ? {
+        leaseRegistrationKey: (boundLeases?.bridge ?? reverseBridge).leaseRegistrationKey(credentialId, hostToolId),
+      } : {}),
       principalId,
       subject,
       sessionId,
@@ -412,19 +421,9 @@ export async function runProductExecution<T>(
       authorization: approved as import('../client-host-authorization.js').RuntimeExecutionAuthorization | undefined,
       ...(!approved && !credential && !hostTools ? { defaultForSession: (target: string) => createContext(undefined, undefined, target, {}) } : {}),
       ...(!sessionId || method !== 'input.submit' ? {} : {
-        async refresh() {
-          const now = await sessionExecution(runtime, sessionId, host.reverseBridgeHub, ownLeases).catch((error: unknown) => {
-            if (isRecord(error) && isRecord(error.data) && error.data.reason === 'lease_bound_by_session') {
-              throw daemonError('execution_binding_changed', 'The Session now binds leases and cannot accept private leases.');
-            }
-            if (isRecord(error) && error.code === 'host_tool_unavailable') {
-              throw daemonError('execution_binding_unavailable', String(error.message), { reason: 'lease_holder_away' });
-            }
-            throw error;
-          });
-          if (ownLeases && !bindingAvailable()) {
-            throw daemonError('execution_binding_unavailable', 'The original private lease or its connection is no longer available.');
-          }
+        refresh(policy) {
+          const now = refreshSessionExecution(policy, host.reverseBridgeHub, ownLeases);
+          assertPrivateLeases();
           return createContext(now.leases === undefined ? authorization : { ...authorization, ...now.leases.approved }, intentKey ?? key, sessionId, now);
         },
       }),
@@ -432,6 +431,8 @@ export async function runProductExecution<T>(
       assertAdmission,
       async bindRun(runInput, runId, baseExtensionRuntime) {
         assertAdmission();
+        // Skill preparation can yield after refresh. Lease changes do not take the Session lock.
+        assertPrivateLeases();
         const boundRun = await bindTrustedRunInput({
           params: {
             ...runInput,
@@ -833,18 +834,34 @@ interface SessionExecution {
   readonly defaultSkill?: NonNullable<ClientSessionPolicy['defaultSkill']>;
 }
 
-async function sessionExecution(
-  runtime: KodaXRuntime,
-  sessionId: string,
+function sessionExecution(
+  policy: ClientSessionPolicy | undefined,
   hub: RuntimeDaemonReverseBridgeHub | undefined,
   ownLeases: boolean,
-): Promise<SessionExecution> {
-  const { policy } = await runtime.sessions.load(sessionId);
+): SessionExecution {
   const leases = sessionLeaseAuthorization(policy?.leases, hub, ownLeases);
   return {
     ...(leases === undefined ? {} : { leases }),
     ...(policy?.defaultSkill === undefined ? {} : { defaultSkill: policy.defaultSkill }),
   };
+}
+
+function refreshSessionExecution(
+  policy: ClientSessionPolicy | undefined,
+  hub: RuntimeDaemonReverseBridgeHub | undefined,
+  ownLeases: boolean,
+): SessionExecution {
+  try {
+    return sessionExecution(policy, hub, ownLeases);
+  } catch (error: unknown) {
+    if (isRecord(error) && isRecord(error.data) && error.data.reason === 'lease_bound_by_session') {
+      throw daemonError('execution_binding_changed', 'The Session now binds leases and cannot accept private leases.');
+    }
+    if (isRecord(error) && error.code === 'host_tool_unavailable') {
+      throw daemonError('execution_binding_unavailable', String(error.message), { reason: 'lease_holder_away' });
+    }
+    throw error;
+  }
 }
 
 /**
@@ -857,12 +874,7 @@ export async function sessionWakeExecution(
   sessionId: string,
   requester: RuntimeRequester | undefined,
 ): Promise<ProductExecutionContext | undefined> {
-  const bound = await sessionExecution(host.runtime, sessionId, host.reverseBridgeHub, false).catch((error: unknown) => {
-    if (isRecord(error) && error.code === 'host_tool_unavailable') {
-      throw daemonError('execution_binding_unavailable', String(error.message), { reason: 'lease_holder_away' });
-    }
-    throw error;
-  });
+  const bound = refreshSessionExecution((await host.runtime.sessions.load(sessionId)).policy, host.reverseBridgeHub, false);
   if (bound.leases === undefined) return undefined;
   return runProductExecution(
     host,

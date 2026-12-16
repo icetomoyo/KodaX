@@ -74,7 +74,8 @@ const HEADER = [
   '[Run a platform on a Host](host-platform.md).',
   '',
   '- **Kind**: a *query* reads and is safe to repeat. A *command* changes state',
-  '  once per `requestId`. A *subscription* starts or ends a stream of patches.',
+  '  and uses `requestId` to identify retries while the Host retains the record.',
+  '  A *subscription* starts or ends a stream of patches.',
   '  A *notification* gets no answer. The *handshake* opens the connection.',
   '- **Resend**: what the SDK does with a command the link lost on the way.',
   '  *auto*: sent again under the same `requestId`. *never*: the call fails with',
@@ -161,7 +162,7 @@ function propertyRows(
 ): string[] {
   const name = `${prefix}${key}`;
   const plane = restricted?.[name];
-  const notes = [condition, docs.get(name) ?? (name === 'requestId' ? 'The command runs once per id; send the same id to retry.' : ''),
+  const notes = [condition, docs.get(name) ?? (name === 'requestId' ? 'Identifies the command. Deduplication depends on the method and its retained records.' : ''),
     ...(objectVariants(arrayElement(field) ?? field) ? ['One of the forms in the rows below.'] : []),
     ...(plane ? [`Only ${ROLES.filter(role => runtimeRoleHasPlane(role, plane)).join(' and ')} may send it.`] : [])].filter(Boolean).join(' ');
   const rows = [`| \`${name}\` | ${cell(typeOf(field))} | ${required ? 'yes' : 'no'} | ${cell(notes)} |`];

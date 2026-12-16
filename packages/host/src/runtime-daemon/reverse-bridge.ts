@@ -45,12 +45,14 @@ export const MAX_HOST_TOOL_INVOCATION_STATES = 1_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const HOST_TOOL_LEASE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 interface CredentialLeaseRecord extends RuntimeCredentialLease {
+  readonly registrationId: string;
   readonly providerSet: ReadonlySet<string>;
   readonly brokerVersion: 1 | 2;
   readonly controller: AbortController;
 }
 
 interface HostToolLeaseRecord extends RuntimeHostToolLease {
+  readonly registrationId: string;
   readonly byName: ReadonlyMap<string, RuntimeHostToolDescriptor>;
 }
 
@@ -106,8 +108,10 @@ export interface RuntimeDaemonReverseBridge {
   ): RuntimeSubscription;
   /** Whether a connection of the client is attached to send requests to. */
   isConnected(): boolean;
-  /** A replacement connection or a re-registration under the same private lease ID is fresh authority. */
-  captureConnectionAvailability(credentialId?: string, hostToolId?: string): () => boolean;
+  /** Private leases follow their original registration on this client instance. Other bindings follow the connection. */
+  captureBindingAvailability(credentialId?: string, hostToolId?: string): () => boolean;
+  /** Process-local identity of the registrations, independent of the caller's lease IDs. */
+  leaseRegistrationKey(credentialId?: string, hostToolId?: string): string;
   registerCredential(input: {
     readonly leaseId: string;
     readonly providers: readonly string[];
@@ -681,15 +685,25 @@ export function createRuntimeDaemonReverseBridge(
 
   return {
     isConnected: () => !closed && activeTransport !== undefined,
-    captureConnectionAvailability(credentialId, hostToolId) {
-      const captured = activeTransport;
+    leaseRegistrationKey(credentialId, hostToolId) {
+      return JSON.stringify([
+        credentialId === undefined ? null : credentials.get(credentialId)?.registrationId,
+        hostToolId === undefined ? null : hostTools.get(hostToolId)?.registrationId,
+      ]);
+    },
+    captureBindingAvailability(credentialId, hostToolId) {
+      if (credentialId === undefined && hostToolId === undefined) {
+        const captured = activeTransport;
+        return () => !closed && captured !== undefined && activeTransport === captured;
+      }
+      // Only a stable client instance can reattach to this bridge. Its tools must be active again.
       const credential = credentialId === undefined ? undefined : credentials.get(credentialId);
       const tools = hostToolId === undefined ? undefined : hostTools.get(hostToolId);
       return () => {
         if (credentialId !== undefined) pruneExpiredCredentials();
-        return !closed && captured !== undefined && activeTransport === captured
+        return !closed && activeTransport !== undefined
           && (credentialId === undefined || (credential !== undefined && credentials.get(credentialId) === credential))
-          && (hostToolId === undefined || (tools !== undefined && hostTools.get(hostToolId) === tools));
+          && (hostToolId === undefined || (tools !== undefined && hostTools.get(hostToolId) === tools && activeHostLeases.has(hostToolId)));
       };
     },
     attachTransport(notify) {
@@ -737,6 +751,7 @@ export function createRuntimeDaemonReverseBridge(
         throw bridgeError('conflict', 'Credential lease ID is already registered on this connection.');
       }
       const lease: CredentialLeaseRecord = {
+        registrationId: randomUUID(),
         id: input.leaseId,
         providers: [...input.providers],
         ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
@@ -844,6 +859,7 @@ export function createRuntimeDaemonReverseBridge(
         throw bridgeError('invalid_params', `Host tool name ${shadowed} is taken by a tool the Host has.`);
       }
       const lease: HostToolLeaseRecord = {
+        registrationId: randomUUID(),
         id: input.leaseId,
         tools: input.tools.map((tool) => ({ ...tool, inputSchema: { ...tool.inputSchema } })),
         byName: new Map(input.tools.map((tool) => [tool.name, tool])),

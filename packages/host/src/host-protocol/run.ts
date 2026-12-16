@@ -192,7 +192,8 @@ const CommandAnswer = hostResult({
 export const RUN_METHODS = {
   /**
    * The input's id is the `requestId`, so a client that lost the answer reads
-   * `input.get` under the id it sent. Sent again, the same input starts nothing new.
+   * `input.get` under the id it sent. The Host deduplicates the same input
+   * within its Session while the acceptance record is retained.
    *
    * `budget` and `prompt` are for the Run of this input alone. They narrow
    * what the Session allows and cannot widen it. An input that carries either

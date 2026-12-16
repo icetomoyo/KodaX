@@ -1,5 +1,5 @@
 import { assertExecutionWorkMode } from '../execution-profile.js';
-import { currentProductExecution, resolveProductExecution } from '../product-execution-authorization.js';
+import { currentProductExecution, productExecutionRunKey, resolveProductExecution } from '../product-execution-authorization.js';
 import { sameRequester } from '../requester-identity.js';
 import { persistGenerationRecovery } from './actor-generation.js';
 import { createRuntimeConflictError } from './errors.js';
@@ -182,7 +182,7 @@ export function createRunInterruptDelivery(deps: Pick<RuntimeRunServiceDeps,
     }
     const declared = currentProductExecution();
     if (!sameRequester(declared, target.origin)) {
-      throw createRuntimeConflictError(declared?.key !== target.productExecutionKey
+      throw createRuntimeConflictError(productExecutionRunKey(declared) !== target.productExecutionKey
         ? 'Steer cannot replace active-run execution authorization.'
         : 'Steer cannot enter another client\'s Run.', 0);
     }
@@ -191,7 +191,7 @@ export function createRunInterruptDelivery(deps: Pick<RuntimeRunServiceDeps,
     assertExecutionWorkMode(execution?.profile?.requiredWorkMode, target.workMode ?? 'coding');
     // Resolving Main authority may outlive the target or its steer window.
     requireActiveTargetRun(input);
-    if (execution?.key !== target.productExecutionKey) {
+    if (productExecutionRunKey(execution) !== target.productExecutionKey) {
       throw createRuntimeConflictError('Steer cannot replace active-run execution authorization.', 0);
     }
     if (!sameRequester(execution, target.origin)) {
