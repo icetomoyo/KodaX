@@ -412,4 +412,29 @@ Remaining dominant `main.jsonl` reads at 50 MiB are single locked `readSession()
   - Unified cold (`applyMetaUpdateToSnapshot`) and hot (`applyPersistedDeltaToSnapshot`) `meta_update` folding onto a single `applyMetaUpdateFields()` reducer in `lineage-merge.ts`; extracted `matchingHotReadSnapshot()`, optional `rebuildConversationCache()` defaults, and `spySidecarEbusy()` / `spyMainReads()` test helpers.
 - **Verification**: `@kodax-ai/host` `tsc -b`, root `tsc --noEmit`, and `--strict --lib es2022` test-file typecheck clean; 74-file regression suite **1,116 passed, 1 skipped, 0 failed**; 50 MiB compacted E2E sanity check measured Scenario A **2.61s / 542.6 MiB reads / 968 MiB RSS** (-88.1% wall vs Batch 4.1) and Scenario B **4.20s / 1,036.7 MiB reads / 948 MiB RSS** (-84.2% wall vs Batch 4.1).
 
-**Stage 2 Wrap-Up Decision on Batch 5.4 / 5.5**: Turn-loop wall time at 50 MiB has dropped from **21.98s → 2.61s (-88.1%)** (Scenario A) and **26.55s → 4.20s (-84.2%)** (Scenario B), with 1 MiB down from **0.99s → 0.71s**. Shutdown (`host.close()`) occurs once at process exit (~79 ms at 1 MiB, ~743 ms at 50 MiB) and guards Actor Snapshot revision CAS / owner / active-turn semantics; Batch 5.4 is intentionally deferred to avoid adding protocol complexity for minimal user-perceived benefit.
+### §12.7 Stage 2 Final Architecture Simplification & Wrap-Up
+
+After reviewing the cumulative maintenance cost and consistency surface across Batches 5.1–5.3.1, we intentionally reverted full-history in-memory caching and cross-write cache advancement while keeping the independent commit-phase correctness protections:
+
+- **Removed (~380 net production lines deleted)**:
+  - Batch 5.3 `hotReadSnapshot` and `applyPersistedDeltaToSnapshot()` (single canonical disk parser path restored in `lineage-merge.ts`).
+  - Pre-existing `appendState.checkpoint` (`WeakRef<ResolvedSessionSnapshot>`) and `refreshCellStartedCheckpoint()` — closes a pre-existing bug where retaining and mutating `session.messages` from a `mutateUiHistory()` callback could poison a later > 1 MiB UI fold.
+  - `advanceGoalStateCache()` and `advanceCleanArchiveBoundary()` — local partial appends (`appendUiHistoryDelta`, `appendSessionRecords`, `appendPreparedSessionTail`) now directly invalidate `goalStateCache` and `cleanArchiveBoundaries` instead of re-binding stale projections to new file identities.
+- **Retained & Completed**:
+  - Batch 1–4.2.1 write-amplification eliminations, manifest deflate (`CACHE_VERSION = 12`), UI delta chaining + 1 MiB threshold + torn EOF recovery, compacted-session complete Bloom Filter + linear appends.
+  - Batch 5.1 `cleanArchiveBoundaries` (re-witnessed on authoritative saves) and Batch 5.2 `readGoalState` read-only projection (populated on authoritative reads/merges).
+  - `syncedMainIdentities`, `staleResumeIndexSessions`, unified post-move bundle-byte cache rebuild, `writeSnapshotBytes()` (`afterWriteStat === afterSyncStat`) + `verifySyncedMainFilePath()`, `ENOENT → SessionReadError('data_changed')`, `expectedMainIdentity` across all 6 existing-session full-write paths (`mergeAndWriteInternal`, `recoverIncompleteToolCallsLocked`, `saveActorSnapshot`, `setActiveEntry`, `rewind`, `setLabel`), and `replaceFileWithRetry(..., beforeRetry)` identity re-verification.
+- **Architectural Invariant**: *Disk is the single authoritative source of persisted conversation history. Only small derived witnesses and append watermarks are cached; full mutable conversation history is never cached across operations.*
+- **Final Multi-Scale Real-Host E2E Ledger (compacted sessions, single run per scale)**:
+
+| Scale | Scenario | Batch 4.1 Wall / Write | Final Wall | Final Write (FULL) | Final Reads (main / islands) | Peak RSS | Shutdown |
+|---|---|---|---:|---:|---|---:|---:|
+| **1.01 MiB** | A (1×12) | 0.99s / ~14 MiB | **0.80s** | **0.48 MiB (0)** | 36.1 MiB (35 / 0 ops) | 487 MiB | 73.7 ms |
+| **1.01 MiB** | B (3×4) | 1.28s / ~24 MiB | **1.05s** | **0.67 MiB (0)** | 55.8 MiB (51 / 0 ops) | 526 MiB | — |
+| **9.02 MiB** | A (1×12) | 4.98s | **1.48s** | **0.40 MiB (0)** | 271.3 MiB (28 / 2 ops) | 775 MiB | 183.7 ms |
+| **9.02 MiB** | B (3×4) | 6.45s | **2.34s** | **0.48 MiB (0)** | 417.6 MiB (42 / 4 ops) | 669 MiB | — |
+| **49.30 MiB** | A (1×12) | 21.98s / 1,987 MiB | **5.64s** | **0.57 MiB (0)** | 1,922 MiB (33 / 6 ops) | 1,852 MiB | 1.41s |
+| **49.30 MiB** | B (3×4) | 26.55s | **14.25s*** | **0.70 MiB (0)** | 2,763 MiB (51 / 5 ops) | 1,511 MiB | — |
+
+  *\*Single-run Scenario B at 50 MiB included a 3.28s OS write-flush latency spike; write bytes remained 0.70 MiB with 0 full rewrites. Accepting the higher 50 MiB read time vs Batch 5.3 (5.64s vs 2.61s) is an explicit trade-off to eliminate full-history in-memory caching.*
+- **Final Verification**: `@kodax-ai/host` `tsc -b`, root `tsconfig.check.json --noEmit`, and `--strict --lib es2022` test typechecks clean; 74-file cross-package regression suite **1,123 passed, 1 skipped, 0 failed**; `KODAX_HOST_STRESS=1` 200-script-receipts benchmark passed (`early = 1.48 ms`, `late = 1.48 ms`, `p99 = 1.77 ms`, `489 KiB`). Stage 2 is now closed; Batch 5.4 and 5.5 are not pursued.

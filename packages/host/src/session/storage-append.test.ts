@@ -1,7 +1,6 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import { afterEach, expect, it, vi } from 'vitest';
 import { appendGoalEntry, applySessionCompaction, createSessionLineage, persistCompactedSessionHistory, type KodaXGoalState, type KodaXMessage } from '@kodax-ai/agent';
 import { saveRequiredSessionSnapshot } from '../../../coding/src/agent-runtime/middleware/session-snapshot.js';
@@ -11,8 +10,6 @@ import { conversationPageIdentityFilterContains, readConversationPageCacheManife
 import { CACHE_MANIFEST_SUFFIX } from './conversation-page-cache-files.js';
 import { listCliResumeSessions, readEffectiveSessionMetadata } from './resume-discovery.js';
 import {
-  applyPersistedDeltaToSnapshot,
-  buildSessionData,
   conversationIdentityFilterHash,
   readPersistedSessionFile,
 } from './lineage-merge.js';
@@ -1328,7 +1325,8 @@ it('skips repeated .islands.jsonl reads on hot compacted-session saves and re-re
     return origReadFile(...args);
   }) as typeof fs.readFile);
 
-  // 1. Warm storage (just compacted): no-op save, linear append, mid-run UI delta, and another linear append read .islands.jsonl 0 times.
+  // 1. Warm storage (just compacted): no-op save and consecutive linear appends read .islands.jsonl 0 times;
+  // local UI delta cleanly invalidates the witness so the next save re-witnesses at most once and resumes 0 reads.
   const hostOptions = {
     provider: 'anthropic',
     session: { id: 'compacted-zero-island-reads', persistedByHost: false, storage },
@@ -1343,6 +1341,7 @@ it('skips repeated .islands.jsonl reads on hot compacted-session saves and re-re
     messages: m1,
     title: 'Compacted',
   });
+  expect(islandReads).toBe(0);
   await storage.mutateUiHistory('compacted-zero-island-reads', (h) => [
     ...h,
     { type: 'info', text: 'mid-run checkpoint', presentationOnly: true },
@@ -1352,7 +1351,13 @@ it('skips repeated .islands.jsonl reads on hot compacted-session saves and re-re
     messages: m2,
     title: 'Compacted',
   });
-  expect(islandReads).toBe(0);
+  expect(islandReads).toBeLessThanOrEqual(1);
+  const readsAfterUiRewitness = islandReads;
+  await saveRequiredSessionSnapshot(hostOptions, 'compacted-zero-island-reads', {
+    messages: [...m2, { role: 'user', content: 'turn 2 follow-up' }],
+    title: 'Compacted',
+  });
+  expect(islandReads).toBe(readsAfterUiRewitness);
 
   // 2. Cold storage instance: at most 1 .islands.jsonl read to certify the boundary, then 0 reads on subsequent appends/no-ops.
   const cold = new FileSessionStorage({ sessionsDir });
@@ -1367,7 +1372,7 @@ it('skips repeated .islands.jsonl reads on hot compacted-session saves and re-re
     messages: m3,
     title: 'Compacted',
   });
-  expect(islandReads).toBeLessThanOrEqual(1);
+  expect(islandReads - readsAfterUiRewitness).toBeLessThanOrEqual(1);
   const readsAfterWarmup = islandReads;
 
   const m4: KodaXMessage[] = [...m3, { role: 'assistant', content: 'cold turn 3 a' }];
@@ -1431,13 +1436,19 @@ it('serves readGoalState with zero main.jsonl reads across linear appends and UI
     messages: [...initialMessages, { role: 'user', content: 'step 2' }],
     title: 'Goal Session',
   });
+  const readsBeforeLinearGoal = reads.total;
+  expect(await storage.readGoalState('goal-projection-freshness')).toEqual({ found: true, goal: null });
+  expect(reads.total).toBe(readsBeforeLinearGoal);
+
+  // Local partial UI delta invalidates goalStateCache so the next readGoalState refreshes once from disk, then caches again.
   await storage.mutateUiHistory('goal-projection-freshness', (h) => [
     ...h,
     { type: 'info', text: 'progress', presentationOnly: true },
   ], { append: true });
-  const readsBeforeRefresh = reads.total;
   expect(await storage.readGoalState('goal-projection-freshness')).toEqual({ found: true, goal: null });
-  expect(reads.total).toBe(readsBeforeRefresh);
+  const readsAfterUiRefresh = reads.total;
+  expect(await storage.readGoalState('goal-projection-freshness')).toEqual({ found: true, goal: null });
+  expect(reads.total).toBe(readsAfterUiRefresh);
 
   // External storage instance creates a Goal -> mainIdentity changes -> readGoalState sees it immediately.
   const other = new FileSessionStorage({ sessionsDir });
@@ -1666,21 +1677,27 @@ function spySidecarEbusy(targetPath: string, failOnCall: number): { readonly inj
   return { injected: () => injectedEbusy };
 }
 
-function spyMainReads(mainPath: string): {
-  readonly count: () => number;
-  readonly setActive: (active: boolean) => void;
-} {
-  const origReadFile = fs.readFile.bind(fs);
-  let reads = 0;
-  let active = true;
-  vi.spyOn(fs, 'readFile').mockImplementation((async (filePath, options) => {
-    if (active && String(filePath) === mainPath) reads += 1;
-    return origReadFile(filePath, options as BufferEncoding);
-  }) as typeof fs.readFile);
-  return {
-    count: () => reads,
-    setActive: (next: boolean) => { active = next; },
-  };
+function spyOnceAfterSync(
+  matchOpen: (filePath: string, flags: unknown) => boolean,
+  onAfterSync: () => Promise<void>,
+): { readonly triggered: () => boolean } {
+  const origOpen = fs.open.bind(fs);
+  let triggered = false;
+  vi.spyOn(fs, 'open').mockImplementation((async (filePath, flags, mode) => {
+    const handle = await origOpen(filePath, flags, mode);
+    if (!triggered && matchOpen(String(filePath), flags)) {
+      const origSync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementation(async () => {
+        await origSync();
+        if (!triggered) {
+          triggered = true;
+          await onAfterSync();
+        }
+      });
+    }
+    return handle;
+  }) as typeof fs.open);
+  return { triggered: () => triggered };
 }
 
 it.each([
@@ -2149,271 +2166,131 @@ it('appends script evidence without replacing the main file and merges duplicate
   expect(loaded?.uiHistory?.[0]).toMatchObject({ text: 'progress' });
 });
 
-it('reuses a verified private hot snapshot across saveHostOwnedSnapshot() linear appends, no-ops, and UI deltas with 0 main.jsonl reads and caller isolation', async () => {
-  const id = 'hot-read-snapshot-reuse';
-  const { storage, sessionsDir, mainPath } = await setup(id);
+it('never reuses a mutable WeakRef checkpoint across mutateUiHistory calls or folds callback mutations to disk', async () => {
+  const id = 'no-weakref-checkpoint-poison';
+  const { storage, sessionsDir } = await setup(id);
   const root = path.dirname(sessionsDir);
-  const m0: KodaXMessage = { role: 'user', content: 'hello' };
-  const m1: KodaXMessage = { role: 'assistant', content: 'warmup reply' };
-  expect(await storage.saveHostOwnedSnapshot(id, {
+  const startMsg: KodaXMessage = { role: 'user', content: 'start' };
+  await storage.save(id, {
     gitRoot: root,
     title: 'Display',
-    messages: [m0, m1],
-  })).toBe(true);
-
-  const mainReads = spyMainReads(mainPath);
-  mainReads.setActive(false);
-
-  // 1. Warm linear append with explicit undefined optional key + caller post-save mutation.
-  const m2: KodaXMessage = {
-    role: 'user',
-    content: 'follow up',
-    ...({ outputId: undefined } as Partial<KodaXMessage>),
-  };
-  const callerMessages: KodaXMessage[] = [m0, m1, m2];
-  mainReads.setActive(true);
-  expect(await storage.saveHostOwnedSnapshot(id, {
-    gitRoot: root,
-    title: 'Display',
-    messages: callerMessages,
-  })).toBe(true);
-  // Mutate caller input after save — must never corrupt the private hot snapshot.
-  callerMessages[2] = { role: 'user', content: 'MUTATED_ARRAY_SLOT' };
-  (m2 as { content: string }).content = 'MUTATED_OBJECT_IN_PLACE';
-
-  // 2. Warm no-op save — 0 main.jsonl reads.
-  expect(await storage.saveHostOwnedSnapshot(id, {
-    gitRoot: root,
-    title: 'Display',
-    messages: [m0, m1, { role: 'user', content: 'follow up' }],
-  })).toBe(true);
-  expect(mainReads.count()).toBe(0);
-
-  // 3. Durable synced UI delta advances the hot snapshot; subsequent linear append reads main.jsonl 0 times.
-  mainReads.setActive(false);
-  expect(await storage.mutateUiHistory(
-    id,
-    (history) => [...history, { type: 'info', text: 'turn-end checkpoint' }],
-    { append: true, sync: true },
-  )).toBe(true);
-
-  const m3: KodaXMessage = { role: 'assistant', content: 'final reply' };
-  mainReads.setActive(true);
-  expect(await storage.saveHostOwnedSnapshot(id, {
-    gitRoot: root,
-    title: 'Display',
-    messages: [m0, m1, { role: 'user', content: 'follow up' }, m3],
-  })).toBe(true);
-  expect(mainReads.count()).toBe(0);
-
-  vi.restoreAllMocks();
-  const cold = await new FileSessionStorage({ sessionsDir }).load(id);
-  expect(cold?.messages.map((m) => m.content)).toEqual(['hello', 'warmup reply', 'follow up', 'final reply']);
-  expect(cold?.uiHistory?.map((item) => 'text' in item ? item.text : '')).toEqual([
-    'turn-end checkpoint',
-  ]);
-  expect(Object.prototype.hasOwnProperty.call(cold?.messages[2] ?? {}, 'outputId')).toBe(false);
-});
-
-it('invalidates the private hot snapshot on external edit, rewind(), deletion, or consecutiveErrors recovery', async () => {
-  const id = 'hot-read-invalidation';
-  const { storage, sessionsDir, mainPath } = await setup(id);
-  const root = path.dirname(sessionsDir);
-  const external = new FileSessionStorage({ sessionsDir });
-
-  // Warm hot snapshot.
-  const u1: KodaXMessage = { role: 'user', content: 'hello' };
-  const a1: KodaXMessage = { role: 'assistant', content: 'reply 1' };
-  const u2: KodaXMessage = { role: 'user', content: 'turn 2' };
-  const a2: KodaXMessage = { role: 'assistant', content: 'reply 2' };
-  await storage.saveHostOwnedSnapshot(id, { gitRoot: root, title: 'Display', messages: [u1, a1, u2, a2] });
-
-  // 1. External rewind() changes main.jsonl identity -> hot snapshot must invalidate and NOT resurrect rewound a2.
-  const loadedBeforeRewind = (await external.load(id))!;
-  const u2Entry = loadedBeforeRewind.lineage!.entries.find(
-    (entry) => entry.type === 'message' && entry.message.content === 'turn 2',
-  )!;
-  expect(await external.rewind(id, u2Entry.id)).not.toBeNull();
-  const u3: KodaXMessage = { role: 'user', content: 'branch turn 3' };
-  await storage.saveHostOwnedSnapshot(id, { gitRoot: root, title: 'Display', messages: [u1, a1, u2, u3] });
-  const afterRewindSave = (await new FileSessionStorage({ sessionsDir }).load(id))!;
-  expect(afterRewindSave.messages.map((m) => m.content)).toEqual(['hello', 'reply 1', 'turn 2', 'branch turn 3']);
-
-  // 2. consecutiveErrors > 0 must bypass hot snapshot and run incomplete tool_use recovery.
-  const incompleteTool: KodaXMessage = {
-    role: 'assistant',
-    content: [{ type: 'tool_use', id: 'tool_hot_1', name: 'read', input: { path: 'x.ts' } }],
-  };
-  await storage.saveHostOwnedSnapshot(id, {
-    gitRoot: root,
-    title: 'Display',
-    messages: [...afterRewindSave.messages, incompleteTool],
-    errorMetadata: { lastError: 'interrupted', lastErrorTime: Date.now(), consecutiveErrors: 1 },
-  });
-  await storage.saveHostOwnedSnapshot(id, {
-    gitRoot: root,
-    title: 'Display',
-    messages: afterRewindSave.messages,
-    errorMetadata: undefined,
-  });
-  const afterRecovery = (await new FileSessionStorage({ sessionsDir }).load(id))!;
-  expect(afterRecovery.messages.map((m) => m.content)).toEqual(['hello', 'reply 1', 'turn 2', 'branch turn 3']);
-  expect(afterRecovery.errorMetadata).toBeUndefined();
-
-  // 3. External deletion must return false instead of recreating from stale hot snapshot.
-  await fs.unlink(mainPath);
-  expect(await storage.saveHostOwnedSnapshot(id, {
-    gitRoot: root,
-    title: 'Display',
-    messages: [...afterRecovery.messages, { role: 'user', content: 'ghost' }],
-  })).toBe(false);
-  await expect(fs.stat(mainPath)).rejects.toMatchObject({ code: 'ENOENT' });
-});
-
-it('evicts the single-slot hot snapshot when switching sessions and never leaks references to mutateUiHistory callbacks', async () => {
-  const { storage, sessionsDir, mainPath: mainPathA } = await setup('hot-slot-a');
-  const root = path.dirname(sessionsDir);
-  const msgsA: KodaXMessage[] = [{ role: 'user', content: 'hello' }];
-  const msgsB: KodaXMessage[] = [{ role: 'user', content: 'hello b' }];
-  await storage.save('hot-slot-b', {
-    gitRoot: root,
-    title: 'Display B',
-    messages: msgsB,
-    lineage: createSessionLineage(msgsB),
+    messages: [startMsg],
+    lineage: createSessionLineage([startMsg]),
   });
 
-  // Warm slot with A.
-  await storage.saveHostOwnedSnapshot('hot-slot-a', {
-    gitRoot: root,
-    title: 'Display',
-    messages: [...msgsA, { role: 'assistant', content: 'a1' }],
-  });
+  // Retain callback session reference and poison its nested message after mutateUiHistory returns.
+  let retainedSession: { messages: KodaXMessage[] } | undefined;
+  expect(await storage.mutateUiHistory(id, (history, session) => {
+    retainedSession = session as { messages: KodaXMessage[] };
+    return [...history, { type: 'info', text: 'p'.repeat(600 * 1024) }];
+  }, { append: true })).toBe(true);
+  (retainedSession!.messages[0] as { content: string }).content = 'POISON';
 
-  // Callback mutation in mutateUiHistory must never poison hot snapshot of A.
-  await storage.mutateUiHistory('hot-slot-a', (history, session) => {
-    session.messages.push({ role: 'user', content: 'POISONED_BY_CALLBACK' });
-    return [...history, { type: 'info', text: 'safe ui' }];
-  }, { append: true, sync: true });
-  await storage.saveHostOwnedSnapshot('hot-slot-a', {
-    gitRoot: root,
-    title: 'Display',
-    messages: [...msgsA, { role: 'assistant', content: 'a1' }, { role: 'user', content: 'a2' }],
-  });
-  const afterUiCallback = (await new FileSessionStorage({ sessionsDir }).load('hot-slot-a'))!;
-  expect(afterUiCallback.messages.map((m) => m.content)).toEqual(['hello', 'a1', 'a2']);
+  // Next mutateUiHistory exceeds the 1 MiB fold threshold -> must read fresh 'start' from disk, never 'POISON'.
+  let observedInNextCallback: unknown;
+  expect(await storage.mutateUiHistory(id, (history, session) => {
+    observedInNextCallback = session.messages[0]?.content;
+    return [...history, { type: 'info', text: 'q'.repeat(600 * 1024) }];
+  }, { append: true })).toBe(true);
 
-  // Switch to B -> evicts A from the single slot.
-  await storage.saveHostOwnedSnapshot('hot-slot-b', {
-    gitRoot: root,
-    title: 'Display B',
-    messages: [...msgsB, { role: 'assistant', content: 'b1' }],
-  });
-
-  // Next save on A must cold-read mainPathA once (proving single-slot eviction).
-  const readsA = spyMainReads(mainPathA);
-
-  await storage.saveHostOwnedSnapshot('hot-slot-a', {
-    gitRoot: root,
-    title: 'Display',
-    messages: [...msgsA, { role: 'assistant', content: 'a1' }, { role: 'user', content: 'a2' }, { role: 'assistant', content: 'a3' }],
-  });
-  expect(readsA.count()).toBe(1);
-  vi.restoreAllMocks();
-
-  // Switching to B even when B triggers a full rewrite (e.g. errorMetadata change) must immediately evict A.
-  await storage.saveHostOwnedSnapshot('hot-slot-b', {
-    gitRoot: root,
-    title: 'Display B',
-    messages: [...msgsB, { role: 'assistant', content: 'b1' }, { role: 'user', content: 'b2' }],
-    errorMetadata: { lastError: 'transient', lastErrorTime: Date.now(), consecutiveErrors: 1 },
-  });
-  const readsAAfterFullB = spyMainReads(mainPathA);
-  await storage.saveHostOwnedSnapshot('hot-slot-a', {
-    gitRoot: root,
-    title: 'Display',
-    messages: [...msgsA, { role: 'assistant', content: 'a1' }, { role: 'user', content: 'a2' }, { role: 'assistant', content: 'a3' }, { role: 'user', content: 'a4' }],
-  });
-  expect(readsAAfterFullB.count()).toBe(1);
-});
-
-it('matches cold readPersistedSessionFile + buildSessionData field-for-field in applyPersistedDeltaToSnapshot and chains across appendInputMessage', async () => {
-  const id = 'hot-delta-strict-parity';
-  const { storage, sessionsDir, mainPath } = await setup(id);
-  const root = path.dirname(sessionsDir);
-
-  const initialRaw = await fs.readFile(mainPath, 'utf8');
-  const initialParsed = (await readPersistedSessionFile(mainPath, false))!;
-  let advanced = buildSessionData(initialParsed, mainPath);
-  const initialClone = structuredClone(advanced);
-
-  // 1. Linear message append via saveHostOwnedSnapshot with explicit undefined optional key.
-  const u0: KodaXMessage = { role: 'user', content: 'hello' };
-  const a1: KodaXMessage = {
-    role: 'assistant',
-    content: 'reply 1',
-    ...({ outputId: undefined } as Partial<KodaXMessage>),
-  };
-  await storage.saveHostOwnedSnapshot(id, { gitRoot: root, title: 'Display', messages: [u0, a1] });
-  let prevRaw = initialRaw;
-  let nextRaw = await fs.readFile(mainPath, 'utf8');
-  expect(nextRaw.startsWith(prevRaw)).toBe(true);
-  let cold = buildSessionData((await readPersistedSessionFile(mainPath, false))!, mainPath);
-  advanced = applyPersistedDeltaToSnapshot(advanced, nextRaw.slice(prevRaw.length), cold.mainIdentity!)!;
-  expect(isDeepStrictEqual(advanced, cold)).toBe(true);
-  // Original base snapshot must never be mutated.
-  expect(isDeepStrictEqual(buildSessionData(initialParsed, mainPath), initialClone)).toBe(true);
-
-  // 2. Mid-run UI delta append.
-  prevRaw = nextRaw;
-  await storage.mutateUiHistory(
-    id,
-    (history) => [...history, { type: 'info', text: 'checkpoint 1' }],
-    { append: true, sync: true },
-  );
-  nextRaw = await fs.readFile(mainPath, 'utf8');
-  expect(nextRaw.startsWith(prevRaw)).toBe(true);
-  cold = buildSessionData((await readPersistedSessionFile(mainPath, false))!, mainPath);
-  advanced = applyPersistedDeltaToSnapshot(advanced, nextRaw.slice(prevRaw.length), cold.mainIdentity!)!;
-  expect(isDeepStrictEqual(advanced, cold)).toBe(true);
-
-  // 3. Turn-start appendInputMessage() chains cleanly into hot snapshot so next saveHostOwnedSnapshot reads main.jsonl 0 times.
-  prevRaw = nextRaw;
-  const u2: KodaXMessage = { role: 'user', content: 'turn 2 input', inputId: 'in_hot_2' } as KodaXMessage;
-  expect(await storage.appendInputMessage(id, {
-    inputId: 'in_hot_2',
-    message: u2,
-    matchesInput: (msg, targetId) => (msg as { inputId?: string }).inputId === targetId,
-    onInputConflict: () => new Error('conflict'),
-  })).toBe(true);
-  nextRaw = await fs.readFile(mainPath, 'utf8');
-  expect(nextRaw.startsWith(prevRaw)).toBe(true);
-  cold = buildSessionData((await readPersistedSessionFile(mainPath, false))!, mainPath);
-  advanced = applyPersistedDeltaToSnapshot(advanced, nextRaw.slice(prevRaw.length), cold.mainIdentity!)!;
-  expect(isDeepStrictEqual(advanced, cold)).toBe(true);
-
-  const mainReadsAfterAdmission = spyMainReads(mainPath);
-
-  expect(await storage.saveHostOwnedSnapshot(id, {
-    gitRoot: root,
-    title: 'Display',
-    messages: [u0, a1, u2, { role: 'assistant', content: 'turn 2 reply' }],
-  })).toBe(true);
-  expect(mainReadsAfterAdmission.count()).toBe(0);
-  vi.restoreAllMocks();
-
-  // 4. Malformed / unclosed pending delta returns undefined safely.
-  expect(applyPersistedDeltaToSnapshot(advanced, '{"_type":"meta_update"', cold.mainIdentity!)).toBeUndefined();
-  expect(applyPersistedDeltaToSnapshot(
-    advanced,
-    JSON.stringify({ pendingSnapshot: true, _type: 'lineage_entry', entry: { id: 'e_unclosed', type: 'message', parentId: null, timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: 'x' } } }) + '\n',
-    cold.mainIdentity!,
-  )).toBeUndefined();
+  expect(observedInNextCallback).toBe('start');
+  const folded = (await new FileSessionStorage({ sessionsDir }).load(id))!;
+  expect(folded.messages[0]?.content).toBe('start');
 });
 
 it.each([
-  { stage: 'full-write-post-fsync' as const, disruption: 'removed' as const },
-  { stage: 'full-write-post-fsync' as const, disruption: 'replaced' as const },
+  { pathKind: 'ui-delta' as const },
+  { pathKind: 'script-receipt' as const },
+  { pathKind: 'prepared-append' as const },
+])('invalidates goalStateCache on $pathKind so external equal-length Goal edits are never stale', async ({ pathKind }) => {
+  const id = `goal-fresh-after-${pathKind}`;
+  const { storage, sessionsDir, mainPath } = await setup(id);
+  const root = path.dirname(sessionsDir);
+  const activeGoal: KodaXGoalState = {
+    version: 1,
+    id: 'goal-partial-check',
+    objective: 'Track task status accurately',
+    status: 'active',
+    tokenBudget: 10_000,
+    tokensUsed: 0,
+    timeUsedSeconds: 0,
+    blockerTurnCount: 0,
+    lastBlockerKind: null,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+  };
+  await storage.mutateLineage(id, (lineage) => appendGoalEntry(lineage, activeGoal, 'created'));
+  const initialGoal = await storage.readGoalState(id);
+  expect(initialGoal).toMatchObject({ found: true, goal: { status: 'active' } });
+
+  const origAppendFile = fs.appendFile.bind(fs);
+  let mutated = false;
+  vi.spyOn(fs, 'appendFile').mockImplementation((async (filePath, content, options) => {
+    await origAppendFile(filePath, content, options as BufferEncoding);
+    if (!mutated && String(filePath) === mainPath) {
+      mutated = true;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const raw = await fs.readFile(mainPath, 'utf8');
+      expect(raw).toContain('"status":"active"');
+      await fs.writeFile(mainPath, raw.replace('"status":"active"', '"status":"paused"'), 'utf8');
+    }
+  }) as typeof fs.appendFile);
+
+  try {
+    if (pathKind === 'ui-delta') {
+      expect(await storage.mutateUiHistory(
+        id,
+        (history) => [...history, { type: 'info', text: 'ui progress' }],
+        { append: true, sync: false },
+      )).toBe(true);
+    } else if (pathKind === 'script-receipt') {
+      expect(await storage.appendSessionRecords(id, [{
+        id: 'script_goal_check_1',
+        extensionId: 'kodax.script',
+        type: 'call.settled',
+        ts: 1,
+        data: { ok: true },
+      }])).toBe(true);
+    } else {
+      const baseline = (await storage.prepareSessionAppend(id))!;
+      expect(baseline).not.toBeNull();
+      const newEntry = {
+        id: 'prepared_goal_check_msg',
+        type: 'message' as const,
+        parentId: baseline.activeEntryId,
+        timestamp: '2026-12-16T00:00:00.000Z',
+        message: { role: 'user' as const, content: 'next turn' },
+      };
+      await storage.appendPreparedSessionTail(id, {
+        baseline,
+        title: 'Display',
+        activeEntryId: newEntry.id,
+        lineageEntries: [newEntry],
+      });
+    }
+  } finally {
+    vi.restoreAllMocks();
+  }
+
+  expect(mutated).toBe(true);
+  const hotGoal = await storage.readGoalState(id);
+  const coldGoal = await new FileSessionStorage({ sessionsDir }).readGoalState(id);
+  expect(coldGoal).toMatchObject({ found: true, goal: { status: 'paused' } });
+  expect(hotGoal).toMatchObject({ found: true, goal: { status: 'paused' } });
+  expect(root).toBeTruthy();
+});
+
+it.each([
+  { stage: 'mutate-title-post-fsync' as const, disruption: 'removed' as const },
+  { stage: 'mutate-title-post-fsync' as const, disruption: 'replaced' as const },
+  { stage: 'rewind-post-fsync' as const, disruption: 'removed' as const },
+  { stage: 'rewind-post-fsync' as const, disruption: 'replaced' as const },
+  { stage: 'set-label-post-fsync' as const, disruption: 'removed' as const },
+  { stage: 'set-label-post-fsync' as const, disruption: 'replaced' as const },
+  { stage: 'rename-retry' as const, disruption: 'removed' as const },
+  { stage: 'rename-retry' as const, disruption: 'replaced' as const },
   { stage: 'append-entry' as const, disruption: 'removed' as const },
+  { stage: 'append-open-enoent' as const, disruption: 'removed' as const },
   { stage: 'append-fsync' as const, disruption: 'removed' as const },
   { stage: 'append-fsync' as const, disruption: 'replaced' as const },
 ])('rejects with data_changed without recreating or overwriting when main.jsonl is $disruption at $stage', async ({ stage, disruption }) => {
@@ -2422,43 +2299,48 @@ it.each([
   const root = path.dirname(sessionsDir);
   const u0: KodaXMessage = { role: 'user', content: 'hello' };
   const a1: KodaXMessage = { role: 'assistant', content: 'reply 1' };
-  await storage.saveHostOwnedSnapshot(id, { gitRoot: root, title: 'Display', messages: [u0, a1] });
+  const u1: KodaXMessage = { role: 'user', content: 'turn 2' };
+  await storage.saveHostOwnedSnapshot(id, { gitRoot: root, title: 'Display', messages: [u0, a1, u1] });
+  const loadedBefore = (await storage.load(id))!;
+  const firstUserEntry = loadedBefore.lineage!.entries.find(
+    (entry) => entry.type === 'message' && entry.message.content === 'hello',
+  )!;
 
   const externalBytes = (await fs.readFile(mainPath, 'utf8')).replaceAll('"title":"Display"', '"title":"External Winner"');
   const origRename = fs.rename.bind(fs);
   const applyDisruption = async (): Promise<void> => {
     if (disruption === 'removed') {
       await fs.unlink(mainPath);
-    } else {
-      const replacementPath = `${mainPath}.ext-replace`;
-      await fs.writeFile(replacementPath, externalBytes, 'utf8');
-      if (stage === 'append-fsync') {
-        // On Windows, move the open mainPath aside before renaming the replacement into place.
-        await origRename(mainPath, `${mainPath}.moved-aside`);
-      }
-      await origRename(replacementPath, mainPath);
+      return;
     }
+    const replacementPath = `${mainPath}.ext-replace`;
+    await fs.writeFile(replacementPath, externalBytes, 'utf8');
+    if (stage === 'append-fsync') {
+      await origRename(mainPath, `${mainPath}.moved-aside`);
+    }
+    await origRename(replacementPath, mainPath);
   };
 
   let disrupted = false;
-  const origOpen = fs.open.bind(fs);
-  if (stage === 'full-write-post-fsync') {
-    vi.spyOn(fs, 'open').mockImplementation((async (filePath, flags, mode) => {
-      const handle = await origOpen(filePath, flags, mode);
-      if (!disrupted && String(filePath).startsWith(`${mainPath}.`) && String(filePath).endsWith('.tmp') && flags === 'w') {
-        const origSync = handle.sync.bind(handle);
-        vi.spyOn(handle, 'sync').mockImplementation(async () => {
-          await origSync();
-          if (!disrupted) {
-            disrupted = true;
-            await applyDisruption();
-          }
-        });
+  if (stage === 'mutate-title-post-fsync' || stage === 'rewind-post-fsync' || stage === 'set-label-post-fsync') {
+    const syncSpy = spyOnceAfterSync(
+      (fp, flags) => fp.startsWith(`${mainPath}.`) && fp.endsWith('.tmp') && flags === 'w',
+      async () => {
+        disrupted = true;
+        await applyDisruption();
+      },
+    );
+    void syncSpy;
+  } else if (stage === 'rename-retry') {
+    vi.spyOn(fs, 'rename').mockImplementation((async (oldPath, newPath) => {
+      if (!disrupted && String(newPath) === mainPath && String(oldPath).endsWith('.tmp')) {
+        disrupted = true;
+        await applyDisruption();
+        throw Object.assign(new Error('EBUSY: target locked'), { code: 'EBUSY' });
       }
-      return handle;
-    }) as typeof fs.open);
+      return origRename(oldPath, newPath);
+    }) as typeof fs.rename);
   } else if (stage === 'append-entry') {
-    // writeSessionInternal() calls fs.mkdir(dir, { recursive: true }) right before checking targetPath / calling appendSnapshot.
     const origMkdir = fs.mkdir.bind(fs);
     vi.spyOn(fs, 'mkdir').mockImplementation((async (dirPath, options) => {
       const result = await origMkdir(dirPath, options as Parameters<typeof fs.mkdir>[1]);
@@ -2468,30 +2350,36 @@ it.each([
       }
       return result;
     }) as typeof fs.mkdir);
-  } else {
+  } else if (stage === 'append-open-enoent') {
+    const origOpen = fs.open.bind(fs);
     vi.spyOn(fs, 'open').mockImplementation((async (filePath, flags, mode) => {
-      const handle = await origOpen(filePath, flags, mode);
       if (!disrupted && String(filePath) === mainPath && flags === 'r+') {
-        const origSync = handle.sync.bind(handle);
-        vi.spyOn(handle, 'sync').mockImplementation(async () => {
-          await origSync();
-          if (!disrupted) {
-            disrupted = true;
-            await applyDisruption();
-          }
-        });
+        disrupted = true;
+        await applyDisruption();
       }
-      return handle;
+      return origOpen(filePath, flags, mode);
     }) as typeof fs.open);
+  } else {
+    spyOnceAfterSync(
+      (fp, flags) => fp === mainPath && flags === 'r+',
+      async () => {
+        disrupted = true;
+        await applyDisruption();
+      },
+    );
   }
 
-  const nextOp = stage === 'full-write-post-fsync'
-    ? storage.mutateTitle(id, () => ({ title: 'Competing Title', titleSource: 'custom' }))
-    : storage.saveHostOwnedSnapshot(id, {
-        gitRoot: root,
-        title: 'Display',
-        messages: [u0, a1, { role: 'user', content: 'competing append' }],
-      });
+  const nextOp = stage === 'rewind-post-fsync'
+    ? storage.rewind(id, firstUserEntry.id)
+    : stage === 'set-label-post-fsync'
+      ? storage.setLabel(id, firstUserEntry.id, 'label-1')
+      : stage === 'mutate-title-post-fsync' || stage === 'rename-retry'
+        ? storage.mutateTitle(id, () => ({ title: 'Competing Title', titleSource: 'custom' }))
+        : storage.saveHostOwnedSnapshot(id, {
+            gitRoot: root,
+            title: 'Display',
+            messages: [u0, a1, u1, { role: 'assistant', content: 'competing append' }],
+          });
 
   try {
     await expect(nextOp).rejects.toMatchObject({ name: 'SessionReadError', code: 'data_changed' });
@@ -2508,104 +2396,52 @@ it.each([
   }
 });
 
-it('matches cold read on equal-length in-place body edits during unsynced UI delta or synced snapshot fsync', async () => {
-  // Case A: unsynced UI delta must invalidate hotReadSnapshot so external equal-length edit is never reverted.
-  const idA = 'hot-equal-len-unsynced-ui';
-  const { storage: storageA, sessionsDir: dirA, mainPath: mainPathA } = await setup(idA);
-  const rootA = path.dirname(dirA);
+it('rejects equal-length in-place body edits during synced snapshot fsync and preserves disk content on retry', async () => {
+  const id = 'equal-len-synced-append';
+  const { storage, sessionsDir, mainPath } = await setup(id);
+  const root = path.dirname(sessionsDir);
   const startMsg: KodaXMessage = { role: 'user', content: 'start' };
-  await storageA.save(idA, {
-    gitRoot: rootA,
+  await storage.save(id, {
+    gitRoot: root,
     title: 'Display',
     messages: [startMsg],
     lineage: createSessionLineage([startMsg]),
   });
-  await storageA.saveHostOwnedSnapshot(idA, { gitRoot: rootA, title: 'Display', messages: [startMsg] });
-
-  const origAppendFile = fs.appendFile.bind(fs);
-  let mutatedUnsynced = false;
-  vi.spyOn(fs, 'appendFile').mockImplementation((async (filePath, content, options) => {
-    await origAppendFile(filePath, content, options as BufferEncoding);
-    if (!mutatedUnsynced && String(filePath) === mainPathA) {
-      mutatedUnsynced = true;
-      const raw = await fs.readFile(mainPathA, 'utf8');
-      await fs.writeFile(mainPathA, raw.replace('"start"', '"other"'), 'utf8');
-    }
-  }) as typeof fs.appendFile);
-  try {
-    await storageA.mutateUiHistory(
-      idA,
-      (history) => [...history, { type: 'info', text: 'mid-run ui' }],
-      { append: true, sync: false },
-    );
-  } finally {
-    vi.restoreAllMocks();
-  }
-  expect(mutatedUnsynced).toBe(true);
-
-  await storageA.saveHostOwnedSnapshot(
-    idA,
-    { gitRoot: rootA, title: 'Display', messages: [], errorMetadata: { lastError: 'note', lastErrorTime: 1, consecutiveErrors: 0 } },
-  );
-  const loadedA = (await new FileSessionStorage({ sessionsDir: dirA }).load(idA))!;
-  expect(loadedA.messages[0]?.content).toBe('other');
-
-  // Case B: equal-length in-place edit during synced appendSnapshot fsync must reject with data_changed and invalidate hot slot.
-  const idB = 'hot-equal-len-synced-append';
-  const { storage: storageB, sessionsDir: dirB, mainPath: mainPathB } = await setup(idB);
-  const rootB = path.dirname(dirB);
-  await storageB.save(idB, {
-    gitRoot: rootB,
-    title: 'Display',
-    messages: [startMsg],
-    lineage: createSessionLineage([startMsg]),
-  });
-  await storageB.saveHostOwnedSnapshot(idB, { gitRoot: rootB, title: 'Display', messages: [startMsg] });
 
   const origOpen = fs.open.bind(fs);
-  let mutatedSynced = false;
-  vi.spyOn(fs, 'open').mockImplementation((async (filePath, flags, mode) => {
-    const handle = await origOpen(filePath, flags, mode);
-    if (!mutatedSynced && String(filePath) === mainPathB && flags === 'r+') {
-      const origSync = handle.sync.bind(handle);
-      vi.spyOn(handle, 'sync').mockImplementation(async () => {
-        await origSync();
-        if (!mutatedSynced) {
-          mutatedSynced = true;
-          // Advance past filesystem timestamp tick so the external in-place edit changes mtimeNs.
-          await new Promise((resolve) => setTimeout(resolve, 25));
-          const raw = await fs.readFile(mainPathB, 'utf8');
-          const idx = raw.indexOf('"start"');
-          expect(idx).toBeGreaterThan(-1);
-          const extHandle = await origOpen(mainPathB, 'r+');
-          try {
-            await extHandle.write(Buffer.from('"other"'), 0, 7, Buffer.byteLength(raw.slice(0, idx), 'utf8'));
-            await extHandle.sync();
-          } finally {
-            await extHandle.close();
-          }
-        }
-      });
-    }
-    return handle;
-  }) as typeof fs.open);
+  const syncSpy = spyOnceAfterSync(
+    (fp, flags) => fp === mainPath && flags === 'r+',
+    async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const raw = await fs.readFile(mainPath, 'utf8');
+      const idx = raw.indexOf('"start"');
+      expect(idx).toBeGreaterThan(-1);
+      const extHandle = await origOpen(mainPath, 'r+');
+      try {
+        await extHandle.write(Buffer.from('"other"'), 0, 7, Buffer.byteLength(raw.slice(0, idx), 'utf8'));
+        await extHandle.sync();
+      } finally {
+        await extHandle.close();
+      }
+    },
+  );
 
   try {
-    await expect(storageB.saveHostOwnedSnapshot(idB, {
-      gitRoot: rootB,
+    await expect(storage.saveHostOwnedSnapshot(id, {
+      gitRoot: root,
       title: 'Display',
       messages: [startMsg, { role: 'assistant', content: 'reply' }],
     })).rejects.toMatchObject({ name: 'SessionReadError', code: 'data_changed' });
   } finally {
     vi.restoreAllMocks();
   }
-  expect(mutatedSynced).toBe(true);
-  await storageB.saveHostOwnedSnapshot(
-    idB,
-    { gitRoot: rootB, title: 'Display', messages: [], errorMetadata: { lastError: 'note', lastErrorTime: 2, consecutiveErrors: 0 } },
+  expect(syncSpy.triggered()).toBe(true);
+  await storage.saveHostOwnedSnapshot(
+    id,
+    { gitRoot: root, title: 'Display', messages: [], errorMetadata: { lastError: 'note', lastErrorTime: 2, consecutiveErrors: 0 } },
   );
-  const loadedB = (await new FileSessionStorage({ sessionsDir: dirB }).load(idB))!;
-  expect(loadedB.messages[0]?.content).toBe('other');
+  const loaded = (await new FileSessionStorage({ sessionsDir }).load(id))!;
+  expect(loaded.messages[0]?.content).toBe('other');
 });
 
 it.runIf(process.env.KODAX_HOST_STRESS === '1')('keeps append cost bounded through 200 script receipts', async () => {

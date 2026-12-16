@@ -9,8 +9,13 @@ function isTransientRenameError(error: unknown): boolean {
 }
 
 /** Atomically replaces `targetPath`; Windows refuses while a reader briefly holds it open. */
-export async function replaceFileWithRetry(tempPath: string, targetPath: string): Promise<void> {
+export async function replaceFileWithRetry(
+  tempPath: string,
+  targetPath: string,
+  beforeRetry?: () => Promise<void>,
+): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
+    if (attempt > 0 && beforeRetry !== undefined) await beforeRetry();
     try {
       await fs.rename(tempPath, targetPath);
       return;
