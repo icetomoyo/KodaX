@@ -42,7 +42,14 @@ it.each([
       };
       const request = { provider: this.name, model: args[4]?.modelOverride, reasoning: typeof args[3] === 'object' ? { enabled: args[3].enabled, effort: args[3].effort } : args[3] };
       // Identify the summary request itself; lifecycle delivery can lag the next Provider call.
+      const lastMessage = args[0].at(-1);
+      const lastMessageText = typeof lastMessage?.content === 'string'
+        ? lastMessage.content
+        : Array.isArray(lastMessage?.content)
+          ? lastMessage.content.map(block => ('text' in block && typeof block.text === 'string' ? block.text : '')).join('\n')
+          : '';
       if (args[4]?.ephemeralSuffix?.content.startsWith('CRITICAL COMPACTION MODE:')
+        || lastMessageText.includes('CRITICAL COMPACTION MODE:')
         || args[2].startsWith('You are a context summarization specialist.')) {
         summaryRequests.push(request);
         return { textBlocks: [{ type: 'text', text: 'Prior work context and the pending sample-file inspection.' }],

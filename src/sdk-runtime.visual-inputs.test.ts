@@ -140,14 +140,15 @@ it.each<{ restart: boolean; toolRead: boolean; batch: boolean; delivery: 'after_
     expect(['queued', 'submitted']).toContain((await accept(input)).state);
     await expect(accept({ ...input, text: 'Different intent.' })).rejects.toThrow(/intent/);
     if (failedDelivery) {
-      const save = FileSessionStorage.prototype.save;
+      const saveHostOwnedSnapshot = FileSessionStorage.prototype.saveHostOwnedSnapshot;
       let injected = false;
       const failure = failedDelivery === 'after'
-        ? vi.spyOn(FileSessionStorage.prototype, 'save').mockImplementation(async function (this: FileSessionStorage, id, data) {
-          await save.call(this, id, data);
+        ? vi.spyOn(FileSessionStorage.prototype, 'saveHostOwnedSnapshot').mockImplementation(async function (this: FileSessionStorage, id, data, options) {
+          const found = await saveHostOwnedSnapshot.call(this, id, data, options);
           if (data.messages.some(message => message.role === 'user' && message.inputId === input.inputId)) {
             injected = true; throw new Error('Delivery save ACK failed after commit.');
           }
+          return found;
         })
         : vi.spyOn(FileSessionStorage.prototype, 'appendSessionRecords').mockImplementation(async () => { injected = true; throw new Error('Delivery Run receipt unavailable.'); });
       release(); await runtime.runs.await(active.runId!);

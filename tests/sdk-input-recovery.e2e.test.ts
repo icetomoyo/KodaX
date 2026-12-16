@@ -407,8 +407,8 @@ it('rebinds only the original pending intent after its Main connection ends whil
     // Under one lease the two waiting inputs go to the next Run together, joined in queue order.
     expect(texts).toHaveLength(2);
     expect(texts[0]).toBe('Hold the first request.');
-    expect(texts[1]!.startsWith(original.text)).toBe(true);
-    expect(texts[1]!.endsWith(later.text)).toBe(true);
+    expect(texts[1]!.startsWith(original.text!)).toBe(true);
+    expect(texts[1]!.endsWith(later.text!)).toBe(true);
   } finally { await state.close(); }
 }, 120_000);
 

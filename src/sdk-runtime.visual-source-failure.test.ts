@@ -28,12 +28,12 @@ it('never publishes a provisional read receipt when its tool-result commit fails
     }
   }
   registerModelProvider('visual-failure', () => new Provider());
-  const save = FileSessionStorage.prototype.save;
-  const failure = vi.spyOn(FileSessionStorage.prototype, 'save').mockImplementation(function (this: FileSessionStorage, id, data) {
+  const saveHostOwnedSnapshot = FileSessionStorage.prototype.saveHostOwnedSnapshot;
+  const failure = vi.spyOn(FileSessionStorage.prototype, 'saveHostOwnedSnapshot').mockImplementation(function (this: FileSessionStorage, id, data, options) {
     if (data.messages.some(message => Array.isArray(message.content) && message.content.some(block => block.type === 'tool_result'))) {
       return Promise.reject(new Error('Injected tool result commit failure.'));
     }
-    return save.call(this, id, data);
+    return saveHostOwnedSnapshot.call(this, id, data, options);
   });
   const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'visual-failure', defaultModel: 'fixture' });
   try {
@@ -79,12 +79,12 @@ it.each([false, true])('recovers a committed Script leaf image after outer settl
     }
   }
   registerModelProvider('visual-leaf-failure', () => new Provider());
-  const save = FileSessionStorage.prototype.save;
-  const failure = vi.spyOn(FileSessionStorage.prototype, 'save').mockImplementation(function (this: FileSessionStorage, id, data) {
+  const saveHostOwnedSnapshot = FileSessionStorage.prototype.saveHostOwnedSnapshot;
+  const failure = vi.spyOn(FileSessionStorage.prototype, 'saveHostOwnedSnapshot').mockImplementation(function (this: FileSessionStorage, id, data, options) {
     if (data.extensionRecords?.some(record => record.extensionId === 'kodax.script' && record.type === 'cell.settled')) {
       return Promise.reject(new Error('Injected outer cell interruption.'));
     }
-    return save.call(this, id, data);
+    return saveHostOwnedSnapshot.call(this, id, data, options);
   });
   let runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'visual-leaf-failure', defaultModel: 'fixture' });
   try {

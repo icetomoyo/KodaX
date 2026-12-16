@@ -239,7 +239,9 @@ it('preserves Partner ceilings and Coder work modes across an independent Host p
       if (['failed', 'cancelled', 'unknown'].includes(output.state)) throw new Error(`Actor failed: ${output.state}`);
       return output.state === 'completed' ? output : undefined;
     });
-    expect(requests[before]!.tools!.map(tool => tool.function.name)).toContain('lsp_definition');
+    // FEATURE_337 K02 + LSP availability: on a workMode='agent' session without LSP,
+    // coding-only `lsp_definition` is filtered out while explicit `read` stays exposed.
+    expect(requests[before]!.tools!.map(tool => tool.function.name)).toEqual(['read']);
   } finally {
     client?.close(); await host?.close();
   }

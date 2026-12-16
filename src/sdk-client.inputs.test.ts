@@ -44,12 +44,13 @@ it('concurrent settings reads cannot reset draft settings during input promotion
   let release!: () => void;
   const paused = new Promise<void>(resolve => { entered = resolve; });
   const resume = new Promise<void>(resolve => { release = resolve; });
-  const save = FileSessionStorage.prototype.save;
-  const spy = vi.spyOn(FileSessionStorage.prototype, 'save').mockImplementation(async function (this: FileSessionStorage, id, data) {
-    await save.call(this, id, data);
-    if (id === promoting && data.messages.some(message => message.inputId === 'promoting-input')) {
+  const appendInput = FileSessionStorage.prototype.appendInputMessage;
+  const spy = vi.spyOn(FileSessionStorage.prototype, 'appendInputMessage').mockImplementation(async function (this: FileSessionStorage, id, entry) {
+    const found = await appendInput.call(this, id, entry);
+    if (id === promoting && entry.inputId === 'promoting-input') {
       entered(); await resume;
     }
+    return found;
   });
   const accepting = runtime.runs.acceptInput({ sessionId: promoting, inputId: 'promoting-input', text: 'Keep draft settings.' });
   let duringPromotion: Awaited<ReturnType<typeof runtime.sessions.getSettings>>;
@@ -231,12 +232,12 @@ it('rejects input persistence failure without starting a Provider or accepting t
   const session = await runtime.sessions.create({ title: '', projectPath: homeDir });
   await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
   const input = { sessionId: session.id, inputId: 'cannot-save', text: 'This must not run.' };
-  const originalSave = FileSessionStorage.prototype.save;
-  vi.spyOn(FileSessionStorage.prototype, 'save').mockImplementation(function (this: FileSessionStorage, id, data) {
-    if (id === session.id && data.messages.some((message) => message.content === input.text)) {
+  const originalAppend = FileSessionStorage.prototype.appendInputMessage;
+  vi.spyOn(FileSessionStorage.prototype, 'appendInputMessage').mockImplementation(function (this: FileSessionStorage, id, entry) {
+    if (id === session.id && entry.inputId === input.inputId) {
       return Promise.reject(new Error('Injected canonical input save failure'));
     }
-    return originalSave.call(this, id, data);
+    return originalAppend.call(this, id, entry);
   });
   await expect(runtime.runs.acceptInput(input)).rejects.toThrow('Injected canonical input save failure');
   expect(requests).toBe(0);

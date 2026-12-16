@@ -244,7 +244,12 @@ it.each(names)('settles the admitted %s call after cancellation and does not exe
   expect(result.status).toBe('cancelled');
   expect(result.receipts).toHaveLength(1);
   expect(result.receipts[0]?.name).toBe(name);
-  expect(result.receipts[0]?.result.content).toContain(name === 'changed_scope' ? 'Changed scope for' : 'Changed diff bundle');
+  if (name === 'changed_scope') {
+    expect(result.receipts[0]?.result.content).toContain('Changed scope for');
+  } else {
+    // changed_diff honors abortSignal inside git execution (e6360b620), matching native cancellation.
+    expect(String(result.receipts[0]?.result.content)).toMatch(/Changed diff bundle|aborted/i);
+  }
   expect(stableScope(String(result.receipts[0]?.result.content))).toBe(stableScope(String(baseline.get('native-cancelled'))));
   expect(admitted).toHaveBeenCalledOnce();
   expect(ended).toHaveBeenCalledOnce();

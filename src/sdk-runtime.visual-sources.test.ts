@@ -45,13 +45,15 @@ it.each(cases)('reads, discovers exact history IDs and inspects immutable bytes:
   const wires: unknown[] = [];
   let ids: string[] = []; let turn = 0; let leafReceiptPinned = false; let lookup = '';
   let history: { observationId: string; sourceKey: string }[] = [];
-  const save = FileSessionStorage.prototype.save;
-  const saveSpy = vi.spyOn(FileSessionStorage.prototype, 'save').mockImplementation(async function (this: FileSessionStorage, id, data) {
-    await save.call(this, id, data);
-    if (workMode === 'script' && !leafReceiptPinned && data.extensionRecords?.some(record => record.extensionId === 'kodax.script' && record.type === 'call.settled')) {
-      leafReceiptPinned = data.extensionRecords.some(record => record.extensionId === 'kodax.visual' && record.type === 'observation');
+  const appendSessionRecords = FileSessionStorage.prototype.appendSessionRecords;
+  const saveSpy = vi.spyOn(FileSessionStorage.prototype, 'appendSessionRecords').mockImplementation(async function (this: FileSessionStorage, id, records) {
+    const found = await appendSessionRecords.call(this, id, records);
+    if (workMode === 'script' && !leafReceiptPinned && records.some(record => record.extensionId === 'kodax.script' && record.type === 'call.settled')) {
+      const current = await this.load(id);
+      leafReceiptPinned = current?.extensionRecords?.some(record => record.extensionId === 'kodax.visual' && record.type === 'observation') === true;
       await writeFile(firstPath, other);
     }
+    return found;
   });
   registerModelProvider('visual-source-fixture', () => {
     const provider = createCustomProvider({ name: 'visual-source-fixture', protocol, model: 'fixture', baseUrl: 'https://visual-source.invalid',

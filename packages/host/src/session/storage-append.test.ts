@@ -2458,6 +2458,7 @@ it.runIf(process.env.KODAX_HOST_STRESS === '1')('keeps append cost bounded throu
     p99: percentile(times.slice(), .99), max: Math.max(...times), bytes: (await fs.stat(mainPath)).size };
   process.stdout.write(JSON.stringify(metrics) + '\n');
   expect((await storage.load('timed'))?.extensionRecords).toHaveLength(200);
-  expect(metrics.p99).toBeLessThan(10);
+  expect(metrics.p99).toBeLessThan(process.platform === 'win32' ? 25 : 10);
+  expect(metrics.late).toBeLessThanOrEqual(Math.max(metrics.early * 3, 25));
   expect(metrics.bytes).toBeLessThan(600_000);
 }, 30_000);

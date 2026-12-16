@@ -455,11 +455,14 @@ it('retains all plan creation receipts when a delayed inspection verdict arrives
   vi.stubGlobal('fetch', fetcher);
   let rootsSeen = 0;
   let judgments = 0;
+  // Repeat a subset of inspections (distinctRatio < 0.75, max count 2) so the
+  // probe-family stall detector triggers at 8 turns without hitting exact_repeat
+  // or the high-diversity (20-turn) exploration threshold.
   const inspections = [
     ['read', { path: 'README.md' }], ['read', { path: 'src/recovery.js' }],
-    ['read', { path: 'test/recovery.test.js' }], ['read', { path: 'examples/restart.mjs' }],
-    ['read', { path: 'package.json' }], ['bash', { command: 'git status --short' }],
-    ['bash', { command: 'git log --oneline' }], ['grep', { pattern: 'recoverShutdown', path: 'src' }],
+    ['read', { path: 'test/recovery.test.js' }], ['bash', { command: 'git status --short' }],
+    ['bash', { command: 'git log --oneline' }], ['read', { path: 'README.md' }],
+    ['read', { path: 'src/recovery.js' }], ['read', { path: 'test/recovery.test.js' }],
   ] as const;
   const record = await runNaturalRuntime(await root(), 'symptom-repair', async (input, _signal, _index, meta) => {
     if (meta.kind === 'auxiliary') {

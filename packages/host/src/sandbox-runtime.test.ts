@@ -34,6 +34,7 @@ import {
 } from './windows-native-artifacts.js';
 import { resolveWindowsSandboxV2Executable } from './windows-sandbox-v2.js';
 import { SandboxSetupError, type WindowsElevatedRequest } from './windows-elevated-setup.js';
+import { windowsSandboxSetupReadRoots } from './sandbox/workspace-policy.js';
 import { installWindowsSandbox, uninstallWindowsSandbox } from '@anthropic-ai/sandbox-runtime';
 
 const capturedBrokerRequests = vi.hoisted(
@@ -4654,9 +4655,9 @@ describe.runIf(process.platform === 'win32')('Windows v2 account cutover', () =>
       });
       expect(setupRequests[0]?.setupMarkerPath).toBe(cutoverMarkerFile());
       expect(setupRequests[0]?.setupMarkerSha256).toMatch(/^[0-9a-f]{64}$/);
-      expect(setupRequests[0]?.readRoots.some((root) => (
-        isPathInside(root, path.dirname(process.execPath))
-      ))).toBe(true);
+      const expectedSetupReadRoots = windowsSandboxSetupReadRoots();
+      expect(setupRequests[0]?.readRoots).toEqual(expectedSetupReadRoots);
+      expect(setupRequests[0]?.readRoots.length).toBeGreaterThan(0);
       expect(setupRequests[0]?.writeRoots).toEqual([]);
       expect(capturedSyncSpawns.some(({ args }) => args[0] === '__setup-acl-roots')).toBe(false);
       expect(capturedSyncSpawns.filter(({ args }) => (

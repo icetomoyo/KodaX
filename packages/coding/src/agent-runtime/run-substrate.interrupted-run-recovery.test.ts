@@ -13,6 +13,7 @@ import type {
 } from '@kodax-ai/llm';
 
 import type { KodaXInterruptedRunEvidence } from '../types.js';
+import { awaitNoteWork } from '../memory/note-work-queue.js';
 import { runSubstrate } from './run-substrate.js';
 
 const PROVIDER_NAME = 'sa-interrupted-run-recovery-test';
@@ -87,7 +88,8 @@ describe('runSubstrate interrupted-run recovery', { timeout: 30_000 }, () => {
     registerModelProvider(PROVIDER_NAME, () => new RecordingProvider());
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await awaitNoteWork(5_000);
     delete process.env[API_KEY_ENV];
     clearRuntimeModelProviders();
   });

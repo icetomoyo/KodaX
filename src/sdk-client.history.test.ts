@@ -225,28 +225,18 @@ it.each(['page', 'entry'] as const)('reads a prepared history %s across the next
   const earlier = await runtime.sessions.readHistory(sessionId);
   const earlierEntry = await runtime.sessions.readHistoryEntry(sessionId, earlier.items[0]!.id);
   let terminal = false;
-  let checkpointWrite = false;
   let release!: () => void;
   let entered!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const writing = new Promise<void>(resolve => { entered = resolve; });
   const subscription = runtime.events.subscribe({ sessionId, type: ['run.completed'] }, () => { terminal = true; });
   const mutate = FileSessionStorage.prototype.mutateUiHistory;
-  const mutateSpy = vi.spyOn(FileSessionStorage.prototype, 'mutateUiHistory').mockImplementation(async function (this: FileSessionStorage, id, mutation) {
-    try {
-      return await mutate.call(this, id, (history, data) => {
-        if (id === sessionId && terminal) checkpointWrite = true;
-        return mutation(history, data);
-      });
-    } finally { checkpointWrite = false; }
-  });
-  const rename = fs.rename;
-  const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-    if (checkpointWrite && String(to).endsWith(`${sessionId}.jsonl`)) {
+  const mutateSpy = vi.spyOn(FileSessionStorage.prototype, 'mutateUiHistory').mockImplementation(async function (this: FileSessionStorage, id, mutation, options) {
+    if (id === sessionId && terminal) {
       entered();
       await gate;
     }
-    return rename(from, to);
+    return mutate.call(this, id, mutation, options);
   });
   type ReadOutcome = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: unknown };
   let reading: Promise<ReadOutcome> | undefined;
@@ -280,7 +270,6 @@ it.each(['page', 'entry'] as const)('reads a prepared history %s across the next
     release();
     await Promise.allSettled(reading ? [reading] : []);
     subscription.close();
-    renameSpy.mockRestore();
     mutateSpy.mockRestore();
   }
 });

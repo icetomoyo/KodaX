@@ -279,30 +279,29 @@ it('waits for the completed run display checkpoint before opening a transcript b
   }
 }, 60_000);
 
-it('asks to append display checkpoints during a Run and rewrites once it ends', async () => {
+it('asks to append unsynced display checkpoints during a Run and fsyncs once it ends', async () => {
   const session = await runtime.sessions.create({ title: '', projectPath: homeDir });
   await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
   let release = () => {};
   holdStream = new Promise<void>(resolve => { release = resolve; });
-  const modes: boolean[] = [];
+  const calls: Array<{ readonly append: boolean; readonly sync: boolean }> = [];
   const original = FileSessionStorage.prototype.mutateUiHistory;
   const checkpoint = vi.spyOn(FileSessionStorage.prototype, 'mutateUiHistory').mockImplementation(async function (this: FileSessionStorage, id, mutation, options) {
-    modes.push(options?.append === true);
+    calls.push({ append: options?.append === true, sync: options?.sync === true });
     return original.call(this, id, mutation, options);
   });
   try {
     const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'held', text: 'Ask round 1' });
-    await expect.poll(() => modes.length, { timeout: 10_000 }).toBeGreaterThan(0);
-    expect(modes).not.toContain(false);
+    await expect.poll(() => calls.length, { timeout: 10_000 }).toBeGreaterThan(0);
+    expect(calls.every(call => call.append && !call.sync)).toBe(true);
     release();
     await runtime.runs.await(accepted.runId!);
     await runtime.sessions.transcript(session.id);
-    expect(modes.at(-1)).toBe(false);
+    expect(calls.at(-1)).toEqual({ append: true, sync: true });
     const sessionsDir = path.join(homeDir, '.kodax', 'sessions');
     const file = (await readdir(sessionsDir, { recursive: true })).find(name => name.endsWith(`${session.id}.jsonl`));
     if (file === undefined) throw new Error('Session file not found.');
     const content = await readFile(path.join(sessionsDir, file), 'utf8');
-    expect(content).not.toContain('uiHistoryTail');
     expect(content).toContain('REPLY 1');
   } finally {
     release();

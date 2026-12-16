@@ -180,7 +180,7 @@ afterEach(() => {
 describe('packaged Electron daemon environment probe', () => {
   it('awaits event subscription readiness before launching parallel Runtime runs', () => {
     const subscriptionBarrier = fixtureSource.indexOf(
-      'await Promise.all([...permissionSubscriptions, ...sandboxSubscriptions]',
+      'await Promise.all(sessions.map((session) => client.observeSession(',
     );
     const parallelRunStart = fixtureSource.indexOf('const runQuery = async (index) =>');
 
@@ -189,9 +189,9 @@ describe('packaged Electron daemon environment probe', () => {
   });
 
   it('waits for the exact sandbox observation after each parallel Run result', () => {
-    const resultSettlement = fixtureSource.indexOf('const completed = await handle.result;');
+    const resultSettlement = fixtureSource.indexOf("const { run: completed } = await client.call('run.wait',");
     const observationSettlement = fixtureSource.indexOf(
-      'await waitForAppliedSandboxObservation(handle.runId);',
+      'await verifyAppliedSandboxObservation(session.id, input.runId);',
     );
 
     expect(resultSettlement).toBeGreaterThan(0);

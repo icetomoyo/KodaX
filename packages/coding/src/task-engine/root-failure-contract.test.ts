@@ -10,6 +10,7 @@ import {
 import {
   KodaXClient, createDefaultCodingAgent, createKodaXTaskRunner, runKodaX, runManagedTask, startKodaX,
 } from '../index.js';
+import { awaitNoteWork } from '../memory/note-work-queue.js';
 import type { KodaXOptions, KodaXResult } from '../types.js';
 
 // Expected outcomes of a root Run settle as a result on every public entry, so
@@ -83,6 +84,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await awaitNoteWork(5_000);
   clearRuntimeModelProviders(); setAgentConfigHome(undefined); vi.unstubAllEnvs();
   await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });

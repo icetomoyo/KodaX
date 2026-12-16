@@ -99,12 +99,15 @@ describe('CAP-077: runToolDispatch — non-bash parallelization', () => {
       },
     };
 
+    // Filesystem tools (read/grep/edit) share a 2-slot heavy I/O budget in
+    // tool-budget.ts; pairing two heavy tools with a non-heavy non-bash tool
+    // proves parallel dispatch of 3 non-bash tools without tripping the heavy cap.
     const resultMap = await runToolDispatch({
-      toolBlocks: [tool('a', 'read'), tool('b', 'grep'), tool('c', 'edit')],
+      toolBlocks: [tool('a', 'read'), tool('b', 'grep'), tool('c', 'write')],
       events,
       ctx: makeCtx(),
       runtimeSessionState: freshState(),
-      activeToolNames: ['read', 'grep', 'edit'],
+      activeToolNames: ['read', 'grep', 'write'],
       abortSignal: undefined,
     });
 

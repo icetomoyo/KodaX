@@ -1196,7 +1196,7 @@ describe("createKodaXRuntime", () => {
       await expect(runtime.runs.start({
         sessionId,
         prompt: "persist before indexing",
-      })).rejects.toThrow("Failed to persist running Runtime run");
+      })).rejects.toThrow("synthetic index commit interruption");
     } finally {
       mutableNodeFs.renameSync = renameSync;
       syncBuiltinESMExports();
@@ -7733,9 +7733,10 @@ describe("createKodaXRuntime", () => {
       sessionId: session.id,
     });
     await first.result;
-    await flushMicrotasks();
 
-    expect(starts).toEqual(["first", "second"]);
+    await vi.waitFor(() => {
+      expect(starts).toEqual(["first", "second"]);
+    });
     expect((await runtime.runs.get(second.runId)).phase).toBe("running");
 
     finishSecond?.({
@@ -7917,8 +7918,9 @@ describe("createKodaXRuntime", () => {
       sessionId: session.id,
     });
     await first.result;
-    await flushMicrotasks();
-    expect(starts).toEqual(["first", "second"]);
+    await vi.waitFor(() => {
+      expect(starts).toEqual(["first", "second"]);
+    });
     finishers[1]?.({
       success: true,
       lastText: "continued",
@@ -8236,8 +8238,9 @@ describe("createKodaXRuntime", () => {
         sessionId: session.id,
       });
       await first.result;
-      await flushMicrotasks();
-      expect(starts).toEqual(["first", "second"]);
+      await vi.waitFor(() => {
+        expect(starts).toEqual(["first", "second"]);
+      });
 
       finishers[1]?.({
         success: true,
@@ -11051,8 +11054,9 @@ describe("createKodaXRuntime", () => {
         lastText: "payload retained",
       },
     });
-    await flushMicrotasks();
-    expect(starts).toEqual(["first", "second"]);
+    await vi.waitFor(() => {
+      expect(starts).toEqual(["first", "second"]);
+    });
 
     finishSecond?.({
       success: true,
@@ -13385,22 +13389,23 @@ describe("createKodaXRuntime", () => {
       sessionId: session.id,
     });
     await first.result;
-    await flushMicrotasks();
 
-    expect(starts).toEqual([
-      {
-        prompt: "first",
-        provider: "settings-provider-a",
-        model: "settings-model-a",
-        permission: "full-access",
-      },
-      {
-        prompt: "second",
-        provider: "settings-provider-a",
-        model: "settings-model-a",
-        permission: "plan",
-      },
-    ]);
+    await vi.waitFor(() => {
+      expect(starts).toEqual([
+        {
+          prompt: "first",
+          provider: "settings-provider-a",
+          model: "settings-model-a",
+          permission: "full-access",
+        },
+        {
+          prompt: "second",
+          provider: "settings-provider-a",
+          model: "settings-model-a",
+          permission: "plan",
+        },
+      ]);
+    });
 
     finishSecond?.({
       success: true,

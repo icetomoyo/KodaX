@@ -110,12 +110,12 @@ it.each(cells)('admits MCP typed bytes with exact call ordinals, permission and 
       const failingSession = await runtime.sessions.create({ projectPath: homeDir });
       await runtime.sessions.updateSettings(failingSession.id, { permissionMode: 'full-access', workMode: 'coding', toolMode: 'direct' });
       await writeFile(source, png); resourceMode = false; fallbackMode = false; restored = false; turn = 0;
-      const save = FileSessionStorage.prototype.save;
-      const failure = vi.spyOn(FileSessionStorage.prototype, 'save').mockImplementation(function (this: FileSessionStorage, id, data) {
+      const saveHostOwnedSnapshot = FileSessionStorage.prototype.saveHostOwnedSnapshot;
+      const failure = vi.spyOn(FileSessionStorage.prototype, 'saveHostOwnedSnapshot').mockImplementation(function (this: FileSessionStorage, id, data, options) {
         if (id === failingSession.id && data.messages.some(message => Array.isArray(message.content) && message.content.some(block => block.type === 'tool_result'))) {
           return Promise.reject(new Error('MCP canonical result commit failed'));
         }
-        return save.call(this, id, data);
+        return saveHostOwnedSnapshot.call(this, id, data, options);
       });
       try {
         const failed = await runtime.runs.acceptInput({ sessionId: failingSession.id, inputId: 'failed-result', text: 'Receive the typed MCP images.' });

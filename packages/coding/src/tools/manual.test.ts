@@ -41,7 +41,7 @@ describe('FEATURE_218 kodax_manual tool', () => {
     const out = await toolKodaxManual({ topic: 'extensions' }, ctx);
     expect(out).toContain('# Extensions');
     expect(out).toContain('~/.kodax/extensions');
-    expect(out).toContain('--extension <path>');
+    expect(out).toContain('extensions list|add|remove|reload');
     expect(out).toContain('/reload');
   });
 

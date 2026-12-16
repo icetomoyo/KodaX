@@ -13,6 +13,7 @@ import { runWithProviderCredential, type KodaXBaseProvider, type KodaXMessage } 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createProviderJudge, finishNoteRun, scheduleNoteRunFinish, type NoteRunFinish } from './note-reflection-job.js';
+import { awaitNoteWork } from './note-work-queue.js';
 import { REFLECT_TOOL_NAME } from './note-reflection.js';
 import { resolveNotePlace } from './note-memory.js';
 import type { KodaXOptions } from '../types.js';
@@ -25,10 +26,11 @@ beforeEach(() => {
   cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'note-job-cwd-'));
   setAgentConfigHome(home);
 });
-afterEach(() => {
+afterEach(async () => {
+  await awaitNoteWork(5_000);
   setAgentConfigHome(undefined);
-  fs.rmSync(home, { recursive: true, force: true });
-  fs.rmSync(cwd, { recursive: true, force: true });
+  fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 const CORRECTION = 'No, in this repo tests must be run with `make check-fast`, bare npm test skips the setup.';

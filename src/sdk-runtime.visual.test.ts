@@ -129,10 +129,10 @@ it('does not acknowledge an image when its canonical receipt save fails', async 
   const source = path.join(homeDir, 'input.png');
   await writeFile(source, await new Jimp({ width: 2, height: 2, color: 0x00ff00ff }).getBuffer('image/png'));
   const runtime = await createKodaXRuntime({ homeDir, mode: 'embedded', defaultProvider: 'anthropic' });
-  const save = FileSessionStorage.prototype.save;
-  const failure = vi.spyOn(FileSessionStorage.prototype, 'save').mockImplementation(function (this: FileSessionStorage, id, data) {
-    if (data.extensionRecords?.some(record => record.extensionId === 'kodax.visual')) return Promise.reject(new Error('Injected canonical save failure.'));
-    return save.call(this, id, data);
+  const appendInputMessage = FileSessionStorage.prototype.appendInputMessage;
+  const failure = vi.spyOn(FileSessionStorage.prototype, 'appendInputMessage').mockImplementation(function (this: FileSessionStorage, id, input) {
+    if (input.extensionRecords?.some(record => record.extensionId === 'kodax.visual')) return Promise.reject(new Error('Injected canonical save failure.'));
+    return appendInputMessage.call(this, id, input);
   });
   try {
     const session = await runtime.sessions.create({ projectPath: homeDir, draft: true });

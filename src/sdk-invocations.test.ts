@@ -301,10 +301,10 @@ it('does not execute dynamic Skill context if saving its accepted user input fai
   const projectRoot = await seedSkillProject();
   const runtime = await createKodaXRuntime({ homeDir: projectRoot, sharedDaemonHost: true, defaultProvider: 'anthropic' });
   const shell = vi.spyOn(coding, 'toolBash').mockResolvedValue('Unexpected execution');
-  const save = FileSessionStorage.prototype.save;
-  const saveSpy = vi.spyOn(FileSessionStorage.prototype, 'save').mockImplementation(async function (this: FileSessionStorage, id, data) {
-    if (data.messages.some(message => message.inputId === 'unsaved-skill')) throw new Error('Injected input write failure');
-    return save.call(this, id, data);
+  const appendInput = FileSessionStorage.prototype.appendInputMessage;
+  const saveSpy = vi.spyOn(FileSessionStorage.prototype, 'appendInputMessage').mockImplementation(async function (this: FileSessionStorage, id, entry) {
+    if (entry.inputId === 'unsaved-skill') throw new Error('Injected input write failure');
+    return appendInput.call(this, id, entry);
   });
   try {
     const session = await runtime.sessions.create({ projectPath: projectRoot });
