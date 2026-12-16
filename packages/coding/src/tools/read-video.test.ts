@@ -85,7 +85,7 @@ describe('FEATURE_338 MV03: toolRead video branch', () => {
     baseCtx = {
       backups: new Map(),
       gitRoot: tempDir,
-      workingDir: tempDir,
+      executionCwd: tempDir,
     };
   });
 

@@ -559,7 +559,10 @@ it('restores committed omissions across reloaded Run messages per (sessionId, pr
   // Run 1 omits only call-old and user.png, then succeeds and commits.
   const run1Messages = makeMessages();
   const run1State = createTextRecoveryState(sessionId);
-  const oldImg = ((run1Messages[0]!.content as Array<{ content: unknown[] }>)[0]!.content[0]) as Extract<KodaXMessage['content'][number], { type: 'image' }>;
+  const oldToolResult = Array.isArray(run1Messages[0]!.content) ? run1Messages[0]!.content[0] : undefined;
+  const oldImg = (oldToolResult && oldToolResult.type === 'tool_result' && Array.isArray(oldToolResult.content)
+    ? oldToolResult.content[0]
+    : undefined) as Extract<KodaXMessage['content'][number], { type: 'image' }>;
   const userImg = (run1Messages[2]!.content as Array<unknown>)[1] as Extract<KodaXMessage['content'][number], { type: 'image' }>;
   run1State.omitted.set(oldImg, '[Omitted old dup]');
   run1State.omitted.set(userImg, '[Omitted user img]');
@@ -598,10 +601,11 @@ it('explicitly disables thinking via effort=none when the reasoning profile supp
   const { input, complete } = setup({ action: 'repair_tool_history' });
   input.messages = [{ role: 'assistant', content: [] }];
   vi.spyOn(input.provider, 'getReasoningProfile').mockReturnValue({
+    effortStrategy: 'openai-chat-effort',
     supportsDisabledThinking: true,
     supportedEfforts: [
-      { value: 'none', label: 'Off' },
-      { value: 'high', label: 'High' },
+      { value: 'none', description: 'Off' },
+      { value: 'high', description: 'High' },
     ],
   });
   input.reasoning = { enabled: true, effort: 'high' };
@@ -618,11 +622,12 @@ it('bounds text_diagnosis maxOutputTokens with thinking headroom for always-thin
   const { input, complete } = setup({ action: 'repair_tool_history' });
   input.messages = [{ role: 'assistant', content: [] }];
   vi.spyOn(input.provider, 'getReasoningProfile').mockReturnValue({
+    effortStrategy: 'openai-chat-effort',
     supportsDisabledThinking: false,
     localRejectEfforts: ['none'],
     supportedEfforts: [
-      { value: 'low', label: 'Low' },
-      { value: 'high', label: 'High' },
+      { value: 'low', description: 'Low' },
+      { value: 'high', description: 'High' },
     ],
   });
   input.reasoning = { enabled: true, effort: 'high' };

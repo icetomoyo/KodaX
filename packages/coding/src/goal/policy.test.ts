@@ -13,7 +13,7 @@ import {
 const FIXED_NOW = Date.parse('2026-12-11T00:00:00Z');
 
 function createEmptySessionLineage(): KodaXSessionLineage {
-  return { version: 1, activeEntryId: null, entries: [] };
+  return { version: 2, activeEntryId: null, entries: [] };
 }
 
 describe('buildUpdatedGoal', () => {

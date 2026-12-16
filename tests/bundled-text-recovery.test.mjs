@@ -109,7 +109,7 @@ for (const mode of ['artifact-registration-failed', 'recovery-unavailable']) {
         ]) {
           const file = output.match(new RegExp(`${stream} recovery: ([^\\r\\n]+)`))?.[1];
           assert.ok(file, `Missing ${stream} reference in receipt: ${output}`);
-          assert.equal(path.dirname(path.resolve(file)), recovery);
+          assert.equal(path.dirname(path.resolve(file)), path.join(recovery, 'bash-capture'));
           const captured = await readFile(file, 'utf8');
           for (const sentinel of sentinels) assert.ok(captured.includes(sentinel));
           assert.match(captured, /KODAX_CAPTURE_COMPLETE/);

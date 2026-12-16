@@ -1,21 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createAgent } from './agent.js';
+import type { OutputGuardrail } from './guardrail.js';
 import { Runner } from './runner.js';
+import type { RunnableTool } from './runner-tool-loop.js';
 
 describe('Runner wrapUpRun circuit-breaker synthesis turn', () => {
   it('runs a single wrap-up turn when beforeTool returns wrapUpRun and strips any hallucinated tool calls', async () => {
     const execute = vi.fn(async () => ({ content: 'ok' }));
+    const inspectTool: RunnableTool = {
+      name: 'inspect',
+      description: 'Inspect target',
+      input_schema: { type: 'object', properties: {} },
+      execute,
+    };
     const agent = createAgent({
       name: 'wrap-up-agent',
       instructions: 'Investigate and answer.',
-      tools: [
-        {
-          name: 'inspect',
-          description: 'Inspect target',
-          input_schema: { type: 'object', properties: {} },
-          execute,
-        },
-      ],
+      tools: [inspectTool],
     });
 
     const wrapUpEvents: Array<{ active: boolean; kind?: string; reason?: string }> = [];
@@ -70,17 +71,16 @@ describe('Runner wrapUpRun circuit-breaker synthesis turn', () => {
   });
 
   it('returns empty output with wrappedUpByTool when maxTotalIterations prevents running the wrap-up turn', async () => {
+    const inspectTool: RunnableTool = {
+      name: 'inspect',
+      description: 'Inspect target',
+      input_schema: { type: 'object', properties: {} },
+      execute: async () => ({ content: 'ok' }),
+    };
     const agent = createAgent({
       name: 'capped-wrap-up-agent',
       instructions: 'Investigate.',
-      tools: [
-        {
-          name: 'inspect',
-          description: 'Inspect target',
-          input_schema: { type: 'object', properties: {} },
-          execute: async () => ({ content: 'ok' }),
-        },
-      ],
+      tools: [inspectTool],
     });
 
     const result = await Runner.run(agent, 'Check', {
@@ -109,18 +109,22 @@ describe('Runner wrapUpRun circuit-breaker synthesis turn', () => {
       action: 'rewrite' as const,
       payload: { role: 'assistant' as const, content: 'Guardrail-checked wrap-up synthesis.' },
     }));
+    const outputGuardrail: OutputGuardrail = {
+      kind: 'output',
+      name: 'rewrite-output',
+      check: guardrailCheck,
+    };
+    const inspectTool: RunnableTool = {
+      name: 'inspect',
+      description: 'Inspect target',
+      input_schema: { type: 'object', properties: {} },
+      execute: async () => ({ content: 'ok' }),
+    };
     const agent = createAgent({
       name: 'budget-edge-wrap-up-agent',
       instructions: 'Investigate.',
-      guardrails: [{ kind: 'output', name: 'rewrite-output', check: guardrailCheck }],
-      tools: [
-        {
-          name: 'inspect',
-          description: 'Inspect target',
-          input_schema: { type: 'object', properties: {} },
-          execute: async () => ({ content: 'ok' }),
-        },
-      ],
+      guardrails: [outputGuardrail],
+      tools: [inspectTool],
     });
 
     let turn = 0;
@@ -155,17 +159,16 @@ describe('Runner wrapUpRun circuit-breaker synthesis turn', () => {
 
   it('preserves user input admitted during a wrapUpRun tool batch without cancelling the circuit-breaker wrap-up turn', async () => {
     const execute = vi.fn(async () => ({ content: 'ok' }));
+    const inspectTool: RunnableTool = {
+      name: 'inspect',
+      description: 'Inspect target',
+      input_schema: { type: 'object', properties: {} },
+      execute,
+    };
     const agent = createAgent({
       name: 'steering-wrap-up-agent',
       instructions: 'Investigate.',
-      tools: [
-        {
-          name: 'inspect',
-          description: 'Inspect target',
-          input_schema: { type: 'object', properties: {} },
-          execute,
-        },
-      ],
+      tools: [inspectTool],
     });
 
     const wrapUpStates: boolean[] = [];

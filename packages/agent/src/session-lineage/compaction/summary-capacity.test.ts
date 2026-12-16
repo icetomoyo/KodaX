@@ -344,7 +344,7 @@ describe('bounded summary requests', () => {
 
     const result = await compact(
       messages,
-      { enabled: true, triggerPercent: 50, keepRecentTokens: 0 },
+      { enabled: true, triggerPercent: 50 },
       provider,
       16_384,
       undefined,

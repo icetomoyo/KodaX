@@ -89,7 +89,6 @@ jobs:
         run: npm run build:bundle
 
       - name: Multi-session Host latency and Script journal regression
-        if: matrix.gates
         timeout-minutes: 8
         env:
           KODAX_HOST_STRESS: '1'
@@ -425,7 +424,6 @@ jobs:
           -t "does not become ready before initial A2A reconciliation completes|concurrent launchers refresh a real idle older Host|explicitly makes it persistent|A2A serving inside|self-stops"
 
       - name: Multi-session Host latency and Script journal regression
-        if: matrix.gates
         timeout-minutes: 8
         env:
           KODAX_HOST_STRESS: '1'
@@ -678,8 +676,8 @@ jobs:
           [ "$cli_ver" = "$version" ] || { echo "CLI version mismatch: ${cli_ver} != ${version}" >&2; exit 1; }
           node --input-type=module -e "
             import { ensureKodaXHostClient } from '@kodax-ai/kodax/client';
-            import { createKodaXRuntime } from '@kodax-ai/kodax/runtime';
-            if (typeof ensureKodaXHostClient !== 'function' || typeof createKodaXRuntime !== 'function') {
+            import { createKodaXHost } from '@kodax-ai/kodax/runtime';
+            if (typeof ensureKodaXHostClient !== 'function' || typeof createKodaXHost !== 'function') {
               throw new Error('Missing expected public SDK exports from packed tarball');
             }
           "

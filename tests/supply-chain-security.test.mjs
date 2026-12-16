@@ -142,6 +142,12 @@ test('CI and Release workflows disable dependency install scripts on every npm c
   assert.match(allRuns, /npm approve-scripts --allow-scripts-pending/, 'npm-12-compat job must assert empty pending install scripts');
   assert.match(allRuns, /scripts\/release\.mjs --skip-build --pack-only/, 'npm-12-compat job must pack the tarball via scripts/release.mjs');
   assert.match(allRuns, /npm install[^\n]*--ignore-scripts/, 'npm-12-compat job must test clean consumer install with --ignore-scripts');
+  assert.match(allRuns, /createKodaXHost/, 'npm-12-compat consumer smoke must verify v2 createKodaXHost export');
+  assert.doesNotMatch(allRuns, /createKodaXRuntime/, 'npm-12-compat consumer smoke must not import removed createKodaXRuntime');
+  const electronStress = (ci.jobs?.['packaged-electron-daemon']?.steps ?? [])
+    .find((step) => step?.name === 'Multi-session Host latency and Script journal regression');
+  assert.ok(electronStress, 'packaged-electron-daemon must keep the multi-session stress regression step');
+  assert.equal(electronStress.if, undefined, 'non-matrix packaged-electron-daemon step must not guard on matrix.gates');
 });
 
 test('OIDC npm publication permissions and guards are strictly job-scoped and tokenless', () => {
@@ -179,4 +185,6 @@ test('OIDC npm publication permissions and guards are strictly job-scoped and to
   assert.match(publishRuns, /--expected-tag=/, 'publish-npm must verify tag/version equality via --expected-tag');
   assert.match(publishRuns, /--tarball-dir=/, 'publish-npm must publish the verified npm-package artifact via --tarball-dir');
   assert.match(publishRuns, /npm audit signatures/, 'publish-npm must verify published signatures/provenance after publish');
+  assert.match(publishRuns, /createKodaXHost/, 'publish-npm consumer smoke must verify v2 createKodaXHost export');
+  assert.doesNotMatch(publishRuns, /createKodaXRuntime/, 'publish-npm consumer smoke must not import removed createKodaXRuntime');
 });

@@ -3330,6 +3330,8 @@ describe("createKodaXRuntime", () => {
             summary: "Auto summary",
             tokensBefore: 20_000,
             tokensAfter: 2_000,
+            entriesRemoved: 10,
+            reason: "automatic_compaction",
             memorySeed: rawSeed,
           },
           memorySeed: rawSeed,

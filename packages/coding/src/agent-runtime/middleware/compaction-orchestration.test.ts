@@ -54,6 +54,7 @@ describe('P1-3 compaction-orchestration permanent error circuit breaker', () => 
 
     const first = await tryIntelligentCompact({
       messages,
+      systemPrompt: '',
       needsCompact: true,
       compactConsecutiveFailures: 0,
       compactionConfig: { enabled: true, triggerPercent: 75 },
@@ -70,6 +71,7 @@ describe('P1-3 compaction-orchestration permanent error circuit breaker', () => 
     // Second invocation with updated counter must be skipped by the tripped breaker.
     const second = await tryIntelligentCompact({
       messages,
+      systemPrompt: '',
       needsCompact: true,
       compactConsecutiveFailures: first.nextCompactConsecutiveFailures,
       compactionConfig: { enabled: true, triggerPercent: 75 },
@@ -94,6 +96,7 @@ describe('P1-3 compaction-orchestration permanent error circuit breaker', () => 
 
     const first = await tryIntelligentCompact({
       messages,
+      systemPrompt: '',
       needsCompact: true,
       compactConsecutiveFailures: 0,
       compactionConfig: { enabled: true, triggerPercent: 75 },

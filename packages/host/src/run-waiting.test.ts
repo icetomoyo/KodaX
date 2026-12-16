@@ -147,6 +147,7 @@ describe('Host waiting reason/detail, stall terminal codes, and compactionFailur
         {
           outcome: 'failed',
           reason: 'summary_generation_failed',
+          failurePhase: 'summary_generation',
           currentTokens: 1000,
           compactableTokens: 1000,
           consecutiveFailures: 2,
@@ -163,6 +164,7 @@ describe('Host waiting reason/detail, stall terminal codes, and compactionFailur
       events.onCompactEnd?.(undefined, {
         outcome: 'failed',
         reason: 'summary_generation_failed',
+        failurePhase: 'summary_generation',
         currentTokens: 220_000,
         compactableTokens: 215_000,
         consecutiveFailures: 3,

@@ -226,7 +226,7 @@ describe('FEATURE_338 MV01: video input lowering and end-to-end runtime tracer b
         context: {
           systemPromptOverride: 'You are a test assistant.',
           gitRoot: dir,
-          workingDir: dir,
+          executionCwd: dir,
         },
       },
       `Please read ${mp4Path} and describe it.`,
@@ -312,7 +312,7 @@ describe('FEATURE_338 MV01: video input lowering and end-to-end runtime tracer b
         context: {
           systemPromptOverride: 'You are a test assistant.',
           gitRoot: dir,
-          workingDir: dir,
+          executionCwd: dir,
         },
       },
       `Please inspect ${mp4Path}.`,
@@ -421,7 +421,7 @@ describe('FEATURE_338 MV01: video input lowering and end-to-end runtime tracer b
         context: {
           systemPromptOverride: 'You are a test assistant.',
           gitRoot: dir,
-          workingDir: dir,
+          executionCwd: dir,
         },
       },
       'Read all 3 clips in order.',
@@ -564,8 +564,13 @@ describe('FEATURE_338 MV01: video input lowering and end-to-end runtime tracer b
         content: [{ type: 'text' as const, text: 'Saw v1.' }],
         nativeHistory: {
           version: 1 as const,
-          model: 'k3',
-          blocks: [{ type: 'text', text: 'STALE_NATIVE_V1_MARKER' }],
+          source: { provider: 'kimi-code', api: 'anthropic-messages' as const, model: 'k3' },
+          id: 'nh-v1',
+          inputDigest: 'in-v1',
+          outputDigest: 'out-v1',
+          append: [],
+          output: [{ type: 'text', text: 'STALE_NATIVE_V1_MARKER' }],
+          requested: { system: 's', tools: 't' },
         },
       },
       {
@@ -577,8 +582,13 @@ describe('FEATURE_338 MV01: video input lowering and end-to-end runtime tracer b
         content: [{ type: 'text' as const, text: 'Saw v2.' }],
         nativeHistory: {
           version: 1 as const,
-          model: 'k3',
-          blocks: [{ type: 'text', text: 'STALE_NATIVE_V2_MARKER' }],
+          source: { provider: 'kimi-code', api: 'anthropic-messages' as const, model: 'k3' },
+          id: 'nh-v2',
+          inputDigest: 'in-v2',
+          outputDigest: 'out-v2',
+          append: [],
+          output: [{ type: 'text', text: 'STALE_NATIVE_V2_MARKER' }],
+          requested: { system: 's', tools: 't' },
         },
       },
     ];

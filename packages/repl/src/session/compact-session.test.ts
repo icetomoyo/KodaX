@@ -27,7 +27,12 @@ import {
   getSessionMessagesFromLineage,
   type CompactionResult,
 } from '@kodax-ai/agent';
-import { KodaXBaseProvider, registerModelProvider, type KodaXProviderConfig } from '@kodax-ai/llm';
+import {
+  KodaXBaseProvider,
+  registerModelProvider,
+  type KodaXProviderConfig,
+  type KodaXStreamResult,
+} from '@kodax-ai/llm';
 
 import {
   cancelPromptCacheWarming,
@@ -273,11 +278,9 @@ describe('FEATURE_247 R6: compactSession', () => {
       { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'first reply' }] },
     ];
     await storage.save(sessionId, {
-      id: sessionId,
       title: 'warm session',
+      gitRoot: sessionsDir,
       messages: baseMessages,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
       runtimeInfo: { provider: 'anthropic', model },
     });
 
@@ -338,11 +341,9 @@ describe('FEATURE_247 R6: compactSession', () => {
         { role: 'user' as const, content: 'newer turn not in recorded snapshot' },
       ];
       await storage.save(sessionId, {
-        id: sessionId,
         title: 'warm session',
+        gitRoot: sessionsDir,
         messages: divergedMessages,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
         runtimeInfo: { provider: 'anthropic', model },
       });
 
@@ -370,6 +371,9 @@ describe('FEATURE_247 R6: compactSession', () => {
       protected readonly config: KodaXProviderConfig = {
         apiKeyEnv: 'KODAX_COMPACT_PLAIN_TEST_KEY', model: 'plain-model', supportsThinking: false,
       };
+      async stream(): Promise<KodaXStreamResult> {
+        throw new Error('Unexpected stream call on PlainProvider');
+      }
     }
     const unregister = registerModelProvider('compact-plain-provider', () => new PlainProvider());
     vi.stubEnv('KODAX_COMPACT_PLAIN_TEST_KEY', 'test-only');
@@ -378,11 +382,9 @@ describe('FEATURE_247 R6: compactSession', () => {
       { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'first reply' }] },
     ];
     await storage.save(sessionId, {
-      id: sessionId,
       title: 'plain session',
+      gitRoot: sessionsDir,
       messages,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
       runtimeInfo: { provider: 'compact-plain-provider', model: 'plain-model' },
     });
     try {
