@@ -759,6 +759,11 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
         reason: 'target_run_required',
       });
     }
+    if (skill !== undefined && caller.revision < 9) {
+      throw new HostProtocolError('invalid_params', 'Exact skill submission requires protocol revision 9.', {
+        reason: 'exact_skill_unsupported',
+      });
+    }
     if (skill !== undefined && delivery !== undefined && delivery !== 'immediate') {
       throw new HostProtocolError('invalid_params', 'Skill submissions only support immediate delivery.', {
         reason: 'skill_delivery_not_allowed',

@@ -1,6 +1,6 @@
 {
   "protocol": "kodax/2",
-  "revision": 8,
+  "revision": 9,
   "codec": [
     {
       "name": "string id",
@@ -254,24 +254,24 @@
   "wireSamples": [
     {
       "name": "initialize",
-      "frame": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":"kodax/2","revision":8,"client":{"name":"Viewer","version":"1","instanceId":"viewer_1"}}},
+      "frame": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":"kodax/2","revision":9,"client":{"name":"Viewer","version":"1","instanceId":"viewer_1"}}},
       "expected": "accept"
     },
     {
       "name": "initialize strict input",
-      "frame": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":"kodax/2","revision":8,"client":{"name":"Viewer","version":"1","instanceId":"viewer_1"},"extra":1}},
+      "frame": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":"kodax/2","revision":9,"client":{"name":"Viewer","version":"1","instanceId":"viewer_1"},"extra":1}},
       "expected": "reject"
     },
     {
       "name": "initialize open result at multiple depths",
       "responseTo": "initialize",
-      "frame": {"jsonrpc":"2.0","id":1,"result":{"protocol":"kodax/2","revision":8,"role":"service","subject":"service:app","host":{"id":"h","version":"0.8.0","extra":1},"methods":["ping"],"features":[],"locks":[],"limits":{"maxFrameBytes":8388608,"extra":true},"extra":1}},
+      "frame": {"jsonrpc":"2.0","id":1,"result":{"protocol":"kodax/2","revision":9,"role":"service","subject":"service:app","host":{"id":"h","version":"0.8.0","extra":1},"methods":["ping"],"features":[],"locks":[],"limits":{"maxFrameBytes":8388608,"extra":true},"extra":1}},
       "expected": "accept"
     },
     {
       "name": "initialize wrong result type",
       "responseTo": "initialize",
-      "frame": {"jsonrpc":"2.0","id":1,"result":{"protocol":"kodax/2","revision":"8","role":"service","subject":"service:app","host":{"id":"h","version":"0.8.0","extra":1},"methods":["ping"],"features":[],"locks":[],"limits":{"maxFrameBytes":8388608,"extra":true},"extra":1}},
+      "frame": {"jsonrpc":"2.0","id":1,"result":{"protocol":"kodax/2","revision":"9","role":"service","subject":"service:app","host":{"id":"h","version":"0.8.0","extra":1},"methods":["ping"],"features":[],"locks":[],"limits":{"maxFrameBytes":8388608,"extra":true},"extra":1}},
       "expected": "reject"
     },
     {
@@ -477,6 +477,84 @@
     {
       "name": "host.draining invalid metadata",
       "frame": {"jsonrpc":"2.0","method":"host.draining","params":{"_meta":false}},
+      "expected": "reject"
+    },
+    {
+      "name": "skill.resolve builtin",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"skill.resolve","params":{"sessionId":"session1","target":{"kind":"skill","origin":"builtin","key":"code-review"}}},
+      "expected": "accept"
+    },
+    {
+      "name": "skill.resolve extension",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"skill.resolve","params":{"sessionId":"session1","target":{"kind":"skill","origin":"extension","provider":"org.example.finance","key":"expense-query"}}},
+      "expected": "accept"
+    },
+    {
+      "name": "skill.resolve user",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"skill.resolve","params":{"sessionId":"session1","target":{"kind":"skill","origin":"user","key":"local-helper"}}},
+      "expected": "accept"
+    },
+    {
+      "name": "skill.resolve rejects provider on user",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"skill.resolve","params":{"sessionId":"session1","target":{"kind":"skill","origin":"user","provider":"org.example.spoof","key":"local-helper"}}},
+      "expected": "reject"
+    },
+    {
+      "name": "skill.resolve rejects missing provider on extension",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"skill.resolve","params":{"sessionId":"session1","target":{"kind":"skill","origin":"extension","key":"expense-query"}}},
+      "expected": "reject"
+    },
+    {
+      "name": "skill.resolve rejects reserved builtin provider on extension",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"skill.resolve","params":{"sessionId":"session1","target":{"kind":"skill","origin":"extension","provider":"kodax.builtin","key":"expense-query"}}},
+      "expected": "reject"
+    },
+    {
+      "name": "skill.resolve ready result open fields",
+      "responseTo": "skill.resolve",
+      "frame": {"jsonrpc":"2.0","id":1,"result":{"state":"ready","scope":"session","resolved":{"target":{"kind":"skill","origin":"extension","provider":"org.example.finance","key":"expense-query"},"description":"Query expenses","menuVisible":true,"provenance":{"origin":"extension","provider":"org.example.finance","verification":"verified","label":"finance.mjs"},"revision":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","eligibility":{"explicit":true,"model":true}},"evidence":"skv1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","expiresAt":1893456000000,"extra":1}},
+      "expected": "accept"
+    },
+    {
+      "name": "skill.resolve invalid state result",
+      "responseTo": "skill.resolve",
+      "frame": {"jsonrpc":"2.0","id":1,"result":{"state":"unknown_state","scope":"session"}},
+      "expected": "reject"
+    },
+    {
+      "name": "input.submit plain text",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"sub1","sessionId":"session1","text":"Hello"}},
+      "expected": "accept"
+    },
+    {
+      "name": "input.submit rejects whitespace text without skill",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"sub1","sessionId":"session1","text":"   "}},
+      "expected": "reject"
+    },
+    {
+      "name": "input.submit exact skill with omitted text",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"sub2","sessionId":"session1","skill":{"target":{"kind":"skill","origin":"extension","provider":"org.example.finance","key":"expense-query"},"evidence":"skv1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}},
+      "expected": "accept"
+    },
+    {
+      "name": "input.submit exact skill with empty text",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"sub3","sessionId":"session1","text":"","skill":{"target":{"kind":"skill","origin":"user","key":"local-helper"},"evidence":"skv1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}},
+      "expected": "accept"
+    },
+    {
+      "name": "input.submit exact skill rejects steer delivery",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"sub4","sessionId":"session1","delivery":"steer","targetRunId":"run1","skill":{"target":{"kind":"skill","origin":"builtin","key":"code-review"},"evidence":"skv1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}},
+      "expected": "reject"
+    },
+    {
+      "name": "input.submit exact skill rejects provider on user",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"sub5","sessionId":"session1","skill":{"target":{"kind":"skill","origin":"user","provider":"org.example.spoof","key":"local-helper"},"evidence":"skv1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}},
+      "expected": "reject"
+    },
+    {
+      "name": "rev 8 rejects input.submit skill",
+      "revision": 8,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"sub6","sessionId":"session1","text":"arg","skill":{"target":{"kind":"skill","origin":"builtin","key":"code-review"},"evidence":"skv1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}},
       "expected": "reject"
     }
   ]

@@ -43,7 +43,7 @@ interface MethodDocs {
 const ROLES: readonly RuntimeConnectionRole[] = ['owner', 'user', 'service'];
 /** Fields nested deeper than this show as `object`; the client types have the rest. */
 const MAX_DEPTH = 2;
-const WRAPPERS = new Set(['optional', 'nullable', 'readonly', 'default', 'min', 'max', 'regex', 'describe', 'nonempty', 'positive']);
+const WRAPPERS = new Set(['optional', 'nullable', 'readonly', 'default', 'min', 'max', 'regex', 'describe', 'nonempty', 'positive', 'superRefine', 'refine']);
 const SHAPE_CALLS = new Set(['hostParams', 'hostCommandParams', 'hostResult', 'z.object', 'z.strictObject']);
 
 export function renderHostProtocolReference(contract: Readonly<Record<string, ContractEntry>>, sourceDir: string): string {
@@ -349,7 +349,8 @@ function shapeOf(
   const callee = expression.expression;
   const calleeText = callee.getText();
   const first = expression.arguments[0];
-  if (SHAPE_CALLS.has(calleeText) && first && ts.isObjectLiteralExpression(first)) return { literal: first, array };
+  const firstArg = first && ts.isIdentifier(first) ? consts.get(first.text) : first;
+  if (SHAPE_CALLS.has(calleeText) && firstArg && ts.isObjectLiteralExpression(firstArg)) return { literal: firstArg, array };
   if (calleeText === 'z.array' && first) return shapeOf(first, consts, true, seen);
   if (ts.isPropertyAccessExpression(callee) && WRAPPERS.has(callee.name.text)) return shapeOf(callee.expression, consts, array, seen);
   return undefined;

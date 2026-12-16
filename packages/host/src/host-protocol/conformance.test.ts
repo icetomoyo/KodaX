@@ -91,6 +91,19 @@ function verifyLeaseCompleteSample(params: unknown, { revision, expected }: (typ
   expect(expected).toBe('accept');
 }
 
+function verifyInputSubmitSample(params: unknown, { revision, expected }: (typeof fixtures.wireSamples)[number]) {
+  const result = HOST_METHODS['input.submit'].params.safeParse(params);
+  if (!result.success) {
+    expect(expected).toBe('reject');
+    return;
+  }
+  if (result.data.skill !== undefined && (revision ?? fixtures.revision) < 9) {
+    expect(expected).toBe('reject');
+    return;
+  }
+  expect(expected).toBe('accept');
+}
+
 it.each(fixtures.wireSamples)('wire | $name', sample => {
   const { frame, responseTo, expected } = sample;
   const parsed = parseHostRpcFrame(JSON.stringify(frame));
@@ -103,6 +116,7 @@ it.each(fixtures.wireSamples)('wire | $name', sample => {
   } else if (parsed.kind === 'request') {
     const { method, params } = parsed.message;
     if (method === 'lease.complete') return verifyLeaseCompleteSample(params, sample);
+    if (method === 'input.submit') return verifyInputSubmitSample(params, sample);
     valid = methods[method]!.params.safeParse(params).success;
   } else {
     throw new Error('Wire samples must have a valid request, notification or success envelope.');

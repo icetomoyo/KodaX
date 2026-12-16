@@ -63,7 +63,7 @@ no token and serves no A2A. It refuses `--orphan-exit-ms` and
 - **request**: [`request.cancel`](#requestcancel)
 - **provider**: [`provider.list`](#providerlist), [`provider.reasoning.efforts`](#providerreasoningefforts), [`provider.custom.list`](#providercustomlist), [`provider.custom.upsert`](#providercustomupsert), [`provider.custom.remove`](#providercustomremove), [`provider.reasoning.probe`](#providerreasoningprobe), [`provider.verify`](#providerverify), [`provider.key.get`](#providerkeyget), [`provider.key.set`](#providerkeyset), [`provider.key.remove`](#providerkeyremove), [`provider.reasoning.forget`](#providerreasoningforget)
 - **command**: [`command.list`](#commandlist), [`command.readPrompt`](#commandreadprompt), [`command.execute`](#commandexecute)
-- **skill**: [`skill.list`](#skilllist), [`skill.get`](#skillget)
+- **skill**: [`skill.list`](#skilllist), [`skill.get`](#skillget), [`skill.resolve`](#skillresolve)
 - **tool**: [`tool.list`](#toollist)
 - **agent**: [`agent.list`](#agentlist), [`agent.reviewLean`](#agentreviewlean), [`agent.registration.list`](#agentregistrationlist), [`agent.registration.upsert`](#agentregistrationupsert), [`agent.registration.setEnabled`](#agentregistrationsetenabled), [`agent.registration.remove`](#agentregistrationremove)
 - **session**: [`session.list`](#sessionlist), [`session.get`](#sessionget), [`session.mcpServers.update`](#sessionmcpserversupdate), [`session.create`](#sessioncreate), [`session.policy.get`](#sessionpolicyget), [`session.policy.update`](#sessionpolicyupdate), [`session.archive`](#sessionarchive), [`session.unarchive`](#sessionunarchive), [`session.rename`](#sessionrename), [`session.delete`](#sessiondelete), [`session.promote`](#sessionpromote), [`session.promotion.get`](#sessionpromotionget), [`session.compact`](#sessioncompact), [`session.lineage.get`](#sessionlineageget), [`session.lineage.label`](#sessionlineagelabel), [`session.branch.select`](#sessionbranchselect), [`session.notice.append`](#sessionnoticeappend), [`session.goal.get`](#sessiongoalget), [`session.goal.create`](#sessiongoalcreate), [`session.goal.update`](#sessiongoalupdate), [`session.goal.pause`](#sessiongoalpause), [`session.goal.resume`](#sessiongoalresume), [`session.goal.clear`](#sessiongoalclear), [`session.goal.charge`](#sessiongoalcharge), [`session.fork`](#sessionfork), [`session.recover`](#sessionrecover), [`session.rewind`](#sessionrewind), [`session.side.open`](#sessionsideopen), [`session.settings.get`](#sessionsettingsget), [`session.settings.update`](#sessionsettingsupdate), [`session.cancel`](#sessioncancel), [`session.background.stop`](#sessionbackgroundstop), [`session.diagnostics`](#sessiondiagnostics)
@@ -518,6 +518,40 @@ Kind: query · Who: owner, user, service
 | `skill.assets` | object[] | no |  |
 | `skill.templates` | object[] | no |  |
 | `skill.resources` | object[] | no |  |
+
+The owner on the Host's own machine also receives paths on that machine.
+
+### `skill.resolve`
+
+Resolves one Skill target without side effects and issues short-lived admission evidence in Session scope when ready.
+
+Kind: query · Who: owner, user, service
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `target` | object | yes |  |
+| `target.kind` | "skill" | yes |  |
+| `target.origin` | "builtin" or "extension" or "user" or "project" or "session" | yes |  |
+| `target.provider` | string | no | `builtin`: optional, normalized to `'kodax.builtin'`. `extension`: required non-reserved provider id. `user` \| `project` \| `session`: forbidden. |
+| `target.key` | string | yes | Stable Skill key (SKILL.md canonical name, 1..128 non-whitespace non-control chars). |
+| `sessionId` | string | no |  |
+| `project` | string | no |  |
+| `projectRoot` | string | no | Only owner may send it. |
+
+| Result field | Type | Always | Notes |
+| --- | --- | --- | --- |
+| `state` | "ready" or "not_found" or "ambiguous" or "policy_blocked" or "unsupported_in_scope" or "unavailable" | yes |  |
+| `scope` | "session" or "project" | yes |  |
+| `resolved` | object | no |  |
+| `resolved.target` | object | yes |  |
+| `resolved.description` | string | yes |  |
+| `resolved.argumentHint` | string | no |  |
+| `resolved.menuVisible` | boolean | yes | Whether clients should offer this Skill in command menus; not an execution gate. |
+| `resolved.provenance` | object | yes |  |
+| `resolved.revision` | string | yes |  |
+| `resolved.eligibility` | object | yes |  |
+| `evidence` | string | no |  |
+| `expiresAt` | integer | no |  |
 
 The owner on the Host's own machine also receives paths on that machine.
 
@@ -1521,8 +1555,8 @@ Kind: query · Who: owner, user, service
 | `settings.repoIntelligenceMode` | "auto" or "off" or "light" or "full" | no |  |
 | `settings.repoIntelligenceTrace` | boolean | no |  |
 | `settings.compactionReasoning` | boolean or object | no |  |
-| `revision` | string | yes |  |
-| `workModeLocked` | boolean | yes |  |
+| `revision` | string | yes | Changes whenever a setting does. |
+| `workModeLocked` | boolean | yes | The Session has history, so `workMode` can no longer change. `toolMode` still can. |
 
 The owner on the Host's own machine also receives paths on that machine.
 
@@ -1574,8 +1608,8 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `settings.repoIntelligenceMode` | "auto" or "off" or "light" or "full" | no |  |
 | `settings.repoIntelligenceTrace` | boolean | no |  |
 | `settings.compactionReasoning` | boolean or object | no |  |
-| `revision` | string | yes |  |
-| `workModeLocked` | boolean | yes |  |
+| `revision` | string | yes | Changes whenever a setting does. |
+| `workModeLocked` | boolean | yes | The Session has history, so `workMode` can no longer change. `toolMode` still can. |
 
 The owner on the Host's own machine also receives paths on that machine.
 
@@ -1784,7 +1818,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | --- | --- | --- | --- |
 | `requestId` | string | yes | The command runs once per id; send the same id to retry. |
 | `sessionId` | string | yes |  |
-| `text` | string | yes |  |
+| `text` | string | no | Required non-empty text when `skill` is omitted; optional pure-data arguments when `skill` is set. |
 | `delivery` | "immediate" or "after_turn" or "steer" or "redirect" | no |  |
 | `targetRunId` | string | no |  |
 | `localAttachments` | object[] | no | Only owner may send it. |
@@ -1808,6 +1842,9 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `leases` | object | no | Only owner and service may send it. |
 | `leases.credential` | string | no | The model calls of the Run get their provider keys from this lease. |
 | `leases.hostTools` | string | no | The Run may call the tools of this lease. |
+| `skill` | object | no | Exact Skill invocation bound to short-lived `skill.resolve` evidence (`kodax/2` revision 9). |
+| `skill.target` | object | yes |  |
+| `skill.evidence` | string | yes |  |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
@@ -2570,7 +2607,7 @@ Kind: query · Who: owner, user, service
 | `actorPath` | string | yes |  |
 | `turnId` | string | yes |  |
 | `state` | string | yes |  |
-| `output` | string | no |  |
+| `output` | string | no | At most the first and the last part of a long answer; `outputTruncated` says when. |
 | `outputTruncated` | boolean | no |  |
 | `progress` | object[] | yes |  |
 | `progress[].sequence` | integer | yes |  |

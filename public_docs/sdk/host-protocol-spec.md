@@ -1,6 +1,6 @@
 # Implementing a KodaX Host protocol v2 client
 
-These rules apply to `kodax/2` revision 8. For integration choices see the
+These rules apply to `kodax/2` revision 9. For integration choices see the
 [SDK overview](overview.md). For a TypeScript implementation see the
 [Host client guide](host-client.md). The generated
 [method reference](host-protocol-reference.md) lists the request and reply fields.
@@ -13,8 +13,8 @@ Verify each download with its `.sha256` file or the release `SHA256SUMS`.
 
 | npm export | Release asset |
 |---|---|
-| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev8.contract.json` |
-| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev8.conformance.json` |
+| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev9.contract.json` |
+| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev9.conformance.json` |
 
 Read the contract as a directory of JSON Schema 2020-12 fragments.
 `contractFormat` versions this directory independently of the wire revision.
@@ -31,8 +31,9 @@ in the four fixture arrays independently and compare with `expected`.
   the schema by method or by `responseTo` for a success. Check request
   parameters strictly and decode Host outputs tolerantly. `reject` means
   Host Zod validation failed, including retention checks absent from the
-  generated schema. After validation check for `answer_required` and
-  `host_tool_blocks_unsupported` as described below. Use the row's
+  generated schema. After validation check for `answer_required`,
+  `host_tool_blocks_unsupported` (revisions below 8), and rejection of
+  `input.submit` with `skill` on revisions below 9. Use the row's
   `revision` when supplied. `accept` covers only these fixture checks.
   No live Session, blob store, credential or access check is implied.
 
@@ -184,3 +185,39 @@ JSON Schema omits both this comparison and the answer exclusivity rule.
    `blob.commit`. A hash mismatch discards the upload.
 4. For `blob.read`, follow `nextCursor` until absent. Verify the whole
    length and digest. Restart from the beginning on `resync_required`.
+
+## Resolve and invoke Skills explicitly (revision 9)
+
+Check `handshake.revision >= 9` and `handshake.methods.includes('skill.resolve')`
+before using exact Skill binding. Older Hosts reject `input.submit` carrying
+`skill` with `invalid_params` and start no Run.
+
+- **`skill.resolve`** is strictly read-only (no extension loading/reloading,
+  hooks, dynamic commands, or credential requests). It returns one of six
+  mutually exclusive states: `ready`, `not_found`, `ambiguous`,
+  `policy_blocked`, `unsupported_in_scope`, or `unavailable`.
+- **`provenance.verification`**: `'verified'` means the Host attested the
+  registration origin (builtin `'kodax.builtin'` or a loaded extension exporting
+  a valid non-reserved `id`) — it is **not** a cryptographic publisher signature.
+  Local directories (`user`, `project`, `session`) are `'local_unverified'` and
+  forbid `target.provider` (`invalid_params`).
+- **Visibility vs. eligibility (`v0.7.94` contract)**: `resolved.menuVisible`
+  reflects `user-invocable !== false` for client command menus only and is not
+  an execution gate. `resolved.eligibility` reports actual explicit and model
+  invocation eligibility (`disable-model-invocation` disables `model` only);
+  explicit blocking is governed by `session.policy.skills`.
+- **Short-lived `evidence` & conditional `input.submit({ skill })`**: `evidence`
+  is issued only for `scope: 'session'` when `state === 'ready'`. It is an
+  in-memory opaque token bound to Host, Session, principal/subject, target,
+  canonical root, length-prefixed `revision`, and extension registration
+  generation. Passing `skill` on `input.submit` allows omitted or empty `text`,
+  treats `text` strictly as pure-data `$ARGUMENTS` (no slash routing or second
+  template pass while keeping template-authored dynamic commands), supports
+  `immediate` delivery on an idle non-side Session only, and fails closed with
+  zero Runs on any drift, reload, or policy tightening.
+- **Receipt recovery**: once accepted, `input.get(sessionId, requestId)`
+  recovers the original receipt unconditionally across `evidence` expiry,
+  `extension.reload`, Skill edits, lease revocation, disconnect/reconnect, and
+  Host restarts. Identical `input.submit` retries also recover when no expired
+  leases or blobs are referenced; reusing `requestId` with changed target,
+  evidence, or text fails with `conflict`.

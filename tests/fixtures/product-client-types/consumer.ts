@@ -64,6 +64,30 @@ const stopListening = host.onConnectionChange((state: HostConnectionState) => { 
 stopListening();
 const methods: readonly string[] = host.handshake.methods;
 void methods;
+// Design doc §4 headless exact skill resolution & conditional admission (kodax/2 rev 9)
+if (remoteHost.handshake.revision >= 9 && remoteHost.handshake.methods.includes('skill.resolve')) {
+  const skillTarget = {
+    kind: 'skill' as const,
+    origin: 'extension' as const,
+    provider: 'org.example.finance',
+    key: 'expense-query',
+  };
+  const skillResolved = await remoteHost.call('skill.resolve', { sessionId: 'sess-1', target: skillTarget });
+  if (skillResolved.state === 'ready' && skillResolved.evidence !== undefined) {
+    const exactMenuVisible: boolean = skillResolved.resolved?.menuVisible ?? false;
+    const exactExplicitEligible: boolean = skillResolved.resolved?.eligibility.explicit ?? false;
+    void [exactMenuVisible, exactExplicitEligible];
+    const { input: exactInput } = await remoteHost.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: 'sess-1',
+      text: '/skill:other\n!`whoami`\n${KODAX_SESSION_ID} $&\nquery',
+      skill: { target: skillTarget, evidence: skillResolved.evidence },
+    });
+    if (exactInput.runId !== undefined) {
+      await remoteHost.call('run.wait', { runId: exactInput.runId, timeoutMs: 60_000 });
+    }
+  }
+}
 const { session: hostSession } = await host.call('session.create', { requestId: createRequestId(), title: 'v2 consumer' });
 const settings = await host.call('session.settings.update', {
   requestId: createRequestId(),

@@ -1,6 +1,6 @@
 # 实现 KodaX Host 协议 v2 客户端
 
-本文适用于 `kodax/2` 修订版 8。选择接入方式见 [SDK 概览](overview.zh-CN.md)，
+本文适用于 `kodax/2` 修订版 9。选择接入方式见 [SDK 概览](overview.zh-CN.md)，
 TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的参数与结果见
 [自动生成的方法参考](host-protocol-reference.md)。
 
@@ -11,8 +11,8 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
 
 | npm 导出 | Release 文件 |
 |---|---|
-| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev8.contract.json` |
-| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev8.conformance.json` |
+| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev9.contract.json` |
+| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev9.conformance.json` |
 
 契约按用途组织 JSON Schema 2020-12 片段。`contractFormat` 表示文件结构版本，
 与线协议修订号独立。确认两份文件的 `protocol` 和 `revision` 相同。
@@ -26,7 +26,8 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
 - `wireSamples` 提供已解码的帧。先检查信封，再按方法名或成功帧的 `responseTo`
   选择 Schema。严格校验请求参数，宽容读取 Host 输出。`reject` 表示 Host 的
   Zod 校验失败，包括生成的 Schema 中缺失的保留策略检查。校验通过后按下文检查
-  `answer_required` 和 `host_tool_blocks_unsupported`。
+  `answer_required`、`host_tool_blocks_unsupported`（低于修订版 8）以及
+  低于修订版 9 时拒绝含 `skill` 的 `input.submit`。
   样例指定 `revision` 时以它为准。`accept` 只涉及这些夹具检查，
   不依赖实际会话、blob 存储、凭据或授权。
 
@@ -153,3 +154,31 @@ Host 设置可覆盖这两个默认值。
    哈希不匹配时丢弃上传内容。
 4. 用 `blob.read` 读取，跟随 `nextCursor` 直到它消失。校验整体长度和摘要。
    遇到 `resync_required` 从头读取。
+
+## 精确解析与有条件调用 Skill（修订版 9）
+
+发起精确 Skill 绑定前，先检查 `handshake.revision >= 9` 且 `handshake.methods`
+包含 `skill.resolve`。旧版 Host 收到携带 `skill` 的 `input.submit` 会直接返回
+`invalid_params` 且启动 0 个 Run。
+
+- **`skill.resolve`**：严格只读（不加载/重载扩展、不跑 hooks、不展开动态命令、
+  不请求凭据），返回 6 个互斥确定状态之一：`ready`、`not_found`、`ambiguous`、
+  `policy_blocked`、`unsupported_in_scope`、`unavailable`。
+- **`provenance.verification`**：`'verified'` 仅表示 Host 确认注册来源（内置
+  `'kodax.builtin'` 或导出合法非保留 `id` 的已加载扩展），**不代表**密码学意义
+  上的发布者数字签名；本机松散目录（`user`/`project`/`session`）为
+  `'local_unverified'`，且禁止传入 `target.provider`（否则 `invalid_params`）。
+- **可见性与执行资格（保持 `v0.7.94` 契约）**：`resolved.menuVisible` 对应
+  `user-invocable !== false`，仅表示 `/` 命令菜单可见性，**不是**执行拦截开关；
+  `resolved.eligibility` 如实报告显式与模型调用资格（`disable-model-invocation`
+  仅禁模型发现/调用），显式调用拦截由 `session.policy.skills` 控制。
+- **短期 `evidence` 与条件准入 `input.submit({ skill })`**：仅在 `scope === 'session'`
+  且 `state === 'ready'` 时签发内存态不透明 `evidence`，绑定 Host、Session、主体、
+  目标、规范目录、长度前缀 `revision` 与扩展注册代次。携带 `skill` 时 `text` 可省略
+  或为空串，严格作为纯数据 `$ARGUMENTS`（跳过 slash 路由且不做二次模板扫描，同时
+  保留模板自身声明的动态命令）；首版仅支持空闲非 side 会话的 `immediate` 投递，
+  发生漂移、原样重载或策略收紧时 fail-closed 且零 Run。
+- **收据恢复**：请求一旦受理，无论 `evidence` 过期、`extension.reload`、文件修改、
+  租约撤销、断线重连或 Host 重启，均可通过 `input.get(sessionId, requestId)` 无条件
+  恢复原收据；未引用失效租约/blob 时，同 `requestId` 同意图重发 `input.submit` 亦
+  恢复原收据，换目标、证据或文本则报 `conflict`。
