@@ -56,9 +56,16 @@ read or reset that state. `Client` is the same class.
 
 ## Read the outcome
 
-`runKodaX` resolves for every expected outcome. It throws only for invalid
-input and for context capacity errors. `runManagedTask` throws for failures
-too.
+`runKodaX` returns a result for a settled Run, including a final provider
+failure. Invalid input and context capacity errors can reject the promise.
+`runManagedTask` also throws on failures.
+
+With valid options, if `options.abortSignal` is already aborted at entry,
+`runKodaX` rejects with the signal's reason (by default an `AbortError`).
+There is no provider call and no `events.onComplete`. Cancellation during
+setup can also reject before a turn starts. Once a provider turn is active,
+stopping it normally resolves with `interrupted: true` and calls
+`events.onComplete` once. Use `finally` for cleanup that must run in both cases.
 
 | Field | Meaning |
 |---|---|

@@ -498,6 +498,23 @@ REPL 自己的命令（比如 `/model`）不在 `command.list` 里。用本指�
 - owner 能读 `host.logs`（Host 最新的日志条目）和 `session.diagnostics`（一个 Session 和它的 Run 的记录，可以附在求助请求里）。
 - `host.get` 说明这是哪个 Host、它的版本和它手上有多少工作。它的 `integrations` 会在某项配置不起作用时说明，比如 A2A；Host 照常运行。
 
+### 核对视觉交付
+
+默认提示要求 Agent 使用 `visual-review`，按指定状态检查真实渲染结果。Host 不强制
+触发工具，也不以工具调用作为 Run 完成条件。主 Agent 直接检查成品可以提供像素证据。
+验收时应分开记录 Skill 使用情况和实际检查结果。
+
+| 要核对的事实 | 证据 |
+|---|---|
+| 可用与已披露 | `skill.list` 和 `skill.resolve` 反映可用性。要证明已向模型披露，核对实际请求中的目录条目。 |
+| 已调用与已加载 | 模型调用时，核对 `skill` 工具参数、成功结果和后续请求中的正文。精确 `input.submit({ skill })` 可以在首轮直接注入正文，无需模型另调 `skill`。应一起保存目标与收据。 |
+| 读取成品 | 分页查 `stats.tools` 中该 Run 已完成且成功的 `read`，包括 `script_exec` 叶调用。在可信 Host 扩展中用 `tool:after` 核对调用的输入路径和图片结果。 |
+| 图片进入请求 | 用无界面的 `createKodaXHost` 和支持图片的测试 provider，核对下一次 `stream` 请求中 `tool_result` 的图片 `observationId` 和字节。另行比对成品是否被修改。 |
+
+修订版 9 没有统一的 Skill 生命周期或图片交付收据。`stats.requests` 提供请求统计，
+不展示图片载荷。provider 入参只能证明 SDK 已交给适配器。核对实际传输时，
+在受控端点检查序列化后的请求，像素结论还需与真实成品对照。
+
 ## 可靠性
 
 ### 连接状态
@@ -519,7 +536,9 @@ const stopListening = host.onConnectionChange((state) => {
 
 ### 重发与 `requestId`
 
-断开时还没完成的调用，会在下一条连接上原样再发一次。查询可以放心重复。`resend` 为 `auto` 的命令（几乎所有命令）在同一个 `requestId` 下不会重复执行任何事：再次发送时，它按当前的状态回答。只有当前状态不是命令要求的状态时，它才以 `conflict` 失败。所以每个意图用一个 `requestId`，不要为重试同一个意图生成新的 id。
+重连时，客户端会原样重试尚未完成且未取消的查询和 `resend: 'auto'` 命令。
+同一意图沿用同一个 `requestId`。防重依赖保留中的记录。重试 `input.submit` 前请看
+[精确 Skill 的收据与取消规则](host-protocol-spec.zh-CN.md#精确-skill-的收据与防重)。
 
 ### `unknown_outcome`
 

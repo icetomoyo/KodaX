@@ -155,7 +155,9 @@ export async function ensureManagedSkillCatalog(
  * Public root entry. Every root Run goes through the managed Worker.
  * Expected outcomes settle as a result, so callers keep the session and history:
  * a final Provider failure resolves `success: false` with `failure`, and a stop
- * resolves `interrupted: true`. Invalid input and context-capacity errors throw.
+ * during an active turn resolves `interrupted: true`. A signal already aborted
+ * at startup rejects with its reason before any Provider call or onComplete.
+ * Invalid input and context-capacity errors throw.
  * Hosts that classify failures themselves call `runManagedTask`, which throws.
  */
 export async function runKodaX(options: KodaXOptions, prompt: string): Promise<KodaXResult> {

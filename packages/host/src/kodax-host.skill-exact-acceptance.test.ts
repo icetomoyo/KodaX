@@ -256,7 +256,8 @@ describe('FEATURE_344 S04 black-box acceptance, counterexamples, and compatibili
 
     // Design doc §4 capability probe
     const { revision, methods } = clientA.handshake;
-    expect(revision >= 9 && methods.includes('skill.resolve')).toBe(true);
+    expect(revision).toBeGreaterThanOrEqual(9);
+    expect(methods).toEqual(expect.arrayContaining(['skill.resolve', 'input.submit', 'input.get', 'run.wait']));
 
     // Distinct credential leases per caller
     const leaseA = createRequestId();
@@ -352,8 +353,17 @@ describe('FEATURE_344 S04 black-box acceptance, counterexamples, and compatibili
     const { run: runA } = await clientA.call('run.wait', { runId: inputA.runId!, timeoutMs: 30_000 });
     expect(runA.outcome?.status).toBe('completed');
 
+    // The receipt address belongs to the Session, not to the submitting connection.
+    const lookup = { sessionId: sessionA.id, inputId: requestIdA };
+    expect(await clientB.call('input.get', lookup)).toEqual({ input: inputA });
+    await expect(clientB.call('input.get', { ...lookup, sessionId: sessionB.id }))
+      .rejects.toMatchObject({ kodaxCode: 'not_found', reason: 'input_not_found' });
+    await expect(clientB.call('input.submit', {
+      requestId: requestIdA, sessionId: sessionA.id, text: 'other caller',
+      skill: { target, evidence: resolvedB.evidence! },
+    })).rejects.toMatchObject({ kodaxCode: 'conflict', reason: 'request_id_reused' });
     const { input: inputB } = await clientB.call('input.submit', {
-      requestId: 'req-20261216-002',
+      requestId: requestIdA,
       sessionId: sessionB.id,
       text: 'caller-b-payload',
       skill: { target, evidence: resolvedB.evidence! },
@@ -361,6 +371,7 @@ describe('FEATURE_344 S04 black-box acceptance, counterexamples, and compatibili
     });
     const { run: runB } = await clientB.call('run.wait', { runId: inputB.runId!, timeoutMs: 30_000 });
     expect(runB.outcome?.status).toBe('completed');
+    expect(inputB.runId).not.toBe(inputA.runId);
 
     // Verify strict isolation of credentials, content, and zero parameter injection
     expect(existsSync(markerFile)).toBe(false);

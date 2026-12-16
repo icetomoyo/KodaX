@@ -396,6 +396,10 @@ export async function runProductExecution<T>(
       ...(profile === undefined ? [] : [profile]),
       ...(bindingSnapshot === undefined ? [] : [bindingSnapshot]),
     ]);
+    const bindingAvailable = reverseBridge.captureConnectionAvailability(
+      ownLeases && credential ? requireStringField(credential, 'leaseId') : undefined,
+      ownLeases && hostTools ? requireStringField(hostTools, 'leaseId') : undefined,
+    );
     return {
       key,
       intentKey,
@@ -404,17 +408,23 @@ export async function runProductExecution<T>(
       sessionId,
       profile,
       bindingSnapshot,
-      bindingAvailable: reverseBridge.captureConnectionAvailability(),
+      bindingAvailable,
       authorization: approved as import('../client-host-authorization.js').RuntimeExecutionAuthorization | undefined,
       ...(!approved && !credential && !hostTools ? { defaultForSession: (target: string) => createContext(undefined, undefined, target, {}) } : {}),
-      ...(ownLeases || !sessionId || method !== 'input.submit' ? {} : {
+      ...(!sessionId || method !== 'input.submit' ? {} : {
         async refresh() {
-          const now = await sessionExecution(runtime, sessionId, host.reverseBridgeHub, false).catch((error: unknown) => {
+          const now = await sessionExecution(runtime, sessionId, host.reverseBridgeHub, ownLeases).catch((error: unknown) => {
+            if (isRecord(error) && isRecord(error.data) && error.data.reason === 'lease_bound_by_session') {
+              throw daemonError('execution_binding_changed', 'The Session now binds leases and cannot accept private leases.');
+            }
             if (isRecord(error) && error.code === 'host_tool_unavailable') {
               throw daemonError('execution_binding_unavailable', String(error.message), { reason: 'lease_holder_away' });
             }
             throw error;
           });
+          if (ownLeases && !bindingAvailable()) {
+            throw daemonError('execution_binding_unavailable', 'The original private lease or its connection is no longer available.');
+          }
           return createContext(now.leases === undefined ? authorization : { ...authorization, ...now.leases.approved }, intentKey ?? key, sessionId, now);
         },
       }),

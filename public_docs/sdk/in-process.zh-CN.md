@@ -54,8 +54,14 @@ console.log(result.lastText);
 
 ## 读取结果
 
-`runKodaX` 对所有预期内的结果都正常 resolve。它只在输入无效和上下文容量错误时
-抛出异常。`runManagedTask` 在失败时也会抛出。
+`runKodaX` 在 Run 结束时返回结果，包括 provider 最终失败的情况。输入无效或
+上下文容量错误可能导致 Promise 拒绝。`runManagedTask` 在失败时也会抛出。
+
+参数有效且调用前 `options.abortSignal` 已取消时，`runKodaX` 以该信号的取消原因
+拒绝（默认为 `AbortError`），不会调用 provider，也不会触发 `events.onComplete`。
+启动准备期间取消也可能在进入执行轮次前拒绝。若在 provider 已开始处理该轮请求时
+停止，正常中断会返回 `interrupted: true` 并触发一次 `events.onComplete`。
+两种情况都需要的清理工作请放进 `finally`。
 
 | 字段 | 含义 |
 |---|---|

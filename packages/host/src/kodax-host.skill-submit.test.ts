@@ -622,6 +622,21 @@ describe('kodax/2 rev 9 conditional input.submit({ skill }) black-box contract (
     });
     expect(retry2.input).toMatchObject({ id: requestId, state: 'submitted', runId });
     expect((await client2.call('run.list', { sessionId: session.id })).items).toHaveLength(1);
+
+    // Deleting a regular Session leaves its durable Run receipt, but prevents execution.
+    await client2.call('session.delete', { requestId: createRequestId(), sessionId: session.id });
+    const lookup = { sessionId: session.id, inputId: requestId };
+    expect(await client2.call('input.get', lookup)).toEqual(got2);
+    await expect(client2.call('input.submit', {
+      requestId, sessionId: session.id, text: 'month=2026-12', skill: { target, evidence: resolved.evidence! },
+    })).rejects.toMatchObject({ kodaxCode: 'not_found' });
+    await client2.close();
+    await host2.close();
+    const host3 = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host3.close());
+    const client3 = await host3.connect({ client: { name: 'receipt-reader', version: '1' } });
+    cleanup.push(() => client3.close());
+    expect(await client3.call('input.get', lookup)).toEqual(got2);
   }, 60_000);
 
   it('rejects input.submit({ skill }) with unavailable when a broken sibling taints the target scope while allowing unrelated origins (FEATURE_344)', async () => {

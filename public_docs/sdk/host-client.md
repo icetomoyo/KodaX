@@ -743,6 +743,26 @@ not. A Host operator can lock some of them; see [the handshake](#what-the-handsh
   `integrations` say when something configured does not work, such as A2A; the Host runs either
   way.
 
+### Verify a visual deliverable
+
+Default guidance asks the Agent to use `visual-review` and inspect actual
+rendered pixels at the requested states. This is model guidance. The Host
+does not force a tool call or gate Run completion on it. A direct inspection
+can establish pixel facts. Record Skill use and visual checks separately.
+
+| Evidence | How to check it |
+|---|---|
+| Available or disclosed | `skill.list` and `skill.resolve` report availability. Check the actual model request for the catalog entry to prove disclosure. |
+| Invoked and loaded | For a model call, correlate the `skill` tool input and successful result with the playbook in the next request. An exact `input.submit({ skill })` can inject the body on the first turn without a `skill` tool call. Save the target and receipt together. |
+| Image read | Page through `stats.tools` for a completed, successful `read` under the Run, including leaves inside `script_exec`. A trusted Host extension can match `tool:after` input path and image result to the call. |
+| Image supplied | With a headless `createKodaXHost` and an image-capable test provider, match the image's `observationId` and bytes to a `tool_result` image in the next `stream` request. Check the final file separately for changes. |
+
+Revision 9 exposes no combined Skill lifecycle or image-delivery receipt.
+`stats.requests` counts requests without showing their image payloads.
+Provider input proves SDK delivery to that adapter. To verify transmission,
+inspect the serialized request at a controlled endpoint. Verify the reported
+pixel facts against the actual render.
+
 ## Reliability
 
 ### Connection states
@@ -770,11 +790,11 @@ part-way (phase `recovering`). It never continues a Run this client asked to sto
 
 ### Resending and `requestId`
 
-A call that loses its link is sent again on the next connection, unchanged. A query is safe to
-repeat. A command whose `resend` is `auto` (almost all of them) repeats nothing under the same
-`requestId`: sent again, it answers with the state as it now is. It fails with `conflict` only when
-that state is not what the command asked for. So use one `requestId` per intent, and never make a
-new id to retry the same intent.
+On reconnect the client retries queries and outstanding `resend: 'auto'`
+commands unchanged unless cancelled. Keep one `requestId` per intent.
+Deduplication depends on retained state. See the [exact Skill receipt and
+cancellation rules](host-protocol-spec.md#exact-skill-receipts-and-duplicate-prevention)
+before retrying `input.submit`.
 
 ### `unknown_outcome`
 

@@ -188,8 +188,10 @@ JSON Schema omits both this comparison and the answer exclusivity rule.
 
 ## Resolve and invoke Skills explicitly (revision 9)
 
-Check `handshake.revision >= 9` and `handshake.methods.includes('skill.resolve')`
-before using exact Skill binding. Older Hosts reject `input.submit` carrying
+The first implementation is in `0.8.0-alpha.1` (a prerelease). On every connection,
+check `handshake.protocol === 'kodax/2'`, `handshake.revision >= 9` and membership
+of `skill.resolve`, `input.submit` and `input.get` in `handshake.methods`. Also check
+`run.wait` or `run.get` for outcome tracking. Older Hosts reject `input.submit` carrying
 `skill` with `invalid_params` and start no Run.
 
 - **`skill.resolve`** is strictly read-only (no extension loading/reloading,
@@ -215,9 +217,57 @@ before using exact Skill binding. Older Hosts reject `input.submit` carrying
   template pass while keeping template-authored dynamic commands), supports
   `immediate` delivery on an idle non-side Session only, and fails closed with
   zero Runs on any drift, reload, or policy tightening.
-- **Receipt recovery**: once accepted, `input.get(sessionId, requestId)`
-  recovers the original receipt unconditionally across `evidence` expiry,
-  `extension.reload`, Skill edits, lease revocation, disconnect/reconnect, and
-  Host restarts. Identical `input.submit` retries also recover when no expired
-  leases or blobs are referenced; reusing `requestId` with changed target,
-  evidence, or text fails with `conflict`.
+
+### Exact Skill receipts and duplicate prevention
+
+Save the Host store identity, `sessionId` and `requestId` before sending. Within
+one runtime store the key is **(sessionId, requestId)**, shared by input kinds
+and callers. Another Session can use the same ID independently. A caller with
+data access to this regular Session can read the receipt across connections
+and subjects. Keep different tenants in separate Host stores.
+
+```ts
+const { input } = await client.call('input.get', { sessionId, inputId: requestId });
+```
+
+`submitted` and `runId` confirm admission. Read the Run separately for its outcome.
+The receipt and duplicate check use the same Run status record. There is no
+time-based expiry. Memory eviction, idle journal cleanup, evidence expiry,
+Skill edits, reloads, lease revocation and Host restarts leave this record
+intact. Deleting a regular Session preserves the receipt, even after restart.
+Submitting again requires a live Session. Revision 9 has no public `run.delete`.
+If the Run record is lost from memory and storage, there is no tombstone.
+A submission under that ID can start **another Run** if current admission
+checks pass. A restored backup can likewise lack newer receipts.
+
+An identical retry by the original requester returns the retained receipt.
+The Host checks Session access, referenced leases and blobs before deduplication.
+Changing the requester, text, normalized target, evidence token, attachments,
+Run options or execution binding can produce `conflict / request_id_reused`.
+An expired token on an unaccepted request gives `resync_required / skill_evidence_expired`.
+Refreshing evidence changes the intent.
+
+| Lookup result | What the caller knows |
+|---|---|
+| `not_found / input_not_found` | No receipt is visible now. Never accepted, still in flight and no longer retained are indistinguishable. |
+| `unauthorized`, `forbidden` or method unavailable to this connection | Check identity, role and handshake. Acceptance remains unknown. |
+| `unavailable`, `overloaded`, `timeout`, lost connection or cancelled lookup | Keep the original IDs and retry the query when possible. |
+
+After an uncertain submission, reconcile with `input.get` before authorizing
+new work. The reconnecting `KodaXHostClient` automatically resends an outstanding
+`input.submit` unchanged on link loss (`resend: 'auto'`), including exact Skills.
+An already aborted call signal prevents sending. Aborting during reconnect
+stops waiting for the next link. After send, abort requests best-effort
+`request.cancel` and waits for the reply. A receipt may still arrive. If the link
+then drops, an aborted call can reject with `unknown_outcome` without resending.
+Use a fresh signal for lookup and `run.stop` to stop an admitted Run.
+
+### Waiting inputs with private leases
+
+For ordinary `after_turn` inputs the Host rechecks Session policy, including
+`defaultSkill`, before delivery. Request leases stay private. If a required
+default Skill is missing, the Session now binds leases, or a private lease
+was revoked or replaced, `input.get` reports `queued` with `admissionError.code`
+of `default_skill_unavailable`, `execution_binding_changed` or
+`execution_binding_unavailable` respectively. The original input remains
+withdrawable. This queue fix has no separate handshake flag.

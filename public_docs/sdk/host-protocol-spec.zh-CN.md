@@ -157,8 +157,10 @@ Host 设置可覆盖这两个默认值。
 
 ## 精确解析与有条件调用 Skill（修订版 9）
 
-发起精确 Skill 绑定前，先检查 `handshake.revision >= 9` 且 `handshake.methods`
-包含 `skill.resolve`。旧版 Host 收到携带 `skill` 的 `input.submit` 会直接返回
+首个实现版本为预发布版 `0.8.0-alpha.1`。每次连接都要检查
+`handshake.protocol === 'kodax/2'`、`handshake.revision >= 9`，且 `handshake.methods`
+包含 `skill.resolve`、`input.submit`、`input.get`。跟踪结果还需 `run.wait` 或 `run.get`。
+旧版 Host 收到携带 `skill` 的 `input.submit` 会直接返回
 `invalid_params` 且启动 0 个 Run。
 
 - **`skill.resolve`**：严格只读（不加载/重载扩展、不跑 hooks、不展开动态命令、
@@ -178,7 +180,46 @@ Host 设置可覆盖这两个默认值。
   或为空串，严格作为纯数据 `$ARGUMENTS`（跳过 slash 路由且不做二次模板扫描，同时
   保留模板自身声明的动态命令）；首版仅支持空闲非 side 会话的 `immediate` 投递，
   发生漂移、原样重载或策略收紧时 fail-closed 且零 Run。
-- **收据恢复**：请求一旦受理，无论 `evidence` 过期、`extension.reload`、文件修改、
-  租约撤销、断线重连或 Host 重启，均可通过 `input.get(sessionId, requestId)` 无条件
-  恢复原收据；未引用失效租约/blob 时，同 `requestId` 同意图重发 `input.submit` 亦
-  恢复原收据，换目标、证据或文本则报 `conflict`。
+
+### 精确 Skill 的收据与防重
+
+发送前保存 Host 存储标识、`sessionId` 和 `requestId`。同一运行时存储内以
+**(sessionId, requestId)** 为键，各输入类型和调用方共享。不同 Session 可独立使用
+相同 ID。对普通 Session 有数据访问权的调用方可跨连接、跨主体查询收据。
+不同租户应隔离 Host 存储。
+
+```ts
+const { input } = await client.call('input.get', { sessionId, inputId: requestId });
+```
+
+`submitted` 和 `runId` 证明已受理，执行结果需另查 Run。收据和防重共用 Run 状态记录，
+没有固定到期时间。内存淘汰、空闲日志清理、证据过期、Skill 编辑、扩展重载、
+租约撤销和 Host 重启均不删除该记录。删除普通 Session 后，重启仍可查历史收据，
+重新提交则要求 Session 存在。修订版 9 没有公开的 `run.delete`。若内存和持久化存储
+都失去 Run 记录，Host 不保留单独的删除标记。此时同 ID 提交通过当前准入检查后
+可能**再次启动 Run**。恢复旧备份也可能缺少后续收据。
+
+原请求者以相同意图重试可取回保留中的收据。Host 会先检查 Session 访问、引用的
+租约和 blob。变更请求者、文本、规范化目标、证据、附件、Run 选项或执行授权可能
+触发 `conflict / request_id_reused`。尚未受理且证据过期时返回
+`resync_required / skill_evidence_expired`。重新解析得到的新证据会改变意图。
+
+| 查证结果 | 含义与处理 |
+|---|---|
+| `not_found / input_not_found` | 当前查不到，无法区分从未受理、仍在途和记录已丢失。 |
+| `unauthorized`、`forbidden` 或当前连接不可用该方法 | 核对身份、角色和握手，受理状态仍未知。 |
+| `unavailable`、`overloaded`、`timeout`、断线或取消查询 | 保留原标识，恢复后重试查询。 |
+
+提交结果未知时先用 `input.get` 查证。可重连的 `KodaXHostClient` 在断线后会原样重发
+尚未完成的 `input.submit`（`resend: 'auto'`），包括精确 Skill。调用前已取消的
+信号会阻止发送。重连等待期间取消会结束等待。发送后取消会尽力发出 `request.cancel`
+并等待答复，仍可能收到受理收据。此时若断线，已取消的调用可能以 `unknown_outcome`
+结束且不再重发。查证时换用新信号，停止已受理的 Run 用 `run.stop`。
+
+### 带私有租约的排队输入
+
+普通 `after_turn` 输入在交付前重新核对 Session 策略，包括 `defaultSkill`。
+请求租约只用于该请求。默认 Skill 不可用、Session 新绑定租约、私有租约被撤销或替换时，
+`input.get` 返回 `queued`，对应的 `admissionError.code` 分别是
+`default_skill_unavailable`、`execution_binding_changed`、`execution_binding_unavailable`。
+原输入仍可撤回。此队列修复没有独立的握手标志。

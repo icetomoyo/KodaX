@@ -109,6 +109,29 @@ describe('root Run failure contract', { timeout: 60_000 }, () => {
     expect(retried.sessionId).toBe(failed.sessionId);
   });
 
+  it('runKodaX rejects before startup without a Provider request or completion event', async () => {
+    const onComplete = vi.fn();
+    const abortSignal = AbortSignal.abort();
+    await expect(runKodaX(baseOptions({ abortSignal, events: { onComplete } }), 'Already stopped.'))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    const reason = new Error('Cancelled by caller');
+    await expect(runKodaX(baseOptions({ abortSignal: AbortSignal.abort(reason), events: { onComplete } }), 'Stopped.'))
+      .rejects.toBe(reason);
+    expect(requests).toHaveLength(0);
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+
+  it('runKodaX settles an active Provider turn as interrupted and completes once', async () => {
+    const controller = new AbortController();
+    const onComplete = vi.fn();
+    reply = waitForAbort;
+    const pending = runKodaX(baseOptions({ abortSignal: controller.signal, events: { onComplete } }), 'Work until stopped.');
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    controller.abort();
+    await expect(pending).resolves.toMatchObject({ success: true, interrupted: true });
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
   it('startKodaX resolves a stop as interrupted with the handle session', async () => {
     reply = waitForAbort;
     const handle = startKodaX(baseOptions(), 'Work until stopped.');

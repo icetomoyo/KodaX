@@ -140,6 +140,21 @@ describe('a Host client that outlives its connections', () => {
     expect(seen).toEqual(['connected', 'reconnecting', 'connected']);
   });
 
+  it('does not resend an aborted exact submission after link loss and lets the caller query its receipt', async () => {
+    const sequence = hostSequence(method => method === 'input.get' ? { input: { id: 'i', state: 'submitted', runId: 'r' } } : hang());
+    const host = await client(sequence.open);
+    const controller = new AbortController();
+    const pending = host.call('input.submit', {
+      requestId: 'i', sessionId: 's', skill: { target: { kind: 'skill', origin: 'project', key: 'review' }, evidence: 'original' },
+    }, { signal: controller.signal });
+    await vi.waitFor(() => expect(sequence.hosts[0]!.sent).toHaveLength(1));
+    controller.abort();
+    sequence.hosts[0]!.drop();
+    await expect(pending).rejects.toMatchObject({ kodaxCode: 'unknown_outcome' });
+    expect(await host.call('input.get', { sessionId: 's', inputId: 'i' })).toMatchObject({ input: { runId: 'r' } });
+    expect(sequence.latest().sent.map(call => call.method)).toEqual(['input.get']);
+  });
+
   it('hands the caller an unknown outcome of a command not sent again, and sends one that never left', async () => {
     const sequence = hostSequence((_method, params, connection) => {
       if (connection !== sequence.hosts[0]) return { items: [] };

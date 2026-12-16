@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, readdir, rm, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises';
+import type { ExtensionToolAfterHookContext } from '@kodax-ai/coding';
 import os from 'node:os';
 import path from 'node:path';
 import { Jimp } from 'jimp';
@@ -394,7 +395,11 @@ describe('leased host_tool images (FEATURE_342)', () => {
       };
       return provider;
     });
-    const host = await createKodaXHost({ home, defaultProvider: 'lease-images', defaultModel: 'fixture' });
+    const results: ExtensionToolAfterHookContext[] = [];
+    const host = await createKodaXHost({
+      home, defaultProvider: 'lease-images', defaultModel: 'fixture',
+      extensions: [api => { api.hook('tool:after', ctx => { results.push(ctx); }); }],
+    });
     cleanups.push(() => host.close());
     const client = await host.connect({ client: { name: 'lease-images-test', version: '1' } });
     cleanups.push(() => client.close());
@@ -420,18 +425,50 @@ describe('leased host_tool images (FEATURE_342)', () => {
       await client.call('blob.commit', { requestId: createRequestId(), sessionId, blobId });
       return { type: 'image' as const, blobId };
     }
-    async function execute(plan: Next, handler: HostToolHandler) {
+    async function execute(plan: Next, handler: HostToolHandler, exactReview = false) {
       next = plan;
       client.answerToolCalls(handler);
+      const target = { kind: 'skill', origin: 'builtin', key: 'visual-review' } as const;
+      const resolved = exactReview ? await client.call('skill.resolve', { sessionId, target }) : undefined;
+      if (resolved) expect(resolved.state).toBe('ready');
       const { input } = await client.call('input.submit', {
         requestId: createRequestId(), sessionId, text: 'Render a frame.', leases: { hostTools: lease.id },
+        ...(resolved ? { skill: { target, evidence: resolved.evidence! } } : {}),
       });
       const { run } = await client.call('run.wait', { runId: input.runId!, timeoutMs: 20_000 });
       expect(run.outcome?.status, JSON.stringify(run.outcome)).toBe('completed');
       return turns;
     }
-    return { client, sessionId, leaseId: lease.id, sessionsDir: path.join(home, 'sessions'), upload, execute };
+    return { client, sessionId, leaseId: lease.id, sessionsDir: path.join(home, 'sessions'), upload, execute, root, results };
   }
+
+  it.each([false, true])('carries a script_exec read into the next Provider request (exact visual-review: %s)', async (exactReview) => {
+    const { root, sessionId, client, results, execute } = await fixture('script');
+    const bytes = await makeDistinctPng(47, 89, 125);
+    const file = path.join(root, 'finished.png');
+    await writeFile(file, bytes);
+    const code = 'await tools.read({ path: "finished.png" });';
+    const turns = await execute((_, turn) => turn === 1 ? { name: 'script_exec', input: { code } } : undefined,
+      () => { throw new Error('No leased tool needed'); }, exactReview);
+    // An exact submission injects the playbook without a model-issued skill tool call.
+    expect(JSON.stringify(turns[0]).includes('# Visual review')).toBe(exactReview);
+    const leaf = results.find(call => call.name === 'read');
+    expect(leaf).toMatchObject({
+      sessionId, input: { path: 'finished.png' }, result: { content: expect.arrayContaining([expect.objectContaining({ type: 'image' })]) },
+    });
+    expect(results.some(call => call.name === 'skill')).toBe(false);
+    const { items } = await client.call('stats.tools', { sessionId });
+    expect(items.find(item => item.name === 'read')).toMatchObject({
+      target: { runId: leaf!.runId }, toolId: leaf!.toolCallId, state: 'completed', result: 'succeeded',
+    });
+    expect(items.some(item => item.name === 'skill')).toBe(false);
+    expect(countToolResultImages(turns[0]!)).toBe(0);
+    const frame = resultItems(turns[1]!).find(item => item.type === 'image');
+    expect(frame).toMatchObject({ mediaType: 'image/png', observationId: expect.stringMatching(/^obs_/) });
+    expect(leaf!.result.content).toContainEqual(expect.objectContaining({ observationId: frame!.observationId }));
+    expect(await readFile(frame!.path)).toEqual(bytes);
+    expect(await readFile(file)).toEqual(bytes);
+  }, 30_000);
 
   it('keeps the prefix stable until the slot folds and looks back at the first frame via visual_inspect', async () => {
     const { client, sessionId, upload, execute } = await fixture('direct');
