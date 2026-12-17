@@ -364,8 +364,10 @@ it.each(names)('drains admitted %s work and preserves its result on cancellation
   const nativeController = new AbortController();
   let cancelling = nativeController;
   const original = nativeTools.executeTool;
+  const works: Array<Promise<unknown>> = [];
   const executing = vi.spyOn(nativeTools, 'executeTool').mockImplementation((...args) => {
     const work = original(...args);
+    works.push(work);
     cancelling.abort();
     return work;
   });
@@ -386,9 +388,10 @@ it.each(names)('drains admitted %s work and preserves its result on cancellation
       // grace began. It reports its end once its admitted work drains.
       await expect.poll(() => ended.mock.calls.length).toBe(1);
     } else {
-      // A native dispatch that straddled that race returns the cancellation
-      // receipt instead of the handler's own result.
-      expect([stable(baseline.get('native-cancelled')), stable(CANCELLED_TOOL_RESULT_MESSAGE)]).toContain(stable(content));
+      // The leaf answered inside the 750ms dispatch cancellation race: with a
+      // cancellation receipt, or with its own result once its work had drained.
+      const receipts = [stable(baseline.get('native-cancelled')), stable(CANCELLED_TOOL_RESULT_MESSAGE)];
+      if (!receipts.includes(stable(content))) expect(stable(content)).toBe(stable(await works[1]));
       expect(ended).toHaveBeenCalledOnce();
     }
   } else {
