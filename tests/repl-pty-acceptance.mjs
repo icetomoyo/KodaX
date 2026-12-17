@@ -1963,9 +1963,23 @@ async function checkStreamingPromptScroll(state) {
       if (reached) break;
     }
     assert.ok(reached, 'Mouse wheel must reach the original saved query while output continues');
-    const body = state.terminal.screen().split('\n').slice(0, 20).join('\n');
+    // The emulator can be read between the writes of one repaint, which shows a
+    // frame halfway between two pages. The reading position is the frame that
+    // keeps coming back, not any single read.
+    const readingPosition = async () => {
+      const counts = new Map();
+      for (let poll = 0; poll < 24; poll += 1) {
+        await delay(25);
+        const top = state.terminal.screen().split('\n').slice(0, 20).join('\n');
+        const seen = (counts.get(top) ?? 0) + 1;
+        counts.set(top, seen);
+        if (seen === 8) return top;
+      }
+      return [...counts].sort((a, b) => b[1] - a[1])[0][0];
+    };
+    const body = await readingPosition();
     await delay(500);
-    assert.equal(state.terminal.screen().split('\n').slice(0, 20).join('\n'), body,
+    assert.equal(await readingPosition(), body,
       'Streaming output must preserve the reading position');
   } finally {
     clearInterval(grow);
