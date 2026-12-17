@@ -239,6 +239,19 @@ Pre-release verification for `v0.8.0-alpha.1`:
     reproduced on the release workstation with searches that answer at
     once and a stop 1 s late. What made the searches answer early on the
     runner is not known (Issue 493).
+- The fourth release dispatch (`49992878271`, `2d3f41891`) created no tag. The
+  two jobs fixed after the third dispatch passed, as did every build. Two
+  jobs, `test (node 22 fast)` and `Windows source (portable 2/2)`, failed on
+  one case, `inherits Session model, MCP, credential scope and Plan policy in
+  real Workflow children` (`src/sdk-client.workflow-settings.test.ts`): it
+  started a second Workflow in the same Session as soon as the first one's
+  status read `completed`, and the Host refused the start with `Session is
+  busy`, because the Run that hosts a Workflow outlives the Workflow's own
+  status. The case now waits for that Run (`d21265bc1`). With a 1.5 s Run
+  tail on the release workstation the case failed as on the runners before
+  the change and passed three times after it; without the tail it passed 30
+  times in a row, so the tail of that Run is what the loaded runners
+  stretched.
 - No candidate dispatch reached "Packaged Electron daemon gate", the last step
   of that job. A contract review before the release dispatch found that its
   2026-12-16 v2 migration left five v1-shaped calls (`session.create` with a
