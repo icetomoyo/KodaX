@@ -15,7 +15,10 @@ const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../dist/kodax_cli.js', import.meta.url));
 const names = ['connect', 'start', 'stop', 'restart', 'logs', 'serve', 'status'];
 
-test('informational commands remain available with corrupt core config and preserve all files', { timeout: 90_000 }, async () => {
+// The shared Intel macOS runner starts the bundled CLI in 1 to 3 s and ran
+// threefold slower in one Release run than in another, so each of these tests,
+// which start it about twenty times, gets 120 s.
+test('informational commands remain available with corrupt core config and preserve all files', { timeout: 120_000 }, async () => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-bundle-invalid-config-'));
   const configHome = path.join(homeDir, '.kodax');
   await mkdir(configHome);
@@ -75,7 +78,7 @@ async function cleanup(homeDir) {
   if (owner) assert.equal((await waitForRuntimeDaemonShutdown({ configHome, owner })).status, 'succeeded');
 }
 
-test('daemon group and every leaf help leave an absent Host and its files untouched', { timeout: 60_000 }, async t => {
+test('daemon group and every leaf help leave an absent Host and its files untouched', { timeout: 120_000 }, async t => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-bundle-help-absent-'));
   const configHome = path.join(homeDir, '.kodax');
   let passed = false;
@@ -107,7 +110,7 @@ test('daemon group and every leaf help leave an absent Host and its files untouc
   }
 });
 
-test('daemon help leaves an existing independent Host and its ownership intact', { timeout: 60_000 }, async t => {
+test('daemon help leaves an existing independent Host and its ownership intact', { timeout: 120_000 }, async t => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'kodax-bundle-help-live-'));
   const configHome = path.join(homeDir, '.kodax');
   let client;
@@ -117,7 +120,7 @@ test('daemon help leaves an existing independent Host and its ownership intact',
   const stages = [];
   try {
     // Host creation is fixture setup here. Startup performance retains its
-    // separate 10-second gate; this test's 60-second and CLI budgets stay fixed.
+    // separate 10-second gate; this test's 120-second and CLI budgets stay fixed.
     client = await ensureKodaXHostClient({ client: { name: 'bundle-help-fixture', version: '1.0.0' },
       homeDir, daemonStartupTimeoutMs: 30_000,
       onStartupProgress: progress => {

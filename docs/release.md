@@ -76,8 +76,13 @@ on one commit.
 - One-time external prerequisite before the first OIDC release: configure
   `@kodax-ai/kodax` on `npmjs.com` (`Settings → Trusted Publisher → GitHub
   Actions`) for `icetomoyo/KodaX` and workflow filename `release.yml` (no
-  environment). After the first verified OIDC release, retire any old
-  long-lived npm publish tokens or bypass-2FA GATs.
+  environment). Create the entry within two days of the release: npm retires
+  an entry that completes no first publish within two days, and a retired or
+  missing entry ends the job as `ENEEDAUTH need auth`; the `verbose` lines of
+  the publish step then hold npm's reason. npm accepts a publish before it
+  serves the version, so the verification step waits up to twenty minutes.
+  After the first verified OIDC release, retire any old long-lived npm publish
+  tokens or bypass-2FA GATs.
 - If a job fails, re-run failed jobs on the same run; the publish job runs
   when they pass. A source or workflow fix needs a new commit and dispatch.
 - Dispatch without `release_tag` for a candidate-only run. Pushing a `v*` tag
@@ -99,7 +104,11 @@ on one commit.
   it only if the next run's timings confirm that.
 - `test:bundle` bounds each test at three minutes, so a hang is still caught.
   The step limit is ten minutes because the passing Windows suite alone takes
-  about 4.6 minutes.
+  about 4.6 minutes. One file runs under a seven-minute bound:
+  `tests/bundled-daemon-help.test.mjs`, whose three tests each start the
+  bundled CLI about twenty times and take 120 s each, because the Intel macOS
+  runner started the CLI in 1 to 3 s and ran threefold slower in one Release
+  run than in another.
 - `scripts/build-bundle.mjs` fails when `dist/kodax_cli.js` exceeds a
   regression tripwire: the largest release CLI build plus 64 KiB, rounded up
   to a whole KiB (5 MiB + 9 KiB from rc.4; ADR-086). When it fails, attribute
@@ -121,7 +130,9 @@ Release state: `0.8.0-alpha.1` is the first pre-release of the `v0.8.0` line on
 `@kodax-ai/kodax@0.7.97`). All planned `v0.8.0` features are implemented
 (`FEATURE_262`, `309`, `312`–`314`, `316`, `318`–`319`, `321`–`335`,
 `337`–`344`; `FEATURE_336` moved to `v0.8.1`), and all seven workspace manifests
-plus `package-lock.json` are aligned on `0.8.0-alpha.1`.
+plus `package-lock.json` are aligned on `0.8.0-alpha.1`. Release run
+`50012103245` published tag `v0.8.0-alpha.1`, the GitHub pre-release and
+`@kodax-ai/kodax@0.8.0-alpha.1` on npm (the seventh dispatch, below).
 
 Major changes over `v0.7.97`:
 
@@ -172,8 +183,9 @@ Major changes over `v0.7.97`:
 Pre-release verification for `v0.8.0-alpha.1`:
 
 - `npmjs.com` Trusted Publisher for `@kodax-ai/kodax` (`icetomoyo/KodaX`,
-  workflow `release.yml`, blank environment) is configured for automated OIDC
-  `publish-npm` with `--provenance` and `--tag=alpha`.
+  workflow `release.yml`, blank environment) was configured for automated OIDC
+  `publish-npm` with `--provenance` and `--tag=alpha`. The seventh dispatch
+  published only after that entry was deleted and created again (below).
 - Verified pre-release gates on `0.8.0-alpha.1`: `ci.yml`/`release.yml` consumer
   smoke imports updated to `createKodaXHost` (with dead `if: matrix.gates`
   removed from `packaged-electron-daemon`), `npm run typecheck` (`src` + `tests`),
@@ -239,6 +251,114 @@ Pre-release verification for `v0.8.0-alpha.1`:
     reproduced on the release workstation with searches that answer at
     once and a stop 1 s late. What made the searches answer early on the
     runner is not known (Issue 493).
+- The fourth release dispatch (`49992878271`, `2d3f41891`) created no tag. The
+  two jobs fixed after the third dispatch passed, as did every build. Two
+  jobs, `test (node 22 fast)` and `Windows source (portable 2/2)`, failed on
+  one case, `inherits Session model, MCP, credential scope and Plan policy in
+  real Workflow children` (`src/sdk-client.workflow-settings.test.ts`): it
+  started a second Workflow in the same Session as soon as the first one's
+  status read `completed`, and the Host refused the start with `Session is
+  busy`, because the Run that hosts a Workflow outlives the Workflow's own
+  status. The case now waits for that Run (`d21265bc1`). With a 1.5 s Run
+  tail on the release workstation the case failed as on the runners before
+  the change and passed three times after it; without the tail it passed 30
+  times in a row, so the tail of that Run is what the loaded runners
+  stretched.
+- The fifth release dispatch (`49997979228`, `748dfcb17`) created no tag. The
+  Workflow settings case passed in both tiers and every build passed. Two
+  jobs failed:
+  - `test (node 24 fast)`: the multi-session latency case met two stalled
+    trials on one shared Linux runner, 230 ms and 357 ms beside a 46 ms
+    median, where the bound allowed one. The case now runs thirty trials and
+    leaves the slowest third of each series out of its per-trial bound
+    (`3899e503a`); the median and event-loop delay bounds are unchanged.
+  - `packaged Electron daemon (Windows)`: two Runtimes committed the same
+    observed revision at once and the loser began while the winner was
+    replacing the target, so its path failed to canonicalize for a moment
+    (Issue 494). The case now demands exactly one writer and accepts that the
+    loser reports `stale` or fails closed on that path (`ddec1edb3`).
+- The sixth release dispatch (`50004811655`, `dbeb44bf2`) passed every Full CI
+  job, among them both fast tiers, the packaged Electron daemon job and the
+  shell execution contract, and four of the five builds. `build (darwin-x64)`
+  failed twice, on the dispatch and again when only that job was re-run, in
+  "Bundled Provider credentials and daemon compaction": in
+  `tests/bundled-daemon-help.test.mjs` the absent-Host help case timed out at
+  60 s and the file then at 180 s. The same case had taken 21 to 31 s in the
+  third and fifth dispatches; on this day the Intel runner started the
+  bundled CLI in about 3 s, and its informational case took 66 s of its 90 s.
+  Each case now has 120 s and the file runs under a seven-minute bound
+  (`052e15d85`).
+- The seventh release dispatch (`50012103245`, `5441d1e74`) passed every Full CI
+  job, all five builds and the universal npm package. Its `release` job created
+  tag `v0.8.0-alpha.1` at `5441d1e74` and the GitHub pre-release with 18
+  assets: the five archives with a checksum each, the npm tarball with its
+  checksum, both Host protocol v2 rev9 files with a checksum each, and
+  `SHA256SUMS`. `publish-npm` failed with `ENEEDAUTH need auth` and gave no
+  reason, because npm reports a refused OIDC token exchange only at the
+  `verbose` level. A temporary workflow asked the registry for the same
+  exchange with a real Actions ID token and received `404 OIDC token
+  exchange error - package not found`, before and after the trusted
+  publisher entry was created again. Its token names its own workflow
+  file, so its answer says nothing about an entry for `release.yml`; it
+  was removed. npm retires an entry that completes no first publish within
+  two days of its creation
+  ([npm docs](https://docs.npmjs.com/trusted-publishers),
+  [npm/cli#10265](https://github.com/npm/cli/issues/10265)). Whether the
+  old entry had expired or never matched is not recorded. After the entry
+  was deleted and created again on `npmjs.com`, the re-run of the job
+  exchanged its token and npm accepted the publish, with the notice "Your
+  package is being processed and may take a few minutes to become
+  available". The verification step waited 90 s for the version and
+  failed; the registry served `0.8.0-alpha.1` fourteen minutes after the
+  publish. A second re-run (`gh run rerun 50012103245 --failed`) found the
+  version published, skipped the duplicate publish and passed the
+  verification: registry readback with SLSA provenance, `npm audit
+  signatures`, a clean consumer install, the CLI version and the SDK
+  exports. The run is green in its third attempt. The npm tarball is
+  byte-identical to the Release asset (SHA-1
+  `a08e6a0ad99ba3c6edaedef4de29749558cc9e88`), `alpha` points at it and
+  `latest` stays at `0.7.97`. On `main` the publish step now runs npm at
+  the `verbose` level (`700e79ee1`), so the next refusal names its reason,
+  and the verification waits up to twenty minutes (`6402784a2`).
+- The Linux tiers also ran on a local Mac instead of shared runners, on the
+  release commit: `icetomoyo@192.168.1.249` (Apple Silicon, Colima).
+  - arm64 runs directly in the Colima VM (Ubuntu 24.04, as the
+    `ubuntu-24.04-arm` runner) with Node 22.23.1 and four of its six CPUs.
+    The unit tier passed 16,649 tests and `test:bundle` passed. The stress
+    case passed 4 of 4 rounds in the VM (median 38 ms, event-loop delay
+    16 ms); in an arm64 container it passed 3 of 3 rounds at 4 CPUs and 6 of
+    6 at 2 CPUs, and failed all 6 at 1 CPU with an 81 ms event-loop delay
+    against the 50 ms bound. The fast tier passed 4,431 tests and failed 3:
+    two environment gaps, no browser for the feature-335 taste fixtures and
+    no private `docs/features` submodule for `tracker-consistency`, and one
+    more test race (next bullet).
+  - x64 runs in a Rosetta 2 container (`node:22-bookworm`,
+    `--platform linux/amd64`, `--privileged`, four CPUs), because an x64
+    binary cannot start in the VM and bubblewrap cannot create namespaces in
+    an ordinary container on it. The stress case passed 4 of 4 rounds. The
+    fast tier passed 4,424 tests and failed 10: the two gaps above and eight
+    cases in `kodax-host.bash-timeout`, `sdk-client.read-only-roots` and
+    `first-turn-script-cell`, whose process-tree and read-only boundary
+    checks need a confined sandbox. CI's x64 runner passed all of them.
+  - The VM needs `CI=true` rather than `1`, and
+    `NODE_OPTIONS=--max-old-space-size=4096` for `npm run typecheck`: at the
+    default heap it aborts and leaves a core dump of several GB in the tree,
+    which then fails the unit tier's check of untracked files.
+- The arm64 fast tier met one more race, in
+  `packages/host/src/session-wake.schedules.test.ts`. The case counted every
+  request that carried the wake message, and the wake's turn asks the model
+  again about 60 ms after its first request, with the refusal of the schedule
+  it tried to create. The poll has to land in that gap; under the load of the
+  whole tier it skipped the gap and read two requests. The case now counts
+  the requests the wake opened (`bd2e90ed8`). Polled every 250 ms, the former
+  assertion failed as in the VM and the new one passed; with the default
+  poll it passed nine more times on the release workstation. On `20d84181a`
+  the arm64 fast tier passed 4,432 tests and failed only the two gaps.
+- After the tag, `main` received that fix, the `verbose` publish step and
+  these records (`20d84181a`). A candidate dispatch without `release_tag`
+  (`50021917935`) passed every Full CI job, all five builds and the universal
+  npm package. Its macOS arm64 sandbox job was cancelled first because no
+  hosted runner acquired it, and passed when re-run.
 - No candidate dispatch reached "Packaged Electron daemon gate", the last step
   of that job. A contract review before the release dispatch found that its
   2026-12-16 v2 migration left five v1-shaped calls (`session.create` with a

@@ -78,8 +78,12 @@ it('keeps a schedule the model made, fires it once after a restart, and refuses 
   await fs.writeFile(file, JSON.stringify(persisted.map(value => ({ ...value, next: Date.now() - 60_000 }))));
   runtime = await start();
 
-  const woken = () => requests.flatMap(frame => frame.filter(message => message._source === 'session-wake'))
-    .map(message => String(message.content));
+  // Every later request of the wake's turn carries the same message, so count the
+  // requests it opened, not the frames that hold it.
+  const woken = () => requests.flatMap(frame => {
+    const last = frame.at(-1);
+    return last?._source === 'session-wake' ? [String(last.content)] : [];
+  });
   await expect.poll(woken, { timeout: 30_000 }).toEqual([expect.stringContaining(`<schedule-fired id="${schedule!.id}"`)]);
   await expect.poll(() => toolResults().at(-1), { timeout: 30_000 }).toMatch(/cannot create schedules/);
   expect(await runtime.sessions.schedules.list(created.id)).toEqual([]);
