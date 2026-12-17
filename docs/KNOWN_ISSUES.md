@@ -60,6 +60,60 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 492: The macOS setup guide still sends Intel Mac users to `brew install ripgrep`
+
+- Priority: Medium
+- Status: Open
+- Introduced: Homebrew's September 2026 end of Intel macOS bottles; found while fixing Issue 491
+- Created: 2026-12-17
+
+### Problem
+
+`getKodaXSandboxSetupGuidance`, the REPL setup guide, the manual topic on
+the shell sandbox and `public_docs/configuration/sandbox.md` name
+`brew install ripgrep` as the macOS sandbox dependency. On an Intel Mac that
+command now builds `ripgrep` and its build dependencies from source, as it
+did on the CI runner in Issue 491; Apple Silicon still pours a bottle.
+
+### Next Step
+
+Decide the supported Intel macOS path and name it wherever the dependency is
+listed. The CI runner takes the official `ripgrep` release.
+
+## Issue 491: The darwin-x64 jobs could not install ripgrep after Homebrew ended Intel macOS bottles
+
+- Priority: High
+- Status: Resolved
+- Introduced: Homebrew's September 2026 end of Intel macOS bottles; first met by Release dispatch `49971247438`
+- Created: 2026-12-17
+- Fixed: `v0.8.0-alpha.1` (`817337633`)
+- Resolved: 2026-12-17
+
+### Original Problem
+
+Both `darwin-x64` jobs (`build` and `trusted text and POSIX sandbox`) install
+the macOS sandbox dependencies with `brew install ripgrep socat` on
+`macos-15-intel`. Homebrew no longer builds bottles for Intel macOS. On the
+`20261207.0896` image the command resolves 21 formulae to build from source,
+LLVM, Rust and Python among them, and the downloads from `ftp.gnu.org` time
+out. The build failed in that step after 22 minutes and the trusted text job
+was cancelled at the job's 30 minute limit. The last green `darwin-x64` build
+(`48262982114`, 2026-12-09) poured the `ripgrep--15.2.0` and
+`socat--1.8.1.3` bottles.
+
+### Resolution (2026-12-17)
+
+Intel runners take `ripgrep` 16.0.0 from the official release, checked
+against a SHA-256 pinned beside it, and install it to `/usr/local/bin`. The
+official archive holds one x86_64 Mach-O that carries no
+minimum-system-version load command. Apple Silicon keeps Homebrew. `socat`
+is not installed on Intel: it backs the Linux sandbox only, and no macOS
+step calls it. `tests/release-workflow.test.ts` keeps the two workflow copies
+identical and the pin in place. The Intel branch ran on the release
+workstation with stand-ins for `uname`, `sudo`, `brew` and `rg` (real
+download, checksum and extraction; a wrong checksum fails the step); the
+runners themselves meet it in the next Release dispatch.
+
 ## Issue 490: The packaged Electron daemon gate still called the retired protocol v1 shapes
 
 - Priority: High
@@ -1322,6 +1376,8 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 492 | Medium | Open | The macOS setup guide still sends Intel Mac users to `brew install ripgrep` | Homebrew's September 2026 end of Intel macOS bottles | - | 2026-12-17 | - |
+| 491 | High | Resolved | The darwin-x64 jobs could not install ripgrep after Homebrew ended Intel macOS bottles | Homebrew's September 2026 end of Intel macOS bottles | `v0.8.0-alpha.1` (`817337633`) | 2026-12-17 | 2026-12-17 |
 | 490 | High | Resolved | The packaged Electron daemon gate still called the retired protocol v1 shapes | v2 client migration of the gate (`e71203f95`) | `v0.8.0-alpha.1` (`8f6946649`) | 2026-12-17 | 2026-12-17 |
 | 489 | Low | Resolved | A `--git-dir` target with backslashes was not resolved on Windows | git read-safety check | `v0.8.0-alpha.1` (`9db5a5b6b`) | 2026-12-16 | 2026-12-16 |
 | 488 | High | Resolved | A queued input with a private lease skipped the Session policy recheck at delivery | `FEATURE_344` private-lease admission (unreleased) | `v0.8.0-alpha.1` (`47902bfb5`, `d9deef7fe`) | 2026-12-16 | 2026-12-16 |
@@ -3763,19 +3819,21 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 
 ## Summary
-- Total: 363 (21 Open including 1 needs-info, 1 ready, 339 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 365 (22 Open including 1 needs-info, 1 ready, 340 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 106 - Managed-task structured worker blocks remain text-coupled and can fail closed on protocol drift (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
 
-### 2026-12-17: v0.8.0-alpha.1 release gate fixes (Issues 484–490)
+### 2026-12-17: v0.8.0-alpha.1 release gate fixes (Issues 484–492)
 
+- Opened **Issue 492**: the macOS setup guidance still names `brew install ripgrep`, which builds from source on an Intel Mac since the same Homebrew change. The guidance is unchanged in this pre-release.
+- Fixed and resolved **Issue 491**: Homebrew builds no Intel macOS bottle, so `brew install ripgrep socat` resolved 21 formulae to build from source and stopped both `darwin-x64` jobs of Release dispatch `49971247438`. Intel runners now take the pinned official `ripgrep` release, checked against its SHA-256; Apple Silicon keeps Homebrew.
 - Fixed and resolved **Issue 490**: the packaged Electron daemon gate spoke the retired protocol v1 client shapes in five calls (`session.create` with a `sessionId`, the retired `autoModeEngine`, `runId` on `stats.tools`, a 300 s `run.wait`, a count compared with the `host.preflight` client list). Its query loop and client count now run against the published contract in the unit tier.
 - Fixed and resolved **Issue 484**: the shell sandbox now masks writes to the note stores (`notes/`, `projects/<key>/notes/`) on every platform, closing the gap the Windows note memory OS boundary gate found (run `49759699846`).
 - Recorded and resolved the release-stabilization fixes made on 2026-12-16 without an issue at the time: **485** (`host_too_old` for a pre-v2 Host met by a daemon start), **486** (Runs and product batches published after durable admission), **487** (Script worker bootstrap excluded from the guest deadline, ADR-109 amended), **488** (queued inputs with private leases rechecked against the Session policy at delivery) and **489** (`--git-dir` backslash targets resolved on Windows).
-- Test-only hardening in the same window, no product change: the Windows source tiers run with `TEMP`/`TMP` set to `runner.temp`, a long path, instead of the runner's default 8.3 short TEMP; the CI checkout's temporary `[includeIf]` credential entry no longer fails the git read-only permission tests; the repo-intel Windows priority test compares the process class before and after; `tests/first-turn-script-repo.test.ts` accepts the dispatch cancellation race (a 750 ms leaf cancelled after the 600 ms cell grace began) when checking that an admitted leaf reports its end, and the leaf's own result when its work drains inside that race (`81910130f`); `tests/sdk-input-recovery.e2e.test.ts` follows the resumed registrations of `d9deef7fe` (`988c6a958`), where the Host keeps a stable client instance's private leases across its connections, instead of expecting a reconnect to end the original lease.
+- Test-only hardening in the same window, no product change: the Windows source tiers run with `TEMP`/`TMP` set to `runner.temp`, a long path, instead of the runner's default 8.3 short TEMP; the CI checkout's temporary `[includeIf]` credential entry no longer fails the git read-only permission tests; the repo-intel Windows priority test compares the process class before and after; `tests/first-turn-script-repo.test.ts` accepts the dispatch cancellation race (a 750 ms leaf cancelled after the 600 ms cell grace began) when checking that an admitted leaf reports its end, and the leaf's own result when its work drains inside that race (`81910130f`); `tests/sdk-input-recovery.e2e.test.ts` follows the resumed registrations of `d9deef7fe` (`988c6a958`), where the Host keeps a stable client instance's private leases across its connections, instead of expecting a reconnect to end the original lease; the multi-session latency case bounds the median and the second-slowest of ten trials instead of the maximum, which one 258 ms scheduling spike exceeded on a shared Linux runner (`7826cec9d`); and the PTY streaming scroll gate takes the reading position from the frame that recurs instead of from two single reads, one of which landed between the writes of a repaint (`204089de7`).
 
 ### 2026-12-16: Pre-v0.8.0-alpha.1 open-issue cleanup & Issues 391 / 393 fixes
 

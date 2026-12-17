@@ -34,6 +34,10 @@ First pre-release of the `v0.8.0` line: Host library & v2-only protocol (`kodax/
   60 s, and a client count compared with the `host.preflight` client list. The
   unit tier now runs the gate's query loop and client count against the
   published Host contract (Issue 490).
+- The Intel macOS runners install `ripgrep` from the pinned official release.
+  Homebrew builds no Intel macOS bottle, so `brew install ripgrep socat`
+  resolved 21 formulae to build from source and stopped both `darwin-x64`
+  jobs. Apple Silicon keeps Homebrew (Issue 491).
 
 ### Breaking
 

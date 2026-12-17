@@ -202,6 +202,25 @@ Pre-release verification for `v0.8.0-alpha.1`:
   fast)`: "drains admitted symbol_context work". Inside the 750 ms dispatch
   cancellation race the tool answered with its own drained result, which the
   case refused; it now takes that result too (`81910130f`).
+- The second release dispatch (`49971247438`, `0aa2067e0`) created no tag and
+  failed four jobs:
+  - `Full CI / test (node 22 fast)`: the multi-session latency case of
+    `kodax-host.script-exec.test.ts` met one 258 ms trial beside a 95.7 ms
+    median on a shared Linux runner and failed on the maximum of ten. The case
+    now bounds the median and the second-slowest trial (`7826cec9d`).
+  - `Full CI / Windows source (portable 1/2)`: the PTY streaming scroll gate
+    read the screen 500 ms after the wheel reached the top, between the
+    writes of one repaint, with the first saved query's timestamp and the
+    separator below it not painted yet. Pinned to four processors on the
+    release workstation, the gate showed the same halfway frame at its first
+    read in 1 of 32 runs; with the fix it passed 32 of 32. The reading
+    position is now the frame that recurs (`204089de7`).
+  - `build (darwin-x64)` and `Full CI / trusted text and POSIX sandbox
+    (darwin-x64)`: both stopped at `brew install ripgrep socat`, because
+    Homebrew builds no Intel macOS bottle and resolved 21 formulae to build
+    from source (Issue 491, `817337633`). The Intel branch of the replacement
+    step ran on the release workstation with stand-ins for `uname`, `sudo`,
+    `brew` and `rg`; the runners meet it in the next Release dispatch.
 - No candidate dispatch reached "Packaged Electron daemon gate", the last step
   of that job. A contract review before the release dispatch found that its
   2026-12-16 v2 migration left five v1-shaped calls (`session.create` with a
@@ -239,8 +258,8 @@ Pre-release verification for `v0.8.0-alpha.1`:
   proof, 20 sandboxed queries in four Sessions, console probe, attach and
   detach, `host.stop`, owner release and the restart pass. What remains for
   Full CI is the Electron packaging itself and the Node-mode bootstrap switch.
-- The fixes for Issues 484–490 and the release-gate tests are listed in the
-  [v0.8.0 test guide](test-guides/v0.8.0_TEST_GUIDE.md#release-gate-regressions-v080-alpha1-issues-484490).
+- The fixes for Issues 484–491 and the release-gate tests are listed in the
+  [v0.8.0 test guide](test-guides/v0.8.0_TEST_GUIDE.md#release-gate-regressions-v080-alpha1-issues-484491).
 - Keep the published `0.7.97-rc.10` tarball pinned in the in-place upgrade gate
   (`tests/bundled-historical-host-upgrade.test.mjs`) to prove the v2 launcher
   refuses a live pre-v2 Host cleanly without killing it or losing its Session.
