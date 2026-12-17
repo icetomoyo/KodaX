@@ -78,6 +78,13 @@ describe('GitHub release workflow', () => {
     const publishNpm = workflow.jobs?.['publish-npm']?.steps
       ?.find(step => step.name === 'Publish verified universal tarball via OIDC Trusted Publishing');
     expect(publishNpm?.env?.npm_config_loglevel).toBe('verbose');
+
+    // npm accepts a publish before it serves the version; that took 14 minutes once.
+    const job = workflow.jobs?.['publish-npm'];
+    const verify = job?.steps?.find(step => step.name === 'Verify published registry version, provenance, and consumer install');
+    expect(verify?.run).toContain('sleep 30');
+    expect(verify?.run).toContain('attempt ${attempt}/40)');
+    expect(job?.['timeout-minutes']).toBeGreaterThanOrEqual(30);
   });
 
   it('fails archive checks before expensive Electron checks and bounds test processes', () => {
