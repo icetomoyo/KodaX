@@ -60,6 +60,33 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 494: A trusted text commit that begins while another replaces its target fails to canonicalize the path
+
+- Priority: Low
+- Status: Open
+- Introduced: the trusted text transaction host; met by Release dispatch `49997979228`
+- Created: 2026-12-17
+
+### Problem
+
+`commit` and `snapshot` canonicalize the target before they reach the native
+transaction, with an `lstat` followed by a `realpath`. When a second Runtime
+commits the same target while the first is replacing it, the file can be
+absent between those two calls, and the second one fails with `Unable to
+canonicalize Runtime filesystem policy root` instead of reporting `stale`.
+The failure is closed: the second Runtime writes nothing. It was seen once,
+in the `packaged Electron daemon (Windows)` job of Release dispatch
+`49997979228`, and not in five runs of the step on a development machine.
+
+The case now demands exactly one writer and accepts that the loser reports
+`stale` or fails on that path (`ddec1edb3`). The product behavior is
+unchanged in this pre-release.
+
+### Next Step
+
+Decide whether a target that vanishes between `lstat` and `realpath` is a
+missing path or a `stale` revision, rather than a policy error.
+
 ## Issue 493: A search whose root path check fails reports `No matches` with no marker
 
 - Priority: Low
@@ -1411,6 +1438,7 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 494 | Low | Open | A trusted text commit that begins while another replaces its target fails to canonicalize the path | Trusted text transaction host; met by Release dispatch `49997979228` | - | 2026-12-17 | - |
 | 493 | Low | Open | A search whose root path check fails reports `No matches` with no marker | Fail-closed root check of the readable-path guard; met by Release dispatch `49980247163` | - | 2026-12-17 | - |
 | 492 | Medium | Open | The macOS setup guide still sends Intel Mac users to `brew install ripgrep` | Homebrew's September 2026 end of Intel macOS bottles | - | 2026-12-17 | - |
 | 491 | High | Resolved | The darwin-x64 jobs could not install ripgrep after Homebrew ended Intel macOS bottles | Homebrew's September 2026 end of Intel macOS bottles | `v0.8.0-alpha.1` (`817337633`) | 2026-12-17 | 2026-12-17 |
@@ -3855,22 +3883,23 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 
 ## Summary
-- Total: 366 (23 Open including 1 needs-info, 1 ready, 340 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 367 (24 Open including 1 needs-info, 1 ready, 340 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 106 - Managed-task structured worker blocks remain text-coupled and can fail closed on protocol drift (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
 
-### 2026-12-17: v0.8.0-alpha.1 release gate fixes (Issues 484–493)
+### 2026-12-17: v0.8.0-alpha.1 release gate fixes (Issues 484–494)
 
+- Opened **Issue 494**: a trusted text commit that begins while another Runtime replaces the same target fails to canonicalize its path instead of reporting `stale`. The failure is closed and the product behavior is unchanged in this pre-release.
 - Opened **Issue 493**: a search whose root path check fails reports `No matches` with no marker, and the guard also answers false on a transient `realpath` or `lstat` failure. One stress trial of Release dispatch `49980247163` ended `completed` after its stop, which needs such early answers. The cause is unconfirmed; product behavior is unchanged in this pre-release.
 - Opened **Issue 492**: the macOS setup guidance still names `brew install ripgrep`, which builds from source on an Intel Mac since the same Homebrew change. The guidance is unchanged in this pre-release.
 - Fixed and resolved **Issue 491**: Homebrew builds no Intel macOS bottle, so `brew install ripgrep socat` resolved 21 formulae to build from source and stopped both `darwin-x64` jobs of Release dispatch `49971247438`. Intel runners now take the pinned official `ripgrep` release, checked against its SHA-256; Apple Silicon keeps Homebrew.
 - Fixed and resolved **Issue 490**: the packaged Electron daemon gate spoke the retired protocol v1 client shapes in five calls (`session.create` with a `sessionId`, the retired `autoModeEngine`, `runId` on `stats.tools`, a 300 s `run.wait`, a count compared with the `host.preflight` client list). Its query loop and client count now run against the published contract in the unit tier.
 - Fixed and resolved **Issue 484**: the shell sandbox now masks writes to the note stores (`notes/`, `projects/<key>/notes/`) on every platform, closing the gap the Windows note memory OS boundary gate found (run `49759699846`).
 - Recorded and resolved the release-stabilization fixes made on 2026-12-16 without an issue at the time: **485** (`host_too_old` for a pre-v2 Host met by a daemon start), **486** (Runs and product batches published after durable admission), **487** (Script worker bootstrap excluded from the guest deadline, ADR-109 amended), **488** (queued inputs with private leases rechecked against the Session policy at delivery) and **489** (`--git-dir` backslash targets resolved on Windows).
-- Test-only hardening in the same window, no product change: the Windows source tiers run with `TEMP`/`TMP` set to `runner.temp`, a long path, instead of the runner's default 8.3 short TEMP; the CI checkout's temporary `[includeIf]` credential entry no longer fails the git read-only permission tests; the repo-intel Windows priority test compares the process class before and after; `tests/first-turn-script-repo.test.ts` accepts the dispatch cancellation race (a 750 ms leaf cancelled after the 600 ms cell grace began) when checking that an admitted leaf reports its end, and the leaf's own result when its work drains inside that race (`81910130f`); `tests/sdk-input-recovery.e2e.test.ts` follows the resumed registrations of `d9deef7fe` (`988c6a958`), where the Host keeps a stable client instance's private leases across its connections, instead of expecting a reconnect to end the original lease; the multi-session latency case bounds the median and the second-slowest of ten trials instead of the maximum, which one 258 ms scheduling spike exceeded on a shared Linux runner (`7826cec9d`); and the PTY streaming scroll gate takes the reading position from the frame that recurs instead of from two single reads, one of which landed between the writes of a repaint (`204089de7`). From the third Release dispatch (`49980247163`): a call with a 1 s bash budget whose command preparation took longer than the budget is made once more, because the tool then reports the preparation and not the timeout under test (`03bd1be3a`); and the stress case accepts a Run whose five searches answered before its stop, which had nothing left to cancel, and prints their answers (`895179260`). From the fourth Release dispatch (`49992878271`): the Workflow settings inheritance case waits for the Run that hosts a finished Workflow before it starts the next one in the same Session, because the Host refuses an immediate start while that Run is still ending (`d21265bc1`).
+- Test-only hardening in the same window, no product change: the Windows source tiers run with `TEMP`/`TMP` set to `runner.temp`, a long path, instead of the runner's default 8.3 short TEMP; the CI checkout's temporary `[includeIf]` credential entry no longer fails the git read-only permission tests; the repo-intel Windows priority test compares the process class before and after; `tests/first-turn-script-repo.test.ts` accepts the dispatch cancellation race (a 750 ms leaf cancelled after the 600 ms cell grace began) when checking that an admitted leaf reports its end, and the leaf's own result when its work drains inside that race (`81910130f`); `tests/sdk-input-recovery.e2e.test.ts` follows the resumed registrations of `d9deef7fe` (`988c6a958`), where the Host keeps a stable client instance's private leases across its connections, instead of expecting a reconnect to end the original lease; the multi-session latency case bounds the median and the second-slowest of ten trials instead of the maximum, which one 258 ms scheduling spike exceeded on a shared Linux runner (`7826cec9d`); and the PTY streaming scroll gate takes the reading position from the frame that recurs instead of from two single reads, one of which landed between the writes of a repaint (`204089de7`). From the third Release dispatch (`49980247163`): a call with a 1 s bash budget whose command preparation took longer than the budget is made once more, because the tool then reports the preparation and not the timeout under test (`03bd1be3a`); and the stress case accepts a Run whose five searches answered before its stop, which had nothing left to cancel, and prints their answers (`895179260`). From the fourth Release dispatch (`49992878271`): the Workflow settings inheritance case waits for the Run that hosts a finished Workflow before it starts the next one in the same Session, because the Host refuses an immediate start while that Run is still ending (`d21265bc1`). From the fifth (`49997979228`): the multi-session latency case runs thirty trials and leaves the slowest third of each series out of its per-trial bound, after two stalled trials of ten on one Linux runner exceeded the former allowance of one (`3899e503a`); and the trusted text case that races two Runtimes on one revision demands exactly one writer and accepts a loser that fails on the canonicalization named in Issue 494 (`ddec1edb3`).
 
 ### 2026-12-16: Pre-v0.8.0-alpha.1 open-issue cleanup & Issues 391 / 393 fixes
 

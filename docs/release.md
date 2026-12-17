@@ -252,6 +252,19 @@ Pre-release verification for `v0.8.0-alpha.1`:
   the change and passed three times after it; without the tail it passed 30
   times in a row, so the tail of that Run is what the loaded runners
   stretched.
+- The fifth release dispatch (`49997979228`, `748dfcb17`) created no tag. The
+  Workflow settings case passed in both tiers and every build passed. Two
+  jobs failed:
+  - `test (node 24 fast)`: the multi-session latency case met two stalled
+    trials on one shared Linux runner, 230 ms and 357 ms beside a 46 ms
+    median, where the bound allowed one. The case now runs thirty trials and
+    leaves the slowest third of each series out of its per-trial bound
+    (`3899e503a`); the median and event-loop delay bounds are unchanged.
+  - `packaged Electron daemon (Windows)`: two Runtimes committed the same
+    observed revision at once and the loser began while the winner was
+    replacing the target, so its path failed to canonicalize for a moment
+    (Issue 494). The case now demands exactly one writer and accepts that the
+    loser reports `stale` or fails closed on that path (`ddec1edb3`).
 - No candidate dispatch reached "Packaged Electron daemon gate", the last step
   of that job. A contract review before the release dispatch found that its
   2026-12-16 v2 migration left five v1-shaped calls (`session.create` with a
