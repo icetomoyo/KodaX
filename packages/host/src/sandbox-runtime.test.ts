@@ -2834,7 +2834,7 @@ describe.runIf(process.platform === 'win32')('Windows v2 account cutover', () =>
     await invocation.cleanup();
   });
 
-  it.each(['broad', 'scoped', 'legacy'])('keeps Memory readable while masking writes under a %s workspace grant', async (grant) => {
+  it.each(['broad', 'scoped', 'legacy', 'notes', 'user'])('keeps Memory readable while masking writes under a %s workspace grant', async (grant) => {
     await resetSandboxRuntimeForTest();
     const longRoot = await createTestDirectory(path.join(os.tmpdir(), 'kodax-v2-memory-write-mask-'));
     tempRoots.push(longRoot);
@@ -2844,10 +2844,16 @@ describe.runIf(process.platform === 'win32')('Windows v2 account cutover', () =>
     const root = alias.stdout.trim();
     expect(realpathSync.native(root)).toBe(realpathSync.native(longRoot));
     const home = path.join(root, '.kodax');
-    const scoped = path.join(home, 'memory-scopes');
-    const legacy = path.join(home, 'projects', 'fixture-project', 'memory');
-    await mkdir(scoped, { recursive: true }); await mkdir(legacy, { recursive: true });
-    const workspace = grant === 'broad' ? root : path.join(grant === 'scoped' ? scoped : legacy, 'child');
+    // The scoped and legacy stores, then the note stores (FEATURE_308) in both scopes.
+    const stores = {
+      scoped: path.join(home, 'memory-scopes'),
+      legacy: path.join(home, 'projects', 'fixture-project', 'memory'),
+      notes: path.join(home, 'projects', 'fixture-project', 'notes'),
+      user: path.join(home, 'notes'),
+    };
+    for (const directory of Object.values(stores)) await mkdir(directory, { recursive: true });
+    const granted = grant === 'broad' ? Object.values(stores) : [stores[grant as keyof typeof stores]];
+    const workspace = grant === 'broad' ? root : path.join(granted[0]!, 'child');
     await mkdir(workspace, { recursive: true });
     vi.stubEnv('KODAX_HOME', home);
     const sandbox = createAsrtShellSandbox({ workspaceRoot: workspace, shouldSandbox: () => true });
@@ -2855,7 +2861,7 @@ describe.runIf(process.platform === 'win32')('Windows v2 account cutover', () =>
       command: 'node --version', executable: process.execPath, args: ['--version'], cwd: workspace, env: process.env, fallbackToNormalExecution: false });
     if (!invocation) throw new Error('expected Windows v2 invocation');
     const request = JSON.parse(readFileSync(invocation.args.at(-1)!, 'utf8')) as { denyRead: string[]; denyWrite: string[] };
-    for (const directory of grant === 'broad' ? [scoped, legacy] : [grant === 'scoped' ? scoped : legacy]) {
+    for (const directory of granted) {
       const canonical = (await realpath(directory)).toLowerCase();
       expect(request.denyWrite.map(value => value.toLowerCase())).toContain(canonical);
       expect(request.denyRead.map(value => value.toLowerCase())).not.toContain(canonical);

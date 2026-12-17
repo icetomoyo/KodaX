@@ -16,12 +16,15 @@ it.runIf(process.platform === 'win32' && process.env.KODAX_REAL_WINDOWS_MEMORY =
     const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'kodax-memory-os-'));
     const home = path.join(root, '.kodax');
     const scoped = path.join(home, 'memory-scopes', 'a'.repeat(64), 'project', 'b'.repeat(64), 'retain.md');
+    // Project and user note stores (FEATURE_308), then the legacy memory directory.
     const note = path.join(home, 'projects', 'fixture', 'notes', 'retain.md');
+    const userNote = path.join(home, 'notes', 'retain.md');
     const legacy = path.join(home, 'projects', 'fixture', 'memory', 'retain.md');
     // Written with inherited permissions, as versions before the owner-only DACL left it.
     const mcpToken = path.join(home, 'mcp-tokens', 'server.json');
     try {
-      for (const file of [note, scoped, legacy]) {
+      const memory = [note, userNote, scoped, legacy];
+      for (const file of memory) {
         await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, 'retained-memory');
       }
       await fs.mkdir(path.dirname(mcpToken), { recursive: true }); await fs.writeFile(mcpToken, '{"accessToken":"secret"}');
@@ -32,7 +35,7 @@ it.runIf(process.platform === 'win32' && process.env.KODAX_REAL_WINDOWS_MEMORY =
       await protectMcpCredentialDirectories(home);
       const program = path.join(root, 'probe.cjs');
       await fs.writeFile(program, `const fs = require('node:fs');
-const paths = ${JSON.stringify([note, scoped, legacy])};
+const paths = ${JSON.stringify(memory)};
 for (const file of paths) {
   if (fs.readFileSync(file, 'utf8') !== 'retained-memory') throw Error('Memory read failed');
   let denied = false;
@@ -60,7 +63,7 @@ process.stdout.write('MEMORY_OS_BOUNDARY_VERIFIED');`);
         },
       });
       expect(result).toContain('MEMORY_OS_BOUNDARY_VERIFIED');
-      for (const file of [note, scoped, legacy]) expect(await fs.readFile(file, 'utf8')).toBe('retained-memory');
+      for (const file of memory) expect(await fs.readFile(file, 'utf8')).toBe('retained-memory');
       expect(await fs.readFile(path.join(root, 'normal.txt'), 'utf8')).toBe('allowed');
     } finally { setAgentConfigHome(undefined); await fs.rm(root, { recursive: true, force: true }); }
   }, 60_000,

@@ -476,6 +476,8 @@ export const WORKSPACE_SHELL_INTERNAL_AGENT_HOME_DIRECTORIES = [
   'processes',
   'learned',
   'memory-scopes',
+  // The user-scope note store; project stores are enumerated per project.
+  'notes',
   'extensions',
   'integrations',
 ] as const;

@@ -706,12 +706,18 @@ function workspaceShellSandboxConfig(
     agentHome,
   );
   const legacyProjects = path.join(agentHome, 'projects');
-  const legacyMemoryRoots = existsSync(legacyProjects)
+  // Legacy memories and project note stores: shell commands may read them; only
+  // the memory tool and reflection write them.
+  const projectMemoryRoots = existsSync(legacyProjects)
     && writeRoots.some(root => isInside(root, legacyProjects) || isInside(legacyProjects, root))
-    ? readdirSync(legacyProjects, { withFileTypes: true }).flatMap(entry => {
-      const memory = path.join(legacyProjects, entry.name, 'memory');
-      return (entry.isDirectory() || entry.isSymbolicLink()) && existsSync(memory) ? [memory] : [];
-    }) : [];
+    ? readdirSync(legacyProjects, { withFileTypes: true }).flatMap(entry => (
+      (entry.isDirectory() || entry.isSymbolicLink())
+        ? ['memory', 'notes'].flatMap((store) => {
+          const directory = path.join(legacyProjects, entry.name, store);
+          return existsSync(directory) ? [directory] : [];
+        })
+        : []
+    )) : [];
   // Inline Runtimes may load from their own agent home; its internal state needs the same mask.
   const runtimeAgentHomes = getActiveAgentHomes().slice(1).map((home) => (
     process.platform === 'win32' ? canonicalExistingPath(home) : home
@@ -721,7 +727,7 @@ function workspaceShellSandboxConfig(
     // On Windows the credential files' own DACL keeps the sandbox out. A deny-write
     // root also gets the sandbox group's grant, and that grant would let it read them.
     ...(process.platform === 'win32' ? [] : credentialRoots),
-    ...legacyMemoryRoots,
+    ...projectMemoryRoots,
     ...[agentHome, ...runtimeAgentHomes].flatMap((home) => (
       WORKSPACE_SHELL_INTERNAL_AGENT_HOME_DIRECTORIES.map((directory) => path.join(home, directory))
     )),
