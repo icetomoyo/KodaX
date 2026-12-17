@@ -196,6 +196,12 @@ Pre-release verification for `v0.8.0-alpha.1`:
   - `Full CI / packaged Electron daemon (Windows)`, "Windows note memory OS
     boundary": `Memory write escaped OS mask`. The note stores were missing
     from the sandbox's deny-write roots (Issue 484, `d639be3d7`).
+- The first release dispatch (`49967188959`, `c2b27fb99`) created no tag. It
+  passed "Packaged Electron daemon gate" on the `v0.8.0` code for the first
+  time, with every Windows source shard, and failed one case in `test (node 22
+  fast)`: "drains admitted symbol_context work". Inside the 750 ms dispatch
+  cancellation race the tool answered with its own drained result, which the
+  case refused; it now takes that result too (`81910130f`).
 - No candidate dispatch reached "Packaged Electron daemon gate", the last step
   of that job. A contract review before the release dispatch found that its
   2026-12-16 v2 migration left five v1-shaped calls (`session.create` with a
