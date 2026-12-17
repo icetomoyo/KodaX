@@ -693,6 +693,8 @@ export interface KodaXNormalizedReasoningRequest {
 // ============== Provider 配置 ==============
 
 export interface KodaXModelDescriptor {
+  /** Custom connections only. Copy model defaults without inheriting endpoint identity or credentials. */
+  capabilityPreset?: { provider: KodaXBuiltinProviderName; model: string };
   /** Model-specific modality override; omission inherits the connection's profile. */
   multimodalSupport?: KodaXProviderMultimodalSupport;
   /** Explicit per-model native video input toggle; overrides provider-level videoInput. */

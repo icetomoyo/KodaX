@@ -1429,6 +1429,75 @@ describe('non-adjacent results reach custom providers (cross-provider switching)
     expect(getCostRateBasis('kbot-connection-anth', 'claude-sonnet-5-5')).toBe('estimate');
   });
 
+  it('applies a model capability preset on a relay without assuming official endpoint identity', async () => {
+    vi.stubEnv('KBOT_PROXY_KEY', 'test-key');
+    const capabilityPreset = { provider: 'zhipu', model: 'glm-5.3' } as const;
+    const config: KodaXCustomProviderConfig = {
+      name: 'kbot-relay', protocol: 'openai', baseUrl: 'https://proxy.example.com/v1',
+      apiKeyEnv: 'KBOT_PROXY_KEY', model: 'relay-glm',
+      reasoning: 'none',
+      models: [{ id: 'relay-glm', capabilityPreset }, 'plain'],
+    };
+    registerCustomProviders([config]);
+    const provider = createCustomProvider(config);
+    expect(provider.getEffectiveContextWindow()).toBe(1_000_000);
+    expect(provider.getEffectiveMaxOutputTokens()).toBe(131_072);
+    expect(provider.getReasoningProfile()).toMatchObject({
+      supportsDisabledThinking: false, effortAliases: { none: 'low' },
+    });
+    expect(getCustomModelCapabilities(config.name, config.model)).toMatchObject({
+      contextWindow: 1_000_000, maxOutputTokens: 131_072, reasoningProfile: provider.getReasoningProfile(),
+    });
+    expect(provider.getBaseProvider()).toBeUndefined();
+    expect(getCostRate(config.name, config.model)).toBeUndefined();
+    expect(provider.getEffectiveReplayReasoningContent()).toBe(false);
+    expect(provider.getReasoningProfile('plain')?.effortStrategy).toBe('none');
+    expect(getCustomModelCapabilities(config.name, 'plain')?.multimodalSupport).toBe('none');
+    const requests: Record<string, unknown>[] = [];
+    await provider.complete([{ role: 'user', content: 'hi' }], [], 'sys', { effort: 'none' }, {
+      fetch: async (url, init) => {
+        expect(String(url)).toContain(config.baseUrl);
+        requests.push(JSON.parse(String(init?.body)));
+        return Response.json({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] });
+      },
+    });
+    expect(requests[0]).toMatchObject({ model: 'relay-glm', reasoning_effort: 'low' });
+  });
+
+  it('treats undefined SDK fields as omitted when applying a capability preset', () => {
+    const relay = createCustomProvider({
+      name: 'relay', protocol: 'openai', baseUrl: 'https://proxy.example.com/v1', model: 'glm',
+      models: [{
+        id: 'glm', capabilityPreset: { provider: 'zhipu', model: 'glm-5.3' },
+        contextWindow: undefined, maxOutputTokens: undefined, reasoningProfile: undefined,
+      }],
+    });
+    expect(relay.getEffectiveMaxOutputTokens()).toBe(131_072);
+    expect(relay.getEffectiveContextWindow()).toBe(1_000_000);
+    expect(relay.getReasoningProfile()?.reasoningPreset).toBe('zai-glm-5.3');
+  });
+
+  it('validates capability presets and gives explicit model and connection fields priority', () => {
+    const capabilityPreset = { provider: 'zhipu', model: 'glm-5.3' } as const;
+    const config: KodaXCustomProviderConfig = {
+      name: 'custom-relay', protocol: 'openai', baseUrl: 'https://proxy.example.com/v1',
+      model: 'relay', maxOutputTokens: 5000, contextWindow: 60_000,
+      models: [{ id: 'relay', capabilityPreset, maxOutputTokens: 4000, reasoning: 'none' }],
+    };
+    const relay = createCustomProvider(config);
+    expect(relay.getEffectiveMaxOutputTokens()).toBe(4000);
+    expect(relay.getEffectiveContextWindow()).toBe(60_000);
+    expect(relay.getReasoningProfile()?.effortStrategy).toBe('none');
+    const adjusted = createCustomProvider({ ...config, models: [
+      { id: 'relay', capabilityPreset, reasoning: { defaultEffort: 'low' } },
+    ] });
+    expect(adjusted.getReasoningProfile()).toMatchObject({ defaultEffort: 'low', reasoningPreset: 'zai-glm-5.3' });
+    expect(() => createCustomProvider({ ...config, models: [
+      { id: 'relay', capabilityPreset: { ...capabilityPreset, model: 'unknown' } },
+    ] })).toThrow(/capabilityPreset/);
+    expect(() => createCustomProvider({ ...config, api: 'responses' })).toThrow(/capabilityPreset/);
+  });
+
   it('silently degrades to a plain custom provider when baseProvider protocol or baseUrl does not match official values', () => {
     vi.stubEnv('KBOT_PROXY_KEY', 'sk-proxy');
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});

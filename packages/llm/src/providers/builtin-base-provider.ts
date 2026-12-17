@@ -178,6 +178,43 @@ export function resolveVerifiedBaseProvider(
   return { baseProvider: candidate, spec, snapshot };
 }
 
+/** A relay can speak a built-in model's dialect without being the built-in endpoint. */
+export function resolveCapabilityPreset(custom: KodaXCustomProviderConfig, entry: KodaXModelDescriptor): KodaXModelDescriptor {
+  const preset = entry.capabilityPreset;
+  if (preset === undefined) return entry;
+  const provider = preset?.provider;
+  const spec = typeof provider === 'string' && Object.hasOwn(BUILTIN_PROVIDER_ENDPOINT_SPECS, provider)
+    ? BUILTIN_PROVIDER_ENDPOINT_SPECS[provider] : undefined;
+  if (!spec || spec.protocol !== custom.protocol || (spec.api ?? 'chat-completions') !== (custom.api ?? 'chat-completions')) {
+    throw new Error(`Custom model "${entry.id}": capabilityPreset requires a built-in provider with matching protocol and API.`);
+  }
+  const snapshot = getProviderSnapshots()[provider];
+  const model = snapshot?.models?.find(candidate => candidate.id === preset.model);
+  if (!snapshot || !model) throw new Error(`Custom model "${entry.id}": unknown capabilityPreset model for ${provider}.`);
+
+  // Only portable model fields. In particular, keep wireModel, cache, pricing,
+  // verification, reasoning replay and all authentication on the custom route.
+  // A model preset supplies its own reasoning dialect even on a mixed relay
+  // whose other models default to reasoning: 'none'. Partial overrides merge later.
+  const explicitReasoning = entry.reasoning === 'none' || (entry.reasoning && 'efforts' in entry.reasoning)
+    || entry.reasoningProfile !== undefined || entry.reasoningPreset !== undefined || entry.reasoningCapability !== undefined;
+  return {
+    ...entry,
+    contextWindow: entry.contextWindow ?? custom.contextWindow ?? model.contextWindow ?? snapshot.contextWindow,
+    maxOutputTokens: entry.maxOutputTokens ?? custom.maxOutputTokens ?? model.maxOutputTokens ?? snapshot.maxOutputTokens,
+    outputTokenLimit: entry.outputTokenLimit ?? custom.outputTokenLimit ?? model.outputTokenLimit ?? snapshot.outputTokenLimit,
+    maxOutputTokensField: entry.maxOutputTokensField ?? custom.maxOutputTokensField ?? model.maxOutputTokensField ?? snapshot.maxOutputTokensField,
+    thinkingBudgetCap: entry.thinkingBudgetCap ?? custom.thinkingBudgetCap ?? model.thinkingBudgetCap ?? snapshot.thinkingBudgetCap,
+    imagePixelCap: entry.imagePixelCap ?? model.imagePixelCap,
+    multimodalSupport: entry.multimodalSupport ?? (custom.imageInput !== undefined || custom.capabilityProfile !== undefined
+      ? undefined : model.multimodalSupport ?? snapshot.capabilityProfile.multimodalSupport),
+    ...(!explicitReasoning ? {
+      reasoningCapability: model.reasoningCapability ?? snapshot.reasoningCapability,
+      reasoningProfile: structuredClone(model.reasoningProfile ?? snapshot.reasoningProfile),
+    } : {}),
+  };
+}
+
 function mergeInheritedModels(
   customModels: KodaXCustomProviderConfig['models'],
   snapshotModels: readonly KodaXModelDescriptor[] | undefined,
@@ -186,6 +223,7 @@ function mergeInheritedModels(
   if (!customModels?.length) return snapshotModels.map((entry) => structuredClone(entry));
   const byId = new Map(snapshotModels.map((entry) => [entry.id, entry]));
   return customModels.map((entry) => {
+    if (typeof entry !== 'string' && entry.capabilityPreset) return entry;
     const id = typeof entry === 'string' ? entry : entry.id;
     const inherited = byId.get(id);
     if (!inherited) return entry;
@@ -204,6 +242,10 @@ function mergeInheritedModels(
 export function resolveEffectiveCustomProviderConfig(
   custom: KodaXCustomProviderConfig,
 ): KodaXCustomProviderConfig {
+  if (custom.models?.some(entry => typeof entry !== 'string' && entry.capabilityPreset !== undefined)) {
+    custom = { ...custom, models: custom.models.map(entry =>
+      typeof entry === 'string' ? entry : resolveCapabilityPreset(custom, entry)) };
+  }
   const verified = resolveVerifiedBaseProvider(custom);
   if (!verified) {
     return custom.baseProvider !== undefined

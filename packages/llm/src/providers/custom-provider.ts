@@ -34,6 +34,7 @@ import { validateToolCapabilities } from './tool-constraints.js';
 import { validateCacheCapabilities } from './cache-policy.js';
 import {
   isOfficialAnthropicRoute,
+  resolveCapabilityPreset,
   resolveEffectiveCustomProviderConfig,
 } from './builtin-base-provider.js';
 import { validateMaxVideoBytes } from './video-serialization.js';
@@ -498,6 +499,7 @@ export function validateCustomProviderConfig(
   );
   custom.models?.forEach((model, index) => {
     if (typeof model !== 'string') {
+      if (model.capabilityPreset !== undefined) resolveCapabilityPreset(custom, model);
       optionalOutputTokenLimit(model.outputTokenLimit, `${custom.name}.models[${index}]`);
       const cap = model.imagePixelCap;
       if (cap !== undefined && !(Number.isFinite(cap) && cap > 0)) {

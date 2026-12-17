@@ -161,6 +161,36 @@ opaque logical-context key as `metadata.user_id`; OpenAI-compatible requests
 receive `prompt_cache_key`. The default is `false` because some strict
 compatible gateways reject unknown request fields.
 
+## Use a built-in model behind a gateway
+
+Set `models[].capabilityPreset` in the configuration passed to `createCustomProvider` or
+`provider.custom.upsert`. The gateway model ID can differ from the built-in ID.
+
+```json
+{
+  "name": "glm-relay",
+  "protocol": "openai",
+  "baseUrl": "https://gateway.example.com/v1",
+  "apiKeyEnv": "GLM_RELAY_KEY",
+  "model": "glm-5.3",
+  "models": [{
+    "id": "glm-5.3",
+    "capabilityPreset": { "provider": "zhipu", "model": "glm-5.3" }
+  }]
+}
+```
+
+This copies GLM-5.3's 1,000,000-token context, 131,072-token output budget and
+`max_tokens` field. A Run with `effort: "none"` sends `reasoning_effort: "low"`.
+The preset takes precedence over the connection's reasoning defaults, even
+when the connection uses `reasoning: "none"`. To disable controls on this
+model, set `reasoning: "none"` on the model itself. The legacy connection
+switch `supportsThinking: false` still disables controls across all models.
+
+For token limits, explicit model fields take precedence over connection defaults, then preset defaults.
+Unknown presets and mismatched protocols or APIs are rejected. The gateway keeps its URL,
+authentication and wire model. Official pricing, cache settings and reasoning replay stay separate.
+
 ## A second key for an official endpoint
 
 An entry that reaches an official endpoint with another API key can inherit

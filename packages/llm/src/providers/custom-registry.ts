@@ -463,7 +463,7 @@ export function getCustomModelCapabilities(
     ...(cacheCapabilities ? { cacheCapabilities: structuredClone(cacheCapabilities) } : {}),
     ...(videoInput !== undefined ? { videoInput } : {}),
     ...(maxVideoBytes !== undefined ? { maxVideoBytes } : {}),
-    multimodalSupport: descriptor.multimodalSupport ?? getCustomProviderCapabilityProfile(providerName)?.multimodalSupport,
+    multimodalSupport: descriptor.multimodalSupport ?? getCustomProviderCapabilityProfile(providerName, modelId)?.multimodalSupport,
     provider: providerName,
     model: descriptor.id,
     displayName: descriptor.displayName ?? descriptor.id,

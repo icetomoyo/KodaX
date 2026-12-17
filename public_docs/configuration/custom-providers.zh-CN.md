@@ -103,6 +103,28 @@ DeepSeek Chat Completions 使用 `max_tokens`；OpenAI 默认使用 `max_complet
 
 如果自定义端点确认支持缓存亲和路由，设置 `"promptCacheAffinity": true`。Anthropic 兼容请求将以 `metadata.user_id` 发送不透明的逻辑上下文 Key；OpenAI 兼容请求使用 `prompt_cache_key`。默认为 `false`，因为某些严格的兼容网关会拒绝未知请求字段。
 
+## 通过中转网关复用内置模型预设
+
+在传给 `createCustomProvider` 或 `provider.custom.upsert` 的配置中填写 `models[].capabilityPreset`。网关模型 ID 可以与内置模型 ID 不同。
+
+```json
+{
+  "name": "glm-relay",
+  "protocol": "openai",
+  "baseUrl": "https://gateway.example.com/v1",
+  "apiKeyEnv": "GLM_RELAY_KEY",
+  "model": "glm-5.3",
+  "models": [{
+    "id": "glm-5.3",
+    "capabilityPreset": { "provider": "zhipu", "model": "glm-5.3" }
+  }]
+}
+```
+
+此配置复用 GLM-5.3 的 1,000,000 token 上下文、131,072 token 输出预算和 `max_tokens` 字段。Run 选择 `effort: "none"` 时会发送 `reasoning_effort: "low"`。即使连接默认设置了 `reasoning: "none"`，模型的推理预设仍然生效。要单独关闭该模型的推理参数控制，请在模型条目上设置 `reasoning: "none"`。旧版连接级开关 `supportsThinking: false` 仍会关闭所有模型的推理控制。
+
+对于 token 上限，模型显式字段优先于连接默认值，连接默认值优先于预设。预设不存在、协议或 API 不匹配时会拒绝配置。网关保留自己的地址、鉴权和请求模型名。官方费率、缓存设置和推理回放需要单独处理。
+
 ## 官方端点的第二个 Key
 
 用另一个 API Key 访问官方端点的条目可以继承内置提供商。将 `baseProvider` 设为内置提供商的名称：
