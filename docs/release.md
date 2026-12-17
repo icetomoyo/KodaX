@@ -305,8 +305,9 @@ Pre-release verification for `v0.8.0-alpha.1`:
   deleted and created again on `npmjs.com`; then the failed job of the same
   run is re-run (`gh run rerun 50012103245 --failed`) and publishes the tagged
   commit's audited tarball. npm publication was still open when this was
-  written. The publish step now runs npm at the `verbose` level (`700e79ee1`),
-  so the next refusal names its reason.
+  written. The probe workflow (`.github/workflows/oidc-probe.yml`) stays on
+  `main` until that publication is confirmed. The publish step now runs npm at
+  the `verbose` level (`700e79ee1`), so the next refusal names its reason.
 - The Linux tiers also ran on a local Mac instead of shared runners, on the
   release commit: `icetomoyo@192.168.1.249` (Apple Silicon, Colima).
   - arm64 runs directly in the Colima VM (Ubuntu 24.04, as the
@@ -339,7 +340,13 @@ Pre-release verification for `v0.8.0-alpha.1`:
   whole tier it skipped the gap and read two requests. The case now counts
   the requests the wake opened (`bd2e90ed8`). Polled every 250 ms, the former
   assertion failed as in the VM and the new one passed; with the default
-  poll it passed nine more times on the release workstation.
+  poll it passed nine more times on the release workstation. On `20d84181a`
+  the arm64 fast tier passed 4,432 tests and failed only the two gaps.
+- After the tag, `main` received that fix, the `verbose` publish step and
+  these records (`20d84181a`). A candidate dispatch without `release_tag`
+  (`50021917935`) passed every Full CI job, all five builds and the universal
+  npm package. Its macOS arm64 sandbox job was cancelled first because no
+  hosted runner acquired it, and passed when re-run.
 - No candidate dispatch reached "Packaged Electron daemon gate", the last step
   of that job. A contract review before the release dispatch found that its
   2026-12-16 v2 migration left five v1-shaped calls (`session.create` with a
