@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-17_
+_Last Updated: 2026-12-18_
 
 ---
 
@@ -59,6 +59,72 @@ This predates the child contract projection; the eval uses raw per-call usage,
 not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
+
+## Issue 496: `ask_user_question` options without a `label` string rendered as `[object Object]`
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: object options of `ask_user_question`; found after `v0.8.0-alpha.1`
+- Created: 2026-12-18
+- Fixed: `v0.8.0-alpha.2` (`da5cc4ee9`)
+- Resolved: 2026-12-18
+
+### Problem
+
+`ask_user_question` read an option's label only from `label` and stringified
+an option object without one. A model that wrote `{ title: 'Branch commits',
+value: 'branch' }`, `{ text: 'Merge diff' }` or only a `value` with a
+`description` produced an option labeled `[object Object]`, and an option
+object with no string at all reached the dialog the same way.
+
+### Resolution
+
+An option label falls back through `label`, `title`, `text`, `name`, `value`
+and `description`, and an option without any non-empty string is refused with
+a tool error that names the option before the dialog opens. Reserved values are
+checked after normalization, and a `recommended` option still supplies the
+default. Covered by `packages/coding/src/tools/ask-user-question.test.ts`.
+
+## Issue 495: A provider answer cut off at its output limit lost text or ended as complete
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: the CAP-074 max-tokens continuation and the Runner adapter's continuation ladder; found after `v0.8.0-alpha.1`
+- Created: 2026-12-18
+- Fixed: `v0.8.0-alpha.2` (`d3c930a7d`)
+- Resolved: 2026-12-18
+
+### Problem
+
+A reply that stopped at `max_tokens` or `length` without a tool call lost
+text on every path. The Run kept only the last segment of a continued answer,
+because each turn replaced the answer text with its own segment. The
+continuation ladder of the managed Runner resumed a reply only when it had
+produced public text, so a model that spent its whole output budget thinking
+failed with "Provider returned no user-visible text or tool calls" instead of
+resuming. The usage of a request that a same-turn budget escalation replaced
+was never charged to the Run budget. An
+answer that was still unfinished after three continuations ended the Run as
+`completed`, and the Session view reported one notice code, `output_limit`,
+for a continuation in progress and for exhaustion alike.
+
+### Resolution
+
+A truncated reply without a tool call is resumed up to three times within the
+Run budget, thinking-only replies included; the reasoning stays in replay
+blocks and never enters the answer. The segments of one answer are joined
+without a separator, a tool call starts a new answer, and each physical
+request is charged once. An answer that stays unfinished ends the Run with
+`status: 'interrupted'` and the code `output_limit` and keeps its partial text
+as `finalText`; `RunResult.outputLimitReached` and
+`KodaXResult.outputLimitReached` mark it for SDK callers. The notices are
+`output_limit_continuing` and `output_limit_exhausted`. Covered by
+`packages/coding/src/agent.max-tokens.test.ts`,
+`packages/coding/src/task-engine/runner-driven.test.ts`,
+`packages/coding/src/agent-runtime/__contract-tests__/cap-074-max-tokens-cont.contract.test.ts`,
+`packages/host/src/kodax-host.provider-verify.test.ts`,
+`packages/host/src/kodax-host.run-budget.test.ts` and
+`packages/host/src/runtime-daemon/host-view.test.ts`.
 
 ## Issue 494: A trusted text commit that begins while another replaces its target fails to canonicalize the path
 
@@ -387,7 +453,7 @@ profile but outside `AppData`; see
 - Status: Resolved
 - Introduced: `b13efc9d3` (Stage 1 linear snapshot append; exposed by end-to-end Host write audit)
 - Created: 2026-12-14
-- Fixed: unreleased (`v0.8.0-alpha.1`, `378487857`)
+- Fixed: `v0.8.0-alpha.1` (`378487857`)
 - Resolved: 2026-12-16
 
 ### Original Problem
@@ -485,7 +551,7 @@ Design & phased plan: [session-write-amplification-stage2-2026-12-14.md](designs
 - Status: Resolved
 - Introduced: the shared-prefix compaction request (before v0.7.97)
 - Created: 2026-12-09
-- Fixed: unreleased (`v0.8.0-alpha.1`)
+- Fixed: `v0.8.0-alpha.1`
 - Resolved: 2026-12-16
 
 ### Original Problem
@@ -675,7 +741,7 @@ packages are also unvalidated. See
 - Status: Resolved
 - Introduced: unknown; present at `08ce2f742`
 - Created: 2026-11-09
-- Fixed: unreleased (`v0.8.0-alpha.1`)
+- Fixed: `v0.8.0-alpha.1`
 - Resolved: 2026-12-16
 
 After `git worktree remove` succeeds, `packages/coding/src/tools/worktree.ts`
@@ -693,7 +759,7 @@ truthful `message` whenever `branch -D` fails or the worktree had a detached/unk
 - Status: Resolved
 - Introduced: unknown; present at `08ce2f742`
 - Created: 2026-11-09
-- Fixed: unreleased (`v0.8.0-alpha.1`)
+- Fixed: `v0.8.0-alpha.1`
 - Resolved: 2026-12-16
 
 `findCyclicDependencies` in `packages/coding/src/repo-intelligence/cyclic-deps.ts`
@@ -720,7 +786,7 @@ simple-cycle output unchanged. Covered by `cyclic-deps.test.ts`.
 - Status: Resolved
 - Introduced: unknown; present at `08ce2f742`
 - Created: 2026-11-09
-- Fixed: unreleased (`v0.8.0-alpha.1`)
+- Fixed: `v0.8.0-alpha.1`
 - Resolved: 2026-12-16
 
 Added `'.mts'` and `'.cts'` to `SEARCHABLE_EXTENSIONS` in
@@ -750,7 +816,7 @@ passes the reference implementation offline first.
 - Status: Resolved
 - Introduced: observed 2026-09-14 on zhipu-coding and zai-coding; first affected version unknown
 - Created: 2026-11-09
-- Fixed: unreleased (`v0.8.0-alpha.1`)
+- Fixed: `v0.8.0-alpha.1`
 - Resolved: 2026-12-16
 
 A tool result containing an unpaired UTF-16 surrogate is serialized as-is. Both
@@ -1438,6 +1504,8 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 496 | Medium | Resolved | `ask_user_question` options without a `label` string rendered as `[object Object]` | Object options of `ask_user_question` | `v0.8.0-alpha.2` (`da5cc4ee9`) | 2026-12-18 | 2026-12-18 |
+| 495 | Medium | Resolved | A provider answer cut off at its output limit lost text or ended as complete | CAP-074 max-tokens continuation and the Runner adapter's continuation ladder | `v0.8.0-alpha.2` (`d3c930a7d`) | 2026-12-18 | 2026-12-18 |
 | 494 | Low | Open | A trusted text commit that begins while another replaces its target fails to canonicalize the path | Trusted text transaction host; met by Release dispatch `49997979228` | - | 2026-12-17 | - |
 | 493 | Low | Open | A search whose root path check fails reports `No matches` with no marker | Fail-closed root check of the readable-path guard; met by Release dispatch `49980247163` | - | 2026-12-17 | - |
 | 492 | Medium | Open | The macOS setup guide still sends Intel Mac users to `brew install ripgrep` | Homebrew's September 2026 end of Intel macOS bottles | - | 2026-12-17 | - |
@@ -1450,7 +1518,7 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 | 485 | Medium | Resolved | A daemon start reported a pre-v2 Host as an identity mismatch | `FEATURE_314` v2-only launcher (unreleased) | `v0.8.0-alpha.1` (`c476519d2`) | 2026-12-16 | 2026-12-16 |
 | 484 | High | Resolved | A sandboxed command could write note memory | `b8e16314f` (FEATURE_308 note stores) | `v0.8.0-alpha.1` (`d639be3d7`) | 2026-12-17 | 2026-12-17 |
 | 483 | High | Resolved | Host Session turns still trigger redundant full-file rewrites and large cache manifest writes | `b13efc9d3` (Stage 1 end-to-end audit) | `v0.8.0-alpha.1` (`378487857`) | 2026-12-14 | 2026-12-16 |
-| 482 | Medium | Resolved | Automatic compaction sends its summary instruction only through the ephemeral suffix | shared-prefix compaction request | `v0.8.0-alpha.1` (unreleased) | 2026-12-09 | 2026-12-16 |
+| 482 | Medium | Resolved | Automatic compaction sends its summary instruction only through the ephemeral suffix | shared-prefix compaction request | `v0.8.0-alpha.1` | 2026-12-09 | 2026-12-16 |
 | 481 | Medium | Resolved | A tool outside the built-in list never resets the loop circuit breaker (Open on `v0.7.97`) | `792bf1483` | `v0.8.0` (`FEATURE_332`) | 2026-12-07 | 2026-12-06 |
 | 480 | Medium | Resolved | A tripped loop circuit breaker ends the Run with no reason a client can show (Open on `v0.7.97`) | `792bf1483` | `v0.8.0` (`FEATURE_331`) | 2026-12-07 | 2026-12-05 |
 | 479 | Medium | Resolved | A Windows profile moved with a junction fails native helper provisioning as an unsupported path | native artifact store V3 | `v0.7.97-rc.11` | 2026-12-06 | 2026-12-06 |
@@ -1534,11 +1602,11 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 | 396 | Medium | Resolved | Skill edits in a running REPL session need `/reload` to take effect | unknown; present at v0.7.97-beta.4 | `v0.7.97-beta.5` | 2026-11-09 | 2026-11-09 |
 | 395 | Medium | needs-info | Intermittent oversized-output Runtime test failure has no captured cause | unknown; observed at e37aef47a (v0.7.97-beta.4) | — | 2026-11-09 | — |
 | 394 | Medium | Open | Agent and Script whole-task non-inferiority is unproven | work modes in v0.7.97 | — | 2026-11-09 | — |
-| 393 | Low | Resolved | `worktree remove` reports a branch deleted when `branch -D` failed | unknown; present at 08ce2f742 | `v0.8.0-alpha.1` (unreleased) | 2026-11-09 | 2026-12-16 |
-| 392 | Low | Resolved | `cyclic_dependencies` prints a strongly connected component as a fake chain | unknown; present at 08ce2f742 | `v0.8.0-alpha.1` (unreleased) | 2026-11-09 | 2026-12-16 |
-| 391 | Low | Resolved | `code_search` skips `.mts` and `.cts` files | unknown; present at 08ce2f742 | `v0.8.0-alpha.1` (unreleased) | 2026-11-09 | 2026-12-16 |
+| 393 | Low | Resolved | `worktree remove` reports a branch deleted when `branch -D` failed | unknown; present at 08ce2f742 | `v0.8.0-alpha.1` | 2026-11-09 | 2026-12-16 |
+| 392 | Low | Resolved | `cyclic_dependencies` prints a strongly connected component as a fake chain | unknown; present at 08ce2f742 | `v0.8.0-alpha.1` | 2026-11-09 | 2026-12-16 |
+| 391 | Low | Resolved | `code_search` skips `.mts` and `.cts` files | unknown; present at 08ce2f742 | `v0.8.0-alpha.1` | 2026-11-09 | 2026-12-16 |
 | 390 | Low | Open | Skill-discovery natural eval cannot run without a Git-free temp root | eval harness limitation found 2026-10-28 | — | 2026-11-09 | — |
-| 389 | Low | Resolved | Lone UTF-16 surrogates in tool text make GLM Coding return HTTP 500 | observed 2026-09-14; first affected version unknown | `v0.8.0-alpha.1` (unreleased) | 2026-11-09 | 2026-12-16 |
+| 389 | Low | Resolved | Lone UTF-16 surrogates in tool text make GLM Coding return HTTP 500 | observed 2026-09-14; first affected version unknown | `v0.8.0-alpha.1` | 2026-11-09 | 2026-12-16 |
 | 388 | Medium | Resolved | SDK history capacity fixture observes the parent before the worker on Windows | observed in v0.7.97-beta.3 Release CI; first affected version unknown | `v0.7.97-beta.5` | 2026-11-08 | 2026-11-08 |
 | 387 | Medium | Resolved | Busy-Session Ink attach fixture times out before the prompt renders on Windows | observed in v0.7.97-beta.4 Release CI; first affected version unknown | `v0.7.97-beta.5` | 2026-11-08 | 2026-11-08 |
 | 386 | High | Resolved | Extension `exec` can take over 30 seconds on Windows | observed in v0.7.97-beta.4 Release CI; first affected version unknown | `v0.7.97-beta.5` | 2026-11-08 | 2026-11-08 |
@@ -1603,9 +1671,9 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 | 326 | High | Resolved | Machine-global ACL admission and filesystem-effect coordination serialized independent sandbox Bash and trusted writes across KodaX processes | initial v0.7.96-alpha.4 source candidate (`fbbe3ca8`) | v0.7.96-alpha.6 | 2026-08-30 | 2026-09-01 |
 | 325 | High | Resolved | Windows exit settlement crashes with `windowsAclPowerShellExecutable is not defined` after the FEATURE_295 helper cleanup left the boot-identity probe calling a deleted function | FEATURE_295 Windows boot identity probe | v0.7.96-alpha.2 | 2026-08-28 | 2026-08-28 |
 | 324 | Medium | Resolved | Repeated same-file edits with identical line stats still collapse, dropping every diff but the last | FEATURE_067 tool summary collapse | `v0.8.0` (`FEATURE_324` TUI v2) | 2026-08-28 | 2026-12-16 |
-| 323 | Medium | Resolved | Quota-worded non-429 provider errors retry as rate limits but report as upstream errors | v0.7.96 status-bucketed runtime failure taxonomy | `v0.8.0-alpha.1` (unreleased) | 2026-08-28 | 2026-12-16 |
+| 323 | Medium | Resolved | Quota-worded non-429 provider errors retry as rate limits but report as upstream errors | v0.7.96 status-bucketed runtime failure taxonomy | `v0.8.0-alpha.1` | 2026-08-28 | 2026-12-16 |
 | 322 | Medium | Resolved | Irreducible-input compaction resets the summarizer circuit-breaker counter to zero, disarming protection for later ordinary turns | FEATURE_296 breaker-bounded hard-pressure compaction | post-v0.7.97-alpha.9 local fix (unreleased) | 2026-08-28 | 2026-10-21 |
-| 321 | Medium | Resolved | Every runtime cancellation terminal attributes the stop to the user, including runtime shutdown and internal aborts | v0.7.96 runtime failure-detail cancellation receipt | `v0.8.0-alpha.1` (unreleased) | 2026-08-28 | 2026-12-16 |
+| 321 | Medium | Resolved | Every runtime cancellation terminal attributes the stop to the user, including runtime shutdown and internal aborts | v0.7.96 runtime failure-detail cancellation receipt | `v0.8.0-alpha.1` | 2026-08-28 | 2026-12-16 |
 | 320 | High | Resolved | Unix trusted text commit reads the target before locking and can misclassify a concurrent replace as a hard link | FEATURE_295 Unix trusted text transaction | v0.7.96-alpha.1 | 2026-08-28 | 2026-08-28 |
 | 319 | High | Resolved | Electron ASAR virtual stats fail native artifact identity verification despite physical unpacked bytes | FEATURE_295 packaged Electron native verification | v0.7.96-alpha.1 | 2026-08-28 | 2026-08-28 |
 | 318 | High | Resolved | Native shell admission writes traversal ACEs to every allow-root ancestor and can hang while Windows propagates a profile DACL | FEATURE_295 first native capability plan | v0.7.96-alpha.1 | 2026-08-27 | 2026-08-27 |
@@ -2161,7 +2229,7 @@ without dropping earlier edits, and `tool-digest.ts` (`fileChanges`) sums
 - **Status**: Resolved
 - **Introduced**: v0.7.96 status-bucketed runtime failure taxonomy
 - **Created**: 2026-08-28
-- **Fixed**: unreleased (`v0.8.0-alpha.1`)
+- **Fixed**: `v0.8.0-alpha.1`
 - **Resolved**: 2026-12-16
 
 #### Problem
@@ -2200,7 +2268,7 @@ overload, and status-less throttling retain existing retry behavior. Covered by
 - **Status**: Resolved
 - **Introduced**: v0.7.96 runtime failure-detail cancellation receipt
 - **Created**: 2026-08-28
-- **Fixed**: unreleased (`v0.8.0-alpha.1`)
+- **Fixed**: `v0.8.0-alpha.1`
 - **Resolved**: 2026-12-16
 
 #### Problem
@@ -3883,12 +3951,18 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 
 ## Summary
-- Total: 367 (24 Open including 1 needs-info, 1 ready, 340 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 369 (24 Open including 1 needs-info, 1 ready, 342 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 106 - Managed-task structured worker blocks remain text-coupled and can fail closed on protocol drift (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-18: v0.8.0-alpha.2 release preparation (Issues 495–496)
+
+- Recorded and resolved **Issue 495**: a provider answer cut off at its output limit kept only its last segment, a reply that spent its whole budget thinking failed instead of resuming, a request replaced by a budget escalation was not charged, and an unfinished answer ended the Run as `completed`. The answer is resumed up to three times, joined into one answer, charged per physical request and reported through `output_limit_continuing`, `output_limit_exhausted` and the `output_limit` outcome code (`d3c930a7d`).
+- Recorded and resolved **Issue 496**: an `ask_user_question` option without a `label` string rendered as `[object Object]`. Labels now fall back through `title`, `text`, `name`, `value` and `description`, and an option with no string is refused before the dialog opens (`da5cc4ee9`).
+- Recorded the release pipeline changes made after the `v0.8.0-alpha.1` publication: `publish-npm` logs npm at the `verbose` level so a refused OIDC exchange names its reason (`700e79ee1`), and the registry readback waits up to twenty minutes for a published version (`6402784a2`). The temporary OIDC probe workflow was removed (`23bc4149f`).
 
 ### 2026-12-17: v0.8.0-alpha.1 release gate fixes (Issues 484–494)
 
