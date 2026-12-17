@@ -509,7 +509,9 @@ llm -> agent -> coding -> host
   process-safety rules: startup gate, single Session-storage writer, owner
   identity check against the lock, stop only when idle, never kill, wait for
   the old owner to exit. Any pre-v2 Host is refused with `host_too_old`
-  without killing it.
+  without killing it. A daemon start that finds such a Host holding the home
+  reports the same non-retryable reason, not an identity mismatch
+  (Issue 485).
 - FEATURE_314 completed in `v0.8.0-alpha.1`: v2 handlers call the engine
   directly and Host protocol v1 (including the v1 stop fallback) has been
   removed. FEATURE_322 split the engine into domain services in
@@ -1251,7 +1253,10 @@ The write path has two entries:
   Skills on its own (ADR-085).
 
 Notes directories are governed paths: file and shell tools may read them but
-not write them. A housekeeping pass after each reflection archives stale
+not write them. The shell sandbox enforces that at the OS level: `notes/` and
+each `projects/<key>/notes/` are deny-write roots beside `memory-scopes/` and
+the legacy `projects/<key>/memory/` (Issue 484). A housekeeping pass after each
+reflection archives stale
 inferred notes, merges duplicates and prunes old revisions without a model
 call.
 

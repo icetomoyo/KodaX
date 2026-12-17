@@ -436,6 +436,11 @@ write root contains them. Merely placing `KODAX_HOME` below the system Temp path
 does not widen that write policy because the shell receives a separate private
 Temp child. This avoids both an `ENOENT` denial-root failure and a broad shared
 Temp grant without introducing a mutex/queue.
+The same policy masks every memory store a shell may read but not write:
+`memory-scopes/`, each legacy `projects/<key>/memory/`, and since
+v0.8.0-alpha.1 (Issue 484) the note stores `notes/` and each
+`projects/<key>/notes/`. `notes/` is one of the internal Agent Home directories;
+the per-project stores are enumerated when a write root overlaps `projects/`.
 Setup generation 10 invokes one elevated native parent with a versioned,
 digest-bound, single-use request below the protected control directory. It
 synchronously converges NUL compatibility and profile top-level read

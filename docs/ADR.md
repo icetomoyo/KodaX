@@ -9285,7 +9285,9 @@ like GLM would compact image-heavy Anthropic sessions far too early.
 amendment ships in v0.7.97-rc.10). Amended on 2026-12-03: text tools read
 credentials only under Full Access. Amended on 2026-12-05: KodaX's seven
 top-level state directory names match only the first path segment under
-`KODAX_HOME` (`FEATURE_327`).
+`KODAX_HOME` (`FEATURE_327`). Amended on 2026-12-17: the note stores are
+Memory, and the shell sandbox masks their writes on every platform (ships in
+v0.8.0-alpha.1).
 
 **Context**: Text tool writes to KodaX's own state followed four unrelated
 rules. Edits asked for `config.json` but Auto let its reviewer approve it.
@@ -9364,6 +9366,19 @@ handling for reads). Generic external tool/credential directories (`.ssh`,
 (`config.json`, `auth.json*`, `.env*`, `credentials*`, etc.) remain matched at
 every depth. Tier 1 hard refusals (`agentHomeWriteRefusal`) and credential read
 boundaries (`isAgentHomeCredentialPath`) are unchanged.
+
+**2026-12-17 amendment, note stores (`FEATURE_308`, ADR-076; Issue 484)**:
+Memory now includes the note stores, `notes/` and each
+`projects/<key>/notes/`. The sandbox masked only `memory-scopes/` and the
+legacy `projects/<key>/memory/`. The Windows gate that runs a command on a
+real sandbox (`tests/windows-note-memory.test.ts`) found that a command could
+write a note when the KodaX home lay inside a writable folder. Both note
+stores are now deny-write roots on every platform, with the same enumeration
+as the legacy memory directories, and `notes/` joins the internal KodaX home
+directories, which an agent-home write grant cannot cover on Windows. The
+`memory` tool and reflection remain the only writers; the first bullet named
+the Control Plane, which FEATURE_309 removed, and the refusal now points to
+`memory`.
 
 **Rejected alternatives**:
 
@@ -11295,7 +11310,7 @@ Constraints: preserve path-referenced session storage (never store Base64 video 
 
 ## ADR-109: Script Cell Guest-Only Deadline and Session-Scoped Foreground Bash Timeout Ceiling
 
-**Status**: Accepted (2026-12-09), `FEATURE_339` (`v0.8.0`, rides unreleased Host protocol v2 revision 7, `HOST_PROTOCOL_REVISION = 7`, zero breaking changes and zero new external dependencies).
+**Status**: Accepted (2026-12-09), `FEATURE_339` (`v0.8.0`, rides unreleased Host protocol v2 revision 7, `HOST_PROTOCOL_REVISION = 7`, zero breaking changes and zero new external dependencies). Amended on 2026-12-16: the host cell deadline also pauses while the Script worker boots (Worker thread, tsx and QuickJS), so `timeoutMs` counts guest execution only; a hung boot still fails closed within `max(timeoutMs, 15 s)` (Issue 487, ships in v0.8.0-alpha.1).
 
 **Context**: Third-party Host v2 embedders (notably KBot) running default `toolMode: 'script'` (ADR-101) combined with `SessionPolicy.allowBackgroundShell: false` (which disables background/monitor shells and folds `bash` into `script_exec`) hit two timeout architecture conflicts and one latent QuickJS VM timer defect on long-running foreground commands (>60 s and >300 s):
 - **Cell deadline prematurely killed admitted long-running host tools**: `createCellDeadline` in `packages/coding/src/agent-runtime/script/cell.ts` paused only while waiting for a human permission decision (`awaitPerson`, Issue 472), not while an admitted host tool was executing. Any admitted tool taking longer than 60 s was aborted by the cell deadline — breaking folded `bash({ timeout: 180..300 })`, `mcp_call` (default 300 s with progress renewal), and ADR-107 per-tool `HostTool.timeoutMs` (up to 3,600 s, default `scriptCallable: true`), violating the ADR-072 / ADR-101 / Issue 472 invariant that call mode must not change tool semantics.

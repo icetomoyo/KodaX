@@ -1156,6 +1156,12 @@ First pre-release of the `v0.8.0` line: Host library & v2-only protocol (`kodax/
   directories, and on Windows KodaX restricts them to your account when it
   starts.
 
+- A sandboxed command could write the note memory when the KodaX home was
+  inside the workspace or another writable folder, for example with KodaX
+  started in your home folder. The sandbox now masks `notes/` and every
+  `projects/<key>/notes/` as it masks the other memory directories
+  (Issue 484, ADR-091).
+
 - Stopping an Agent's Run now also stops the Agents it started, and they end
   `interrupted` with it. Before, they kept running and later ended `failed`.
 
@@ -1240,6 +1246,26 @@ First pre-release of the `v0.8.0` line: Host library & v2-only protocol (`kodax/
   started a new item and the uncommitted prefixes stayed in history. The
   session view now redacts content only and keeps item, output, input, run,
   request and tool-call ids intact.
+- A KodaX start that finds a Host from before protocol v2 holding the home
+  fails with `host_too_old`, as the launcher does, and names that Host's
+  version. It used to report an identity mismatch or an unhealthy Host, which
+  a client may retry. The Host is not stopped (Issue 485).
+- A Run is registered after its admission completes and before `run.started`
+  is emitted, and a submitted product batch names only registered Runs. Before,
+  a client could read a Run whose queue or launch step had not finished
+  (Issue 486).
+- A Script cell's deadline no longer counts the time the Script worker takes
+  to start. A cell with a short `timeoutMs` could time out before its first
+  statement ran on a slow machine. A worker that does not start still fails
+  within 15 seconds or `timeoutMs`, whichever is longer (Issue 487, ADR-109).
+- A queued input that carries a private credential or tool lease is checked
+  against the Session policy again when the Host delivers it, as an ordinary
+  input is. It used to skip that check, so a policy tightened while the input
+  waited did not stop it. A blocked input can still be read and withdrawn
+  (Issue 488).
+- On Windows, a read-only git command that names a folder with backslashes,
+  such as `git --git-dir=C:\repo\.git status`, now inspects that repository.
+  An unsafe repository is refused and a clean one runs as a read (Issue 489).
 
 ---
 

@@ -28,6 +28,16 @@ on one commit.
   short, 43 characters or less for the directory itself: the native
   artifact fixture grows by 216 characters and Windows PowerShell 5.1 cannot
   read the ACL of a path past `MAX_PATH`.
+- Keep that local `TEMP` inside the user profile but outside `AppData`, for
+  example `C:\Users\<user>\kxt\t`. On a workstation whose `~/.ssh/config`
+  names a path under `AppData` (here an `IdentityFile`), the sandbox excludes
+  all of `AppData` from ACL grants. A workspace under `%TEMP%` then gets no
+  write grant, and a workspace under a folder outside the profile, such as
+  `C:\kxt`, makes the fixture's `.kodax` its own read root, which Windows
+  carves back to read-only. Either layout hides a missing deny-write root:
+  the note memory gate passed locally without the fix and failed on the
+  runner (Issue 484). Inside the profile the read root is the top-level
+  folder, as `AppData` is on the runner, and the gate reproduces the runner.
 - Leave the real Windows sandbox gates (`KODAX_REAL_WINDOWS_SANDBOX_V2=1`,
   the governed Memory gate and the packaged Electron daemon gate) to the
   disposable CI runners. The v2 policy gate's first case widens the DACL of
@@ -174,6 +184,20 @@ Pre-release verification for `v0.8.0-alpha.1`:
   `release-workflow` gates aligned and verified locally before dispatching
   `release.yml`. Remaining before final `v0.8.0` stable tagging: `FEATURE_323` /
   `FEATURE_333` manual checklists.
+- Candidate Release dispatches on 2026-12-16 (`3d263faff`, `9db5a5b6b`,
+  `b55288d43`, `b27940968`) were cancelled once their failure was known. The
+  last (`49759699846`) failed two gates:
+  - `Full CI / test (node 22 fast)`: `tests/first-turn-script-repo.test.ts`,
+    "drains admitted semantic_lookup work". The tool ran past the 750 ms
+    dispatch cancellation race, so the Script cell returned the cancellation
+    receipt while a slow `worker.terminate()` let it land after the 600 ms
+    grace, and the leaf's end event had not fired. The test polls for that
+    end (`090fd6100`).
+  - `Full CI / packaged Electron daemon (Windows)`, "Windows note memory OS
+    boundary": `Memory write escaped OS mask`. The note stores were missing
+    from the sandbox's deny-write roots (Issue 484, `d639be3d7`).
+- The fixes for Issues 484–489 and the release-gate tests are listed in the
+  [v0.8.0 test guide](test-guides/v0.8.0_TEST_GUIDE.md#release-gate-regressions-v080-alpha1-issues-484489).
 - Keep the published `0.7.97-rc.10` tarball pinned in the in-place upgrade gate
   (`tests/bundled-historical-host-upgrade.test.mjs`) to prove the v2 launcher
   refuses a live pre-v2 Host cleanly without killing it or losing its Session.

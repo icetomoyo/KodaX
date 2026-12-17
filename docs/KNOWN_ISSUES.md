@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-16_
+_Last Updated: 2026-12-17_
 
 ---
 
@@ -59,6 +59,170 @@ This predates the child contract projection; the eval uses raw per-call usage,
 not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
+
+## Issue 489: A `--git-dir` target with backslashes was not resolved on Windows
+
+- Priority: Low
+- Status: Resolved
+- Introduced: the git read-safety check (first affected version not identified)
+- Created: 2026-12-16
+- Fixed: `v0.8.0-alpha.1` (`9db5a5b6b`)
+- Resolved: 2026-12-16
+
+### Original Problem
+
+`resolveStaticDir` passed a static `--git-dir` or `--work-tree` target to
+`resolveExecutionPath` as written. On Windows a command such as
+`git --git-dir=C:\repo\.git status` uses backslashes, and the target did not
+resolve, so the read-only check could not inspect that repository's config.
+
+### Resolution (2026-12-16)
+
+`resolveStaticDir` replaces backslashes with forward slashes on `win32`
+before resolving the target. An unsafe repository is refused and a clean one
+runs as a read, as with a forward-slash target
+(`permissions/permission.test.ts`, "inspects target repository referenced via
+git -C and --git-dir").
+
+## Issue 488: A queued input with a private lease skipped the Session policy recheck at delivery
+
+- Priority: High
+- Status: Resolved
+- Introduced: `FEATURE_344` conditional admission with private leases (unreleased)
+- Created: 2026-12-16
+- Fixed: `v0.8.0-alpha.1` (`47902bfb5`, `d9deef7fe`)
+- Resolved: 2026-12-16
+
+### Original Problem
+
+An `after_turn` or ordinary queued input is checked against the Session policy
+when it is admitted and again when the Host delivers it to the next Run.
+Inputs that carried a private credential or tool lease took the lease path and
+skipped the second check. A policy tightened while the input waited, a default
+Skill that became unavailable, or a lease that was revoked or replaced did not
+block the input.
+
+### Resolution (2026-12-16)
+
+Delivery now checks each queued input against one Session policy snapshot and
+rechecks private leases after asynchronous Skill preparation. A resumed
+registration continues, and a replacement lease cannot join an older Run. A
+blocked input stays readable through `input.get` and can be withdrawn.
+Regressions: `kodax-host.skill-submit.test.ts`,
+`kodax-host.skill-exact-acceptance.test.ts`, `kodax-host.rolling-images.test.ts`,
+`runtime-daemon/host-rpc.test.ts`, `host-protocol/host-client.test.ts` and
+`task-engine/root-failure-contract.test.ts`. Contract:
+[CLIENT_CONTRACT.md](CLIENT_CONTRACT.md) and
+[host-protocol-spec.md](../public_docs/sdk/host-protocol-spec.md).
+
+## Issue 487: The Script cell deadline counted worker startup
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: the Script cell deadline (first affected version not identified)
+- Created: 2026-12-16
+- Fixed: `v0.8.0-alpha.1` (`c476519d2`)
+- Resolved: 2026-12-16
+
+### Original Problem
+
+ADR-109 defines the cell deadline as guest execution time. The host deadline
+started when the cell began, so the Worker thread, the tsx loader and the
+QuickJS initialization were charged against `timeoutMs`. On a loaded machine a
+cell with a short `timeoutMs` could time out before its first guest statement
+ran.
+
+### Resolution (2026-12-16)
+
+The deadline pauses until the worker posts `ready`, which it does after
+bootstrap and QuickJS initialization and before guest execution. Bootstrap
+keeps its own bound of `max(timeoutMs, 15 s)`, so a hung worker still fails
+closed. Covered in `agent-runtime/script/cell.test.ts` (ADR-109, amended
+2026-12-16).
+
+## Issue 486: A Run was published before its admission was durable
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: Host protocol v2 run admission (first affected version not identified)
+- Created: 2026-12-16
+- Fixed: `v0.8.0-alpha.1` (`c476519d2`, `b27940968`)
+- Resolved: 2026-12-16
+
+### Original Problem
+
+Admission added a Run to the Host's run table before the Run was queued or
+launched, and marked a product batch as submitted at the same point. A client
+could read a Run whose admission had not completed. If the queue or launch
+step then failed, the table held a Run that had never been admitted, and a
+batch could name such a Run. Found in review while stabilizing the release
+gates; no failure was traced to it.
+
+### Resolution (2026-12-16)
+
+The Run table entry is written by the queue and the launcher, after the
+durable admission and before `run.started` is emitted. A product batch is
+marked submitted from that same point, so every published Run ID names a
+registered Run (`runtime/run-queue.ts`, `runtime/run-launch.ts`,
+`runtime/run-admission.ts`).
+
+## Issue 485: A daemon start reported a pre-v2 Host as an identity mismatch
+
+- Priority: Medium
+- Status: Resolved
+- Introduced: `FEATURE_314` v2-only launcher (unreleased)
+- Created: 2026-12-16
+- Fixed: `v0.8.0-alpha.1` (`c476519d2`)
+- Resolved: 2026-12-16
+
+### Original Problem
+
+The launcher refused a Host from before protocol v2 with `host_too_old`. A
+daemon start that found the same Host holding the home did not: the health
+observation reported the failed v2 handshake as an unreachable endpoint, and
+the start failed with `identity_mismatch` or `host_unhealthy`, which a client
+may retry.
+
+### Resolution (2026-12-16)
+
+A live endpoint that answers the v2 handshake in an incompatible protocol is
+recorded as `protocolMismatch`. The start then fails with the non-retryable
+`host_too_old` and names the Host's version, and the launcher reports that
+reason unchanged. The Host is never stopped. Regressions:
+`runtime-daemon/lifecycle.test.ts`, `runtime-daemon/process.test.ts`,
+`host-launcher.test.ts`.
+
+## Issue 484: A sandboxed command could write note memory
+
+- Priority: High
+- Status: Resolved
+- Introduced: `b8e16314f` (FEATURE_308 note stores; never masked by the shell sandbox)
+- Created: 2026-12-17
+- Fixed: `v0.8.0-alpha.1` (`d639be3d7`)
+- Resolved: 2026-12-17
+
+### Original Problem
+
+HLD §10 makes the notes directories governed paths that shell commands may
+read but not write. The shell sandbox policy put `memory-scopes/` and each
+legacy `projects/<key>/memory/` in its deny-write roots, and nothing else. A
+command could write `notes/` and any `projects/<key>/notes/` whenever the
+KodaX home lay inside a writable folder, for example with KodaX started in the
+home folder. Found by the Windows note memory OS boundary gate while preparing
+the release (`Memory write escaped OS mask`, run
+[49759699846](https://github.com/icetomoyo/KodaX/actions/runs/49759699846)).
+
+### Resolution (2026-12-17)
+
+Both note stores are deny-write roots on every platform. Each project store is
+enumerated with the legacy memory directory when a write root overlaps
+`projects/`, and `notes/` joins the internal Agent Home directories. The gate
+now probes both note stores: on a real Windows sandbox it fails without the
+fix, with either store unmasked, and passes with it. Unit coverage:
+`sandbox-runtime.test.ts`, "keeps Memory readable while masking writes under a
+%s workspace grant". The local reproduction needs a workspace TEMP inside the
+profile but outside `AppData`; see
+[release.md](release.md#current-release-execution).
 
 ## Issue 483: Host Session turns still trigger redundant full-file rewrites and large cache manifest writes
 
@@ -1117,6 +1281,12 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 489 | Low | Resolved | A `--git-dir` target with backslashes was not resolved on Windows | git read-safety check | `v0.8.0-alpha.1` (`9db5a5b6b`) | 2026-12-16 | 2026-12-16 |
+| 488 | High | Resolved | A queued input with a private lease skipped the Session policy recheck at delivery | `FEATURE_344` private-lease admission (unreleased) | `v0.8.0-alpha.1` (`47902bfb5`, `d9deef7fe`) | 2026-12-16 | 2026-12-16 |
+| 487 | Medium | Resolved | The Script cell deadline counted worker startup | Script cell deadline | `v0.8.0-alpha.1` (`c476519d2`) | 2026-12-16 | 2026-12-16 |
+| 486 | Medium | Resolved | A Run was published before its admission was durable | Host protocol v2 run admission | `v0.8.0-alpha.1` (`c476519d2`, `b27940968`) | 2026-12-16 | 2026-12-16 |
+| 485 | Medium | Resolved | A daemon start reported a pre-v2 Host as an identity mismatch | `FEATURE_314` v2-only launcher (unreleased) | `v0.8.0-alpha.1` (`c476519d2`) | 2026-12-16 | 2026-12-16 |
+| 484 | High | Resolved | A sandboxed command could write note memory | `b8e16314f` (FEATURE_308 note stores) | `v0.8.0-alpha.1` (`d639be3d7`) | 2026-12-17 | 2026-12-17 |
 | 483 | High | Resolved | Host Session turns still trigger redundant full-file rewrites and large cache manifest writes | `b13efc9d3` (Stage 1 end-to-end audit) | `v0.8.0-alpha.1` (`378487857`) | 2026-12-14 | 2026-12-16 |
 | 482 | Medium | Resolved | Automatic compaction sends its summary instruction only through the ephemeral suffix | shared-prefix compaction request | `v0.8.0-alpha.1` (unreleased) | 2026-12-09 | 2026-12-16 |
 | 481 | Medium | Resolved | A tool outside the built-in list never resets the loop circuit breaker (Open on `v0.7.97`) | `792bf1483` | `v0.8.0` (`FEATURE_332`) | 2026-12-07 | 2026-12-06 |
@@ -3551,12 +3721,18 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 
 ## Summary
-- Total: 356 (21 Open including 1 needs-info, 1 ready, 332 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 362 (21 Open including 1 needs-info, 1 ready, 338 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 106 - Managed-task structured worker blocks remain text-coupled and can fail closed on protocol drift (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-17: v0.8.0-alpha.1 release gate fixes (Issues 484–489)
+
+- Fixed and resolved **Issue 484**: the shell sandbox now masks writes to the note stores (`notes/`, `projects/<key>/notes/`) on every platform, closing the gap the Windows note memory OS boundary gate found (run `49759699846`).
+- Recorded and resolved the release-stabilization fixes made on 2026-12-16 without an issue at the time: **485** (`host_too_old` for a pre-v2 Host met by a daemon start), **486** (Runs and product batches published after durable admission), **487** (Script worker bootstrap excluded from the guest deadline, ADR-109 amended), **488** (queued inputs with private leases rechecked against the Session policy at delivery) and **489** (`--git-dir` backslash targets resolved on Windows).
+- Test-only hardening in the same window, no product change: the Windows source tiers run with `TEMP`/`TMP` set to `runner.temp`, a long path, instead of the runner's default 8.3 short TEMP; the CI checkout's temporary `[includeIf]` credential entry no longer fails the git read-only permission tests; the repo-intel Windows priority test compares the process class before and after; `tests/first-turn-script-repo.test.ts` accepts the dispatch cancellation race (a 750 ms leaf cancelled after the 600 ms cell grace began) when checking that an admitted leaf reports its end.
 
 ### 2026-12-16: Pre-v0.8.0-alpha.1 open-issue cleanup & Issues 391 / 393 fixes
 
