@@ -285,8 +285,12 @@ it('records one completed execution fact per script_exec leaf in stats.tools and
 // Opt in on a dedicated runner. Fixture creation/removal is outside the measurement.
 it.runIf(process.env.KODAX_HOST_STRESS === '1')('isolates five parallel searches from a second Session', async () => {
   let starts = 0;
+  let ends = 0;
+  const answers: string[] = [];
+  const early: string[][] = [];
   const { client, sessionId, workspace } = await openHost(api => {
     api.hook('tool:before', ctx => { if (ctx.name === 'grep') starts++; });
+    api.hook('tool:after', ctx => { if (ctx.name === 'grep') { ends++; answers.push(String(ctx.result.content)); } });
   });
   const dir = path.join(workspace, 'source');
   mkdirSync(dir);
@@ -316,6 +320,8 @@ it.runIf(process.env.KODAX_HOST_STRESS === '1')('isolates five parallel searches
   try {
     for (let trial = 0; trial < 10; trial++) {
       starts = 0;
+      ends = 0;
+      answers.length = 0;
       const { run } = await startScript(client, sessionId, {
         code: "await Promise.all(Array.from({length:5}, () => tools.grep({pattern:'unmatched'})));",
       });
@@ -325,17 +331,22 @@ it.runIf(process.env.KODAX_HOST_STRESS === '1')('isolates five parallel searches
       const { input } = await submit();
       latencies.push(performance.now() - start);
       const stop = performance.now();
+      const ended = ends;
       await client.call('run.stop', { requestId: createRequestId(), runId: run.id });
       const result = await client.call('run.wait', { runId: run.id, timeoutMs: 5000 });
       stops.push(performance.now() - stop);
-      expect(result.run.outcome?.status).toMatch(/cancelled|interrupted/);
+      // A search whose root path check fails answers at once. Once all five have
+      // answered, the Run ended by itself and the stop had nothing left to cancel.
+      if (ended === 5) early.push(answers.slice());
+      expect(result.run.outcome?.status, `trial ${trial}: ${starts} searches started, ${ended} answered before the stop`)
+        .toMatch(ended === 5 ? /completed|cancelled|interrupted/ : /cancelled|interrupted/);
       await client.call('run.wait', { runId: input.runId! });
     }
   } finally { loop.disable(); }
   const delay = loop.percentile(99) / 1e6;
   const sortedLatencies = [...latencies].sort((a, b) => a - b);
   const medianLatency = sortedLatencies[Math.floor(sortedLatencies.length / 2)] ?? 0;
-  const metrics = JSON.stringify({ latencies, medianLatency, stops, delay });
+  const metrics = JSON.stringify({ latencies, medianLatency, stops, delay, early });
   process.stdout.write(metrics + '\n');
   // Shared CI runners can see isolated single-trial scheduling spikes on every
   // platform; guard the median and every trial but the slowest of each series.
