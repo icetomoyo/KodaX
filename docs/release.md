@@ -126,11 +126,12 @@ on one commit.
 ## v0.8.0-alpha.2 release preparation
 
 Release state: `0.8.0-alpha.2` is the second pre-release of the `v0.8.0` line
-on `main`. Public npm `latest` remains `@kodax-ai/kodax@0.7.97` and `alpha`
-pointed at `0.8.0-alpha.1` (published 2026-12-17) until this release. All
-seven workspace manifests plus `package-lock.json` are aligned on
-`0.8.0-alpha.2`. Host protocol v2 stays at `kodax/2` revision 9 and no
-feature ID was added.
+on `main`. Release run `50116411220` published tag `v0.8.0-alpha.2` at
+`862d3e92f`, the GitHub pre-release and `@kodax-ai/kodax@0.8.0-alpha.2` on
+npm with dist-tag `alpha` (after the re-run of two jobs, below); public npm
+`latest` remains `@kodax-ai/kodax@0.7.97`. All seven workspace manifests
+plus `package-lock.json` are aligned on `0.8.0-alpha.2`. Host protocol v2
+stays at `kodax/2` revision 9 and no feature ID was added.
 
 Changes over `v0.8.0-alpha.1`:
 
@@ -209,9 +210,11 @@ Pre-release verification for `v0.8.0-alpha.2`:
   - arm64 Linux in the Colima VM (Ubuntu 24.04, as the `ubuntu-24.04-arm`
     runner, with a user `rustup` toolchain): build, typecheck, native build,
     `test:bundle`, the unit tier (16,693 passed, 222 skipped), the contract
-    tier (1,198) and the stress case passed; the fast tier passed 4,435 with
-    the two known environment gaps (no browser for the `feature-335` fixtures,
-    no private submodule for `tracker-consistency`).
+    tier (1,198), the stress case and, with the fixed Stop file, the whole
+    system tier as CI runs it (130 files, 1,647 passed, 133 skipped) passed;
+    the fast tier passed 4,435 with the two known environment gaps (no browser
+    for the `feature-335` fixtures, no private submodule for
+    `tracker-consistency`).
   - darwin-arm64 on the host: build, typecheck, native build, type
     declarations, `test:native`, the trusted text integration, the POSIX
     sandbox gate, `test:bundle` and the contract tier (1,198) passed. The
@@ -227,6 +230,36 @@ Pre-release verification for `v0.8.0-alpha.2`:
   presets, output-limit recovery and the `Ctrl+P` and `[` / `]` keys. The
   README, overview and deployment guides of `public_docs` said the Host speaks
   protocol revision 8; it speaks revision 9 since `FEATURE_344`.
+- The release dispatch (`50116411220`, `862d3e92f`) passed every Full CI job
+  but one, the system tier among them, and four of the five builds.
+  `build (darwin-arm64)` was cancelled before it started: no hosted arm64
+  macOS runner acquired the job. `packaged Electron daemon (Windows)` failed
+  in the multi-session latency case on a shared runner that stalled eleven of
+  its thirty trials in a row: a 421 ms median against 400, a 1,970 ms counted
+  stop and a 133 ms event-loop delay, where the two green runs before it had
+  medians of 139 ms and 153 ms. The Host code under the case did not change.
+- The re-run of those two jobs passed. The `release` job created tag
+  `v0.8.0-alpha.2` at `862d3e92f` and the GitHub pre-release with 17 assets:
+  the five archives with a checksum each, the npm tarball with its checksum,
+  both Host protocol v2 rev9 files with a checksum each, and `SHA256SUMS`.
+  `publish-npm` published with provenance and verified the registry version
+  and a consumer install; npm served the version fourteen minutes after it
+  accepted the publish. All 22 jobs ended `success`.
+- The latency case now counts a trial only when the same submit while nothing
+  else runs is fast, measures a stalled trial again, and takes the
+  event-loop delay from one collector per trial, because a collector enabled
+  again after a pause records the pause as a delay (`d711c9525`). The bounds
+  are unchanged. On the release workstation, in the Linux VM and on the Mac
+  the case passes with thirty of thirty trials counted. With a 1.5 s stall
+  added to eleven attempts it still counts thirty, with a 600 ms delay added
+  to every measured submit it fails on the median, and with every control
+  stalled it fails after sixty attempts instead of passing unmeasured. CI
+  dispatch `50128602623` on `d711c9525` ran the case on both runners: on the
+  Windows runner all thirty trials were counted, with a 175 ms median, a
+  452 ms counted stop and a 29 ms delay; on the Linux runner with an 88 ms
+  median, a 440 ms counted stop and a 22 ms delay. Its `trusted text and
+  POSIX sandbox (darwin-arm64)` job was cancelled for lack of a hosted
+  runner and passed when re-run.
 
 ## v0.8.0-alpha.1 release preparation
 
@@ -395,7 +428,7 @@ Pre-release verification for `v0.8.0-alpha.1`:
   (`052e15d85`).
 - The seventh release dispatch (`50012103245`, `5441d1e74`) passed every Full CI
   job, all five builds and the universal npm package. Its `release` job created
-  tag `v0.8.0-alpha.1` at `5441d1e74` and the GitHub pre-release with 18
+  tag `v0.8.0-alpha.1` at `5441d1e74` and the GitHub pre-release with 17
   assets: the five archives with a checksum each, the npm tarball with its
   checksum, both Host protocol v2 rev9 files with a checksum each, and
   `SHA256SUMS`. `publish-npm` failed with `ENEEDAUTH need auth` and gave no

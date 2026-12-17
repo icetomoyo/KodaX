@@ -3958,6 +3958,11 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 ## Changelog
 
+### 2026-12-18: v0.8.0-alpha.2 published
+
+- Release run `50116411220` published tag `v0.8.0-alpha.2` at `862d3e92f`, the GitHub pre-release (17 assets) and `@kodax-ai/kodax@0.8.0-alpha.2` on npm (dist-tag `alpha`). Its first attempt failed in `packaged Electron daemon (Windows)`: the multi-session latency case met a shared runner that stalled eleven of thirty trials in a row (a 421 ms median against 400, a 1,970 ms counted stop and a 133 ms event-loop delay), and `build (darwin-arm64)` was cancelled before a hosted runner acquired it. The re-run of both jobs passed; the Host code under the latency case did not change.
+- Test-only hardening, no product change: the latency case now counts a trial only when the same submit while nothing else runs is fast, measures a stalled trial again and takes the event-loop delay from one collector per trial, because a collector enabled again after a pause records the pause as a delay (`d711c9525`). It was checked on a Windows workstation, an arm64 Linux VM and a Mac, including a simulated stall, a simulated isolation regression and a permanently stalled runner. CI dispatch `50128602623` on `d711c9525` passed the case on both the Linux and the Windows runner.
+
 ### 2026-12-18: v0.8.0-alpha.2 release preparation (Issues 495–496)
 
 - Recorded and resolved **Issue 495**: a provider answer cut off at its output limit kept only its last segment, a reply that spent its whole budget thinking failed instead of resuming, a request replaced by a budget escalation was not charged, and an unfinished answer ended the Run as `completed`. The answer is resumed up to three times, joined into one answer, charged per physical request and reported through `output_limit_continuing`, `output_limit_exhausted` and the `output_limit` outcome code (`d3c930a7d`).
