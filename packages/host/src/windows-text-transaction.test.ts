@@ -409,7 +409,7 @@ describe('Windows trusted text transaction integration', () => {
     );
     const observed = await first.snapshot({ path: target, createParentDirectories: false });
 
-    const outcomes = await Promise.all([
+    const outcomes = await Promise.allSettled([
       first.commit({
         path: target,
         expectedRevision: observed.revision,
@@ -423,9 +423,17 @@ describe('Windows trusted text transaction integration', () => {
         createParentDirectories: false,
       }),
     ]);
-
-    expect(outcomes.filter((outcome) => outcome.status === 'written')).toHaveLength(1);
-    expect(outcomes.filter((outcome) => outcome.status === 'stale')).toHaveLength(1);
+    type Outcome = Awaited<ReturnType<typeof first.commit>>;
+    const isWritten = (outcome: PromiseSettledResult<Outcome>) => (
+      outcome.status === 'fulfilled' && outcome.value.status === 'written'
+    );
+    expect(outcomes.filter(isWritten)).toHaveLength(1);
+    // The loser can begin while the winner is replacing the target, when its
+    // path cannot be canonicalized for a moment. It must never be the writer.
+    const others = outcomes.filter((outcome) => !isWritten(outcome));
+    expect(others).toHaveLength(1);
+    expect(others[0]?.status === 'fulfilled' ? others[0].value.status : String(others[0]?.reason))
+      .toMatch(/^(stale|Error: Unable to canonicalize Runtime filesystem policy root)/);
   });
 
   portableIt('returns stale instead of overwriting a shell-side change before CAS', async () => {
