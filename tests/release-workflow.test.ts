@@ -73,6 +73,11 @@ describe('GitHub release workflow', () => {
     expect(steps[publish]?.with?.tag_name).toBe('${{ env.RELEASE_TAG }}');
     expect(steps[publish]?.with?.target_commitish).toBe('${{ github.sha }}');
     expect(steps.find(step => step.id === 'notes')?.run).not.toContain('GITHUB_REF');
+
+    // npm says why an OIDC token exchange failed only at this level.
+    const publishNpm = workflow.jobs?.['publish-npm']?.steps
+      ?.find(step => step.name === 'Publish verified universal tarball via OIDC Trusted Publishing');
+    expect(publishNpm?.env?.npm_config_loglevel).toBe('verbose');
   });
 
   it('fails archive checks before expensive Electron checks and bounds test processes', () => {

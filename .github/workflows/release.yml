@@ -612,6 +612,9 @@ jobs:
 
       - name: Publish verified universal tarball via OIDC Trusted Publishing
         shell: bash
+        # npm says why an OIDC token exchange was skipped or refused only at this level.
+        env:
+          npm_config_loglevel: verbose
         run: >-
           node scripts/release.mjs
           --tarball-dir="${{ runner.temp }}/npm-package"
