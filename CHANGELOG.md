@@ -27,6 +27,13 @@ First pre-release of the `v0.8.0` line: Host library & v2-only protocol (`kodax/
     with idempotent already-published checks, SLSA provenance readback,
     `npm audit signatures`, and clean consumer smoke; local `npm run release`
     remains as manual 2FA break-glass fallback.
+- The packaged Electron daemon gate speaks protocol v2. Its fixture and driver
+  still used five retired v1 client shapes, which the v2 Host refuses: a
+  `sessionId` on `session.create`, the retired `autoModeEngine` setting, a
+  `runId` on `stats.tools`, a 300 s `run.wait` where one wait is bounded at
+  60 s, and a client count compared with the `host.preflight` client list. The
+  unit tier now runs the gate's query loop and client count against the
+  published Host contract (Issue 490).
 
 ### Breaking
 

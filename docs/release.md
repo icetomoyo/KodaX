@@ -196,8 +196,45 @@ Pre-release verification for `v0.8.0-alpha.1`:
   - `Full CI / packaged Electron daemon (Windows)`, "Windows note memory OS
     boundary": `Memory write escaped OS mask`. The note stores were missing
     from the sandbox's deny-write roots (Issue 484, `d639be3d7`).
-- The fixes for Issues 484–489 and the release-gate tests are listed in the
-  [v0.8.0 test guide](test-guides/v0.8.0_TEST_GUIDE.md#release-gate-regressions-v080-alpha1-issues-484489).
+- No candidate dispatch reached "Packaged Electron daemon gate", the last step
+  of that job. A contract review before the release dispatch found that its
+  2026-12-16 v2 migration left five v1-shaped calls (`session.create` with a
+  `sessionId`, the retired `autoModeEngine`, `runId` on `stats.tools`, a 300 s
+  `run.wait`, and a count compared with the `host.preflight` client list),
+  each refused by the Host (Issue 490, `8f6946649`). The unit tier now runs
+  the fixture's query loop and the gate's client count against
+  `host-protocol.contract.json`.
+- The same review found `tests/sdk-input-recovery.e2e.test.ts` stale after
+  `d9deef7fe`: its two reconnect cases still expected the Host to end a stable
+  client instance's lease with its connection. They now follow the contract
+  (`lease.resume`, a fresh lease refused while the original is held,
+  `988c6a958`). `47902bfb5` and `d9deef7fe` were committed after the last
+  candidate dispatch and had not met CI.
+- Before the release dispatch, `988c6a958` ran through the Windows steps of
+  Full CI and the Release `packaged-electron-daemon` job in a separate
+  worktree on the release workstation, with `TEMP` inside the profile:
+  `npm run typecheck`, `check:cycles`, `workspace-cycles` and
+  `supply-chain-security`, `test:bundle` (109), `test:host-cutover`,
+  `test:host-upgrade` (Windows `tar.exe` first on `PATH`),
+  `tests/windows-sdk-attach-pressure.mjs`, the startup ownership contracts
+  (116), `test:native`, the trusted text pair, the WFP probe, the note memory
+  gate on the real sandbox, the Windows portable tier (3,519 passed, 40
+  skipped) and system tier (884 passed, 33 skipped), the PTY streaming gate,
+  the Host stress and concurrent start cases, both shell contract gates (324),
+  and the unit (16,862 passed), contract (1,194), fast (4,472 passed) and
+  system (1,748 passed) tiers. One unit file fails only in that local run:
+  `note-reflection-job.test.ts` removes its temporary folder while a reflection
+  still holds it (`EBUSY` on Windows); the file is not in a Windows CI tier
+  and the Linux unit tier cannot see it.
+- The fixed packaged Electron gate also ran on this workstation under plain
+  Node in place of Electron (an `electron` module shim, the Node-mode probes
+  without `ELECTRON_RUN_AS_NODE`), from `npm pack` of the validated tree:
+  independent sandbox policy sharing, cold Host start with the environment
+  proof, 20 sandboxed queries in four Sessions, console probe, attach and
+  detach, `host.stop`, owner release and the restart pass. What remains for
+  Full CI is the Electron packaging itself and the Node-mode bootstrap switch.
+- The fixes for Issues 484–490 and the release-gate tests are listed in the
+  [v0.8.0 test guide](test-guides/v0.8.0_TEST_GUIDE.md#release-gate-regressions-v080-alpha1-issues-484490).
 - Keep the published `0.7.97-rc.10` tarball pinned in the in-place upgrade gate
   (`tests/bundled-historical-host-upgrade.test.mjs`) to prove the v2 launcher
   refuses a live pre-v2 Host cleanly without killing it or losing its Session.

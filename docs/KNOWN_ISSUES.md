@@ -60,6 +60,47 @@ not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
 
+## Issue 490: The packaged Electron daemon gate still called the retired protocol v1 shapes
+
+- Priority: High
+- Status: Resolved
+- Introduced: the v2 client migration of the gate (`e71203f95`, FEATURE_314)
+- Created: 2026-12-17
+- Fixed: `v0.8.0-alpha.1` (`8f6946649`)
+- Resolved: 2026-12-17
+
+### Original Problem
+
+`tests/fixtures/electron-daemon-smoke/main.cjs` and
+`scripts/test-electron-daemon-smoke.mjs` moved to `ensureKodaXHostClient`
+on 2026-12-16, and the step has not run since: every candidate Release
+dispatch stopped at an earlier gate. Five calls kept the shape of the
+retired v1 client, and the Host refuses each one:
+
+- `session.create` sent a `sessionId`; v2 returns the Session it created.
+- The settings patch sent `autoModeEngine`, which no longer exists.
+- `stats.tools` sent a `runId`; the contract lists a Session and names
+  the Run on each entry's `target`.
+- `run.wait` asked for 300 s; the contract bounds one wait at 60 s.
+- `host.preflight` returns the list of connected clients, where the gate
+  compared a count.
+
+### Resolution (2026-12-17)
+
+The fixture uses the returned Session, selects its Run's entries by
+`target.runId`, waits in 60 s rounds inside the former 300 s budget and
+counts the listed clients; a failed Run reports its outcome `code` and
+`message`. The unit tier now drives the fixture's query loop and the
+gate's client count against `host-protocol.contract.json`
+(`electron-daemon-smoke-fixture.test.ts`,
+`electron-daemon-smoke-artifacts.test.ts`), so an undeclared parameter
+key, an out-of-range number, another Run's observation and a listed
+client array each fail before CI. The fixed gate also passed on the
+release workstation under plain Node in place of Electron: real Host
+cold start, real Windows restricted-user sandbox, 20 queries, console
+probe, attach and detach, stop and restart. The Electron packaging and
+Node-mode probes stay with Full CI.
+
 ## Issue 489: A `--git-dir` target with backslashes was not resolved on Windows
 
 - Priority: Low
@@ -1281,6 +1322,7 @@ force-stopped. A passive SDK connection does not perform this upgrade.
 
 | ID | Priority | Status | Title | Introduced | Fixed | Created | Resolved |
 |----|----------|--------|-------|------------|-------|---------|----------|
+| 490 | High | Resolved | The packaged Electron daemon gate still called the retired protocol v1 shapes | v2 client migration of the gate (`e71203f95`) | `v0.8.0-alpha.1` (`8f6946649`) | 2026-12-17 | 2026-12-17 |
 | 489 | Low | Resolved | A `--git-dir` target with backslashes was not resolved on Windows | git read-safety check | `v0.8.0-alpha.1` (`9db5a5b6b`) | 2026-12-16 | 2026-12-16 |
 | 488 | High | Resolved | A queued input with a private lease skipped the Session policy recheck at delivery | `FEATURE_344` private-lease admission (unreleased) | `v0.8.0-alpha.1` (`47902bfb5`, `d9deef7fe`) | 2026-12-16 | 2026-12-16 |
 | 487 | Medium | Resolved | The Script cell deadline counted worker startup | Script cell deadline | `v0.8.0-alpha.1` (`c476519d2`) | 2026-12-16 | 2026-12-16 |
@@ -3721,18 +3763,19 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 
 ## Summary
-- Total: 362 (21 Open including 1 needs-info, 1 ready, 338 Resolved, 0 Partially Resolved, 1 Won't Fix)
+- Total: 363 (21 Open including 1 needs-info, 1 ready, 339 Resolved, 0 Partially Resolved, 1 Won't Fix)
 - Ready: 1 (420)
 - Highest Priority Open: 106 - Managed-task structured worker blocks remain text-coupled and can fail closed on protocol drift (High)
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
 
-### 2026-12-17: v0.8.0-alpha.1 release gate fixes (Issues 484–489)
+### 2026-12-17: v0.8.0-alpha.1 release gate fixes (Issues 484–490)
 
+- Fixed and resolved **Issue 490**: the packaged Electron daemon gate spoke the retired protocol v1 client shapes in five calls (`session.create` with a `sessionId`, the retired `autoModeEngine`, `runId` on `stats.tools`, a 300 s `run.wait`, a count compared with the `host.preflight` client list). Its query loop and client count now run against the published contract in the unit tier.
 - Fixed and resolved **Issue 484**: the shell sandbox now masks writes to the note stores (`notes/`, `projects/<key>/notes/`) on every platform, closing the gap the Windows note memory OS boundary gate found (run `49759699846`).
 - Recorded and resolved the release-stabilization fixes made on 2026-12-16 without an issue at the time: **485** (`host_too_old` for a pre-v2 Host met by a daemon start), **486** (Runs and product batches published after durable admission), **487** (Script worker bootstrap excluded from the guest deadline, ADR-109 amended), **488** (queued inputs with private leases rechecked against the Session policy at delivery) and **489** (`--git-dir` backslash targets resolved on Windows).
-- Test-only hardening in the same window, no product change: the Windows source tiers run with `TEMP`/`TMP` set to `runner.temp`, a long path, instead of the runner's default 8.3 short TEMP; the CI checkout's temporary `[includeIf]` credential entry no longer fails the git read-only permission tests; the repo-intel Windows priority test compares the process class before and after; `tests/first-turn-script-repo.test.ts` accepts the dispatch cancellation race (a 750 ms leaf cancelled after the 600 ms cell grace began) when checking that an admitted leaf reports its end.
+- Test-only hardening in the same window, no product change: the Windows source tiers run with `TEMP`/`TMP` set to `runner.temp`, a long path, instead of the runner's default 8.3 short TEMP; the CI checkout's temporary `[includeIf]` credential entry no longer fails the git read-only permission tests; the repo-intel Windows priority test compares the process class before and after; `tests/first-turn-script-repo.test.ts` accepts the dispatch cancellation race (a 750 ms leaf cancelled after the 600 ms cell grace began) when checking that an admitted leaf reports its end; `tests/sdk-input-recovery.e2e.test.ts` follows the resumed registrations of `d9deef7fe` (`988c6a958`), where the Host keeps a stable client instance's private leases across its connections, instead of expecting a reconnect to end the original lease.
 
 ### 2026-12-16: Pre-v0.8.0-alpha.1 open-issue cleanup & Issues 391 / 393 fixes
 
