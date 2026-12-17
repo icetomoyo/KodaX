@@ -97,6 +97,18 @@ function nodeOutputCommand(stdout: string, commandMarker = ''): string {
   return `node -e "const marker='${commandMarker}'; void marker; process.stdout.write(Buffer.from('${encoded}','base64'))"`;
 }
 
+// A shared runner can spend longer than a 1 s budget preparing a command, which
+// then reports that preparation exceeded it. That is not the timeout under
+// test, so such a call is made once more.
+async function executeBashWithinSecond(
+  ...args: Parameters<typeof executeToolStructured>
+): ReturnType<typeof executeToolStructured> {
+  const first = await executeToolStructured(...args);
+  return /was not started because preparation exceeded/.test(String(first.content))
+    ? executeToolStructured(...args)
+    : first;
+}
+
 function passthroughShellSandbox(): KodaXShellSandbox {
   return {
     prepare: async (input) => {
@@ -2609,7 +2621,7 @@ describe('toolBash', () => {
       expect(cappedSuccess.isError).toBe(false);
       expect(String(cappedSuccess.content)).toContain('[Note] Timeout capped at 300s');
 
-      const timedOut = await executeToolStructured('bash', {
+      const timedOut = await executeBashWithinSecond('bash', {
         command: 'node -e "setTimeout(() => {}, 10000)"',
         timeout: 1,
       }, {
@@ -2645,7 +2657,7 @@ describe('toolBash', () => {
       expect(cappedAt600.isError).toBe(false);
       expect(String(cappedAt600.content)).toContain('[Note] Timeout capped at 600s');
 
-      const timedOutUnderCeiling = await executeToolStructured('bash', {
+      const timedOutUnderCeiling = await executeBashWithinSecond('bash', {
         command: 'node -e "setTimeout(() => {}, 10000)"',
         timeout: 1,
       }, {
@@ -2658,7 +2670,7 @@ describe('toolBash', () => {
     });
 
     it('bounds omitted default timeout when maxBashTimeoutSeconds < 60 and labels capped timeouts accurately', async () => {
-      const defaultBounded = await executeToolStructured('bash', {
+      const defaultBounded = await executeBashWithinSecond('bash', {
         command: 'node -e "setTimeout(() => {}, 10000)"',
       }, {
         backups: new Map(),
@@ -2671,7 +2683,7 @@ describe('toolBash', () => {
       expect(String(defaultBounded.content)).not.toContain('(capped at');
       expect(String(defaultBounded.content)).not.toContain('retry with a higher timeout');
 
-      const cappedTimeout = await executeToolStructured('bash', {
+      const cappedTimeout = await executeBashWithinSecond('bash', {
         command: 'node -e "setTimeout(() => {}, 10000)"',
         timeout: 5,
       }, {
@@ -2684,7 +2696,7 @@ describe('toolBash', () => {
       expect(String(cappedTimeout.content)).toContain('[Timeout] Command interrupted after 1s (capped at 1s)');
       expect(String(cappedTimeout.content)).not.toContain('retry with a higher timeout');
 
-      const cappedQuick = await executeToolStructured('bash', {
+      const cappedQuick = await executeBashWithinSecond('bash', {
         command: nodeOutputCommand('fast'),
         timeout: 5,
       }, {
@@ -2708,7 +2720,7 @@ describe('toolBash', () => {
       expect(upperClamped.isError).toBe(false);
       expect(String(upperClamped.content)).toContain('[Note] Timeout capped at 3600s');
 
-      const lowerClamped = await executeToolStructured('bash', {
+      const lowerClamped = await executeBashWithinSecond('bash', {
         command: nodeOutputCommand('lower'),
         timeout: 5,
       }, {
