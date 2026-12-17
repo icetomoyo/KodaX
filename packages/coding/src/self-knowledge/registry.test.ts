@@ -913,7 +913,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(customProviders).toContain('multimodalSupport');
   });
 
-  it('documents v0.8.0-alpha.1 Host workspace, video input, MCP progress, ACP, wake, compaction seed, and supply-chain contracts', () => {
+  it('documents v0.8.0-alpha.2 Host workspace, video input, MCP progress, ACP, wake, compaction seed, and supply-chain contracts', () => {
     const install = resolveKodaXManual({ topic: 'install' }).content;
     const customProviders = resolveKodaXManual({ topic: 'custom-providers' }).content;
     const commands = resolveKodaXManual({ topic: 'commands' }).content;
@@ -946,12 +946,28 @@ describe('FEATURE_218 manual registry', () => {
     expect(sessions).toContain('includeTemporary: true');
     expect(compaction).toContain('boundCompactMemorySeed');
     expect(sdk).toContain('@kodax-ai/host');
-    expect(sdk).toContain('v0.8.0-alpha.1');
+    expect(sdk).toContain('v0.8.0-alpha.2');
     expect(sdk).toContain('revision 8');
     expect(sdk).toContain('protocol/contract.json');
     expect(sdk).toContain('protocol/conformance.json');
     expect(sdk).toContain('run.pause');
     expect(sdk).toContain('LocalSettings.skillDirs');
     expect(sdk).toContain('session.goal.update');
+  });
+
+  it('documents the v0.8.0-alpha.2 relay presets, truncated-answer recovery and panel shortcuts', () => {
+    const customProviders = resolveKodaXManual({ topic: 'custom-providers' }).content;
+    const commands = resolveKodaXManual({ topic: 'commands' }).content;
+    const sdk = resolveKodaXManual({ topic: 'sdk' }).content;
+
+    expect(customProviders).toContain('capabilityPreset: { provider, model }');
+    expect(customProviders).toContain('`supportsThinking: false` still disables them');
+    expect(commands).toContain('Ctrl+P: focus the right task panel');
+    expect(commands).toContain('`[` / `]` or Alt+Up / Alt+Down jump to the previous / next user query');
+    expect(sdk).toContain('`output_limit_continuing`');
+    expect(sdk).toContain('`output_limit_exhausted`');
+    expect(sdk).toContain("`status: 'interrupted'` with `code: 'output_limit'`");
+    expect(sdk).toContain('`RunResult.outputLimitReached`');
+    expect(sdk).not.toContain('notice.code` (`output_limit`');
   });
 });
