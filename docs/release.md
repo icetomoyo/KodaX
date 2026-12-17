@@ -78,10 +78,11 @@ on one commit.
   Actions`) for `icetomoyo/KodaX` and workflow filename `release.yml` (no
   environment). Create the entry within two days of the release: npm retires
   an entry that completes no first publish within two days, and a retired or
-  missing entry ends the job as `ENEEDAUTH need auth`, with the registry's
-  answer (`OIDC token exchange error - package not found`) in the `verbose`
-  lines of the publish step. After the first verified OIDC release, retire any
-  old long-lived npm publish tokens or bypass-2FA GATs.
+  missing entry ends the job as `ENEEDAUTH need auth`; the `verbose` lines of
+  the publish step then hold npm's reason. npm accepts a publish before it
+  serves the version, so the verification step waits up to twenty minutes.
+  After the first verified OIDC release, retire any old long-lived npm publish
+  tokens or bypass-2FA GATs.
 - If a job fails, re-run failed jobs on the same run; the publish job runs
   when they pass. A source or workflow fix needs a new commit and dispatch.
 - Dispatch without `release_tag` for a candidate-only run. Pushing a `v*` tag
@@ -130,8 +131,8 @@ Release state: `0.8.0-alpha.1` is the first pre-release of the `v0.8.0` line on
 (`FEATURE_262`, `309`, `312`–`314`, `316`, `318`–`319`, `321`–`335`,
 `337`–`344`; `FEATURE_336` moved to `v0.8.1`), and all seven workspace manifests
 plus `package-lock.json` are aligned on `0.8.0-alpha.1`. Release run
-`50012103245` published tag `v0.8.0-alpha.1` and the GitHub pre-release; npm
-publication is open (the seventh dispatch, below).
+`50012103245` published tag `v0.8.0-alpha.1`, the GitHub pre-release and
+`@kodax-ai/kodax@0.8.0-alpha.1` on npm (the seventh dispatch, below).
 
 Major changes over `v0.7.97`:
 
@@ -184,7 +185,7 @@ Pre-release verification for `v0.8.0-alpha.1`:
 - `npmjs.com` Trusted Publisher for `@kodax-ai/kodax` (`icetomoyo/KodaX`,
   workflow `release.yml`, blank environment) was configured for automated OIDC
   `publish-npm` with `--provenance` and `--tag=alpha`. The seventh dispatch
-  showed that the registry no longer accepted the entry (below).
+  published only after that entry was deleted and created again (below).
 - Verified pre-release gates on `0.8.0-alpha.1`: `ci.yml`/`release.yml` consumer
   smoke imports updated to `createKodaXHost` (with dead `if: matrix.gates`
   removed from `packaged-electron-daemon`), `npm run typecheck` (`src` + `tests`),
@@ -295,19 +296,30 @@ Pre-release verification for `v0.8.0-alpha.1`:
   `SHA256SUMS`. `publish-npm` failed with `ENEEDAUTH need auth` and gave no
   reason, because npm reports a refused OIDC token exchange only at the
   `verbose` level. A temporary workflow asked the registry for the same
-  exchange with a real Actions ID token: GitHub issued the token (HTTP 200)
-  and the registry answered `404 OIDC token exchange error - package not
-  found`. That is the registry's answer when the package's trusted publisher
-  entry is missing or was retired, which npm does to an entry that completes
-  no first publish within two days of its creation
+  exchange with a real Actions ID token and received `404 OIDC token
+  exchange error - package not found`, before and after the trusted
+  publisher entry was created again. Its token names its own workflow
+  file, so its answer says nothing about an entry for `release.yml`; it
+  was removed. npm retires an entry that completes no first publish within
+  two days of its creation
   ([npm docs](https://docs.npmjs.com/trusted-publishers),
-  [npm/cli#10265](https://github.com/npm/cli/issues/10265)). The entry is
-  deleted and created again on `npmjs.com`; then the failed job of the same
-  run is re-run (`gh run rerun 50012103245 --failed`) and publishes the tagged
-  commit's audited tarball. npm publication was still open when this was
-  written. The probe workflow (`.github/workflows/oidc-probe.yml`) stays on
-  `main` until that publication is confirmed. The publish step now runs npm at
-  the `verbose` level (`700e79ee1`), so the next refusal names its reason.
+  [npm/cli#10265](https://github.com/npm/cli/issues/10265)). Whether the
+  old entry had expired or never matched is not recorded. After the entry
+  was deleted and created again on `npmjs.com`, the re-run of the job
+  exchanged its token and npm accepted the publish, with the notice "Your
+  package is being processed and may take a few minutes to become
+  available". The verification step waited 90 s for the version and
+  failed; the registry served `0.8.0-alpha.1` fourteen minutes after the
+  publish. A second re-run (`gh run rerun 50012103245 --failed`) found the
+  version published, skipped the duplicate publish and passed the
+  verification: registry readback with SLSA provenance, `npm audit
+  signatures`, a clean consumer install, the CLI version and the SDK
+  exports. The run is green in its third attempt. The npm tarball is
+  byte-identical to the Release asset (SHA-1
+  `a08e6a0ad99ba3c6edaedef4de29749558cc9e88`), `alpha` points at it and
+  `latest` stays at `0.7.97`. On `main` the publish step now runs npm at
+  the `verbose` level (`700e79ee1`), so the next refusal names its reason,
+  and the verification waits up to twenty minutes (`6402784a2`).
 - The Linux tiers also ran on a local Mac instead of shared runners, on the
   release commit: `icetomoyo@192.168.1.249` (Apple Silicon, Colima).
   - arm64 runs directly in the Colima VM (Ubuntu 24.04, as the
