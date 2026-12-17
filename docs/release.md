@@ -269,6 +269,17 @@ Pre-release verification for `v0.8.0-alpha.1`:
     replacing the target, so its path failed to canonicalize for a moment
     (Issue 494). The case now demands exactly one writer and accepts that the
     loser reports `stale` or fails closed on that path (`ddec1edb3`).
+- The sixth release dispatch (`50004811655`, `dbeb44bf2`) passed every Full CI
+  job, among them both fast tiers, the packaged Electron daemon job and the
+  shell execution contract, and four of the five builds. `build (darwin-x64)`
+  failed twice, on the dispatch and again when only that job was re-run, in
+  "Bundled Provider credentials and daemon compaction": in
+  `tests/bundled-daemon-help.test.mjs` the absent-Host help case timed out at
+  60 s and the file then at 180 s. The same case had taken 21 to 31 s in the
+  third and fifth dispatches; on this day the Intel runner started the
+  bundled CLI in about 3 s, and its informational case took 66 s of its 90 s.
+  Each case now has 120 s and the file runs under a seven-minute bound
+  (`052e15d85`).
 - No candidate dispatch reached "Packaged Electron daemon gate", the last step
   of that job. A contract review before the release dispatch found that its
   2026-12-16 v2 migration left five v1-shaped calls (`session.create` with a
