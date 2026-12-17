@@ -1,0 +1,44 @@
+name: OIDC probe (temporary)
+
+# Temporary diagnostic for the failed OIDC publish of v0.8.0-alpha.1 (run
+# 50012103245): npm reports why an OIDC exchange was skipped or rejected only at
+# verbose level, so the job said no more than ENEEDAUTH. This asks the registry
+# the same exchange and prints its answer. The token itself is never printed.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ask the npm registry for the token exchange
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > /tmp/oidc-probe.mjs <<'EOF'
+          const [url, token] = [process.env.ACTIONS_ID_TOKEN_REQUEST_URL, process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN];
+          if (!url || !token) { console.log('id token: no ACTIONS_ID_TOKEN_REQUEST_* in the environment'); process.exit(1); }
+          const res = await fetch(`${url}&audience=npm:registry.npmjs.org`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } });
+          const body = await res.json();
+          console.log(`id token: http ${res.status}`);
+          const idToken = body.value;
+          if (!idToken) process.exit(1);
+          const claims = JSON.parse(Buffer.from(idToken.split('.')[1], 'base64url').toString('utf8'));
+          delete claims.jti;
+          console.log('claims:', JSON.stringify(claims));
+          const ex = await fetch('https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/@kodax-ai%2Fkodax', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+            body: '{}',
+          });
+          const text = await ex.text();
+          let out = text;
+          try { const j = JSON.parse(text); out = j.token ? 'token received (not shown)' : JSON.stringify(j); } catch {}
+          console.log(`exchange: http ${ex.status} ${out}`);
+          EOF
+          node --version
+          node /tmp/oidc-probe.mjs
