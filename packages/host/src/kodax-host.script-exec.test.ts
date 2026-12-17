@@ -315,13 +315,33 @@ it.runIf(process.env.KODAX_HOST_STRESS === '1')('isolates five parallel searches
   await client.call('run.wait', { runId: warmup.input.runId! });
   const latencies: number[] = [];
   const stops: number[] = [];
-  const loop = monitorEventLoopDelay({ resolution: 10 });
-  loop.enable();
+  const controls: number[] = [];
+  const trialDelays: number[] = [];
+  let loop: ReturnType<typeof monitorEventLoopDelay> | undefined;
+  const usableMs = process.platform === 'win32' ? 400 : 200;
+  let attempts = 0;
   try {
-    for (let trial = 0; trial < 30; trial++) {
+    // The same submit while nothing else runs comes first. A shared runner stalls
+    // whole trials without blocking the event loop: on one Windows runner eleven
+    // trials in a row took two to four seconds while the Host stayed responsive.
+    // A trial whose control is that slow measures the runner, so it is left out
+    // and measured again, up to twice the trial count.
+    while (latencies.length < 30 && attempts < 60) {
+      const controlStart = performance.now();
+      const { input: settled } = await submit();
+      const control = performance.now() - controlStart;
+      await client.call('run.wait', { runId: settled.runId! });
+      attempts++;
+      if (control >= usableMs) continue;
+      controls.push(control);
+      const trial = latencies.length;
       starts = 0;
       ends = 0;
       answers.length = 0;
+      // One collector per trial: a collector enabled again after a pause records
+      // that pause as a delay.
+      loop = monitorEventLoopDelay({ resolution: 10 });
+      loop.enable();
       const { run } = await startScript(client, sessionId, {
         code: "await Promise.all(Array.from({length:5}, () => tools.grep({pattern:'unmatched'})));",
       });
@@ -341,12 +361,15 @@ it.runIf(process.env.KODAX_HOST_STRESS === '1')('isolates five parallel searches
       expect(result.run.outcome?.status, `trial ${trial}: ${starts} searches started, ${ended} answered before the stop`)
         .toMatch(ended === 5 ? /completed|cancelled|interrupted/ : /cancelled|interrupted/);
       await client.call('run.wait', { runId: input.runId! });
+      loop.disable();
+      trialDelays.push(loop.percentile(99) / 1e6);
     }
-  } finally { loop.disable(); }
-  const delay = loop.percentile(99) / 1e6;
+  } finally { loop?.disable(); }
+  // The median trial keeps a stalled trial's delays with that trial.
+  const delay = [...trialDelays].sort((a, b) => a - b)[Math.floor(trialDelays.length / 2)] ?? 0;
   const sortedLatencies = [...latencies].sort((a, b) => a - b);
   const medianLatency = sortedLatencies[Math.floor(sortedLatencies.length / 2)] ?? 0;
-  const metrics = JSON.stringify({ latencies, medianLatency, stops, delay, early });
+  const metrics = JSON.stringify({ attempts, controls, latencies, medianLatency, stops, trialDelays, delay, early });
   process.stdout.write(metrics + '\n');
   // A shared CI runner stalls whole trials: two of ten on one Linux runner took
   // 230 ms and 357 ms beside a 46 ms median. The case runs thirty trials and
@@ -356,11 +379,13 @@ it.runIf(process.env.KODAX_HOST_STRESS === '1')('isolates five parallel searches
     .at(-Math.trunc(values.length / 3) - 1) ?? 0;
   const maxLatencyMs = process.platform === 'win32' ? 1200 : 200;
   const maxDelayMs = process.platform === 'win32' ? 100 : 50;
-  expect(medianLatency, metrics).toBeLessThan(process.platform === 'win32' ? 400 : 200);
+  expect(controls.length, `the idle submit took ${usableMs} ms or more in ${attempts - controls.length} of ${attempts} attempts: ${metrics}`)
+    .toBeGreaterThanOrEqual(20);
+  expect(medianLatency, metrics).toBeLessThan(usableMs);
   expect(slowestCounted(latencies), metrics).toBeLessThan(maxLatencyMs);
   expect(slowestCounted(stops), metrics).toBeLessThan(1000);
   expect(delay, metrics).toBeLessThan(maxDelayMs);
-}, 240_000);
+}, 390_000);
 
 it.runIf(process.env.KODAX_HOST_STRESS === '1')('persists 200 large script leaves through the live Host', async () => {
   const body = 'report '.repeat(5500);
