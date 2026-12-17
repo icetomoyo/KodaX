@@ -24,4 +24,4 @@ process.on('message', async (message: { input: Omit<HostCallParams<'input.submit
     process.send?.({ result: input });
   } catch (error: unknown) { process.send?.({ error: error instanceof Error ? error.message : String(error) }); }
 });
-process.send?.({ ready: true, pid: process.pid });
+process.send?.({ ready: true, pid: process.pid, lease: lease.id });

@@ -95,8 +95,11 @@ async function startMain(homeDir: string, endpoint: string) {
   child.stdout!.resume();
   let errors = '';
   child.stderr!.on('data', chunk => { errors = (errors + String(chunk)).slice(-16_000); });
-  await bounded(Promise.race([once(child, 'message'), once(child, 'exit').then(() => { throw new Error(errors); })]), 'Main readiness timed out');
+  const [ready] = await bounded(Promise.race([once(child, 'message'), once(child, 'exit').then(() => { throw new Error(errors); })]), 'Main readiness timed out') as [{ lease?: unknown }];
+  if (typeof ready?.lease !== 'string') throw new Error('Main readiness named no lease.');
   return { child,
+    /** The lease this Main registered; the Host keeps it for the instance across its connections. */
+    leaseId: ready.lease,
     async submit(input: TestInput) {
       const response = once(child, 'message');
       child.send({ input });
@@ -208,12 +211,24 @@ async function fixture() {
   };
   return { homeDir, requests, session, active, release: home.release,
     get client() { return client; }, get peer() { return peer; }, get host() { return host; },
+    /** The owner's current lease: a fresh one after a rotation or a reconnect. */
+    get lease() { return lease; },
     /** Submits as the owner under its current lease, or as another client under that client's lease. */
     async submit(input: TestInput, from = client, credential = lease) {
       return (await from.call('input.submit', { ...input, leases: { credential } })).input;
     },
     async withdraw(input: TestInput, from = client) {
       return (await from.call('input.withdraw', { requestId: createRequestId(), sessionId: input.sessionId, inputId: input.requestId })).input;
+    },
+    /** `lease.resume`: the Host answers with the lease it still holds for this instance. */
+    async resume(leaseId: string) {
+      return (await client.call('lease.resume', { kind: 'credential', leaseId })).lease.id;
+    },
+    async revoke(leaseId: string) {
+      await client.call('lease.revoke', { requestId: createRequestId(), kind: 'credential', leaseId });
+    },
+    async read(input: TestInput) {
+      return (await client.call('input.get', { sessionId: input.sessionId, inputId: input.requestId })).input;
     },
     async awaitRun(runId: string) {
       return (await client.call('run.wait', { runId, timeoutMs: 60_000 })).run.outcome?.status;
@@ -294,10 +309,17 @@ it('recovers an unconsumed original input after the actual Main process crashes 
     expect(await main.submit(original)).toMatchObject({ state: 'queued' });
     const hostPid = state.host.child.pid;
     await main.crash();
-    // The same Main instance comes back with a lease of its own; its input is rebound to it.
+    // The same Main instance comes back. The Host still holds the lease its input waits under.
     await state.restartMain();
     expect(state.host.child.pid).toBe(hostPid);
     expect(state.host.child.exitCode).toBeNull();
+    expect(await state.resume(main.leaseId)).toBe(main.leaseId);
+    expect((await state.read(original)).state).toBe('queued');
+    // While that registration is held, a fresh lease is another intent.
+    await expect(state.submit(original)).rejects.toMatchObject({ kodaxCode: 'conflict' });
+    expect(await state.submit(original, state.client, main.leaseId)).toMatchObject({ state: 'queued' });
+    // Once the original lease is gone, the fresh lease rebinds the input.
+    await state.revoke(main.leaseId);
     expect(await state.submit(original)).toMatchObject({ state: 'queued' });
     expect(await state.withdraw(original)).toEqual(withdrawn(original));
     state.release();
@@ -372,12 +394,13 @@ it('recovers the committed withdrawal after its success frame is lost and the Ho
   } finally { lossy?.close(); await proxy.close(); await state.close(); }
 }, 120_000);
 
-it('rebinds only the original pending intent after its Main connection ends while the Host remains live', async () => {
+it('keeps only the original pending intent for the reconnecting Main while the Host remains live', async () => {
   const state = await fixture();
   try {
     const original: TestInput = { sessionId: state.session.id, requestId: 'rebind-original', delivery: 'after_turn',
       text: 'Keep every original requirement.\n'.repeat(80) };
     const later: TestInput = { ...original, requestId: 'rebind-later', text: 'This must remain the later input.' };
+    const originalLease = state.lease;
     await state.submit(original);
     await state.submit(later);
     // While the lease it was queued under is still answered, another lease is another intent.
@@ -390,8 +413,11 @@ it('rebinds only the original pending intent after its Main connection ends whil
     const peerLease = await credentialLease(state.peer);
     await expect(state.submit(original, state.peer, peerLease)).rejects.toMatchObject({ kodaxCode: 'conflict' });
     await expect(state.submit({ ...original, text: 'Changed intent' })).rejects.toMatchObject({ kodaxCode: 'conflict' });
-    expect(await state.submit(original)).toMatchObject({ state: 'queued' });
-    expect(await state.submit(later)).toMatchObject({ state: 'queued' });
+    // The Host keeps the original registration for the instance, so a fresh lease is still another intent.
+    await expect(state.submit(original)).rejects.toMatchObject({ kodaxCode: 'conflict' });
+    expect(await state.resume(originalLease)).toBe(originalLease);
+    expect(await state.submit(original, state.client, originalLease)).toMatchObject({ state: 'queued' });
+    expect(await state.submit(later, state.client, originalLease)).toMatchObject({ state: 'queued' });
     const observed: string[][] = [];
     const observation = await state.peer.observeSession(state.session.id, { onView: view => observed.push(view.queue.map(item => item.id)) });
     try { expect(observed.at(-1)).toEqual([original.requestId, later.requestId]); }
@@ -399,16 +425,13 @@ it('rebinds only the original pending intent after its Main connection ends whil
     expect(state.requests).toHaveLength(1);
     state.release();
     expect(await state.awaitRun(state.active.runId!)).toBe('completed');
-    const readLater = async () => (await state.client.call('input.get', { sessionId: later.sessionId, inputId: later.requestId })).input;
-    await expect.poll(async () => (await readLater()).runId, { timeout: 20_000 }).toBeTruthy();
-    await state.awaitRun((await readLater()).runId!);
+    // The original registration continues, so the active Run takes both waiting
+    // inputs at its next safety point, in queue order.
+    expect(await state.read(original)).toMatchObject({ state: 'submitted', runId: state.active.runId });
+    expect(await state.read(later)).toMatchObject({ state: 'submitted', runId: state.active.runId });
     const history = await state.client.call('history.read', { sessionId: state.session.id, limit: 200 });
-    const texts = history.items.filter(item => item.type === 'user').map(item => item.text);
-    // Under one lease the two waiting inputs go to the next Run together, joined in queue order.
-    expect(texts).toHaveLength(2);
-    expect(texts[0]).toBe('Hold the first request.');
-    expect(texts[1]!.startsWith(original.text!)).toBe(true);
-    expect(texts[1]!.endsWith(later.text!)).toBe(true);
+    expect(history.items.filter(item => item.type === 'user').map(item => item.text))
+      .toEqual(['Hold the first request.', original.text, later.text]);
   } finally { await state.close(); }
 }, 120_000);
 
