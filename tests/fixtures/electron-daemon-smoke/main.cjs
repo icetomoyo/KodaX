@@ -14,7 +14,6 @@ const consoleProbeExecutable = requireEnvironment('KODAX_CONSOLE_PROBE_EXECUTABL
 const nodeExecutable = requireEnvironment('KODAX_SMOKE_NODE_EXECUTABLE');
 const profileToolchainRoot = requireEnvironment('KODAX_SMOKE_PROFILE_TOOLCHAIN');
 const ordinaryQueryCount = Number(requireEnvironment('KODAX_SMOKE_QUERY_COUNT'));
-const sessionId = requireEnvironment('KODAX_SMOKE_SESSION_ID');
 const environmentProofDeadlineMs = Number(
   process.env.KODAX_SMOKE_ENV_PROOF_DEADLINE_MS ?? '240000',
 );
@@ -116,7 +115,6 @@ async function run() {
     { length: parallelSessionCount },
     async (_, index) => (await client.call('session.create', {
       requestId: createRequestId(),
-      sessionId: `${sessionId}-${index}`,
       title: `Windows GUI query smoke ${index}`,
       projectRoot: workspaceDir,
       surface: 'space-desktop',
@@ -125,7 +123,6 @@ async function run() {
   const settings = {
     provider: 'windows-hide-smoke',
     permissionMode: 'auto',
-    autoModeEngine: 'rules',
     shellExecution: {
       version: 1,
       shell: {
@@ -163,8 +160,12 @@ async function run() {
   const verifyAppliedSandboxObservation = async (targetSessionId, runId) => {
     const deadline = Date.now() + 30_000;
     while (Date.now() <= deadline) {
-      const { items } = await client.call('stats.tools', { sessionId: targetSessionId, runId });
-      const observation = items.flatMap((entry) => entry.sandbox ?? []).at(-1);
+      // The Session lists every Run; only the target says which entries are this one.
+      const { items } = await client.call('stats.tools', { sessionId: targetSessionId });
+      const observation = items
+        .filter((entry) => entry.target.runId === runId)
+        .flatMap((entry) => entry.sandbox ?? [])
+        .at(-1);
       if (observation !== undefined) {
         if (
           observation.state !== 'applied'
@@ -195,9 +196,15 @@ async function run() {
         if (!input.runId) {
           throw new Error(`Ordinary query ${index} did not start a Run: ${JSON.stringify(input)}`);
         }
-        const { run: completed } = await client.call('run.wait', { runId: input.runId, timeoutMs: 300_000 });
+        // A wait answers at its limit without an outcome; keep the 300 s budget of the query.
+        const waitDeadline = Date.now() + 300_000;
+        let completed;
+        do {
+          ({ run: completed } = await client.call('run.wait', { runId: input.runId, timeoutMs: 60_000 }));
+        } while (completed.outcome === undefined && Date.now() < waitDeadline);
         if (completed.outcome?.status !== 'completed') {
-          throw new Error(`Runtime shell query ended in status ${completed.outcome?.status ?? 'unknown'}: ${completed.outcome?.error ?? ''}`);
+          throw new Error(`Runtime shell query ended in status ${completed.outcome?.status ?? 'unknown'}: `
+            + `${completed.outcome?.code ?? ''} ${completed.outcome?.message ?? ''}`);
         }
         if (completed.outcome.finalText !== 'done') {
           throw new Error(
@@ -233,7 +240,7 @@ async function run() {
     ok: true,
     appPid: process.pid,
     runtimeId: client.handshake.host.id,
-    clientCount: preflight.clients,
+    clientCount: preflight.clients.length,
     environmentProof,
     ordinaryQueryCount,
     parallelSessionCount,

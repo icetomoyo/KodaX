@@ -47,7 +47,6 @@ try {
     environmentProofFile,
     consoleProbe,
     queryCount: ordinaryQueryCount,
-    sessionId: 'windows-gui-query-smoke',
   });
 
   // Cover cold start plus 20 end-to-end sandboxed Shell commands even on
@@ -504,7 +503,6 @@ function startElectron(executable, files) {
       KODAX_SMOKE_GUI_COUNT: files.guiCountFile,
       KODAX_SMOKE_ENV_PROOF: files.environmentProofFile,
       KODAX_SMOKE_QUERY_COUNT: String(files.queryCount),
-      KODAX_SMOKE_SESSION_ID: files.sessionId,
       KODAX_CONSOLE_PROBE_DIR: files.consoleProbe.observationDir,
       KODAX_CONSOLE_PROBE_QUERY: files.consoleProbe.queryFile,
       KODAX_CONSOLE_PROBE_EXECUTABLE: files.consoleProbe.executable,
@@ -578,7 +576,6 @@ async function verifyAttachDetachAndOwnerFence(
     environmentProofFile: restartEnvironmentProofFile,
     consoleProbe,
     queryCount: 1,
-    sessionId: 'windows-gui-query-smoke-restart',
   });
   const restartResult = await waitForJson(restartResultFile, 600_000);
   assert.equal(restartResult.ok, true, restartResult.error ?? 'Packaged Electron restart failed.');
@@ -628,7 +625,8 @@ async function assertNoAclPoisonMarkers(message, legacyHomeDir = homeDir) {
 }
 
 async function waitForClientCount(client, expected) {
-  await waitUntil(async () => (await client.call('host.preflight')).clients === expected, 30_000, `clientCount=${expected}`);
+  // Protocol v2 lists the connected clients; it has no count field.
+  await waitUntil(async () => (await client.call('host.preflight')).clients.length === expected, 30_000, `clientCount=${expected}`);
 }
 
 async function verifyDaemonOwnerReleased(sdk, owner) {

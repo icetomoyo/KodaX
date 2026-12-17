@@ -93,3 +93,30 @@ describe('packaged Electron public Host shutdown contract', () => {
     await expect(verifyRelease('succeeded', 'inline').result).rejects.toThrow();
   });
 });
+
+describe('packaged Electron Host client count contract', () => {
+  function waitForClientCount(clients: unknown, expected: number) {
+    const first = source.indexOf('async function waitForClientCount(');
+    const last = source.indexOf('async function verifyDaemonOwnerReleased(', first);
+    assert.ok(first >= 0 && last > first, 'The packaged gate waits for the Host client count.');
+    // Protocol v2 lists the connected clients; it has no count field.
+    const client = {
+      call: async (method: string) => {
+        assert.equal(method, 'host.preflight');
+        return { clients };
+      },
+    };
+    return runInNewContext(`${source.slice(first, last)}\nwaitForClientCount(client, ${expected})`, {
+      client,
+      waitUntil: async (predicate: () => Promise<boolean>, _timeoutMs: number, description: string) => {
+        if (!(await predicate())) throw new Error(`Timed out waiting for ${description}.`);
+      },
+    });
+  }
+
+  it('counts the clients that host.preflight lists', async () => {
+    const clients = [{ type: 'product', connectedAt: 1 }, { type: 'product', connectedAt: 2 }];
+    await expect(waitForClientCount(clients, 2)).resolves.toBeUndefined();
+    await expect(waitForClientCount(clients, 3)).rejects.toThrow(/clientCount=3/);
+  });
+});

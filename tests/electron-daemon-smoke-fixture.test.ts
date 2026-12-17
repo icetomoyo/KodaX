@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import {
+import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -137,7 +137,6 @@ function generateExtension(
           KODAX_SMOKE_NODE_EXECUTABLE: process.execPath,
           KODAX_SMOKE_PROFILE_TOOLCHAIN: path.join(temporaryRoot, 'toolchain'),
           KODAX_SMOKE_QUERY_COUNT: '1',
-          KODAX_SMOKE_SESSION_ID: 'fixture-session',
         },
         pid: process.pid,
       },
@@ -172,6 +171,98 @@ function unsupportedDenyReadProbe(): ProbeUnavailableResult {
   return { status: 'unavailable', sandboxed: false, reason: 'unsupported_policy' };
 }
 
+interface JsonSchema {
+  readonly properties?: Record<string, JsonSchema>;
+  readonly additionalProperties?: boolean;
+  readonly minimum?: number;
+  readonly maximum?: number;
+}
+
+const contract = JSON.parse(readFileSync(
+  new URL('../packages/host/src/host-protocol/host-protocol.contract.json', import.meta.url), 'utf8',
+)) as { methods: Record<string, { params: JsonSchema }> };
+
+/** The Host refuses every parameter outside the published contract: an undeclared key or an out-of-range number. */
+function refuseOutsideContract(schema: JsonSchema | undefined, value: unknown, at: string): void {
+  if (typeof value === 'number') {
+    if ((schema?.minimum !== undefined && value < schema.minimum)
+      || (schema?.maximum !== undefined && value > schema.maximum)) {
+      throw new Error(`${at}: ${value} is outside the contract.`);
+    }
+    return;
+  }
+  if (!schema || typeof value !== 'object' || value === null || Array.isArray(value)) return;
+  const properties = schema.properties ?? {};
+  for (const [key, child] of Object.entries(value)) {
+    if (schema.additionalProperties === false && !(key in properties)) {
+      throw new Error(`${at}: ${key} is outside the contract.`);
+    }
+    refuseOutsideContract(properties[key], child, `${at}.${key}`);
+  }
+}
+
+/** A Host that answers the smoke's calls with contract-shaped results. */
+function contractHost() {
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const runsOfSession = new Map<string, string[]>();
+  const waitedOnce = new Set<string>();
+  let runSequence = 0;
+  let sessionSequence = 0;
+  return {
+    calls,
+    client: {
+      handshake: { host: { id: 'rt_fixture' } },
+      async call(method: string, params: Record<string, unknown>): Promise<unknown> {
+        refuseOutsideContract(contract.methods[method]?.params, params, method);
+        calls.push({ method, params });
+        switch (method) {
+          case 'session.create':
+            return { session: { id: `session-${++sessionSequence}` } };
+          case 'session.settings.update':
+            return { revision: 1 };
+          case 'input.submit': {
+            const runId = `run-${++runSequence}`;
+            runsOfSession.set(String(params.sessionId), [...(runsOfSession.get(String(params.sessionId)) ?? []), runId]);
+            return { input: { runId } };
+          }
+          case 'run.wait': {
+            // A wait ends at its limit; the Run answers without an outcome until it ends.
+            if (!waitedOnce.has(String(params.runId))) {
+              waitedOnce.add(String(params.runId));
+              return { run: { id: params.runId, phase: 'running' } };
+            }
+            return { run: { id: params.runId, outcome: { status: 'completed', code: 'ok', finalText: 'done' } } };
+          }
+          case 'stats.tools':
+            return {
+              items: [
+                ...(runsOfSession.get(String(params.sessionId)) ?? []).map((runId) => ({
+                  target: { runId }, sandbox: [{ state: 'applied', backend: 'windows-restricted-user' }],
+                })),
+                // Another Run's failure is listed last; it is not this Run's observation.
+                { target: { runId: 'run-of-another-session' }, sandbox: [{ state: 'unavailable' }] },
+              ],
+            };
+          case 'host.preflight':
+            return { clients: [{ type: 'product', connectedAt: 0 }] };
+          case 'interaction.respond':
+            return {};
+          default:
+            throw new Error(`${method} is not part of the packaged smoke.`);
+        }
+      },
+      async observeSession(
+        _sessionId: string,
+        observer: { onView(view: unknown): void },
+      ): Promise<{ close(): void }> {
+        const id = `permission-${++sessionSequence}`;
+        observer.onView({ interactions: [{ id: `question-${id}`, kind: 'question' }, { id, kind: 'permission' }] });
+        return { close: () => undefined };
+      },
+    },
+  };
+}
+
 afterEach(() => {
   delete probeGlobal.__kodaxElectronProbeHarness;
   vi.restoreAllMocks();
@@ -189,7 +280,7 @@ describe('packaged Electron daemon environment probe', () => {
   });
 
   it('waits for the exact sandbox observation after each parallel Run result', () => {
-    const resultSettlement = fixtureSource.indexOf("const { run: completed } = await client.call('run.wait',");
+    const resultSettlement = fixtureSource.indexOf("await client.call('run.wait',");
     const observationSettlement = fixtureSource.indexOf(
       'await verifyAppliedSandboxObservation(session.id, input.runId);',
     );
@@ -213,6 +304,60 @@ describe('packaged Electron daemon environment probe', () => {
     expect(diagnosticRead).toBeGreaterThan(0);
     expect(diagnosticRead).toBeLessThan(observationFailure);
     expect(fixtureSource).toContain("entry?.data?.source !== 'sandbox:windows-v2'");
+  });
+
+  it('drives its queries through the protocol v2 contract', async () => {
+    const queryCount = 20;
+    const host = contractHost();
+    const writes: unknown[] = [];
+    let requestSequence = 0;
+    const first = fixtureSource.indexOf('  const sessions = await Promise.all(');
+    const last = fixtureSource.indexOf('  await waitForFile(detachFile, 90_000);', first);
+    expect(first).toBeGreaterThan(0);
+    expect(last).toBeGreaterThan(first);
+    const temporaryRoot = mkdtempSync(path.join(tmpdir(), 'kodax-electron-query-'));
+    try {
+      await runInNewContext(`(async () => {\n${fixtureSource.slice(first, last)}})()`, {
+        client: host.client,
+        createRequestId: () => `request-${++requestSequence}`,
+        workspaceDir: path.join(temporaryRoot, 'workspace'),
+        homeDir: temporaryRoot,
+        parallelSessionCount: 4,
+        ordinaryQueryCount: queryCount,
+        environmentProof: { probe: 'fixture' },
+        consoleProbeQueryFile: path.join(temporaryRoot, 'query.txt'),
+        profileToolchainPath: path.join(temporaryRoot, 'toolchain'),
+        profileToolchainCmdSetup: 'set "PATH=toolchain;%PATH%"',
+        process: { env: {} },
+        fs,
+        path,
+        setTimeout,
+        countExecutionDenyReceiptsForPath: () => 0,
+        readWindowsSandboxDiagnostics: () => [],
+        writeResult: (value: unknown) => writes.push(value),
+      });
+    } finally {
+      rmSync(temporaryRoot, { force: true, recursive: true });
+    }
+    expect(writes).toHaveLength(1);
+    const result = JSON.parse(JSON.stringify(writes[0])) as Record<string, unknown>;
+    expect(result).toMatchObject({
+      ok: true,
+      runtimeId: 'rt_fixture',
+      clientCount: 1,
+      ordinaryQueryCount: queryCount,
+      parallelSessionCount: 4,
+      appliedSandboxCount: queryCount,
+      executionDenyReceiptCount: 0,
+    });
+    const submitted = host.calls.filter((call) => call.method === 'input.submit');
+    expect(submitted).toHaveLength(queryCount);
+    // Every Session answers its own permission once, and no question.
+    const responded = host.calls.filter((call) => call.method === 'interaction.respond');
+    expect(responded).toHaveLength(4);
+    for (const call of responded) {
+      expect(call.params.response).toEqual({ kind: 'permission', decision: { type: 'allow_once' } });
+    }
   });
 
   it('requires preconfigured setup and carries cancellable signals', () => {
