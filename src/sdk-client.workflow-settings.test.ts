@@ -58,6 +58,9 @@ it('inherits Session model, MCP, credential scope and Plan policy in real Workfl
     expect(started.kind).toBe('started');
     if (started.kind !== 'started') throw new Error(started.reason);
     await expect.poll(async () => (await runtime.workflows.get(started.runId))?.status, { timeout: 20_000 }).toBe('completed');
+    // The Run that hosts a Workflow outlives the Workflow's own status, and the
+    // next start needs an idle Session.
+    await runtime.runs.await(started.runId);
     expect(requests.length).toBeGreaterThan(0);
     expect(requests.every((request) => request.provider === 'workflow-session' && request.model === 'session-model')).toBe(true);
     expect(requests[0]?.effort).toBe('high');
