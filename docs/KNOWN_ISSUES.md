@@ -103,8 +103,8 @@ continuation ladder of the managed Runner resumed a reply only when it had
 produced public text, so a model that spent its whole output budget thinking
 failed with "Provider returned no user-visible text or tool calls" instead of
 resuming. The usage of a request that a same-turn budget escalation replaced
-was never charged to the Run budget. An
-answer that was still unfinished after three continuations ended the Run as
+was never charged to the Run budget. An answer that was still unfinished after
+three continuations ended the Run as
 `completed`, and the Session view reported one notice code, `output_limit`,
 for a continuation in progress and for exhaustion alike.
 
@@ -3963,6 +3963,7 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 - Recorded and resolved **Issue 495**: a provider answer cut off at its output limit kept only its last segment, a reply that spent its whole budget thinking failed instead of resuming, a request replaced by a budget escalation was not charged, and an unfinished answer ended the Run as `completed`. The answer is resumed up to three times, joined into one answer, charged per physical request and reported through `output_limit_continuing`, `output_limit_exhausted` and the `output_limit` outcome code (`d3c930a7d`).
 - Recorded and resolved **Issue 496**: an `ask_user_question` option without a `label` string rendered as `[object Object]`. Labels now fall back through `title`, `text`, `name`, `value` and `description`, and an option with no string is refused before the dialog opens (`da5cc4ee9`).
 - Recorded the release pipeline changes made after the `v0.8.0-alpha.1` publication: `publish-npm` logs npm at the `verbose` level so a refused OIDC exchange names its reason (`700e79ee1`), and the registry readback waits up to twenty minutes for a published version (`6402784a2`). The temporary OIDC probe workflow was removed (`23bc4149f`).
+- Test-only hardening in the same window, no product change: `src/sdk-runtime.stop-admission.test.ts` "keeps a partially delivered Stop fenced when an older successful request is replayed" assumed a stopped Run waited for its provider. Since Issue 421 a Stop abandons the provider call and the Run settles about 30 ms later on its own, so the case passed only when the partial Stop was published inside that window and failed in a local Windows run of the whole system tier. It now holds the Session write lock across its first Stop, which keeps the stopped Run unconfirmed, and names the lock timeout as the expected refusal (`5559efe17`).
 
 ### 2026-12-17: v0.8.0-alpha.1 release gate fixes (Issues 484–494)
 
