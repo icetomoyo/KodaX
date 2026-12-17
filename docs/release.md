@@ -99,7 +99,11 @@ on one commit.
   it only if the next run's timings confirm that.
 - `test:bundle` bounds each test at three minutes, so a hang is still caught.
   The step limit is ten minutes because the passing Windows suite alone takes
-  about 4.6 minutes.
+  about 4.6 minutes. One file runs under a seven-minute bound:
+  `tests/bundled-daemon-help.test.mjs`, whose three tests each start the
+  bundled CLI about twenty times and take 120 s each, because the Intel macOS
+  runner started the CLI in 1 to 3 s and ran threefold slower in one Release
+  run than in another.
 - `scripts/build-bundle.mjs` fails when `dist/kodax_cli.js` exceeds a
   regression tripwire: the largest release CLI build plus 64 KiB, rounded up
   to a whole KiB (5 MiB + 9 KiB from rc.4; ADR-086). When it fails, attribute

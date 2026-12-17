@@ -95,8 +95,11 @@ describe('GitHub release workflow', () => {
     // Per-test limits catch hangs; the step limit only bounds the whole suite.
     const scripts = (JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as { scripts: Record<string, string> }).scripts;
     const runs = scripts['test:bundle']?.split('&&') ?? [];
-    expect(runs).toHaveLength(2);
-    for (const run of runs) expect(run).toContain('--test-timeout=180000');
+    expect(runs).toHaveLength(3);
+    for (const run of runs.slice(0, 2)) expect(run).toContain('--test-timeout=180000');
+    // The daemon help cases start the bundled CLI about sixty times; the Intel
+    // macOS runner took three times longer for them in one dispatch than in another.
+    expect(runs[2]).toContain('--test-timeout=420000 tests/bundled-daemon-help.test.mjs');
   });
 
   it('splits both Windows source tiers into two shards and runs the PTY gate once', () => {
