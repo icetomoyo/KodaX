@@ -131,7 +131,22 @@ jobs:
 
       - name: Install macOS sandbox dependencies
         if: steps.filter.outputs.skip == 'false' && runner.os == 'macOS'
-        run: brew install ripgrep socat
+        shell: bash
+        run: |
+          # Homebrew builds no Intel macOS bottles (since September 2026): there it
+          # would compile ripgrep with LLVM and Rust from source. Intel takes the
+          # official release. socat only backs the Linux sandbox.
+          if [ "$(uname -m)" != "x86_64" ]; then
+            brew install ripgrep socat
+            exit 0
+          fi
+          asset="ripgrep-16.0.0-x86_64-apple-darwin.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 5 -o "$RUNNER_TEMP/$asset" \
+            "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/$asset"
+          echo "aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa  $RUNNER_TEMP/$asset" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/ripgrep-16.0.0-x86_64-apple-darwin/rg" /usr/local/bin/rg
+          rg --version | head -1
 
       - name: Install macOS Rust native target
         if: steps.filter.outputs.skip == 'false' && runner.os == 'macOS'

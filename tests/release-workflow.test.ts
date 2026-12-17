@@ -9,6 +9,7 @@ interface WorkflowStep {
   readonly 'timeout-minutes'?: number;
   readonly name?: string;
   readonly run?: string;
+  readonly shell?: string;
   readonly uses?: string;
   readonly id?: string;
   readonly if?: string;
@@ -157,6 +158,28 @@ describe('GitHub release workflow', () => {
     expect(steps[gate]?.run).toBe('node --test tests/release-work-modes.test.mjs');
     expect(steps[gate]?.env?.KODAX_MODE_RELEASE_ARCHIVE).toBe('dist/release/${{ steps.package.outputs.archive_file }}');
     expect(steps[gate]?.if).toBe("steps.filter.outputs.skip == 'false' && matrix.smoke");
+  });
+
+  it('installs ripgrep on Intel macOS from the pinned official release in both workflows', () => {
+    // Homebrew has built no Intel macOS bottle since September 2026: its formula
+    // would compile ripgrep with LLVM and Rust from source and time out.
+    const installs = ['ci.yml', 'release.yml'].map(file => {
+      const workflow = parse(readFileSync(resolve('.github/workflows', file), 'utf8')) as ReleaseWorkflow;
+      return Object.values(workflow.jobs ?? {}).flatMap(job => job?.steps ?? [])
+        .filter(step => step.name === 'Install macOS sandbox dependencies');
+    });
+    for (const steps of installs) expect(steps).toHaveLength(1);
+    const [ci, release] = installs.map(steps => steps[0]);
+    expect(release?.run).toBe(ci?.run);
+    for (const step of [ci, release]) expect(step?.shell).toBe('bash');
+    expect(release?.run).toContain('if [ "$(uname -m)" != "x86_64" ]; then');
+    expect(release?.run).toContain('brew install ripgrep socat');
+    expect(release?.run).toContain('asset="ripgrep-16.0.0-x86_64-apple-darwin.tar.gz"');
+    expect(release?.run).toContain('"https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/$asset"');
+    expect(release?.run).toContain('aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa');
+    expect(release?.run).toContain('| shasum -a 256 -c -');
+    expect(release?.run).toContain('/usr/local/bin/rg');
+    expect(release?.run).toMatch(/rg --version/);
   });
 
   it('delivers Artifact SDK subpaths inside the single core npm candidate', () => {
