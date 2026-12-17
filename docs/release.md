@@ -221,6 +221,24 @@ Pre-release verification for `v0.8.0-alpha.1`:
     from source (Issue 491, `817337633`). The Intel branch of the replacement
     step ran on the release workstation with stand-ins for `uname`, `sudo`,
     `brew` and `rg`; the runners meet it in the next Release dispatch.
+- The third release dispatch (`49980247163`, `8cd52d905`) created no tag. Both
+  `darwin-x64` jobs passed "Install macOS sandbox dependencies" from the
+  pinned official `ripgrep` release (Issue 491 proven on the runners), the
+  PTY streaming scroll gate passed, and all five builds and the universal
+  npm package were built. Two Windows jobs failed on test timing:
+  - `Full CI / shell execution contract (Windows)`: three cases with a 1 s
+    bash budget met a command preparation longer than that budget, which
+    the tool reports instead of the timeout under test. Such a call is now
+    made once more (`03bd1be3a`); reproduced on the release workstation
+    with an alternating 1.1 s preparation delay.
+  - `Full CI / packaged Electron daemon (Windows)`: one trial of the
+    multi-session stress case reported `completed` after `run.stop`. A Run
+    ends that way only when its five searches answered without an error
+    before the stop took effect, so the stop had nothing left to cancel.
+    The case now accepts that Run and prints the answers (`895179260`);
+    reproduced on the release workstation with searches that answer at
+    once and a stop 1 s late. What made the searches answer early on the
+    runner is not known (Issue 493).
 - No candidate dispatch reached "Packaged Electron daemon gate", the last step
   of that job. A contract review before the release dispatch found that its
   2026-12-16 v2 migration left five v1-shaped calls (`session.create` with a
