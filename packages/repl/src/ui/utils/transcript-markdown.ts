@@ -1,36 +1,55 @@
 /**
- * The markdown subset an answer renders: bold, inline code, links, lists,
- * headings (shown bold) and fenced code blocks. Everything else stays as
- * written. Parsing is line by line, so a marker that is not closed on its
- * own line shows as plain text, which is what a streamed partial answer
- * needs. An open code fence runs to the end, so closing it never reflows
- * the lines above.
+ * The markdown subset an answer renders: headings (with hierarchy), bold,
+ * strikethrough, inline code, links, lists (with hanging-indent metadata),
+ * blockquotes, horizontal rules, fenced code cards, and box-drawn GFM tables
+ * with proportional column widths and multi-line wrapped cells.
+ *
+ * Parsing stays line-oriented and dependency-free so streamed partial answers
+ * never flicker or reflow committed lines above.
  */
 import stringWidth from "string-width";
-import { joinSpans, type TranscriptSpan, type TranscriptSpanStyle } from "./transcript-spans.js";
+import { calculateVisualLayout } from "./textUtils.js";
+import { joinSpans, sliceSpans, type TranscriptSpan, type TranscriptSpanStyle } from "./transcript-spans.js";
+
+export type MarkdownLineKind = "prose" | "code" | "code-lang" | "heading" | "quote" | "hr" | "table";
+
+export interface MarkdownLineMeta {
+  readonly kind: MarkdownLineKind;
+  readonly headingLevel?: number;
+  /** Continuation-line hanging indent in columns for wrapped list items. */
+  readonly hangWidth?: number;
+}
 
 export interface RenderedMarkdown {
   /** Joined, the spans are the display text; lines are split by "\n" spans. */
   readonly spans: readonly TranscriptSpan[];
   /** Where each display line starts in the source, in UTF-16 units. */
   readonly lineSources: readonly number[];
+  /** Semantic layout metadata per display line (1:1 with `lineSources`). */
+  readonly lineMeta: readonly MarkdownLineMeta[];
 }
 
 export interface RenderMarkdownOptions {
-  /** Maximum visual width (columns) allowed for an aligned GFM table; wider tables fall back to prose lines. */
+  /** Maximum visual width (columns) allowed for tables and horizontal rules. */
   readonly maxTableWidth?: number;
 }
 
-const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
-const HEADING = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/;
+const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`~]*)/;
+const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const BULLET = /^(\s*)[-*+]\s+(.*)$/;
-const ORDERED_LIST = /^\s*\d+[.)]\s+/;
-const BLOCKQUOTE = /^\s*>/;
+const ORDERED_LIST = /^(\s*)(\d+[.)]\s+)(.*)$/;
+const BLOCKQUOTE = /^(\s*)>\s?(.*)$/;
+const HORIZONTAL_RULE = /^\s{0,3}(?:([-*_])\s*){3,}$/;
 const URL_TAIL = /[.,;:!?)\]'"]+$/;
 const CODE_BLOCK: TranscriptSpanStyle = { color: "text" };
-const TABLE_RULE: TranscriptSpanStyle = { color: "dim" };
+const CODE_LANG_STYLE: TranscriptSpanStyle = { color: "dim" };
+const QUOTE_BASE: TranscriptSpanStyle = { color: "dim" };
+const HR_STYLE: TranscriptSpanStyle = { color: "faint" };
+const TABLE_BORDER: TranscriptSpanStyle = { color: "faint" };
+const TABLE_HEADER_RULE: TranscriptSpanStyle = { color: "dim" };
 const TABLE_DELIM_CELL = /^:?-{1,}:?$/;
-const DEFAULT_MAX_TABLE_WIDTH = 160;
+const DEFAULT_MAX_TABLE_WIDTH = 120;
+const MAX_TABLE_RENDERED_LINES = 800;
 const MAX_TABLE_OUTPUT_CHARS = 120_000;
 
 type TableAlign = "left" | "center" | "right";
@@ -43,42 +62,37 @@ interface CollectedTableBlock {
   readonly endIndex: number;
 }
 
+interface WrappedCellLine {
+  readonly spans: readonly TranscriptSpan[];
+  readonly width: number;
+}
+
+interface EmitSink {
+  readonly spans: TranscriptSpan[];
+  readonly lineSources: number[];
+  readonly lineMeta: MarkdownLineMeta[];
+}
+
+function emitLine(
+  sink: EmitSink,
+  sourceOffset: number,
+  meta: MarkdownLineMeta,
+  write: () => void,
+): void {
+  if (sink.lineSources.length > 0) push(sink.spans, "\n");
+  sink.lineSources.push(sourceOffset);
+  sink.lineMeta.push(meta);
+  write();
+}
+
 function isTableInterruptingLine(line: string): boolean {
   if (!line.trim()) return true;
   return FENCE.test(line)
     || HEADING.test(line)
     || BULLET.test(line)
     || ORDERED_LIST.test(line)
-    || BLOCKQUOTE.test(line);
-}
-
-/** Collects a GFM table starting at `startIndex` (header + delimiter + body rows). */
-function collectTableBlock(
-  rawLines: readonly string[],
-  rawOffsets: readonly number[],
-  startIndex: number,
-): CollectedTableBlock | undefined {
-  if (startIndex + 1 >= rawLines.length) return undefined;
-  const headerLine = rawLines[startIndex]!;
-  if (isTableInterruptingLine(headerLine)) return undefined;
-  const headerCells = parseTableCells(headerLine);
-  if (!headerCells) return undefined;
-  const alignments = parseTableAlignments(rawLines[startIndex + 1]!, headerCells.length);
-  if (!alignments) return undefined;
-
-  const bodyRows: string[][] = [];
-  const rowOffsets: number[] = [rawOffsets[startIndex]!, rawOffsets[startIndex + 1]!];
-  let j = startIndex + 2;
-  while (j < rawLines.length) {
-    const candidate = rawLines[j]!;
-    if (isTableInterruptingLine(candidate)) break;
-    const cells = parseTableCells(candidate);
-    if (!cells || cells.length > headerCells.length) break;
-    bodyRows.push(cells);
-    rowOffsets.push(rawOffsets[j]!);
-    j += 1;
-  }
-  return { headerCells, alignments, bodyRows, rowOffsets, endIndex: j - 1 };
+    || BLOCKQUOTE.test(line)
+    || HORIZONTAL_RULE.test(line);
 }
 
 /** Splits a pipe-delimited markdown table row into trimmed cells; undefined if not a table row. */
@@ -131,13 +145,153 @@ function parseTableAlignments(line: string, expectedCols: number): TableAlign[] 
   });
 }
 
+/** Collects a GFM table starting at `startIndex` (header + delimiter + body rows). */
+function collectTableBlock(
+  rawLines: readonly string[],
+  rawOffsets: readonly number[],
+  startIndex: number,
+): CollectedTableBlock | undefined {
+  if (startIndex + 1 >= rawLines.length) return undefined;
+  const headerLine = rawLines[startIndex]!;
+  if (isTableInterruptingLine(headerLine)) return undefined;
+  const headerCells = parseTableCells(headerLine);
+  if (!headerCells) return undefined;
+  const alignments = parseTableAlignments(rawLines[startIndex + 1]!, headerCells.length);
+  if (!alignments) return undefined;
+
+  const bodyRows: string[][] = [];
+  const rowOffsets: number[] = [rawOffsets[startIndex]!, rawOffsets[startIndex + 1]!];
+  let j = startIndex + 2;
+  while (j < rawLines.length) {
+    const candidate = rawLines[j]!;
+    if (isTableInterruptingLine(candidate)) break;
+    const cells = parseTableCells(candidate);
+    if (!cells || cells.length > headerCells.length) break;
+    bodyRows.push(cells);
+    rowOffsets.push(rawOffsets[j]!);
+    j += 1;
+  }
+  return { headerCells, alignments, bodyRows, rowOffsets, endIndex: j - 1 };
+}
+
+/**
+ * Allocates column content widths inside `maxTableWidth` (accounting for
+ * `│ ` + ` │ ` + ` │` box borders = `3 * cols + 1`). Short columns keep their
+ * natural width first; surplus width flows proportionally to wider columns.
+ */
+function allocateColumnWidths(naturalWidths: readonly number[], maxTableWidth: number): number[] | undefined {
+  const colCount = naturalWidths.length;
+  const cellBudget = maxTableWidth - (3 * colCount + 1);
+  if (cellBudget < colCount) return undefined;
+
+  const mins = naturalWidths.map((w) => Math.min(Math.max(1, w), 4));
+  const minSum = mins.reduce((sum, w) => sum + w, 0);
+  if (minSum > cellBudget) return undefined;
+
+  const naturalSum = naturalWidths.reduce((sum, w) => sum + Math.max(1, w), 0);
+  if (naturalSum <= cellBudget) return naturalWidths.map((w) => Math.max(1, w));
+
+  const widths = [...mins];
+  let remaining = cellBudget - minSum;
+  // Water-fill proportional shares so short columns cap at naturalWidth and pass surplus along.
+  for (let pass = 0; pass < colCount && remaining > 0; pass += 1) {
+    let totalExcess = 0;
+    for (let col = 0; col < colCount; col += 1) {
+      totalExcess += Math.max(0, naturalWidths[col]! - widths[col]!);
+    }
+    if (totalExcess === 0) break;
+
+    let granted = 0;
+    for (let col = 0; col < colCount; col += 1) {
+      const excess = Math.max(0, naturalWidths[col]! - widths[col]!);
+      if (excess === 0) continue;
+      const share = Math.min(excess, Math.floor((remaining * excess) / totalExcess));
+      widths[col] = widths[col]! + share;
+      granted += share;
+    }
+    remaining -= granted;
+    if (granted === 0) break;
+  }
+
+  // Hand out any integer-rounding remainder to the most compressed columns.
+  while (remaining > 0) {
+    let bestCol = -1;
+    let bestDeficit = 0;
+    for (let col = 0; col < colCount; col += 1) {
+      const deficit = naturalWidths[col]! - widths[col]!;
+      if (deficit > bestDeficit) {
+        bestDeficit = deficit;
+        bestCol = col;
+      }
+    }
+    if (bestCol < 0) break;
+    widths[bestCol] = widths[bestCol]! + 1;
+    remaining -= 1;
+  }
+  return widths;
+}
+
+function trimTrailingSpaceSpans(spans: readonly TranscriptSpan[]): TranscriptSpan[] {
+  const result = spans.map((s) => ({ ...s }));
+  while (result.length > 0) {
+    const last = result[result.length - 1]!;
+    const trimmed = last.text.replace(/ +$/, "");
+    if (trimmed.length > 0) {
+      result[result.length - 1] = last.style ? { text: trimmed, style: last.style } : { text: trimmed };
+      break;
+    }
+    result.pop();
+  }
+  return result;
+}
+
+function trimLeadingSpaceSpans(spans: readonly TranscriptSpan[]): TranscriptSpan[] {
+  const result = spans.map((s) => ({ ...s }));
+  while (result.length > 0) {
+    const first = result[0]!;
+    const trimmed = first.text.replace(/^ +/, "");
+    if (trimmed.length > 0) {
+      result[0] = first.style ? { text: trimmed, style: first.style } : { text: trimmed };
+      break;
+    }
+    result.shift();
+  }
+  return result;
+}
+
+function wrapCellSpans(spans: readonly TranscriptSpan[], maxColWidth: number): WrappedCellLine[] {
+  const plain = joinSpans(spans);
+  const plainWidth = stringWidth(plain);
+  if (plainWidth <= maxColWidth) {
+    return [{ spans, width: plainWidth }];
+  }
+  const layout = calculateVisualLayout([plain], Math.max(1, maxColWidth), 0, 0);
+  const lines: WrappedCellLine[] = [];
+  let offset = 0;
+  for (let i = 0; i < layout.visualLines.length; i += 1) {
+    const visualLine = layout.visualLines[i]!;
+    let sliced = trimTrailingSpaceSpans(sliceSpans(spans, offset, offset + visualLine.length));
+    if (i > 0) {
+      sliced = trimLeadingSpaceSpans(sliced);
+      if (sliced.length === 0) {
+        offset += visualLine.length;
+        continue;
+      }
+    }
+    lines.push({ spans: sliced, width: stringWidth(joinSpans(sliced)) });
+    offset += visualLine.length;
+  }
+  return lines.length > 0 ? lines : [{ spans: [], width: 0 }];
+}
+
 function padCellSpans(
   target: TranscriptSpan[],
-  cellSpans: readonly TranscriptSpan[],
-  cellWidth: number,
+  cell: WrappedCellLine | undefined,
   colWidth: number,
   align: TableAlign,
 ): void {
+  const cellSpans = cell?.spans ?? [];
+  const cellWidth = cell?.width ?? 0;
   const gap = Math.max(0, colWidth - cellWidth);
   const leftPad = align === "right" ? gap : align === "center" ? Math.floor(gap / 2) : 0;
   const rightPad = gap - leftPad;
@@ -146,9 +300,43 @@ function padCellSpans(
   if (rightPad > 0) push(target, " ".repeat(rightPad));
 }
 
+function emitBoxRule(
+  sink: EmitSink,
+  sourceOffset: number,
+  colWidths: readonly number[],
+  left: string,
+  join: string,
+  right: string,
+  style: TranscriptSpanStyle,
+): void {
+  emitLine(sink, sourceOffset, { kind: "table" }, () => {
+    const rule = `${left}${colWidths.map((w) => "─".repeat(w + 2)).join(join)}${right}`;
+    push(sink.spans, rule, style);
+  });
+}
+
+function emitWrappedTableRow(
+  sink: EmitSink,
+  sourceOffset: number,
+  wrappedCells: readonly (readonly WrappedCellLine[])[],
+  colWidths: readonly number[],
+  alignments: readonly TableAlign[],
+): void {
+  const rowHeight = Math.max(1, ...wrappedCells.map((cell) => cell.length));
+  for (let lineIdx = 0; lineIdx < rowHeight; lineIdx += 1) {
+    emitLine(sink, sourceOffset, { kind: "table" }, () => {
+      push(sink.spans, "│ ", TABLE_BORDER);
+      for (let col = 0; col < colWidths.length; col += 1) {
+        if (col > 0) push(sink.spans, " │ ", TABLE_BORDER);
+        padCellSpans(sink.spans, wrappedCells[col]![lineIdx], colWidths[col]!, alignments[col]!);
+      }
+      push(sink.spans, " │", TABLE_BORDER);
+    });
+  }
+}
+
 function renderTableBlock(
-  spans: TranscriptSpan[],
-  lineSources: number[],
+  sink: EmitSink,
   table: CollectedTableBlock,
   maxTableWidth: number,
 ): boolean {
@@ -161,9 +349,9 @@ function renderTableBlock(
       return { spans: cellSpans, width: stringWidth(joinSpans(cellSpans)) };
     });
 
-  const renderedHeader = renderRowCells(headerCells, { bold: true });
+  const renderedHeader = renderRowCells(headerCells, { bold: true, color: "hi" });
   const renderedBody = bodyRows.map((row) => renderRowCells(row));
-  const colWidths = Array.from({ length: colCount }, (_, col) => {
+  const naturalWidths = Array.from({ length: colCount }, (_, col) => {
     let maxW = Math.max(1, renderedHeader[col]!.width);
     for (const row of renderedBody) {
       if (row[col]!.width > maxW) maxW = row[col]!.width;
@@ -171,39 +359,49 @@ function renderTableBlock(
     return maxW;
   });
 
-  const totalWidth = colWidths.reduce((sum, w) => sum + w, 0) + 3 * (colCount - 1);
-  if (totalWidth > maxTableWidth || (bodyRows.length + 2) * totalWidth > MAX_TABLE_OUTPUT_CHARS) {
+  const colWidths = allocateColumnWidths(naturalWidths, maxTableWidth);
+  if (!colWidths) return false;
+
+  const totalWidth = colWidths.reduce((sum, w) => sum + w, 0) + 3 * colCount + 1;
+  // Estimate line count before wrapping so pathological huge tables bail cheaply.
+  let estimatedLines = 3 + Math.max(1, ...renderedHeader.map((c, col) => Math.ceil(Math.max(1, c.width) / colWidths[col]!)));
+  for (const row of renderedBody) {
+    let rowEst = 1;
+    for (let col = 0; col < colCount; col += 1) {
+      const lines = Math.ceil(Math.max(1, row[col]!.width) / colWidths[col]!);
+      if (lines > rowEst) rowEst = lines;
+    }
+    estimatedLines += rowEst + 1;
+    if (estimatedLines > MAX_TABLE_RENDERED_LINES || estimatedLines * totalWidth > MAX_TABLE_OUTPUT_CHARS) {
+      return false;
+    }
+  }
+
+  const wrappedHeader = renderedHeader.map((cell, col) => wrapCellSpans(cell.spans, colWidths[col]!));
+  const wrappedBody = renderedBody.map((row) =>
+    row.map((cell, col) => wrapCellSpans(cell.spans, colWidths[col]!)),
+  );
+  const hasMultiLineBodyRow = wrappedBody.some((row) => row.some((cell) => cell.length > 1));
+  const actualLines = 3
+    + Math.max(1, ...wrappedHeader.map((c) => c.length))
+    + wrappedBody.reduce((sum, row, idx) =>
+      sum + Math.max(1, ...row.map((c) => c.length)) + (idx > 0 && hasMultiLineBodyRow ? 1 : 0), 0);
+  if (actualLines > MAX_TABLE_RENDERED_LINES || actualLines * totalWidth > MAX_TABLE_OUTPUT_CHARS) {
     return false;
   }
 
-  const emitLine = (sourceOffset: number, write: () => void): void => {
-    if (lineSources.length > 0) push(spans, "\n");
-    lineSources.push(sourceOffset);
-    write();
-  };
+  emitBoxRule(sink, rowOffsets[0]!, colWidths, "┌", "┬", "┐", TABLE_BORDER);
+  emitWrappedTableRow(sink, rowOffsets[0]!, wrappedHeader, colWidths, alignments);
+  emitBoxRule(sink, rowOffsets[1]!, colWidths, "├", "┼", "┤", TABLE_HEADER_RULE);
 
-  // Header row
-  emitLine(rowOffsets[0]!, () => {
-    for (let col = 0; col < colCount; col += 1) {
-      if (col > 0) push(spans, " │ ", TABLE_RULE);
-      padCellSpans(spans, renderedHeader[col]!.spans, renderedHeader[col]!.width, colWidths[col]!, alignments[col]!);
+  wrappedBody.forEach((row, index) => {
+    if (index > 0 && hasMultiLineBodyRow) {
+      emitBoxRule(sink, rowOffsets[index + 2]!, colWidths, "├", "┼", "┤", TABLE_BORDER);
     }
+    emitWrappedTableRow(sink, rowOffsets[index + 2]!, row, colWidths, alignments);
   });
 
-  // Rule row
-  emitLine(rowOffsets[1]!, () => {
-    push(spans, colWidths.map((w) => "─".repeat(w)).join("─┼─"), TABLE_RULE);
-  });
-
-  // Body rows
-  renderedBody.forEach((row, index) => {
-    emitLine(rowOffsets[index + 2]!, () => {
-      for (let col = 0; col < colCount; col += 1) {
-        if (col > 0) push(spans, " │ ", TABLE_RULE);
-        padCellSpans(spans, row[col]!.spans, row[col]!.width, colWidths[col]!, alignments[col]!);
-      }
-    });
-  });
+  emitBoxRule(sink, rowOffsets[rowOffsets.length - 1]!, colWidths, "└", "┴", "┘", TABLE_BORDER);
   return true;
 }
 
@@ -269,6 +467,15 @@ function renderInline(spans: TranscriptSpan[], text: string, base?: TranscriptSp
         continue;
       }
     }
+    if (char === "~" && text[index + 1] === "~") {
+      const close = text.indexOf("~~", index + 2);
+      if (close > index + 2 && text[index + 2] !== " " && text[close - 1] !== " ") {
+        flush();
+        renderInline(spans, text.slice(index + 2, close), withStyle(base, { strikethrough: true, color: "dim" }));
+        index = close + 2;
+        continue;
+      }
+    }
     if (char === "[") {
       const link = linkAt(text, index);
       if (link) {
@@ -293,25 +500,48 @@ function renderInline(spans: TranscriptSpan[], text: string, base?: TranscriptSp
   flush();
 }
 
-/** Renders one prose line (not inside a code block). */
-function renderLine(spans: TranscriptSpan[], line: string): void {
+/** Renders one prose line (not inside a code block) and returns its layout metadata. */
+function renderLine(spans: TranscriptSpan[], line: string, maxRuleWidth: number): MarkdownLineMeta {
+  if (HORIZONTAL_RULE.test(line)) {
+    push(spans, "─".repeat(Math.max(12, Math.min(maxRuleWidth, 64))), HR_STYLE);
+    return { kind: "hr" };
+  }
   const heading = HEADING.exec(line);
   if (heading) {
-    renderInline(spans, heading[1]!, { bold: true });
-    return;
+    const level = heading[1]!.length;
+    const style: TranscriptSpanStyle = level === 1
+      ? { bold: true, underline: true, color: "hi" }
+      : level === 2
+        ? { bold: true }
+        : { bold: true, color: "text" };
+    renderInline(spans, heading[2]!, style);
+    return { kind: "heading", headingLevel: level };
+  }
+  const quote = BLOCKQUOTE.exec(line);
+  if (quote) {
+    renderInline(spans, quote[2]!, QUOTE_BASE);
+    return { kind: "quote" };
   }
   const bullet = BULLET.exec(line);
   if (bullet) {
-    push(spans, `${bullet[1]}• `);
+    const prefix = `${bullet[1]}• `;
+    push(spans, prefix);
     renderInline(spans, bullet[2]!);
-    return;
+    return { kind: "prose", hangWidth: stringWidth(prefix) };
+  }
+  const ordered = ORDERED_LIST.exec(line);
+  if (ordered) {
+    const prefix = `${ordered[1]}${ordered[2]}`;
+    push(spans, prefix);
+    renderInline(spans, ordered[3]!);
+    return { kind: "prose", hangWidth: stringWidth(prefix) };
   }
   renderInline(spans, line);
+  return { kind: "prose" };
 }
 
 export function renderMarkdown(source: string, options?: RenderMarkdownOptions): RenderedMarkdown {
-  const spans: TranscriptSpan[] = [];
-  const lineSources: number[] = [];
+  const sink: EmitSink = { spans: [], lineSources: [], lineMeta: [] };
   const maxTableWidth = Math.max(1, options?.maxTableWidth ?? DEFAULT_MAX_TABLE_WIDTH);
   const rawLines = source.split("\n");
   const rawOffsets: number[] = [];
@@ -327,19 +557,33 @@ export function renderMarkdown(source: string, options?: RenderMarkdownOptions):
     const lineStart = rawOffsets[i]!;
     const fenceMatch = FENCE.exec(line);
     if (fenceMatch && (!fence || fenceMatch[1]!.startsWith(fence))) {
-      fence = fence ? undefined : fenceMatch[1]![0]!.repeat(3);
+      if (fence) {
+        fence = undefined;
+      } else {
+        fence = fenceMatch[1]![0]!.repeat(3);
+        const lang = fenceMatch[2]?.trim();
+        if (lang) {
+          emitLine(sink, lineStart, { kind: "code-lang" }, () => push(sink.spans, lang, CODE_LANG_STYLE));
+        }
+      }
       continue;
     }
     const table = !fence ? collectTableBlock(rawLines, rawOffsets, i) : undefined;
-    if (table && renderTableBlock(spans, lineSources, table, maxTableWidth)) {
+    if (table && renderTableBlock(sink, table, maxTableWidth)) {
       i = table.endIndex;
       continue;
     }
-    if (lineSources.length > 0) push(spans, "\n");
-    lineSources.push(lineStart);
-    if (fence) push(spans, line, CODE_BLOCK);
-    else renderLine(spans, line);
+    if (fence) {
+      emitLine(sink, lineStart, { kind: "code" }, () => push(sink.spans, line, CODE_BLOCK));
+      continue;
+    }
+    if (sink.lineSources.length > 0) push(sink.spans, "\n");
+    sink.lineSources.push(lineStart);
+    sink.lineMeta.push(renderLine(sink.spans, line, maxTableWidth));
   }
-  if (lineSources.length === 0) lineSources.push(0);
-  return { spans, lineSources };
+  if (sink.lineSources.length === 0) {
+    sink.lineSources.push(0);
+    sink.lineMeta.push({ kind: "prose" });
+  }
+  return sink;
 }

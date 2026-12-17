@@ -22,6 +22,7 @@ export interface TranscriptSpanStyle {
   readonly bold?: boolean;
   readonly italic?: boolean;
   readonly underline?: boolean;
+  readonly strikethrough?: boolean;
   /** Inline code: drawn on a faint background. */
   readonly code?: boolean;
   /** Opens this URL when clicked, through OSC 8. */
@@ -93,7 +94,7 @@ export function spansStyleSignature(spans: readonly TranscriptSpan[] | undefined
   return spans.map(span => {
     const style = span.style;
     const flags = style ? `${style.color ?? ""}${style.bold ? "b" : ""}${style.italic ? "i" : ""}`
-      + `${style.underline ? "u" : ""}${style.code ? "c" : ""}${style.link ? `>${style.link}` : ""}` : "";
+      + `${style.underline ? "u" : ""}${style.strikethrough ? "s" : ""}${style.code ? "c" : ""}${style.link ? `>${style.link}` : ""}` : "";
     return `${span.text.length}:${flags}`;
   }).join("|");
 }

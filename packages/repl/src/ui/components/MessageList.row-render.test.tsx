@@ -158,4 +158,29 @@ describe("TranscriptRowRenderer", () => {
     const noColor = draw({ key: "d", text: "secondary", color: "dim" }, { theme: deriveTheme(darkTheme, 0) });
     expect(noColor).toContain(`${ESC}[2m`);
   });
+
+  it("paints codeBackground across code card rows and renders strikethrough spans", () => {
+    const codeOut = draw(
+      {
+        key: "code",
+        text: "const x = 1;",
+        indent: 2,
+        bg: "code",
+        marker: { text: "│ ", style: { color: "faint" } },
+      },
+      {},
+      24,
+    );
+    expect(codeOut).toContain(bg(darkTheme.colors.codeBackground!));
+    expect(strip(codeOut)).toHaveLength(24);
+    expect(strip(codeOut).trimEnd()).toBe("│ const x = 1;");
+
+    const strikeOut = draw({
+      key: "strike",
+      text: "old new",
+      spans: [{ text: "old", style: { strikethrough: true } }, { text: " new" }],
+    });
+    expect(strikeOut).toContain(`${ESC}[9m`);
+    expect(strip(strikeOut).trimEnd()).toBe("old new");
+  });
 });

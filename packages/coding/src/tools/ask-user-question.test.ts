@@ -394,4 +394,49 @@ describe('toolAskUserQuestion - multi question', () => {
       },
     });
   });
+
+  it('normalizes missing label via alias/value/description and never renders [object Object]', async () => {
+    const askUser = vi.fn<AskUser>(async () => 'only-feat');
+    const result = await toolAskUserQuestion(
+      {
+        question: 'Which range?',
+        default: 'only-feat',
+        options: [
+          { value: 'only-feat', description: '4ce8048de, 46 files' },
+          { title: 'Branch commits', value: 'branch', description: '28 commits' },
+          { text: 'Merge diff', description: '11 files' },
+          { description: 'Full range' },
+          'Custom string option',
+        ],
+      },
+      makeCtx({ askUser }),
+    );
+
+    expect(JSON.parse(result)).toEqual({ success: true, choice: 'only-feat' });
+    expect(askUser.mock.calls[0]![0].options).toEqual([
+      { label: 'only-feat', value: 'only-feat', description: '4ce8048de, 46 files' },
+      { label: 'Branch commits', value: 'branch', description: '28 commits' },
+      { label: 'Merge diff', value: 'Merge diff', description: '11 files' },
+      { label: 'Full range', value: 'Full range' },
+      { label: 'Custom string option', value: 'Custom string option' },
+    ]);
+  });
+
+  it('rejects malformed option objects with no string text instead of stringifying them to [object Object]', async () => {
+    const askUser = vi.fn<AskUser>(async () => 'unused');
+    const emptyObj = await toolAskUserQuestion(
+      { question: 'Pick', options: [{}] },
+      makeCtx({ askUser }),
+    );
+    expect(emptyObj).toContain('[Tool Error]');
+    expect(emptyObj).toContain('label');
+    expect(askUser).not.toHaveBeenCalled();
+
+    const nestedLabel = await toolAskUserQuestion(
+      { question: 'Pick', options: [{ label: { bad: 1 } }] },
+      makeCtx({ askUser }),
+    );
+    expect(nestedLabel).toContain('[Tool Error]');
+    expect(askUser).not.toHaveBeenCalled();
+  });
 });

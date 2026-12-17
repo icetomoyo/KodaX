@@ -38,6 +38,19 @@ describe("transcript-search", () => {
     ], "**")).toHaveLength(0);
   });
 
+  it("finds multi-word phrases inside wide markdown table cells without box-wrap splitting", () => {
+    const table = [
+      "| Col1 | Col2 | Col3 |",
+      "|---|---|---|",
+      `| long cell one | ${"padding ".repeat(12)}target **phrase** here | third cell |`,
+    ].join("\n");
+    const matches = searchTranscriptItems([
+      { id: "t", type: "assistant", text: table, timestamp: Date.now() },
+    ], "target phrase here");
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.itemId).toBe("t");
+  });
+
   it("reuses a warmed transcript search index", () => {
     const index = createTranscriptSearchIndex(items);
     const matches = searchTranscriptIndex(index, "planner");

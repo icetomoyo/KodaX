@@ -43,7 +43,7 @@ import {
   type TranscriptSpan,
   type TranscriptSpanStyle,
 } from "./transcript-spans.js";
-import { renderMarkdown } from "./transcript-markdown.js";
+import { renderMarkdown, type MarkdownLineMeta } from "./transcript-markdown.js";
 import { DIFF_PREVIEW_ROWS } from "../themes/layout.js";
 
 /**
@@ -155,10 +155,10 @@ export interface TranscriptRow {
    */
   spans?: readonly TranscriptSpan[];
   /**
-   * A full-width background: diff rows, and the band behind a user message.
+   * A full-width background: diff rows, code cards, and the band behind a user message.
    * Resolved to theme colors by the row renderer.
    */
-  bg?: "diffAdd" | "diffRemove" | "band" | "userBand";
+  bg?: "diffAdd" | "diffRemove" | "band" | "userBand" | "code";
   /** Drawn in the indent before the text, such as the `❯` of a user message; not part of `text`. */
   marker?: TranscriptSpan;
   /** Dim note at the right edge, such as a time; not part of `text`. */
@@ -404,16 +404,100 @@ function findActiveRoundStartIndex(items: HistoryItem[]): number {
   return 0;
 }
 
+const CODE_GUTTER_MARKER: TranscriptSpan = { text: "│ ", style: { color: "faint" } };
+const CODE_LANG_GUTTER_MARKER: TranscriptSpan = { text: "┌ ", style: { color: "faint" } };
+const QUOTE_GUTTER_MARKER: TranscriptSpan = { text: "▎ ", style: { color: "dim" } };
+const H2_GUTTER_MARKER: TranscriptSpan = { text: "▌ ", style: { color: "dim" } };
+
+interface VisualLineEntry {
+  readonly text: string;
+  readonly logicalRow: number;
+  readonly subIndex: number;
+  readonly hangIndent: number;
+}
+
+function buildVisualLineEntries(
+  logicalLines: readonly string[],
+  width: number,
+  lineMeta?: readonly MarkdownLineMeta[],
+): VisualLineEntry[] {
+  const safeWidth = Math.max(1, width);
+  const hasHanging = lineMeta?.some(meta => (meta.hangWidth ?? 0) > 0) ?? false;
+  if (!hasHanging) {
+    const layout = calculateVisualLayout([...logicalLines], safeWidth, 0, 0);
+    let lastLogical = -1;
+    let subIndex = 0;
+    return layout.visualLines.map((line, index) => {
+      const logicalRow = layout.visualToLogicalMap[index]?.[0] ?? 0;
+      subIndex = logicalRow === lastLogical ? subIndex + 1 : 0;
+      lastLogical = logicalRow;
+      return { text: line, logicalRow, subIndex, hangIndent: 0 };
+    });
+  }
+
+  const entries: VisualLineEntry[] = [];
+  for (let logicalRow = 0; logicalRow < logicalLines.length; logicalRow += 1) {
+    const logicalLine = logicalLines[logicalRow] ?? "";
+    const rawHang = lineMeta?.[logicalRow]?.hangWidth ?? 0;
+    const effectiveHang = rawHang > 0 ? Math.min(rawHang, Math.max(0, safeWidth - 12)) : 0;
+    const firstPass = calculateVisualLayout([logicalLine], safeWidth, 0, 0).visualLines;
+    if (effectiveHang <= 0 || firstPass.length <= 1) {
+      firstPass.forEach((text, subIndex) => entries.push({ text, logicalRow, subIndex, hangIndent: 0 }));
+      continue;
+    }
+    const firstLine = firstPass[0] ?? "";
+    entries.push({ text: firstLine, logicalRow, subIndex: 0, hangIndent: 0 });
+    const rest = logicalLine.slice(firstLine.length);
+    const contLines = calculateVisualLayout([rest], Math.max(12, safeWidth - effectiveHang), 0, 0).visualLines;
+    contLines.forEach((text, idx) => entries.push({
+      text,
+      logicalRow,
+      subIndex: idx + 1,
+      hangIndent: effectiveHang,
+    }));
+  }
+  return entries;
+}
+
+function markdownLineExtras(
+  meta: MarkdownLineMeta | undefined,
+  subIndex: number,
+  hangIndent: number,
+  baseIndent: number | undefined,
+): Partial<TranscriptRow> {
+  const extras: Partial<TranscriptRow> = {};
+  if (hangIndent > 0) {
+    extras.indent = (baseIndent ?? 0) + hangIndent;
+  }
+  if (!meta) return extras;
+  if (meta.kind === "code") {
+    extras.bg = "code";
+    extras.marker = CODE_GUTTER_MARKER;
+  } else if (meta.kind === "code-lang") {
+    extras.bg = "code";
+    extras.marker = CODE_LANG_GUTTER_MARKER;
+  } else if (meta.kind === "quote") {
+    extras.color = "dim";
+    extras.marker = QUOTE_GUTTER_MARKER;
+  } else if (meta.kind === "heading" && meta.headingLevel === 2 && subIndex === 0) {
+    extras.marker = H2_GUTTER_MARKER;
+  }
+  return extras;
+}
+
 /** An answer's display text; spans only when markdown styled some of it, so plain answers stay plain rows. */
 function markdownBody(source: string, maxTableWidth?: number): {
-  text: string; style: { spans?: readonly TranscriptSpan[] }; lineSources: readonly number[];
+  text: string;
+  style: { spans?: readonly TranscriptSpan[] };
+  lineSources: readonly number[];
+  lineMeta: readonly MarkdownLineMeta[];
 } {
-  const { spans, lineSources } = renderMarkdown(
+  const { spans, lineSources, lineMeta } = renderMarkdown(
     stripAnsi(source),
     maxTableWidth !== undefined ? { maxTableWidth } : undefined,
   );
   const text = joinSpans(spans);
-  return { text, style: spans.some(span => span.style) ? { spans } : {}, lineSources };
+  return { text, style: spans.some(span => span.style) ? { spans } : {}, lineSources, lineMeta };
 }
 
 function pushWrappedRows(
@@ -424,42 +508,66 @@ function pushWrappedRows(
   style: Omit<TranscriptRow, "key" | "text"> & { continuationMarker?: TranscriptSpan },
   /** Where each logical line starts in the source, when the text was rendered from it. */
   lineSources?: readonly number[],
+  /** Semantic per-logical-line metadata from `renderMarkdown`. */
+  lineMeta?: readonly MarkdownLineMeta[],
 ): void {
   const { spans, marker, continuationMarker, aside, ...rowStyle } = style;
   // Spans carry their own plain text; a caller's ANSI never reaches them.
   const plainText = spans ? joinSpans(spans) : stripAnsi(text);
+  const firstRowExtras = { ...(marker ? { marker } : {}), ...(aside ? { aside } : {}) };
+
+  if (style.contentOffset === undefined && !spans && !lineMeta) {
+    const lines = wrapText(plainText, width);
+    if (lines.length === 0) {
+      rows.push({ key: `${keyPrefix}-0`, text: "", ...rowStyle, ...firstRowExtras });
+      return;
+    }
+    lines.forEach((line, index) => {
+      rows.push({
+        key: `${keyPrefix}-${index}`,
+        text: line,
+        ...rowStyle,
+        ...(index === 0 ? firstRowExtras : continuationMarker ? { marker: continuationMarker } : {}),
+      });
+    });
+    return;
+  }
+
   const logicalLines = plainText.split('\n');
-  const layout = style.contentOffset === undefined && !spans ? undefined
-    : calculateVisualLayout(logicalLines, Math.max(1, width), 0, 0);
-  const lines = layout?.visualLines ?? wrapText(plainText, width);
+  const entries = buildVisualLineEntries(logicalLines, width, lineMeta);
   const lineStarts: number[] = [];
   let position = 0;
   for (const line of logicalLines) { lineStarts.push(position); position += line.length + 1; }
-  const firstRowExtras = { ...(marker ? { marker } : {}), ...(aside ? { aside } : {}) };
-  if (lines.length === 0) {
+  if (entries.length === 0) {
     rows.push({ key: `${keyPrefix}-0`, text: "", ...rowStyle, ...firstRowExtras });
     return;
   }
 
-  let logicalRow = -1;
+  let lastLogicalRow = -1;
   let consumedCharacters = 0;
-  lines.forEach((line, index) => {
-    const nextLogicalRow = layout?.visualToLogicalMap[index]?.[0];
-    if (nextLogicalRow !== undefined && nextLogicalRow !== logicalRow) {
-      logicalRow = nextLogicalRow;
+  entries.forEach((entry, index) => {
+    if (entry.logicalRow !== lastLogicalRow) {
+      lastLogicalRow = entry.logicalRow;
       consumedCharacters = 0;
     }
-    const start = (lineStarts[logicalRow] ?? 0) + consumedCharacters;
+    const start = (lineStarts[entry.logicalRow] ?? 0) + consumedCharacters;
+    const metaExtras = markdownLineExtras(
+      lineMeta?.[entry.logicalRow],
+      entry.subIndex,
+      entry.hangIndent,
+      rowStyle.indent,
+    );
     rows.push({
       key: `${keyPrefix}-${index}`,
-      text: line,
+      text: entry.text,
       ...rowStyle,
+      ...metaExtras,
       ...(index === 0 ? firstRowExtras : continuationMarker ? { marker: continuationMarker } : {}),
-      ...(spans ? { spans: sliceSpans(spans, start, start + line.length) } : {}),
+      ...(spans ? { spans: sliceSpans(spans, start, start + entry.text.length) } : {}),
       ...(style.contentOffset !== undefined ? { contentOffset: style.contentOffset
-        + (lineSources ? (lineSources[logicalRow] ?? 0) + consumedCharacters : start) } : {}),
+        + (lineSources ? (lineSources[entry.logicalRow] ?? 0) + consumedCharacters : start) } : {}),
     });
-    consumedCharacters += line.length;
+    consumedCharacters += entry.text.length;
   });
 }
 
@@ -708,6 +816,7 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
             ...(item.compactText === undefined && stripAnsi(displayText) === displayText
               ? { contentOffset: (item.textOffset ?? 0) + item.text.indexOf(displayText) } : {}) },
           markdown.lineSources,
+          markdown.lineMeta,
         );
         rows.push({ key: `${item.id}-blank`, text: " ", itemId: item.id });
         break;
@@ -1048,11 +1157,19 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
       // across deltas never shows half-rendered.
       const streamingBodyWidth = getBodyWidth(viewportWidth, 2) - asideWidth("00:00");
       const markdown = markdownBody(visibleStreaming, streamingBodyWidth);
-      pushWrappedRows(rows, "streaming-body", markdown.text, streamingBodyWidth, {
-        color: "hi",
-        indent: 2,
-        ...markdown.style,
-      });
+      pushWrappedRows(
+        rows,
+        "streaming-body",
+        markdown.text,
+        streamingBodyWidth,
+        {
+          color: "hi",
+          indent: 2,
+          ...markdown.style,
+        },
+        markdown.lineSources,
+        markdown.lineMeta,
+      );
       pushBlankRow(rows, "streaming-blank");
     }
   }

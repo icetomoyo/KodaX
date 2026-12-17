@@ -200,13 +200,14 @@ export function areTranscriptRowPropsEqual(
 function spanTextProps(
   style: TranscriptSpanStyle | undefined,
   theme: Theme,
-): { color?: string; bold?: boolean; italic?: boolean; underline?: boolean; backgroundColor?: string } {
+): { color?: string; bold?: boolean; italic?: boolean; underline?: boolean; strikethrough?: boolean; backgroundColor?: string } {
   if (!style) return {};
   return {
     color: style.code ? theme.colors.hi : style.link ? theme.colors.text : resolveTranscriptColor(theme, style.color),
     bold: style.bold,
     italic: style.italic,
     underline: style.underline || Boolean(style.link),
+    strikethrough: style.strikethrough,
     backgroundColor: style.code ? theme.colors.codeBackground : undefined,
   };
 }
@@ -252,9 +253,11 @@ export const TranscriptRowRenderer: React.FC<TranscriptRowRendererProps> = memo(
   // The user's band also covers the indent, so it is painted on the outer box.
   const bandBg = row.bg === "userBand"
     ? (theme.colors.userBand ?? theme.colors.band)
-    : row.bg === "band" || bandWholeRow || (flash && !isBlankRow)
-      ? theme.colors.band
-      : undefined;
+    : row.bg === "code"
+      ? (bandWholeRow || (flash && !isBlankRow) ? theme.colors.band : theme.colors.codeBackground)
+      : row.bg === "band" || bandWholeRow || (flash && !isBlankRow)
+        ? theme.colors.band
+        : undefined;
   const commonTextProps = {
     color,
     bold: row.bold,

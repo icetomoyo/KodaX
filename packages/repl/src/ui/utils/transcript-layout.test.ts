@@ -333,6 +333,52 @@ describe("transcript-layout", () => {
     expect(rows[0]?.spans).toEqual([{ text: "done", style: { bold: true } }]);
   });
 
+  it("applies code card backgrounds, gutter rails, H2 markers, and hanging indents without mutating row text", () => {
+    const source = [
+      "## Summary",
+      "```ts",
+      "const value = 42;",
+      "```",
+      "> A quoted paragraph that wraps across two visual lines at a narrow width.",
+      "- A long list item that wraps cleanly with a hanging indent on the next visual line.",
+    ].join("\n");
+    const rows = buildTranscriptRows({ items: [assistant(source)], viewportWidth: 50 })
+      .filter((row) => row.key.startsWith("assistant-1-body"));
+
+    // H2 gets a subtle dim gutter bar without using focus blue.
+    expect(rows[0]?.text).toBe("Summary");
+    expect(rows[0]?.marker?.text).toBe("▌ ");
+    expect(rows[0]?.marker?.style?.color).toBe("dim");
+
+    // Code language header and code body share bg: "code" with clean gutter markers.
+    const langRow = rows.find((row) => row.text === "ts");
+    const codeRow = rows.find((row) => row.text === "const value = 42;");
+    expect(langRow?.bg).toBe("code");
+    expect(langRow?.marker?.text).toBe("┌ ");
+    expect(codeRow?.bg).toBe("code");
+    expect(codeRow?.marker?.text).toBe("│ ");
+
+    // Every wrapped visual line of a blockquote keeps its left rail marker outside row.text.
+    const quoteRows = rows.filter((row) => row.marker?.text === "▎ ");
+    expect(quoteRows.length).toBeGreaterThanOrEqual(2);
+    expect(quoteRows.every((row) => row.color === "dim")).toBe(true);
+    expect(quoteRows.map((row) => row.text).join("")).toBe(
+      "A quoted paragraph that wraps across two visual lines at a narrow width.",
+    );
+
+    // Wrapped list continuation rows use deeper indent while keeping row.text free of fake spaces.
+    const bulletStartIndex = rows.findIndex((row) => row.text.startsWith("• A long list item"));
+    expect(bulletStartIndex).toBeGreaterThan(-1);
+    const bulletRows = rows.slice(bulletStartIndex);
+    expect(bulletRows.length).toBeGreaterThanOrEqual(2);
+    expect(bulletRows[0]?.indent).toBe(2);
+    expect(bulletRows[1]?.indent).toBe(4);
+    expect(bulletRows[1]?.text.startsWith(" ")).toBe(false);
+    expect(bulletRows.map((row) => row.text).join("")).toBe(
+      "• A long list item that wraps cleanly with a hanging indent on the next visual line.",
+    );
+  });
+
   it("preserves internal paragraph breaks while trimming the outer trailing newline", () => {
     const rows = buildTranscriptRows({
       items: [assistant("para one\n\npara two\n")],

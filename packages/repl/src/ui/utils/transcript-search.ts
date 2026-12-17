@@ -31,8 +31,9 @@ function buildSearchText(item: HistoryItem): string {
         })
         .join("\n");
     case "assistant":
-      // An answer is searched as it is shown, so its preview carries no markdown marks.
-      return joinSpans(renderMarkdown(stripAnsi(item.text)).spans);
+      // An answer is searched as it is shown, so its preview carries no markdown marks;
+      // disable box-table wrapping (`maxTableWidth: 0`) so cell phrases stay contiguous.
+      return joinSpans(renderMarkdown(stripAnsi(item.text), { maxTableWidth: 0 }).spans);
     case "user":
     case "system":
     case "thinking":

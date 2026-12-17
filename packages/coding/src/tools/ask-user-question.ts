@@ -81,14 +81,60 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
-function toHostOption(opt: AskUserQuestionOption): { label: string; description?: string; value: string; recommended?: boolean } {
-  const hostOption: { label: string; description?: string; value: string; recommended?: boolean } = {
-    label: opt.label || String(opt),
-    value: opt.value || opt.label || String(opt),
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+type HostAskOption = { label: string; description?: string; value: string; recommended?: boolean };
+
+function normalizeHostOption(
+  raw: unknown,
+  index: number,
+): { option?: HostAskOption; error?: string } {
+  if (typeof raw === 'string') {
+    const text = nonEmptyString(raw);
+    if (!text) return { error: `Option #${index + 1} must be a non-empty string or object with a "label" string` };
+    return { option: { label: text, value: text } };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: `Option #${index + 1} must be an object with a "label" string` };
+  }
+  const rec = raw as Record<string, unknown>;
+  const description = nonEmptyString(rec.description);
+  const explicitValue = nonEmptyString(rec.value);
+  const primaryLabel = nonEmptyString(rec.label)
+    ?? nonEmptyString(rec.title)
+    ?? nonEmptyString(rec.text)
+    ?? nonEmptyString(rec.name)
+    ?? explicitValue;
+  const label = primaryLabel ?? description;
+  if (!label) {
+    return { error: `Option #${index + 1} must have a non-empty "label" string` };
+  }
+  const hostOption: HostAskOption = {
+    label,
+    value: explicitValue ?? label,
   };
-  if (opt.description !== undefined) hostOption.description = opt.description;
-  if (opt.recommended === true) hostOption.recommended = true;
-  return hostOption;
+  if (description !== undefined && primaryLabel !== undefined) hostOption.description = description;
+  if (rec.recommended === true) hostOption.recommended = true;
+  return { option: hostOption };
+}
+
+function normalizeHostOptions(
+  rawOptions: readonly unknown[],
+): { options?: HostAskOption[]; error?: string } {
+  const normalized: HostAskOption[] = [];
+  for (let i = 0; i < rawOptions.length; i += 1) {
+    const { option, error } = normalizeHostOption(rawOptions[i], i);
+    if (error || !option) return { error: error ?? `Option #${i + 1} is invalid` };
+    if (option.value === BACK_SENTINEL || option.value === CUSTOM_INPUT_SENTINEL) {
+      return { error: `Option value "${option.value}" is reserved and cannot be used` };
+    }
+    normalized.push(option);
+  }
+  return { options: normalized };
 }
 
 function addIfDefined<T extends object, K extends keyof T>(
@@ -122,16 +168,6 @@ function normalizeAskUserAnswer(answer: AskUserAnswer): NormalizedAnswer {
     value: normalized.value,
     customInputs: normalized.customInput === undefined ? [] : [normalized.customInput],
   };
-}
-
-function validateReservedOptionValues(options: AskUserQuestionOption[]): string | undefined {
-  for (const opt of options) {
-    const resolvedValue = opt.value || opt.label || String(opt);
-    if (resolvedValue === BACK_SENTINEL || resolvedValue === CUSTOM_INPUT_SENTINEL) {
-      return `Option value "${resolvedValue}" is reserved and cannot be used`;
-    }
-  }
-  return undefined;
 }
 
 function validateSelectionBounds(
@@ -210,6 +246,7 @@ export async function toolAskUserQuestion(
     }
 
     const seen = new Set<string>();
+    const normalizedBatchOptions: HostAskOption[][] = [];
     for (const item of input.questions as AskUserQuestionItemInput[]) {
       if (!item.question || typeof item.question !== 'string') {
         return '[Tool Error] ask_user_question: Each item in "questions" must have a "question" string';
@@ -222,8 +259,11 @@ export async function toolAskUserQuestion(
         return `[Tool Error] ask_user_question: Question "${item.question}" must have a non-empty "options" array`;
       }
 
-      const reservedError = validateReservedOptionValues(item.options);
-      if (reservedError) return `[Tool Error] ask_user_question: ${reservedError}`;
+      const normalizedOpts = normalizeHostOptions(item.options);
+      if (normalizedOpts.error || !normalizedOpts.options) {
+        return `[Tool Error] ask_user_question: Question "${item.question}": ${normalizedOpts.error}`;
+      }
+      normalizedBatchOptions.push(normalizedOpts.options);
 
       if (item.multi_select === true) {
         const allowCustom = item.allow_custom_input === undefined
@@ -232,7 +272,7 @@ export async function toolAskUserQuestion(
         const boundsError = validateSelectionBounds(
           toSelectionBound(item.min_selections),
           toSelectionBound(item.max_selections),
-          item.options.length + (allowCustom ? 1 : 0),
+          normalizedOpts.options.length + (allowCustom ? 1 : 0),
         );
         if (boundsError) {
           return `[Tool Error] ask_user_question: Question "${item.question}" ${boundsError}`;
@@ -242,10 +282,11 @@ export async function toolAskUserQuestion(
 
     try {
       const answers = await ctx.askUserMulti({
-        questions: (input.questions as AskUserQuestionItemInput[]).map((q): AskUserQuestionItem => {
+        questions: (input.questions as AskUserQuestionItemInput[]).map((q, index): AskUserQuestionItem => {
+          const opts = normalizedBatchOptions[index]!;
           const item: AskUserQuestionItem = {
             question: q.question,
-            options: q.options.map(toHostOption),
+            options: opts,
             multiSelect: q.multi_select === true,
             allowCustomInput: q.allow_custom_input === undefined
               ? allowsCustomInput(input.allow_custom_input)
@@ -254,8 +295,8 @@ export async function toolAskUserQuestion(
           addIfDefined(item, 'header', q.header);
           addIfDefined(item, 'minSelections', toSelectionBound(q.min_selections));
           addIfDefined(item, 'maxSelections', toSelectionBound(q.max_selections));
-          const recommendedOpt = q.options.find((opt) => opt.recommended === true);
-          addIfDefined(item, 'default', optionalString(q.default) ?? (recommendedOpt ? (recommendedOpt.value || recommendedOpt.label) : undefined));
+          const recommendedOpt = opts.find((opt) => opt.recommended === true);
+          addIfDefined(item, 'default', optionalString(q.default) ?? recommendedOpt?.value);
           addIfDefined(item, 'customInputLabel', optionalString(q.custom_input_label ?? input.custom_input_label));
           addIfDefined(item, 'customInputPrompt', optionalString(q.custom_input_prompt ?? input.custom_input_prompt));
           addIfDefined(item, 'customInputDefault', optionalString(q.custom_input_default ?? input.custom_input_default));
@@ -327,9 +368,11 @@ export async function toolAskUserQuestion(
     return '[Tool Error] ask_user_question: Missing required parameter: options (must be a non-empty array for select mode)';
   }
 
-  const options = input.options as AskUserQuestionOption[];
-  const reservedError = validateReservedOptionValues(options);
-  if (reservedError) return `[Tool Error] ask_user_question: ${reservedError}`;
+  const normalizedOpts = normalizeHostOptions(input.options);
+  if (normalizedOpts.error || !normalizedOpts.options) {
+    return `[Tool Error] ask_user_question: ${normalizedOpts.error}`;
+  }
+  const options = normalizedOpts.options;
 
   if (!ctx.askUser) {
     return '[Tool Error] ask_user_question: Interactive mode not available (askUser callback not provided)';
@@ -349,14 +392,14 @@ export async function toolAskUserQuestion(
     const askOptions: AskUserQuestionOptions = {
       question: input.question,
       kind: 'select',
-      options: options.map(toHostOption),
+      options,
       multiSelect: input.multi_select === true,
       allowCustomInput: allowsCustomInput(input.allow_custom_input),
     };
     addIfDefined(askOptions, 'minSelections', toSelectionBound(input.min_selections));
     addIfDefined(askOptions, 'maxSelections', toSelectionBound(input.max_selections));
     const recommendedOpt = options.find((opt) => opt.recommended === true);
-    addIfDefined(askOptions, 'default', optionalString(input.default) ?? (recommendedOpt ? (recommendedOpt.value || recommendedOpt.label) : undefined));
+    addIfDefined(askOptions, 'default', optionalString(input.default) ?? recommendedOpt?.value);
     addIfDefined(askOptions, 'customInputLabel', optionalString(input.custom_input_label));
     addIfDefined(askOptions, 'customInputPrompt', optionalString(input.custom_input_prompt));
     addIfDefined(askOptions, 'customInputDefault', optionalString(input.custom_input_default));
