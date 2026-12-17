@@ -334,7 +334,8 @@ async function waitForOutcome(runId: string) {
 - `outcome.status` 是 `completed`、`failed`、`cancelled`、`interrupted` 或 `unknown`。`unknown` 不是成功：Host 暂时还说不准。
 - `outcome.effects` 说明 Run 在对话之外改了什么是否已知。`code` 对程序是稳定的——例如触及 `budget.maxDurationMs` / `budget.maxTokens` 时的 `time_limit` / `token_limit`（`status: 'interrupted'`），以及开启 `budget.wrapUpOnLastIter: true` 末轮无工具收尾时的 `iteration_limit_wrapped_up`（`status: 'completed'` 且带回 `finalText`）。`budget`（`maxTokens`、`wrapUpOnLastIter`）、`allowPrivateNetwork` 见 [Session 策略](host-platform.zh-CN.md#用-session-策略设上限)；单工具 `timeoutMs`、`lease.cancel` 与 `answerToolCalls((call, { signal }) => ...)` 见[出借工具](host-platform.zh-CN.md#出借工具)。
 - `outcome.failure.historyRejected: true` 表示该 Session 的上一个 Run 也以同样的 Provider 内容拒绝结束，历史很可能是原因。可以提示用户用 `session.recover` 继续；Host 不会自动改动任何东西。
-- `finalText` 是模型最后的文本，截断在 64,000 个字符（`finalTextTruncated`）。`run.list` 不包含它。
+- 收到 `notice.code: "output_limit_continuing"` 时继续等待。即使只生成了思考块，Host 也会尝试自动续写，最多三次，耗尽时发出 `output_limit_exhausted`。即使错过通知，也应以 Run 结果为准。`status: "interrupted"` 且 `code: "output_limit"` 表示答复未完成，可将 `finalText` 保存为部分结果。若始终没有公开正文，则省略 `finalText`。
+- `finalText` 直接拼接同一回答的各续写段。工具调用前的文字不计入后续答复。`finalTextTruncated` 仅表示预览超过 64,000 个 UTF-16 单元。各续写段共用同一条 assistant 项，用已结算的该项 ID 调用 `item.read`，按 `nextCursor` 逐页读取并直接拼接即可得到全文。`run.list` 不包含预览。
 
 ### 停止 Run
 

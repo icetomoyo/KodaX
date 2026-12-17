@@ -18,7 +18,7 @@
  * Capped at `KODAX_MAX_MAXTOKENS_RETRIES = 3` consecutive retries to
  * prevent runaway loops; on retry exhaustion fires `events.onRetry`
  * with the canonical `"max_tokens truncation limit reached (N/3)"`
- * message and falls through to the text-only response handling.
+ * message and ends the run with the partial answer.
  *
  * Time-ordering constraint: AFTER assistant push to history;
  * BEFORE managed-protocol auto-continue (CAP-075) and the tool-blocks
@@ -53,8 +53,29 @@ export type MaxTokensContinuationOutcome =
       readonly nextMaxTokensRetryCount: number;
       readonly nextContextTokenSnapshot: KodaXContextTokenSnapshot;
     }
-  /** Retry cap exhausted; `onRetry` fired; caller falls through to text-only response handling. */
+  /** Retry cap exhausted; the caller must retain the partial answer. */
   | { readonly outcome: 'exhausted'; readonly nextMaxTokensRetryCount: number };
+
+export function outputContinuationPrompt(): KodaXMessage {
+  return {
+    role: 'user',
+    _synthetic: true,
+    content: [{
+      type: 'text',
+      text: 'Output token limit hit. Resume directly — no apology, no recap of what you were doing. '
+        + 'Pick up mid-thought if that is where the cut happened. '
+        + 'Break remaining work into smaller pieces.',
+    }],
+  };
+}
+
+export function notifyOutputLimit(events: KodaXEvents | undefined, attempt: number, exhausted: boolean): void {
+  const max = KODAX_MAX_MAXTOKENS_RETRIES;
+  events?.onRetry?.(
+    exhausted ? `max_tokens truncation limit reached (${attempt}/${max})` : 'output token limit hit, continuing…',
+    attempt, max, { outputLimitCode: exhausted ? 'output_limit_exhausted' : 'output_limit_continuing' },
+  );
+}
 
 /**
  * CAP-074: max-tokens continuation gate. Mutates `messages` only on
@@ -67,25 +88,13 @@ export function maybeContinueAfterMaxTokens(
   const { result, messages, maxTokensRetryCount, completedTurnTokenSnapshot, events } = input;
 
   if (classifyStopReason(result.stopReason) !== 'truncated' || result.toolBlocks.length !== 0) {
-    return { outcome: 'no_op', nextMaxTokensRetryCount: maxTokensRetryCount };
+    return { outcome: 'no_op', nextMaxTokensRetryCount: 0 };
   }
 
   const nextCount = maxTokensRetryCount + 1;
   if (nextCount <= KODAX_MAX_MAXTOKENS_RETRIES) {
-    events.onRetry?.('output token limit hit, continuing…', nextCount, KODAX_MAX_MAXTOKENS_RETRIES);
-    messages.push({
-      role: 'user',
-      content: [
-        {
-          type: 'text',
-          text:
-            'Output token limit hit. Resume directly — no apology, no recap of what you were doing. '
-            + 'Pick up mid-thought if that is where the cut happened. '
-            + 'Break remaining work into smaller pieces.',
-        },
-      ],
-      _synthetic: true,
-    });
+    notifyOutputLimit(events, nextCount, false);
+    messages.push(outputContinuationPrompt());
     const nextContextTokenSnapshot = rebaseContextTokenSnapshot(messages, completedTurnTokenSnapshot);
     return {
       outcome: 'continue',
@@ -94,11 +103,6 @@ export function maybeContinueAfterMaxTokens(
     };
   }
 
-  // Retries exhausted — fall through to text-only response handling.
-  events.onRetry?.(
-    `max_tokens truncation limit reached (${nextCount - 1}/${KODAX_MAX_MAXTOKENS_RETRIES})`,
-    nextCount - 1,
-    KODAX_MAX_MAXTOKENS_RETRIES,
-  );
+  notifyOutputLimit(events, maxTokensRetryCount, true);
   return { outcome: 'exhausted', nextMaxTokensRetryCount: nextCount };
 }

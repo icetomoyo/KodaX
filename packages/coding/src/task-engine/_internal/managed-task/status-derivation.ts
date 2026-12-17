@@ -30,7 +30,10 @@ export function extractUserFacingText(result: { messages: readonly KodaXMessage[
   const sanitized = sanitizeManagedUserFacingText(raw);
   // A bare empty-content placeholder ('...' from legacy pre-fix sessions) is
   // not real user-facing text. New sessions use an empty text block (raw "").
-  return sanitized.trim() === '...' ? '' : sanitized;
+  if (!sanitized || sanitized === '...') return '';
+  // Keep indentation and final newlines when the only change was trimming.
+  // The streamed and persisted assistant text already includes this whitespace.
+  return sanitized === raw.trim() ? raw : sanitized;
 }
 
 export function extractUserFacingRaw(result: { messages: readonly KodaXMessage[]; output: string }): string {

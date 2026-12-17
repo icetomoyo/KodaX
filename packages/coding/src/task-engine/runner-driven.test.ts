@@ -1487,8 +1487,9 @@ describe('buildRunnerLlmAdapter — max_tokens escalation (FEATURE_085 Scout par
   });
 
   function registerScriptedProvider(
-    responses: Array<{ textBlocks: { type: 'text'; text: string }[]; stopReason?: string }>,
+    responses: Array<Pick<KodaXStreamResult, 'textBlocks' | 'stopReason' | 'usage'> & { thinkingBlocks?: KodaXStreamResult['thinkingBlocks'] }>,
     observedBudgets: number[],
+    observedMessages?: KodaXMessage[][],
   ): void {
     let callIdx = 0;
     class Scripted extends KodaXBaseProviderRef {
@@ -1522,12 +1523,14 @@ describe('buildRunnerLlmAdapter — max_tokens escalation (FEATURE_085 Scout par
         observedBudgets.push(
           streamOptions?.maxOutputTokensOverride ?? this.getEffectiveMaxOutputTokens(),
         );
+        observedMessages?.push(structuredClone(_messages));
         const resp = responses[callIdx++];
         if (!resp) throw new Error(`No scripted response for stream call #${callIdx}`);
         return {
           textBlocks: resp.textBlocks,
           toolBlocks: [],
-          thinkingBlocks: [],
+          thinkingBlocks: resp.thinkingBlocks ?? [],
+          usage: resp.usage,
           stopReason: resp.stopReason,
         };
       }
@@ -2442,6 +2445,43 @@ describe('buildRunnerLlmAdapter — max_tokens escalation (FEATURE_085 Scout par
     expect(reservedResponseTokens).toEqual([KODAX_CAPPED, KODAX_ESCALATED]);
   }, 15_000);
 
+  it('counts each escalation and continuation once while keeping only the last context usage', async () => {
+    const calls: KodaXMessage[][] = [];
+    const budgets: number[] = [];
+    const getCostReport: { current: (() => string) | null } = { current: null };
+    const state = { current: { totalTokens: 0, source: 'estimate' as const } };
+    registerScriptedProvider([
+      { textBlocks: [], stopReason: 'length', usage: { inputTokens: 10, outputTokens: 1, totalTokens: 11 } },
+      { textBlocks: [], thinkingBlocks: [{ type: 'thinking', thinking: 'thought' }], stopReason: 'length',
+        usage: { inputTokens: 20, outputTokens: 2, totalTokens: 22, cachedReadTokens: 7 } },
+      { textBlocks: [{ type: 'text', text: 'done' }], stopReason: 'stop',
+        usage: { inputTokens: 30, outputTokens: 3, totalTokens: 33, cachedReadTokens: 8 } },
+    ], budgets, calls);
+    const adapter = buildRunnerLlmAdapter({ ...makeAdapterOptions(), events: { getCostReport } }, undefined, state);
+    const result = await adapter([{ role: 'user', content: 'go' }], { name: 'worker', instructions: '' });
+    expect(result.text).toBe('done');
+    expect(budgets).toEqual([KODAX_CAPPED, KODAX_ESCALATED, KODAX_ESCALATED]);
+    expect(calls[2]?.at(-2)?.content).toEqual([{ type: 'thinking', thinking: 'thought' }]);
+    expect(state.current).toMatchObject({
+      totalTokens: 33, lastUsage: { totalTokens: 33 },
+      runUsage: { inputTokens: 60, outputTokens: 6, totalTokens: 66, cachedReadTokens: 15 },
+    });
+    expect(getCostReport.current?.()).toContain('(3 calls)');
+  });
+
+  it('omits runUsage when a truncated segment did not report usage', async () => {
+    const state = { current: { totalTokens: 0, source: 'estimate' as const } };
+    registerScriptedProvider([
+      { textBlocks: [{ type: 'text', text: 'a' }], stopReason: 'length' },
+      { textBlocks: [{ type: 'text', text: 'b' }], stopReason: 'stop',
+        usage: { inputTokens: 20, outputTokens: 2, totalTokens: 22 } },
+    ], []);
+    const adapter = buildRunnerLlmAdapter(makeAdapterOptions(), undefined, state);
+    await adapter([{ role: 'user', content: 'go' }], { name: 'worker', instructions: '' });
+    expect(state.current).toMatchObject({ totalTokens: 22, runUsageIncomplete: true });
+    expect(state.current).not.toHaveProperty('runUsage');
+  });
+
   it('does not escalate a second time within the same adapter call', async () => {
     const observedBudgets: number[] = [];
     // v0.7.26 M6 parity — after L1 escalation, if stopReason remains
@@ -2563,6 +2603,7 @@ describe('buildRunnerLlmAdapter — max_tokens escalation (FEATURE_085 Scout par
     expect(streamCalls).toBe(3);
     expect(textDeltas).toEqual([' streamed tail']);
     expect(result.text).toBe('half streamed tail');
+    expect(result.outputLimitReached).toBe(true);
   }, 15_000);
 
   it('honors KODAX_MAX_OUTPUT_TOKENS env override and skips escalation', async () => {
@@ -2647,11 +2688,9 @@ describe('buildRunnerLlmAdapter — max_tokens escalation (FEATURE_085 Scout par
     const observedBudgets: number[] = [];
     const capturedMessagesPerCall: Array<readonly import('@kodax-ai/llm').KodaXMessage[]> = [];
     const responses: Array<{ textBlocks: { type: 'text'; text: string }[]; stopReason?: string }> = [
-      // Turn 1 returns max_tokens with text — after L1 escalation (which
-      // doesn't fire here because first turn already at capped budget
-      // returns max_tokens; escalation kicks in for turn 2).
+      // Visible output continues in place, including on the first capped turn.
       { textBlocks: [{ type: 'text', text: 'partial' }], stopReason: 'max_tokens' },
-      // L1 escalation turn — still max_tokens with text → L5 continuation fires.
+      // The second segment also needs continuation.
       { textBlocks: [{ type: 'text', text: 'half' }], stopReason: 'max_tokens' },
       // L5 continuation call finishes.
       { textBlocks: [{ type: 'text', text: ' done' }], stopReason: 'end_turn' },

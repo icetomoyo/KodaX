@@ -52,13 +52,13 @@ function makeResult(overrides: Partial<KodaXStreamResult> = {}): KodaXStreamResu
 }
 
 describe('CAP-074: maybeContinueAfterMaxTokens — gate conditions', () => {
-  it('CAP-MAX-TOKENS-CONT-NO-OP-1: stopReason !== max_tokens → no_op, counter unchanged, no event fires, messages unmutated', () => {
+  it('CAP-MAX-TOKENS-CONT-NO-OP-1: normal stop resets the continuation counter without changing history', () => {
     const messages: KodaXMessage[] = [];
     const onTextDelta = vi.fn();
     const out = maybeContinueAfterMaxTokens({
       result: makeResult({ stopReason: 'end_turn' }),
       messages,
-      maxTokensRetryCount: 0,
+      maxTokensRetryCount: 2,
       completedTurnTokenSnapshot: fakeSnapshot(),
       events: { onTextDelta },
     });
@@ -101,7 +101,8 @@ describe('CAP-074: maybeContinueAfterMaxTokens — under cap (continue path)', (
     expect(out.outcome).toBe('continue');
     expect(out.nextMaxTokensRetryCount).toBe(1);
     expect(onTextDelta).not.toHaveBeenCalled();
-    expect(onRetry).toHaveBeenCalledExactlyOnceWith('output token limit hit, continuing…', 1, KODAX_MAX_MAXTOKENS_RETRIES);
+    expect(onRetry).toHaveBeenCalledExactlyOnceWith('output token limit hit, continuing…', 1, KODAX_MAX_MAXTOKENS_RETRIES,
+      { outputLimitCode: 'output_limit_continuing' });
     expect(messages).toHaveLength(2);
     expect(messages[1]!.role).toBe('user');
     expect(messages[1]!._synthetic).toBe(true);

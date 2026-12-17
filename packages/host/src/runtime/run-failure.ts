@@ -38,7 +38,7 @@ const RUNTIME_RUN_ANSWER_TEXT_LIMIT = 64_000;
 /** What the executor says a Run answered and used, in the form kept with the Run's status. */
 export function runtimeRunAnswer(value: KodaXResult): RuntimeRunAnswer | undefined {
   // A stopped Run's text is what it said before the stop, or a notice of the stop, not its answer.
-  const text = value.interrupted ? "" : value.lastText;
+  const text = value.interrupted && !value.outputLimitReached ? "" : value.lastText;
   let end = Math.min(text.length, RUNTIME_RUN_ANSWER_TEXT_LIMIT);
   // Never split a character written as two UTF-16 units.
   if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1] ?? "")) end -= 1;

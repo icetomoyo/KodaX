@@ -649,6 +649,7 @@ function isRuntimeTerminalCode(value: unknown): value is RuntimeTerminalCode {
     value === "interrupted" ||
     value === "time_limit" ||
     value === "token_limit" ||
+    value === "output_limit" ||
     value === "runtime_restarted" ||
     value === "daemon_crashed" ||
     value === "credential_unavailable" ||

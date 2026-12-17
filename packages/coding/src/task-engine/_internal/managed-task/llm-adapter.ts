@@ -20,6 +20,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { applyProviderPrepareHook } from '../../../agent-runtime/provider-hook.js';
+import { notifyOutputLimit, outputContinuationPrompt } from '../../../agent-runtime/max-tokens-continuation.js';
 import type { RuntimeSessionState } from '../../../agent-runtime/runtime-session-state.js';
 import { markRuntimeSelectionChanged } from '../../../agent-runtime/runtime-session-state.js';
 import { withEffectivePermissionContext } from '../../../prompts/effective-permissions.js';
@@ -763,6 +764,26 @@ export function buildRunnerLlmAdapter(
         : {}),
     };
 
+    // Charge each physical request once, including attempts replaced by a
+    // budget escalation. Only the last request describes the final context.
+    let usageIncomplete = false;
+    let usageModel = activeModel;
+    const recordRequestUsage = (usage: KodaXTokenUsage | undefined): void => {
+      if (!usage) {
+        usageIncomplete = true;
+        return;
+      }
+      costTracker = recordCostUsage(costTracker, {
+        provider: options.provider ?? 'anthropic',
+        model: usageModel ?? 'unknown',
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        cacheReadTokens: usage.cachedReadTokens,
+        cacheWriteTokens: usage.cachedWriteTokens,
+        cacheWriteTokensByTtl: usage.cachedWriteTokensByTtl,
+      });
+      runBudgetControls?.onUsage?.(usage);
+    };
     let streamResult: {
       nativeHistory?: KodaXAnthropicHistory;
       contentBlocks?: readonly KodaXAssistantBlock[];
@@ -785,9 +806,10 @@ export function buildRunnerLlmAdapter(
         system,
         ephemeralSuffix,
       );
-      if (streamResult.usage) runBudgetControls?.onUsage?.(streamResult.usage);
+      recordRequestUsage(streamResult.usage);
     } else {
       const provider = resolveProvider(options.provider ?? 'anthropic');
+      usageModel ??= provider.getModel?.();
       // Image estimates in this call follow the model it goes to (ADR-090).
       setImagePixelCap(provider.getModelDescriptor(activeModel)?.imagePixelCap);
       const availableToolDefinitions = assembledTools;
@@ -1010,11 +1032,7 @@ export function buildRunnerLlmAdapter(
             retainInput: original => prepareUserInputMemory({ original, contextWindow: recoveryContextWindow,
               provider, model: activeModel, signal: options.abortSignal, timeoutMs: API_HARD_TIMEOUT_MS,
               goalRuntime: options.context?.goalRuntime,
-              onUsage: usage => { costTracker = recordCostUsage(costTracker, {
-                provider: providerName, model: activeModel ?? provider.getModel(), inputTokens: usage.inputTokens,
-                outputTokens: usage.outputTokens, cacheReadTokens: usage.cachedReadTokens,
-                cacheWriteTokens: usage.cachedWriteTokens, ...(usage.cachedWriteTokensByTtl ? { cacheWriteTokensByTtl: usage.cachedWriteTokensByTtl } : {}) });
-                runBudgetControls?.onUsage?.(usage); },
+              onUsage: recordRequestUsage,
             }) },
         );
         requestMaxOutputTokens = applyContextCapacityReserveOverride(provider, {
@@ -1077,16 +1095,7 @@ export function buildRunnerLlmAdapter(
           ...(serverRetryAfterMs === undefined ? {} : { serverRetryAfterMs }) }));
       };
       let raw!: Awaited<ReturnType<typeof provider.stream>>;
-      // FEATURE_085 parity for the Scout/Runner path: mirror the main
-      // agent loop's max_tokens escalation (cd213e4). When a capped-budget
-      // turn returns stop_reason:max_tokens we retry the SAME stream call
-      // once with KODAX_ESCALATED_MAX_OUTPUT_TOKENS (64K). At most one
-      // escalation per adapter invocation — if 64K still hits the cap,
-      // we surface the partial result so the Runner's outer loop can see
-      // it and decide next steps. Full L5 continuation (meta "break into
-      // smaller pieces") is handled by prompt-level guidance in system.ts
-      // + write/edit tool descriptions rather than framework plumbing
-      // through the Runner turn boundary.
+      // One same-turn budget escalation for an empty or truncated tool response.
       let hasEscalatedForCurrentAdapterCall = false;
       // Independent budget (separate from the resilience error budget and
       // the max_tokens escalation) for re-streaming a fully-empty turn.
@@ -1227,15 +1236,13 @@ export function buildRunnerLlmAdapter(
           acceptRequestImages(wireProviderMessages, provider, activeModel);
           acceptRequestVideos(wireProviderMessages, provider, activeModel);
           commitSessionOmissions(providerMessages, textRecovery, provider, activeModel);
-          // max_tokens escalation: if the capped budget hit the cap and
-          // we haven't yet escalated this adapter call, stage
-          // KODAX_ESCALATED_MAX_OUTPUT_TOKENS for the next iteration and
-          // re-enter the loop. Skipped when the user explicitly set
-          // KODAX_MAX_OUTPUT_TOKENS or the effective budget already meets
-          // the escalated threshold. Mirrors agent.ts:2264-2284.
+          recordRequestUsage(raw.usage);
+          if (runBudgetControls?.isTokenBudgetExhausted?.()) break;
+          // Preserve visible text-only prefixes for append-only continuation.
+          // Keep the existing retry path for potentially incomplete tool arguments.
           if (
             classifyStopReason(raw.stopReason) === 'truncated'
-            && !(isEmptyCompletion(raw) && runBudgetControls?.isCircuitBreakerWrapUpTurn?.())
+            && (raw.toolBlocks.length > 0 || (isEmptyCompletion(raw) && !runBudgetControls?.isCircuitBreakerWrapUpTurn?.()))
             && !hasEscalatedForCurrentAdapterCall
             && !process.env.KODAX_MAX_OUTPUT_TOKENS
             && requestMaxOutputTokens < KODAX_ESCALATED_MAX_OUTPUT_TOKENS
@@ -1261,6 +1268,7 @@ export function buildRunnerLlmAdapter(
               `Output budget reached, escalating to ${KODAX_ESCALATED_MAX_OUTPUT_TOKENS} tokens and retrying the same turn`,
               1,
               1,
+              { outputLimitCode: 'output_limit_continuing' },
             );
             if (hardTimer) clearTimeout(hardTimer);
             if (idleTimer) clearTimeout(idleTimer);
@@ -1463,6 +1471,7 @@ export function buildRunnerLlmAdapter(
               acceptRequestImages(wireFallbackMessages, provider, activeModel);
               acceptRequestVideos(wireFallbackMessages, provider, activeModel);
               commitSessionOmissions(providerMessages, textRecovery, provider, activeModel);
+              recordRequestUsage(raw.usage);
               break;
             } catch (fallbackError) {
               if (fallbackCallbackTracker.isCallerError(fallbackError)) throw fallbackError;
@@ -1512,10 +1521,7 @@ export function buildRunnerLlmAdapter(
               hasPendingInputs: hasPendingRecoveryInput ?? options.events?.hasPendingInputs,
               onStart: () => options.events?.onProviderRecovery?.({ stage: decision.failureStage, errorClass: decision.reasonCode,
                 attempt, maxAttempts: resilienceCfg.maxRetries, delayMs: 0, recoveryAction: 'text_diagnosis', ladderStep: 4, fallbackUsed: false }),
-              onUsage: usage => { costTracker = recordCostUsage(costTracker, { provider: providerName,
-                model: activeModel ?? provider.getModel(), inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
-                cacheReadTokens: usage.cachedReadTokens, cacheWriteTokens: usage.cachedWriteTokens, ...(usage.cachedWriteTokensByTtl ? { cacheWriteTokensByTtl: usage.cachedWriteTokensByTtl } : {}) });
-                runBudgetControls?.onUsage?.(usage); },
+              onUsage: recordRequestUsage,
             });
             // An image step needs no model call and changes each image once, so it keeps this retry slot
             // and the diagnostic stays available. The diagnostic itself consumes one more slot.
@@ -1551,41 +1557,16 @@ export function buildRunnerLlmAdapter(
         }
       }
 
-      if (raw.usage) runBudgetControls?.onUsage?.(raw.usage);
-
-      // Refuse no-public-output turns after all same-turn recovery attempts;
-      // returning one would commit an empty assistant turn into the runner
-      // transcript. On a circuit-breaker wrap-up turn, pass empty responses
-      // straight to Runner so Host can emit `stall_circuit_breaker` cleanly.
-      if (isEmptyCompletion(raw) && !runBudgetControls?.isCircuitBreakerWrapUpTurn?.()) {
-        const error = new KodaXProviderError(
-          'Provider returned no user-visible text or tool calls after recovery attempts; refusing to commit an empty assistant turn.',
-          providerName,
-        );
-        markFinalProviderFailure(error, 'incomplete_stream', 'before_first_delta');
-        attachRunnerRecoveryTranscript(error, recoveryTranscript);
-        throw error;
-      }
-
-      // M6 parity (v0.7.26) — L5 continuation ladder. When escalation is
-      // exhausted and the model still hit max_tokens mid-text (no
-      // tool blocks, has text), inject a synthetic user "Continue from
-      // where you left off" message and re-stream up to
-      // KODAX_MAX_MAXTOKENS_RETRIES times, accumulating text +
-      // thinkingBlocks across turns. Mirrors legacy agent.ts:2316-2334.
-      // Without this, long Generator replies that blow through the
-      // escalated 64K cap get truncated silently — the assistant stops
-      // mid-sentence and the Runner exits with a partial answer.
+      // L5 can resume a model that spent its entire output budget thinking.
+      // Keep reasoning in replay blocks, never in the public answer.
       let l5Retries = 0;
+      const initialMessages = providerMessages;
       let accumulatedText = (raw.textBlocks ?? []).map((b) => b.text).join('');
-      type ThinkingBlock = KodaXThinkingBlock | KodaXRedactedThinkingBlock;
-      const accumulatedThinking: ThinkingBlock[] | undefined = raw.thinkingBlocks
-        ? [...raw.thinkingBlocks]
-        : undefined;
+      const accumulatedThinking = [...(raw.thinkingBlocks ?? [])];
       while (
         classifyStopReason(raw.stopReason) === 'truncated'
         && (raw.toolBlocks?.length ?? 0) === 0
-        && accumulatedText.trim().length > 0
+        && (accumulatedText.trim().length > 0 || accumulatedThinking.length > 0)
         && l5Retries < KODAX_MAX_MAXTOKENS_RETRIES
         && !runBudgetControls?.isTokenBudgetExhausted?.()
         && !runBudgetControls?.isWrapUpTurn?.()
@@ -1605,29 +1586,14 @@ export function buildRunnerLlmAdapter(
         // contract. Mirrors what agent.ts:2294 does for the legacy
         // path: thinking + text + tool_use stack on the assistant
         // message in history.
-        const assistantContent: KodaXContentBlock[] = [
-          ...(accumulatedThinking ?? []),
-          { type: 'text', text: accumulatedText },
-        ];
+        const assistantContent: KodaXContentBlock[] = [...accumulatedThinking];
+        if (accumulatedText) assistantContent.push({ type: 'text', text: accumulatedText });
         providerMessages = [
-          ...providerMessages,
+          ...initialMessages,
           { role: 'assistant', content: assistantContent } as KodaXMessage,
-          {
-            role: 'user',
-            content: [{
-              type: 'text',
-              text:
-                'Output token limit hit. Resume directly — no apology, no recap of what you were doing. '
-                + 'Pick up mid-thought if that is where the cut happened. '
-                + 'Break remaining work into smaller pieces.',
-            }],
-          } as KodaXMessage,
+          outputContinuationPrompt(),
         ];
-        options.events?.onRetry?.(
-          `max_tokens mid-text, appending continuation ${l5Retries}/${KODAX_MAX_MAXTOKENS_RETRIES}`,
-          l5Retries,
-          KODAX_MAX_MAXTOKENS_RETRIES,
-        );
+        notifyOutputLimit(options.events, l5Retries, false);
         const l5Signal = options.abortSignal ?? undefined;
         let continuationText = '';
         const contCallbackTracker = createCallerCallbackTracker();
@@ -1722,24 +1688,40 @@ export function buildRunnerLlmAdapter(
           break;
         }
         completePromptCacheDiagnostic(cacheDiagnostic, raw.usage);
-        if (raw.usage) runBudgetControls?.onUsage?.(raw.usage);
+        recordRequestUsage(raw.usage);
         const nextText = (raw.textBlocks ?? []).map((b) => b.text).join('');
         if (nextText) accumulatedText += nextText;
-        if (raw.thinkingBlocks && accumulatedThinking) {
-          accumulatedThinking.push(...raw.thinkingBlocks);
-        }
+        if (raw.thinkingBlocks) accumulatedThinking.push(...raw.thinkingBlocks);
         // Exit early on tool calls or natural stop.
         if ((raw.toolBlocks?.length ?? 0) > 0 || classifyStopReason(raw.stopReason) !== 'truncated') {
           break;
         }
       }
 
+      // An ordinary empty finish still fails, even if a previous request was
+      // truncated. The circuit breaker owns its own empty wrap-up result.
+      const truncated = classifyStopReason(raw.stopReason) === 'truncated';
+      if (isEmptyCompletion({ textBlocks: [{ text: accumulatedText }], toolBlocks: raw.toolBlocks })
+        && !(truncated && accumulatedThinking.length > 0)
+        && !runBudgetControls?.isTokenBudgetExhausted?.() && !runBudgetControls?.isCircuitBreakerWrapUpTurn?.()) {
+        const error = new KodaXProviderError(
+          'Provider returned no user-visible text or tool calls after recovery attempts; refusing to commit an empty assistant turn.',
+          providerName,
+        );
+        markFinalProviderFailure(error, 'incomplete_stream', 'before_first_delta');
+        attachRunnerRecoveryTranscript(error, recoveryTranscript);
+        throw error;
+      }
+      if (l5Retries === KODAX_MAX_MAXTOKENS_RETRIES && truncated
+        && !raw.toolBlocks?.length && !runBudgetControls?.isTokenBudgetExhausted?.()) {
+        notifyOutputLimit(options.events, l5Retries, true);
+      }
       streamResult = {
         nativeHistory: raw.nativeHistory,
         contentBlocks: raw.contentBlocks,
         textBlocks: accumulatedText ? [{ text: accumulatedText }] : raw.textBlocks,
         toolBlocks: raw.toolBlocks,
-        thinkingBlocks: accumulatedThinking ?? raw.thinkingBlocks,
+        thinkingBlocks: accumulatedThinking,
         usage: raw.usage,
         stopReason: raw.stopReason,
       };
@@ -1756,22 +1738,9 @@ export function buildRunnerLlmAdapter(
       };
     }
 
-    // Record turn usage into the cost tracker so `/cost` reflects AMA spend.
-    if (streamResult.usage) {
-      const providerName = options.provider ?? 'anthropic';
-      costTracker = recordCostUsage(costTracker, {
-        provider: providerName,
-        model: options.modelOverride ?? options.model ?? 'unknown',
-        inputTokens: streamResult.usage.inputTokens,
-        outputTokens: streamResult.usage.outputTokens,
-        cacheReadTokens: streamResult.usage.cachedReadTokens,
-        cacheWriteTokens: streamResult.usage.cachedWriteTokens,
-        ...(streamResult.usage.cachedWriteTokensByTtl ? { cacheWriteTokensByTtl: streamResult.usage.cachedWriteTokensByTtl } : {}),
-      });
-    }
     if (tokenStateRef) {
       const { runUsage: _previous, ...current } = tokenStateRef.current;
-      const incomplete = current.runUsageIncomplete === true || streamResult.usage === undefined;
+      const incomplete = current.runUsageIncomplete === true || usageIncomplete;
       const runUsage = incomplete ? undefined : trackedUsage(costTracker);
       tokenStateRef.current = {
         ...current,
@@ -1828,6 +1797,8 @@ export function buildRunnerLlmAdapter(
     // missing the thinking block in history.
     const thinkingBlocks = streamResult.thinkingBlocks;
     const runnerResult: RunnerLlmResult = {
+      ...(classifyStopReason(streamResult.stopReason) === 'truncated' && toolCalls.length === 0
+        ? { outputLimitReached: true } : {}),
       ...(streamResult.nativeHistory ? { nativeHistory: streamResult.nativeHistory } : {}),
       ...(streamResult.contentBlocks ? { contentBlocks: reconcileAssistantContent(streamResult.contentBlocks, {
         ...streamResult, textBlocks: text ? [{ text }] : [],

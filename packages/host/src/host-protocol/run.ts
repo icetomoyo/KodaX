@@ -65,7 +65,8 @@ const WithdrawnInput = z.object({
  * known to have failed while what it changed is not known.
  *   cancelled   — stopped before it did anything
  *   interrupted — stopped part-way: by a Stop, at its time limit (`time_limit`),
- *                 at its token limit (`token_limit`), or because the Host ended;
+ *                 at its token limit (`token_limit`), with an unfinished provider
+ *                 answer (`output_limit`), or because the Host ended;
  *                 `code` says which
  * A status of `unknown` means the Host cannot tell yet whether the Run ended;
  * a later read may answer with what happened.
@@ -98,7 +99,7 @@ const RunOutcome = z.object({
     httpStatus: z.int().optional(),
   }).optional(),
   /**
-   * The model's last text, unless the Run was stopped. It is cut at 64,000
+   * The model's joined answer, including partial text on `output_limit`. It is cut at 64,000
    * characters; `finalTextTruncated` says so, and the Session's history holds
    * all of it. `run.list` leaves both out: read the Run for them.
    */

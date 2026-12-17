@@ -469,8 +469,14 @@ async function waitForOutcome(runId: string) {
 - `outcome.failure.historyRejected: true` means the Session's previous Run ended with the same
   provider content rejection, so the history is the likely cause. You may offer `session.recover`;
   the Host changes nothing by itself.
-- `finalText` is the model's last text, cut at 64,000 characters (`finalTextTruncated`). `run.list`
-  leaves it out.
+- Wait through `notice.code: "output_limit_continuing"`. The Host can resume a cut-off text answer three times.
+  `output_limit_exhausted` signals that all three attempts were used. Check the Run outcome even if you missed the notices.
+  With `status: "interrupted"` and `code: "output_limit"`, the answer is incomplete. Keep `finalText` as partial output.
+  Recovery also covers reasoning-only truncation. If no public text was produced, `finalText` is absent.
+- `finalText` joins the answer segments without separators. A tool call starts a new answer.
+  `finalTextTruncated` only indicates the 64,000 UTF-16 unit preview limit. For the full answer, call
+  `item.read` on the settled assistant item for that answer and concatenate pages in `nextCursor` order.
+  All continuations share that item. `run.list` omits the preview.
 
 ### Stop a Run
 

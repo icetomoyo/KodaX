@@ -986,7 +986,7 @@ export interface ClientViewItem {
   readonly compactText?: string;
   /** Token counts of a compaction notice; `tokensBefore` is absent when the compaction did not report it. */
   readonly compaction?: { readonly tokensBefore?: number; readonly tokensAfter: number };
-  /** Structured notice event code (`output_limit`, `rate_limit`, `network`, `provider_declined`, `compaction`). */
+  /** Structured notice code, including `output_limit_continuing` and `output_limit_exhausted`. */
   readonly noticeCode?: string;
   /** Verifier facts, independent of the consumer's label, icon or color. */
   readonly sidecar?: {

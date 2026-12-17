@@ -161,6 +161,24 @@ async function startBudgetHost(input: {
 }
 
 describe('Host v2 RunBudget enforcement (FEATURE_337 K04)', () => {
+  it('charges thinking-only attempts to the Run budget before another output recovery', async () => {
+    const providerName = 'budget-thinking-continuation';
+    const provider = new ScriptedBudgetProvider(providerName, () => ({
+      textBlocks: [], thinkingBlocks: [{ type: 'thinking', thinking: 'working' }], toolBlocks: [],
+      stopReason: 'length', usage: usage(40, 60),
+    }));
+    const { client, workspace } = await startBudgetHost({ providerName, provider });
+    const { session } = await client.call('session.create', { requestId: createRequestId(), projectRoot: workspace });
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(), sessionId: session.id, text: 'Think.', budget: { maxTokens: 250 },
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId! });
+    expect(provider.recordedTurns).toHaveLength(3);
+    expect(run.outcome).toMatchObject({
+      status: 'interrupted', code: 'token_limit', usage: usage(120, 180),
+    });
+  });
+
   it('stops a multi-turn Run on input.submit.budget.maxTokens without running pending tools or leaving dangling tool_use', async () => {
     const providerName = 'budget-max-tokens-cutoff';
     const executedCalls: string[] = [];

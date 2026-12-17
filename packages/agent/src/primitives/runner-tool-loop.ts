@@ -71,6 +71,8 @@ export interface RunnerLlmResult {
   readonly outputId?: string;
   readonly toolCalls?: readonly RunnerToolCall[];
   readonly stopReason?: string;
+  /** Adapter could not finish a truncated text response. */
+  readonly outputLimitReached?: boolean;
   /**
    * Provider-visible input messages synthesized by the LLM adapter for this
    * exact generation (for example a runtime reminder). Runner commits them

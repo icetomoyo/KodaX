@@ -35,7 +35,9 @@ interface MockLlmServer {
   readonly paths: string[];
 }
 
-async function startMockOpenAIServer(validTokens: ReadonlySet<string>): Promise<MockLlmServer> {
+async function startMockOpenAIServer(validTokens: ReadonlySet<string>,
+  reply?: (body: Record<string, unknown>) => { text?: string; thinking?: string; finish: string },
+): Promise<MockLlmServer> {
   const authHeaders: string[] = [];
   const paths: string[] = [];
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -58,9 +60,10 @@ async function startMockOpenAIServer(validTokens: ReadonlySet<string>): Promise<
     const rawBody = Buffer.concat(chunks).toString('utf8');
     const parsed = rawBody ? JSON.parse(rawBody) as { stream?: boolean } : {};
     if (parsed.stream) {
+      const { text, thinking, finish } = reply?.(parsed) ?? { text: 'Hello from keyless custom!', finish: 'stop' };
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.write(`data: ${JSON.stringify({ id: 'chatcmpl-1', choices: [{ index: 0, delta: { role: 'assistant', content: 'Hello from keyless custom!' }, finish_reason: null }] })}\n\n`);
-      res.write(`data: ${JSON.stringify({ id: 'chatcmpl-1', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: 'chatcmpl-1', choices: [{ index: 0, delta: { role: 'assistant', content: text, reasoning_content: thinking }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: 'chatcmpl-1', choices: [{ index: 0, delta: {}, finish_reason: finish }] })}\n\n`);
       res.write('data: [DONE]\n\n');
       res.end();
       return;
@@ -222,9 +225,51 @@ describe('FEATURE_329 E4 — createKodaXHost + KodaXHostClient E2E', () => {
     expect(customItem?.apiKeyEnv).toBeUndefined();
   });
 
-  it('emits structured ViewItem.notice.code for output_limit and provider_declined through observeSession', async () => {
+  it.each(['resume', 'exhaust'])('handles thinking-only OpenAI length responses through a GLM relay (%s)', async scenario => {
+    const requests: Record<string, unknown>[] = [];
+    const server = await startMockOpenAIServer(new Set(['relay-test-key']), body => {
+      requests.push(body);
+      if (scenario === 'exhaust' || requests.length === 1) return { thinking: 'private thought', finish: 'length' };
+      return requests.length === 2 ? { text: '  one', finish: 'length' }
+        : requests.length === 3 ? { text: ' two\n', finish: 'length' } : { text: 'three\n', finish: 'stop' };
+    });
+    const { client } = await createTempHost();
+    const provider = {
+      name: 'glm-relay', protocol: 'openai', baseUrl: server.baseUrl, model: 'glm-5.3',
+      reasoning: 'none',
+      models: [{ id: 'glm-5.3', capabilityPreset: { provider: 'zhipu', model: 'glm-5.3' } }],
+    };
+    await expect(client.call('provider.custom.upsert', { requestId: createRequestId(),
+      provider: { ...provider, protocol: 'anthropic' } })).rejects.toThrow(/capabilityPreset/);
+    expect((await client.call('provider.custom.upsert', { requestId: createRequestId(), provider })).provider).toEqual(provider);
+    await client.call('provider.key.set', { requestId: createRequestId(), provider: provider.name, key: 'relay-test-key' });
+    const { session } = await client.call('session.create', { requestId: createRequestId() });
+    await client.call('session.settings.update', { requestId: createRequestId(), sessionId: session.id,
+      patch: { provider: provider.name, model: provider.model, effort: 'none' } });
+    const views: LocalSessionView[] = [];
+    const observation = await client.observeSession(session.id, { onView: view => { views.push(view); } });
+    cleanup.push(() => observation.close());
+    const { input } = await client.call('input.submit', { requestId: createRequestId(), sessionId: session.id, text: 'Count to three.' });
+    const { run } = await client.call('run.wait', { runId: input.runId! });
+    if (scenario === 'exhaust') {
+      expect(run.outcome).toMatchObject({ status: 'interrupted', code: 'output_limit' });
+      expect(run.outcome?.finalText).toBeUndefined();
+      expect(requests).toHaveLength(4);
+      await expect.poll(() => views.at(-1)?.items.some(item => item.notice?.code === 'output_limit_exhausted')).toBe(true);
+      return;
+    }
+    expect(run.outcome).toMatchObject({ status: 'completed', finalText: '  one two\nthree\n' });
+    for (const request of requests.slice(0, 4)) {
+      expect(request).toMatchObject({ model: 'glm-5.3', reasoning_effort: 'low', max_tokens: 131_072 });
+    }
+    const history = requests[3]?.messages as Array<{ role: string; content: unknown }>;
+    expect(history.filter(m => m.role === 'assistant').map(m => m.content)).toEqual(['  one two\n']);
+  });
+
+  it('distinguishes output continuation, exhaustion and refusal through observeSession and run.wait', async () => {
     const providerName = `e4-notice-provider-${Date.now()}`;
     let longAnswerCalls = 0;
+    const prefix = 'ab'.repeat(35_000);
 
     class NoticeScriptProvider extends KodaXBaseProvider {
       readonly name = providerName;
@@ -242,6 +287,9 @@ describe('FEATURE_329 E4 — createKodaXHost + KodaXHostClient E2E', () => {
           return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
         }
         const joined = JSON.stringify(messages);
+        if (joined.includes('Exhaust continuations')) {
+          return { textBlocks: [{ type: 'text', text: 'cut' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'length' };
+        }
         if (joined.includes('Trigger refusal')) {
           return {
             textBlocks: [{ type: 'text', text: 'I cannot help with that.' }],
@@ -254,7 +302,7 @@ describe('FEATURE_329 E4 — createKodaXHost + KodaXHostClient E2E', () => {
           longAnswerCalls += 1;
           if (longAnswerCalls === 1) {
             return {
-              textBlocks: [{ type: 'text', text: 'partial 1' }],
+              textBlocks: [{ type: 'text', text: prefix }],
               thinkingBlocks: [],
               toolBlocks: [],
               stopReason: 'max_tokens',
@@ -290,7 +338,7 @@ describe('FEATURE_329 E4 — createKodaXHost + KodaXHostClient E2E', () => {
     });
     cleanup.push(() => observation.close());
 
-    // Turn 1: hits max_tokens once -> emits output_limit notice, then finishes.
+    // Turn 1: resume the partial answer without inserting whitespace.
     const first = await client.call('input.submit', {
       requestId: createRequestId(),
       sessionId: session.id,
@@ -298,6 +346,22 @@ describe('FEATURE_329 E4 — createKodaXHost + KodaXHostClient E2E', () => {
     });
     const firstRun = await client.call('run.wait', { runId: first.input.runId! });
     expect(firstRun.run.phase).toBe('completed');
+    expect(firstRun.run.outcome?.finalTextTruncated).toBe(true);
+    expect(firstRun.run.outcome?.finalText).toBe(prefix.slice(0, 64_000));
+    await expect.poll(() => views.at(-1)?.items.filter(item => item.type === 'assistant' && item.state === 'settled')).toHaveLength(1);
+    const assistant = views.at(-1)!.items.find(item => item.type === 'assistant')!;
+    let fullText = '';
+    let pages = 0;
+    let cursor: string | undefined;
+    do {
+      const page = await client.call('item.read', { sessionId: session.id, itemId: assistant.id, cursor });
+      fullText += page.text;
+      pages++;
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(pages).toBeGreaterThan(1);
+    expect(fullText.length).toBe(prefix.length + 4);
+    expect(fullText).toBe(prefix + 'done');
 
     // Turn 2: model returns stopReason: 'refusal' -> emits provider_declined notice.
     const second = await client.call('input.submit', {
@@ -308,11 +372,25 @@ describe('FEATURE_329 E4 — createKodaXHost + KodaXHostClient E2E', () => {
     const secondRun = await client.call('run.wait', { runId: second.input.runId! });
     expect(secondRun.run.phase).toBe('completed');
 
+    const third = await client.call('input.submit', {
+      requestId: createRequestId(), sessionId: session.id, text: 'Exhaust continuations',
+    });
+    const exhausted = await client.call('run.wait', { runId: third.input.runId! });
+    expect(exhausted.run.outcome).toMatchObject({
+      status: 'interrupted', code: 'output_limit', finalText: 'cutcutcutcut',
+    });
+    expect(exhausted.run.outcome?.signal).toBeUndefined();
+    expect((await client.call('run.get', { runId: third.input.runId! })).run.outcome).toEqual(exhausted.run.outcome);
     await expect.poll(() => (views.at(-1)?.items ?? []).map((item) => item.notice), { timeout: 10_000 }).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ kind: 'retry', code: 'output_limit' }),
+        expect.objectContaining({ kind: 'retry', code: 'output_limit_continuing' }),
+        expect.objectContaining({ code: 'output_limit_exhausted' }),
         expect.objectContaining({ kind: 'output', code: 'provider_declined' }),
       ]),
     );
+    const items = views.at(-1)!.items;
+    expect(items.filter(item => item.notice?.code === 'output_limit_continuing')).toHaveLength(4);
+    expect(items.some(item => item.notice?.code === 'output_limit')).toBe(false);
+    expect(views.some(view => view.items.some(item => item.type === 'user' && item.text.includes('Resume directly')))).toBe(false);
   });
 });

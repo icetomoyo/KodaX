@@ -469,6 +469,8 @@ export interface RunResult<TData = unknown> {
   readonly endedByTool?: { readonly reason?: string };
   /** Set when the run stopped because `isTokenBudgetExhausted` returned `true`. */
   readonly tokenLimitReached?: boolean;
+  /** The final answer is partial after the adapter's output recovery. */
+  readonly outputLimitReached?: boolean;
   /** Set when the run completed on a `wrapUpOnLastIter` final turn. */
   readonly wrappedUpAtIterationLimit?: boolean;
   /** Set when a tool/observer requested a final wrap-up turn (e.g. stall circuit breaker). */
@@ -1186,6 +1188,9 @@ async function genericRun<TData>(
         await commitMessage(opts, assistantMessage, transcript);
       }
 
+      if (turn.outputLimitReached && !tokenBudgetExhaustedAfterTurn && !skipEmptyCircuitBreakerCommit) {
+        return { output: finalText, messages: transcript, sessionId: opts.session?.id, outputLimitReached: true };
+      }
       if (isWrapUpTurn) {
         const activeToolWrapUp = pendingToolWrapUp;
         pendingToolWrapUp = undefined;

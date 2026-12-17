@@ -158,14 +158,14 @@ describe('runLeafAgent max_tokens continuation (L5)', () => {
       // Iter 0: capped budget hits max_tokens, model produced some text but
       // no tool. Agent should commit and inject the L5 meta message.
       {
-        textBlocks: [{ type: 'text', text: 'first half of the long file' }],
+        textBlocks: [{ type: 'text', text: 'inter' }],
         toolBlocks: [],
         thinkingBlocks: [],
         stopReason: 'max_tokens',
       },
       // Iter 1 (after meta): model heeds the split hint and finishes.
       {
-        textBlocks: [{ type: 'text', text: 'second half' }],
+        textBlocks: [{ type: 'text', text: 'rupted' }],
         toolBlocks: [],
         thinkingBlocks: [],
         stopReason: 'end_turn',
@@ -198,7 +198,8 @@ describe('runLeafAgent max_tokens continuation (L5)', () => {
     // Both turns at the capped budget — no escalation to 64K.
     expect(MaxTokensScriptedProvider.observedBudgets[0]).toBe(KODAX_CAPPED_MAX_OUTPUT_TOKENS);
     expect(MaxTokensScriptedProvider.observedBudgets[1]).toBe(KODAX_CAPPED_MAX_OUTPUT_TOKENS);
-    expect(textDeltas).toEqual(['first half of the long file', 'second half']);
+    expect(textDeltas).toEqual(['inter', 'rupted']);
+    expect(result.lastText).toBe('interrupted');
     expect(notices).toEqual(['output token limit hit, continuing…']);
     expect(segments.map((segment) => segment.mode)).toEqual(['append', 'append']);
     expect(segments[1]?.responseId).toBe(segments[0]?.responseId);
@@ -208,6 +209,33 @@ describe('runLeafAgent max_tokens continuation (L5)', () => {
     expect(result.messages.filter(message => message.role === 'assistant').map(message => message.outputId))
       .toEqual(segments.map(segment => segment.outputId));
   }, 30_000);
+
+  it('starts a fresh answer and retry budget when continuation calls a tool', async () => {
+    const part = (text: string, stopReason = 'length'): KodaXStreamResult => ({
+      textBlocks: [{ type: 'text', text }], toolBlocks: [], thinkingBlocks: [], stopReason,
+    });
+    MaxTokensScriptedProvider.responses = [
+      part('preamble'),
+      { ...part('checking', 'tool_use'), toolBlocks: [{ type: 'tool_use', id: 't1', name: 'read', input: { path: 'package.json' } }] },
+      part('a'), part('b'), part('c'), part('d', 'end_turn'),
+    ];
+    const result = await runLeafAgent({ provider: TEST_PROVIDER_NAME, reasoningMode: 'off' }, 'Check package.json.');
+    expect(result.lastText).toBe('abcd');
+    expect(result.interrupted).not.toBe(true);
+  });
+
+  it('marks a still-truncated reply after three continuations as interrupted', async () => {
+    MaxTokensScriptedProvider.responses = ['A', ' B', '\nC', 'D'].map(text => ({
+      textBlocks: [{ type: 'text', text }], toolBlocks: [], thinkingBlocks: [], stopReason: 'length',
+    }));
+    const codes: Array<string | undefined> = [];
+    const result = await runLeafAgent({
+      provider: TEST_PROVIDER_NAME, reasoningMode: 'off',
+      events: { onRetry: (_reason, _attempt, _max, meta) => codes.push(meta?.outputLimitCode) },
+    }, 'Generate.');
+    expect(result).toMatchObject({ interrupted: true, outputLimitReached: true, lastText: 'A B\nCD' });
+    expect(codes).toEqual([...Array(3).fill('output_limit_continuing'), 'output_limit_exhausted']);
+  });
 
   it('honors a run-scoped maxOutputTokens passed to runLeafAgent (SDK ALS wrap)', async () => {
     // Regression guard for the SDK ALS gap: runLeafAgent is a public entry (startKodaX

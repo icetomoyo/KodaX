@@ -11,7 +11,7 @@ import { createRecoveryHistoryItem, createRetryHistoryItem } from './headless.js
 export const NOTICE_ICONS = { retry: '⏳', compaction: '✨' } as const;
 export type NoticeKind = keyof typeof NOTICE_ICONS;
 
-export type NoticeCode = 'output_limit' | 'rate_limit' | 'network' | 'provider_declined' | 'compaction';
+export type NoticeCode = 'output_limit_continuing' | 'output_limit_exhausted' | 'rate_limit' | 'network' | 'provider_declined' | 'compaction';
 
 /** The kind of a notice the Host wrote; undefined for any other item, such as one with an icon an old client chose. */
 export function noticeKind(icon: string | undefined): NoticeKind | undefined {
@@ -35,7 +35,8 @@ function recoveryNoticeCode(event: ProviderRecoveryEvent): NoticeCode | undefine
 }
 
 function retryNoticeCode(reason: string): NoticeCode | undefined {
-  if (/\b(?:max_tokens|output token limit|output budget reached)\b/i.test(reason)) return 'output_limit';
+  if (/max_tokens truncation limit reached/i.test(reason)) return 'output_limit_exhausted';
+  if (/\b(?:max_tokens|output token limit|output budget reached)\b/i.test(reason)) return 'output_limit_continuing';
   if (/\b(?:rate[- ]?limit|overload(?:ed)?|429|529)\b/i.test(reason)) return 'rate_limit';
   if (/\b(?:connection|network|timeout|timed out|stream interrupted|econnreset|enotfound|etimedout)\b/i.test(reason)) return 'network';
   return undefined;
@@ -52,7 +53,7 @@ export function createSessionNoticeEvents(
     ...rateLimitNotices(append),
     ...compactionNotices(append),
     onRetry: (reason, attempt, maxAttempts, meta) => {
-      const code = retryNoticeCode(reason);
+      const code = meta?.outputLimitCode ?? retryNoticeCode(reason);
       append({
         ...createRetryHistoryItem(reason, attempt, maxAttempts),
         id: `retry:${randomUUID()}`,

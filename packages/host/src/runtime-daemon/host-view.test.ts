@@ -529,8 +529,8 @@ describe('a v1 view in v2 terms', () => {
   it('populates ViewItem.notice.code for output_limit, rate_limit, network, provider_declined, and compaction', () => {
     const notices: ClientViewItem[] = [];
     const events = createSessionNoticeEvents(notice => { notices.push({ id: `n${notices.length}`, ...notice }); });
-    events.onRetry?.('output token limit hit, continuing…', 1, 3);
-    events.onRetry?.('max_tokens truncation limit reached (3/3)', 3, 3);
+    events.onRetry?.('localized progress', 3, 3, { outputLimitCode: 'output_limit_continuing' });
+    events.onRetry?.('localized terminal', 3, 3, { outputLimitCode: 'output_limit_exhausted' });
     events.onRetryAfter?.({ provider: 'anthropic', waitMs: 2000, attempt: 1, maxAttempts: 3, source: 'retry-after-seconds', reason: 'rate-limit' });
     events.onProviderRateLimit?.(2, 3, 4000);
     events.onProviderRecovery?.({
@@ -547,8 +547,8 @@ describe('a v1 view in v2 terms', () => {
 
     const view = SessionView.parse(toSessionView(v1View(notices)));
     expect(view.items.map(item => item.notice)).toEqual([
-      { kind: 'retry', code: 'output_limit' },
-      { kind: 'retry', code: 'output_limit' },
+      { kind: 'retry', code: 'output_limit_continuing' },
+      { kind: 'retry', code: 'output_limit_exhausted' },
       { kind: 'retry', code: 'rate_limit' },
       { kind: 'retry', code: 'rate_limit' },
       { kind: 'retry', code: 'rate_limit' },

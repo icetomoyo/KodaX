@@ -531,6 +531,8 @@ function attributeProviderRequest(events: KodaXEvents, providerRequestId: string
     ...events,
     onTextDelta: (text, meta) =>
       events.onTextDelta?.(text, { ...meta, providerRequestId }),
+    onRetry: (reason, attempt, max, meta) =>
+      events.onRetry?.(reason, attempt, max, { ...meta, providerRequestId }),
     onThinkingDelta: (text, meta) =>
       events.onThinkingDelta?.(text, { ...meta, providerRequestId }),
     onThinkingEnd: (thinking, meta) =>
@@ -1242,7 +1244,7 @@ async function runSubstrateInContext(
       readonly iteration: number;
       readonly hadToolCalls: boolean;
       readonly emitTurnEndEvent?: boolean;
-    }): Promise<KodaXResult> => {
+    }, limit: 'run' | 'output' = 'run'): Promise<KodaXResult> => {
       options.context?.interruptInput?.closeInputWindow();
       await saveSessionSnapshot(options, sessionId, {
         messages,
@@ -1270,7 +1272,7 @@ async function runSubstrateInContext(
         routingDecision: currentRoutingDecision(),
         contextTokenSnapshot,
         interrupted: true,
-        tokenLimitReached: true,
+        ...(limit === 'output' ? { outputLimitReached: true } : { tokenLimitReached: true }),
         limitReached: false,
       });
     };
@@ -2114,7 +2116,11 @@ async function runSubstrateInContext(
         turnState.usageComplete = false;
       }
 
-      turnState.lastText = result.textBlocks.map(b => b.text).join(' ');
+      const continuation = turnState.maxTokensRetryCount > 0 && result.toolBlocks.length === 0;
+      const truncatedText = result.toolBlocks.length === 0 && classifyStopReason(result.stopReason) === 'truncated';
+      turnState.lastText = (continuation ? turnState.lastText : '')
+        + result.textBlocks.map(b => b.text).join(continuation || truncatedText ? '' : ' ');
+      if (!truncatedText) turnState.maxTokensRetryCount = 0;
       if (goalRuntime && goalRuntime.lifecycleCtx.getPermissionMode?.() !== 'plan') {
         await goalRuntime.refresh?.();
         const goal = goalRuntime.lifecycleCtx.getGoal();
@@ -2196,7 +2202,7 @@ async function runSubstrateInContext(
       const visibleToolBlocks = result.toolBlocks.filter((block) => isVisibleToolName(block.name));
 
       // Promise 信号检测
-      const [rawSignal, _reason] = checkPromiseSignal(turnState.lastText);
+      const [rawSignal, _reason] = checkPromiseSignal(truncatedText ? '' : turnState.lastText);
       const signal = rawSignal === 'COMPLETE'
         || rawSignal === 'BLOCKED'
         || rawSignal === 'DECIDE'
@@ -2284,6 +2290,7 @@ async function runSubstrateInContext(
       contextTokenSnapshot = completedTurnTokenSnapshot;
 
       if (isWrapUpTurn) {
+        if (truncatedText) return await finalizeTokenLimitResult({ iteration: iter + 1, hadToolCalls: false }, 'output');
         emitIterationEnd(iter + 1, completedTurnTokenSnapshot);
         await emitActiveExtensionEvent('turn:end', {
           sessionId,
@@ -2396,8 +2403,12 @@ async function runSubstrateInContext(
           : events,
       });
       turnState.maxTokensRetryCount = maxTokensOutcome.nextMaxTokensRetryCount;
+      if (maxTokensOutcome.outcome === 'exhausted') {
+        return await finalizeTokenLimitResult({ iteration: iter + 1, hadToolCalls: false }, 'output');
+      }
       if (maxTokensOutcome.outcome === 'continue') {
         const consumedInterruptInput = await consumeRuntimeInterruptInput(iter + 1 < absoluteIterationLimit);
+        if (consumedInterruptInput) turnState.maxTokensRetryCount = 0;
         const hasContinuationIteration = consumedInterruptInput
           ? reserveInterruptContinuation(iter)
           : iter + 1 < iterationLimit;

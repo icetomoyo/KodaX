@@ -275,6 +275,9 @@ export function createRunTerminalResult(deps: Pick<RuntimeRunServiceDeps,
         message: RUNTIME_TOKEN_LIMIT_STOP_REASON,
       };
     }
+    if (value.outputLimitReached) {
+      return { code: "output_limit", effectOutcome: "known" };
+    }
     if (phase === "completed" && value.wrappedUpAtIterationLimit === true) {
       return {
         code: "iteration_limit_wrapped_up",

@@ -298,6 +298,8 @@ export interface KodaXTurnFailedEvent extends KodaXLiveEventMeta {
 }
 
 export interface KodaXActivityEventMeta extends KodaXWorkflowEventMeta, Partial<KodaXLiveEventMeta> {
+  /** Output recovery state for onRetry, independent of the human-readable reason. */
+  readonly outputLimitCode?: 'output_limit_continuing' | 'output_limit_exhausted';
   /** Physical provider request currently producing this live output. */
   readonly providerRequestId?: string;
   readonly childAgentId?: string;
@@ -2796,6 +2798,8 @@ export interface KodaXResult {
   limitReached?: boolean;
   /** 是否达到 Run 累计 token 上限 (`budget.maxTokens`) */
   tokenLimitReached?: boolean;
+  /** The provider cut the answer short and automatic continuation did not finish it. */
+  outputLimitReached?: boolean;
   /** 是否在触及迭代上限的最后一轮完成了禁工具收尾 (`budget.wrapUpOnLastIter`) */
   wrappedUpAtIterationLimit?: boolean;
   /** 是否在触发停滞熔断后完成了收尾轮 (`stall_circuit_breaker`) */

@@ -451,6 +451,7 @@ export type RuntimeTerminalCode =
   | "interrupted"
   | "time_limit"
   | "token_limit"
+  | "output_limit"
   | "runtime_restarted"
   | "daemon_crashed"
   | "credential_unavailable"

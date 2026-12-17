@@ -329,7 +329,7 @@ Ink 的命令结果和设置快捷键反馈通过既有 `sessions.appendNotice` 
   - **`provider.verify`**（`command`、`resend: 'never'`、`plane: 'settings'`、`restricted: { leases: 'trusted' }`）：支持已注册 `provider` 或临时 `draft`、可选 `model`/`apiKey`/`leases`，零磁盘持久化、不修改全局 Provider 表，返回 `{ ok, latencyMs?, error?: { code, message, httpStatus? } }`。
   - **`provider.custom.upsert`**：允许省略 `apiKeyEnv`（可配合 `provider.key.set` 或 `leases.credential` 运行与探活）。
   - **`provider.list`**：公开 `result` 新增 `protocol?`；`baseUrl?` 与 `apiKeyEnv?` 仅通过 `localResult` 返回给本机 `owner`，远程 `user`/`service` 不可见。
-  - **`ViewItem.notice.code`**：新增开放字符串事件码，覆盖 `output_limit`、`rate_limit`、`network`、`provider_declined`、`compaction`。
+  - **`ViewItem.notice.code`** 为开放字符串。输出上限通知已从旧版的 `output_limit` 拆分为 `output_limit_continuing` 和 `output_limit_exhausted`。其他事件码包括 `rate_limit`、`network`、`provider_declined`、`compaction`。
 
 ### 工作面与工具编排模式分离、工具级 `scriptCallable` 与宿主 `script_exec`（FEATURE_330，ADR-101，协议 revision 5/6）
 
@@ -625,6 +625,10 @@ Run 的 Provider 失败，主任务结果继续读取 `runs` 及其 `failureDeta
 4. 新输出继续更新后台当前 view，不移动冻结页阅读位置；退出冻结浏览再回当前 view。用户真正要继续工作时才用新 inputId 提交新意图。
 
 ### 全文读取规则
+
+Host 对被 `max_tokens` 或 `length` 截断且没有工具调用的回复最多自动续写三次，包括只生成思考块的回复。`output_limit_continuing` 表示正在恢复，客户端应等待。`output_limit_exhausted` 表示三次续写耗尽。客户端以 `run.wait` 或 `run.get` 的 `outcome` 为准。若 `status` 为 `interrupted` 且 `code` 为 `output_limit`，则 `finalText` 是未完成的正文。始终没有公开正文时省略 `finalText`。工具调用会分隔前导文本和最终答复。
+
+同一回答的续写沿用同一个 assistant 项，内部提示对用户不可见。`finalTextTruncated` 仅表示预览超出 64,000 个 UTF-16 单元。用该回答已结算的 assistant 项 ID 调用 `item.read`，按 `nextCursor` 读取并直接拼接所有页。不要重复追加流式预览。
 
 工具项可携带 `tool.outputPath`，表示 Host 已保存完整工具输出（包括经过模型侧裁剪的
 MCP 结果）。以该项 ID 调用 `readItem(..., {part:'original', offset})`；`readHistory`

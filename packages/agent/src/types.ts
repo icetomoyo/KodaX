@@ -439,7 +439,7 @@ export interface KodaXSessionUiTextHistoryItem {
   compactText?: string;
   /** Token counts of a compaction notice; `tokensBefore` is absent when the compaction did not report it. */
   compaction?: { tokensBefore?: number; tokensAfter: number };
-  /** Structured notice event code (`output_limit`, `rate_limit`, `network`, `provider_declined`, `compaction`). */
+  /** Structured notice code, including `output_limit_continuing` and `output_limit_exhausted`. */
   noticeCode?: string;
 }
 

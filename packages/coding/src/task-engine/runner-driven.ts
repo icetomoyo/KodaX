@@ -2698,6 +2698,7 @@ async function runManagedTaskViaRunnerInner(
   const effectiveRunResult = runResult;
 
   const tokenLimitReached = effectiveRunResult.tokenLimitReached === true;
+  const outputLimitReached = effectiveRunResult.outputLimitReached === true;
   const wrappedUpByTool = effectiveRunResult.wrappedUpByTool;
   const isStallBreaker = wrappedUpByTool?.reason === 'stall_circuit_breaker';
   const wrappedUpAtIterationLimit = !tokenLimitReached && !isStallBreaker && effectiveRunResult.wrappedUpAtIterationLimit === true;
@@ -2709,7 +2710,7 @@ async function runManagedTaskViaRunnerInner(
     ? 'BLOCKED'
     : stallWrappedUp
       ? 'COMPLETE'
-      : tokenLimitReached
+      : tokenLimitReached || outputLimitReached
         ? undefined
         : effectiveRunResult.stoppedByHook
           ? 'BLOCKED'
@@ -2812,6 +2813,7 @@ async function runManagedTaskViaRunnerInner(
     ...(stallWrappedUp ? { wrappedUpByCircuitBreaker: true } : {}),
     ...(tokenLimitReached && !isStallBreaker ? { interrupted: true, tokenLimitReached: true } : {}),
     ...(tokenLimitReached && isStallBreaker ? { tokenLimitReached: true } : {}),
+    ...(outputLimitReached ? { interrupted: true, outputLimitReached: true } : {}),
     ...(tokenState.runUsage !== undefined ? { usage: tokenState.runUsage } : {}),
   };
   const runtimeSessionSnapshot = snapshotRuntimeSessionState(
