@@ -105,6 +105,22 @@ describe("TranscriptRowRenderer", () => {
     expect(strip(out)).toHaveLength(20);
   });
 
+  it("paints userBand across the whole user row and lights its marker on flash", () => {
+    const row: TranscriptRow = {
+      key: "u",
+      text: "hello",
+      indent: 2,
+      bg: "userBand",
+      bold: true,
+      marker: { text: "❯ ", style: { color: "hi", bold: true } },
+    };
+    const out = draw(row, {}, 20);
+    expect(out).toContain(bg(darkTheme.colors.userBand!));
+    expect(strip(out)).toHaveLength(20);
+    expect(out).not.toContain(fg(darkTheme.colors.focus));
+    expect(draw(row, { flash: true }, 20)).toContain(fg(darkTheme.colors.focus));
+  });
+
   it("highlights a selection that crosses spans", () => {
     const out = draw(
       { key: "r", text: "abcd", spans: [{ text: "ab" }, { text: "cd", style: { bold: true } }] },
@@ -132,5 +148,14 @@ describe("TranscriptRowRenderer", () => {
       { theme: deriveTheme(darkTheme, 0), selectionRange: { start: 1, end: 3 } },
     );
     expect(out).toContain(`${ESC}[7m`);
+  });
+
+  it("avoids stacking SGR dim on top of truecolor dim grey, keeping SGR dim only under NO_COLOR", () => {
+    const colored = draw({ key: "d", text: "secondary", color: "dim" }, { theme: darkTheme });
+    expect(colored).toContain(fg(darkTheme.colors.dim));
+    expect(colored).not.toContain(`${ESC}[2m`);
+
+    const noColor = draw({ key: "d", text: "secondary", color: "dim" }, { theme: deriveTheme(darkTheme, 0) });
+    expect(noColor).toContain(`${ESC}[2m`);
   });
 });

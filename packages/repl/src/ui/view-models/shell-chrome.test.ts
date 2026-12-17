@@ -14,6 +14,7 @@ import {
   formatShellTokens,
   hintAtColumn,
   hintKeyEvent,
+  shouldOmitTopBarTitleForStickyHeader,
   tildePath,
   truncateTopBarTitle,
 } from "./shell-chrome.js";
@@ -40,6 +41,33 @@ describe("formatShellTokens", () => {
 describe("buildContextUsageView", () => {
   it("shows the window when a budget is known", () => {
     expect(buildContextUsageView(status(usage(41_000)))).toEqual({ current: "41k", window: "1.0M", worker: false });
+  });
+
+  it("sets warning and critical tones at 70% and 90% context utilization", () => {
+    expect(buildContextUsageView(status(usage(720_000)))).toEqual({
+      current: "720k",
+      window: "1.0M",
+      worker: false,
+      tone: "warning",
+    });
+    expect(buildContextUsageView(status(usage(910_000)))).toEqual({
+      current: "910k",
+      window: "1.0M",
+      worker: false,
+      tone: "critical",
+    });
+  });
+
+  it("uses custom cycleFocusKey label in transcript panel hints", () => {
+    const hints = transcriptHintKeys({ canFocusPanel: true, cycleFocusKey: "ctrl+tab" });
+    expect(hints).toContainEqual({ key: "Ctrl+Tab", label: "panel" });
+  });
+
+  it("omits TopBar title when sticky query header already shows the same prompt", () => {
+    expect(shouldOmitTopBarTitleForStickyHeader("请你跑一个后台的bash，120s之后自动结束", "❯ 请你跑一个后台的bash，120s之后自动结束，然后在后台…")).toBe(true);
+    expect(shouldOmitTopBarTitleForStickyHeader("请你跑一个后台的bash…", "❯ 请你跑一个后台的bash，120s之后自动结束")).toBe(true);
+    expect(shouldOmitTopBarTitleForStickyHeader("Auth refactor", "❯ Now check the payment flow")).toBe(false);
+    expect(shouldOmitTopBarTitleForStickyHeader("Auth refactor", undefined)).toBe(false);
   });
 
   it("marks a live worker's own window", () => {
@@ -266,19 +294,48 @@ describe("transcriptModeHintKeys", () => {
 });
 
 describe("panelHintKeys", () => {
-  it("offers open and stop only for a row that has them", () => {
+  it("offers open and stop only for a row that has them, plus sessions and new", () => {
     expect(panelHintKeys({ openable: true, stoppable: true })).toEqual([
       { key: "↑↓", label: "select" },
       { key: "Enter", label: "open" },
       { key: "x", label: "stop" },
+      { key: "s", label: "sessions" },
       { key: "n", label: "new" },
       { key: "Esc", label: "input" },
     ]);
     expect(panelHintKeys({ openable: false, stoppable: false })).toEqual([
       { key: "↑↓", label: "select" },
+      { key: "s", label: "sessions" },
       { key: "n", label: "new" },
       { key: "Esc", label: "input" },
     ]);
+    expect(panelHintKeys({ openable: false, stoppable: false, toggleable: true, clearable: true })).toEqual([
+      { key: "↑↓", label: "select" },
+      { key: "Enter", label: "toggle" },
+      { key: "c", label: "clear done" },
+      { key: "s", label: "sessions" },
+      { key: "n", label: "new" },
+      { key: "Esc", label: "input" },
+    ]);
+  });
+
+  it("exposes Ctrl+P panel shortcut in composer hints (idle and running) and Tab:panel in transcript hints when panel is visible", () => {
+    const bind = (id: string) => ({
+      submitInput: "enter",
+      togglePermissionMode: "Shift+tab",
+      interrupt: "Ctrl+c",
+      toggleTranscriptMode: "Ctrl+o",
+      toggleSessions: "Ctrl+\\",
+      toggleTaskPanel: "Ctrl+p",
+      cycleFocus: "tab",
+      showHelp: "?",
+    })[id];
+    expect(composerHintKeys({ running: true, binding: bind, canFocusPanel: true }))
+      .toContainEqual({ key: "Ctrl+P", label: "panel" });
+    expect(composerHintKeys({ running: false, binding: bind, canFocusTranscript: true, canFocusPanel: true }))
+      .toContainEqual({ key: "Ctrl+P", label: "panel" });
+    expect(transcriptHintKeys({ canFocusPanel: true }))
+      .toContainEqual({ key: "Tab", label: "panel" });
   });
 });
 

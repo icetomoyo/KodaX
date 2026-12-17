@@ -158,7 +158,7 @@ export interface TranscriptRow {
    * A full-width background: diff rows, and the band behind a user message.
    * Resolved to theme colors by the row renderer.
    */
-  bg?: "diffAdd" | "diffRemove" | "band";
+  bg?: "diffAdd" | "diffRemove" | "band" | "userBand";
   /** Drawn in the indent before the text, such as the `❯` of a user message; not part of `text`. */
   marker?: TranscriptSpan;
   /** Dim note at the right edge, such as a time; not part of `text`. */
@@ -290,8 +290,10 @@ function normalizeManagedLiveActivityLabel(label: string | undefined, workerTitl
     .trim();
 }
 
-// Grey, so the user's own messages never read as the selection (blue `❯` on a band).
-const USER_MARKER: TranscriptSpan = { text: "❯ ", style: { color: "dim" } };
+// Bright bold `❯ ` on the lead row and a dim vertical rail on wrapped rows so user queries
+// scan immediately without colliding with the blue `focus` selection marker.
+const USER_MARKER: TranscriptSpan = { text: "❯ ", style: { color: "hi", bold: true } };
+const USER_CONTINUATION_MARKER: TranscriptSpan = { text: "▎ ", style: { color: "dim" } };
 
 /** `13:42`: the time beside a message. */
 function formatClockTime(timestamp: number): string {
@@ -403,10 +405,13 @@ function findActiveRoundStartIndex(items: HistoryItem[]): number {
 }
 
 /** An answer's display text; spans only when markdown styled some of it, so plain answers stay plain rows. */
-function markdownBody(source: string): {
+function markdownBody(source: string, maxTableWidth?: number): {
   text: string; style: { spans?: readonly TranscriptSpan[] }; lineSources: readonly number[];
 } {
-  const { spans, lineSources } = renderMarkdown(stripAnsi(source));
+  const { spans, lineSources } = renderMarkdown(
+    stripAnsi(source),
+    maxTableWidth !== undefined ? { maxTableWidth } : undefined,
+  );
   const text = joinSpans(spans);
   return { text, style: spans.some(span => span.style) ? { spans } : {}, lineSources };
 }
@@ -416,11 +421,11 @@ function pushWrappedRows(
   keyPrefix: string,
   text: string,
   width: number,
-  style: Omit<TranscriptRow, "key" | "text">,
+  style: Omit<TranscriptRow, "key" | "text"> & { continuationMarker?: TranscriptSpan },
   /** Where each logical line starts in the source, when the text was rendered from it. */
   lineSources?: readonly number[],
 ): void {
-  const { spans, marker, aside, ...rowStyle } = style;
+  const { spans, marker, continuationMarker, aside, ...rowStyle } = style;
   // Spans carry their own plain text; a caller's ANSI never reaches them.
   const plainText = spans ? joinSpans(spans) : stripAnsi(text);
   const logicalLines = plainText.split('\n');
@@ -449,7 +454,7 @@ function pushWrappedRows(
       key: `${keyPrefix}-${index}`,
       text: line,
       ...rowStyle,
-      ...(index === 0 ? firstRowExtras : {}),
+      ...(index === 0 ? firstRowExtras : continuationMarker ? { marker: continuationMarker } : {}),
       ...(spans ? { spans: sliceSpans(spans, start, start + line.length) } : {}),
       ...(style.contentOffset !== undefined ? { contentOffset: style.contentOffset
         + (lineSources ? (lineSources[logicalRow] ?? 0) + consumedCharacters : start) } : {}),
@@ -667,8 +672,10 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
         const time = formatClockTime(item.timestamp);
         pushWrappedRows(rows, `${item.id}-body`, userDisplayText, getBodyWidth(viewportWidth, 2) - asideWidth(time), {
           color: "hi",
-          bg: "band",
+          bold: true,
+          bg: "userBand",
           marker: USER_MARKER,
+          continuationMarker: USER_CONTINUATION_MARKER,
           aside: time,
           indent: 2,
           itemId: item.id,
@@ -690,12 +697,13 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
           showAllContent ? item.text : item.compactText ?? item.text
         );
         const time = formatClockTime(item.timestamp);
-        const markdown = markdownBody(displayText);
+        const bodyWidth = getBodyWidth(viewportWidth, 2) - asideWidth(time);
+        const markdown = markdownBody(displayText, bodyWidth);
         pushWrappedRows(
           rows,
           `${item.id}-body`,
           markdown.text,
-          getBodyWidth(viewportWidth, 2) - asideWidth(time),
+          bodyWidth,
           { color: "hi", indent: 2, itemId: item.id, aside: time, ...markdown.style,
             ...(item.compactText === undefined && stripAnsi(displayText) === displayText
               ? { contentOffset: (item.textOffset ?? 0) + item.text.indexOf(displayText) } : {}) },
@@ -1038,8 +1046,9 @@ export function buildTranscriptRows(options: TranscriptBuildOptions): Transcript
       // outside the row text, so committed streamed rows still line up.
       // Rendered like the finalized answer; complete lines mean a marker split
       // across deltas never shows half-rendered.
-      const markdown = markdownBody(visibleStreaming);
-      pushWrappedRows(rows, "streaming-body", markdown.text, getBodyWidth(viewportWidth, 2) - asideWidth("00:00"), {
+      const streamingBodyWidth = getBodyWidth(viewportWidth, 2) - asideWidth("00:00");
+      const markdown = markdownBody(visibleStreaming, streamingBodyWidth);
+      pushWrappedRows(rows, "streaming-body", markdown.text, streamingBodyWidth, {
         color: "hi",
         indent: 2,
         ...markdown.style,

@@ -2,6 +2,7 @@ import React from "react";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { render } from "ink-testing-library";
+import renderToString from "../../tui/substrate/ink/render-to-string.js";
 import {
   Box,
   Text,
@@ -190,5 +191,101 @@ describe("TaskPanel and ShellOutputOverlay", () => {
       </KeypressProvider>,
     );
     expect(missingRender.lastFrame() ?? "").toContain("Output file was cleaned up or is unavailable.");
+  });
+
+  it("folds finished background shells past 3, exposes clickable Clear, and toggles fold row", async () => {
+    const model = buildTaskPanelModel({
+      todos: [],
+      agents: [],
+      backgroundShells: [
+        { id: "r1", command: "live-server", outputFile: "/tmp/r1.log", startedAt: 10_000, status: "running" },
+        { id: "d1", command: "job-1", outputFile: "/tmp/d1.log", startedAt: 1_000, endedAt: 2_000, status: "done" },
+        { id: "d2", command: "job-2", outputFile: "/tmp/d2.log", startedAt: 2_000, endedAt: 3_000, status: "done" },
+        { id: "d3", command: "job-3", outputFile: "/tmp/d3.log", startedAt: 3_000, endedAt: 4_000, status: "done" },
+        { id: "d4", command: "job-4", outputFile: "/tmp/d4.log", startedAt: 4_000, endedAt: 5_000, status: "done" },
+      ],
+      now: 12_000,
+    });
+    const registry = createPointerRegionRegistry();
+    const onClear = vi.fn();
+    const onActivateRow = vi.fn();
+    const chunks: string[] = [];
+    const stdout = Object.assign(new EventEmitter(), {
+      columns: 40,
+      rows: 20,
+      isTTY: true,
+      write: (chunk: string) => {
+        chunks.push(chunk);
+        return true;
+      },
+    }) as unknown as NodeJS.WriteStream;
+    const stdin = Object.assign(new EventEmitter(), {
+      isTTY: true,
+      setRawMode: () => {},
+      ref: () => {},
+      unref: () => {},
+      read: () => null,
+    }) as unknown as NodeJS.ReadStream;
+
+    const instance = renderTui(
+      <PointerRegionProvider value={registry}>
+        <TaskPanel
+          model={model}
+          focused={false}
+          selectedIndex={0}
+          width={36}
+          height={18}
+          onActivateRow={onActivateRow}
+          onClearFinishedShells={onClear}
+        />
+      </PointerRegionProvider>,
+      { stdout, stdin, debug: true },
+    );
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const lines = chunks.join("").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n");
+      const plain = lines.join("\n");
+      expect(plain).toContain("live-server");
+      expect(plain).toContain("Finished 4");
+      expect(plain).toContain("job-4");
+      expect(plain).toContain("job-3");
+      expect(plain).toContain("job-2");
+      expect(plain).not.toContain("job-1");
+      expect(plain).toContain("▸ +1 more finished");
+
+      const clearRow = lines.findIndex((line) => line.includes("Background") && line.includes("Clear"));
+      expect(clearRow).toBeGreaterThanOrEqual(0);
+      registry.targetAt(clearRow + 1, lines[clearRow]!.indexOf("Clear") + 1)?.();
+      expect(onClear).toHaveBeenCalledTimes(1);
+
+      const foldRow = lines.findIndex((line) => line.includes("+1 more finished"));
+      expect(foldRow).toBeGreaterThanOrEqual(0);
+      registry.targetAt(foldRow + 1, lines[foldRow]!.indexOf("+1 more finished") + 1)?.();
+      expect(onActivateRow).toHaveBeenCalledWith(4);
+    } finally {
+      instance.unmount();
+    }
+  });
+
+  it("renders ShellOutputOverlay file link via BEL-terminated OSC 8 without leaking raw ]8;; text", () => {
+    const shell = sampleModel.shells[0]!;
+    const out = renderToString(
+      <KeypressProvider>
+        <ShellOutputOverlay
+          shell={shell}
+          preview={{ exists: true, lines: ["ready"], truncated: false }}
+          scrollOffset={0}
+          width={80}
+          height={12}
+        />
+      </KeypressProvider>,
+      { columns: 80 },
+    );
+    const visible = out
+      .replace(/\x1b\]8;[^\x07]*\x07/g, "")
+      .replace(/\x1b\[[0-9;]*m/g, "");
+    expect(visible).not.toContain("]8;;");
+    expect(out).toContain("\x1b]8;");
   });
 });

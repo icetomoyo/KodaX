@@ -128,7 +128,7 @@ export function SuggestionsDisplay({
           />
         </ClickTarget>
       ))}
-      <Text color={theme.colors.faint} wrap="truncate">
+      <Text color={theme.colors.dim} wrap="truncate">
         {"  "}{KEY_HINT}{position ? `${" ".repeat(hintGap)}${position}` : ""}
       </Text>
     </Box>

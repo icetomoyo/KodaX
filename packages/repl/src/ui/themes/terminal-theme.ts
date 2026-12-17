@@ -41,7 +41,7 @@ export function parseOscBackground(report: string): Rgb | undefined {
 }
 
 const lightColors: ThemeColors = {
-  focus: "#0A7FD0",
+  focus: "#0569B8",
   hi: "#111111",
   text: "#3A3A3A",
   dim: "#6B6B6B",
@@ -49,6 +49,7 @@ const lightColors: ThemeColors = {
   thinking: "#5B6270",
   success: "#1A7F37",
   warning: "#9A6700",
+  warningStrong: "#C2410C",
   error: "#CF222E",
   background: "#FFFFFF",
   inputBackground: "#F3F3F3",
@@ -67,13 +68,22 @@ function shift(rgb: Rgb, delta: number): string {
   return `#${channel(rgb.r)}${channel(rgb.g)}${channel(rgb.b)}`.toUpperCase();
 }
 
+/** Moves each channel independently, keeping the background's base brightness anchored. */
+function shiftRgb(rgb: Rgb, dr: number, dg: number, db: number): string {
+  const channel = (value: number): string =>
+    Math.max(0, Math.min(255, value)).toString(16).padStart(2, "0");
+  return `#${channel(rgb.r + dr)}${channel(rgb.g + dg)}${channel(rgb.b + db)}`.toUpperCase();
+}
+
 function colorsForBackground(base: ThemeColors, background: Rgb): ThemeColors {
   // A band a step away from the terminal background, the same step the design takes (#141414 → #222222).
+  // User queries take a slightly stronger cool-slate tint so they scan immediately in long transcripts.
   const toward = isLight(background) ? -1 : 1;
   return {
     ...(toward < 0 ? lightColors : base),
     background: shift(background, 0),
     band: shift(background, toward * 14),
+    userBand: toward < 0 ? shiftRgb(background, -22, -14, -4) : shiftRgb(background, 16, 26, 40),
     codeBackground: shift(background, toward * 18),
   };
 }
@@ -92,9 +102,11 @@ function sixteenColors(colors: ThemeColors, light: boolean): ThemeColors {
     dim: "gray",
     faint: "gray",
     thinking: "gray",
+    warningStrong: "yellow",
     diffAddBackground: undefined,
     diffRemoveBackground: undefined,
     band: undefined,
+    userBand: undefined,
     codeBackground: undefined,
   };
 }
@@ -102,7 +114,7 @@ function sixteenColors(colors: ThemeColors, light: boolean): ThemeColors {
 /** No colour at all: rows still differ by symbols, bold, dim and inverse. */
 function noColors(colors: ThemeColors): ThemeColors {
   const blank = Object.fromEntries(Object.keys(colors).map(key => [key, ""])) as unknown as ThemeColors;
-  return { ...blank, diffAddBackground: undefined, diffRemoveBackground: undefined, band: undefined, codeBackground: undefined };
+  return { ...blank, diffAddBackground: undefined, diffRemoveBackground: undefined, band: undefined, userBand: undefined, codeBackground: undefined };
 }
 
 export function deriveTheme(base: Theme, level: ColorLevel, background?: Rgb): Theme {

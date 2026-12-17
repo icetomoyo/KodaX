@@ -78,6 +78,7 @@ import {
   buildSessionListModel,
   canQuickReplyTo,
   countOtherPendingSessions,
+  isSessionPreviewFullyVisible,
   sessionListHints,
 } from "./components/session-list-model.js";
 import {
@@ -142,7 +143,8 @@ import {
 import { AutocompleteContextProvider, useAutocompleteContext } from "./hooks/index.js";
 import { hostEffortCommand } from "../commands/host-settings.js";
 import { confirmBackgroundExit } from "../commands/background-command.js";
-import { nearestCycleIndex } from "./shortcuts/GlobalShortcuts.js";
+import { nearestCycleIndex, shortcutChords } from "./shortcuts/GlobalShortcuts.js";
+import { chordMatchesKey } from "./shortcuts/key-layers.js";
 import {
   ToolCallStatus,
   type CreatableHistoryItem,
@@ -413,6 +415,8 @@ import {
   buildTranscriptChromeModel,
   clampTranscriptScrollOffset,
   isTranscriptItemVisible,
+  resolveAdjacentUserQueryItemId,
+  resolveAdjacentUserQueryStartRow,
   resolveStickyQueryHeader,
   resolveTranscriptPageSize,
   resolveTranscriptSearchAnchorItemId,
@@ -450,6 +454,7 @@ import {
   buildComposerLabel,
   buildContextUsageView,
   buildRunMeter,
+  shouldOmitTopBarTitleForStickyHeader,
   composerHintKeys,
   ESC_ARMED_HINTS,
   EXIT_ARMED_HINTS,
@@ -500,6 +505,7 @@ import {
   readLastAssistantReply,
   listBackgroundWork,
   mintInkInputId,
+  isClientRunDetachedError,
   runClientPlaneRound,
   followClientPlaneRun,
   formatRunSummary,
@@ -2355,6 +2361,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const [changelogSection, setChangelogSection] = useState<ChangelogSection | null>(null);
   const [taskAgents, setTaskAgents] = useState<readonly ClientTaskAgent[]>([]);
   const [panelSelection, setPanelSelection] = useState<TaskPanelSelection>({ index: 0 });
+  const [dismissedShellIds, setDismissedShellIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [finishedShellsExpanded, setFinishedShellsExpanded] = useState(false);
   const [taskOverlayOpen, setTaskOverlayOpen] = useState(false);
   const [shellOutputViewer, setShellOutputViewer] = useState<{
     shell: TaskPanelShellRow;
@@ -2374,18 +2382,24 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const [sessionListSelectedIndex, setSessionListSelectedIndex] = useState(0);
   const [sessionListReplyMode, setSessionListReplyMode] = useState(false);
   const [sessionListReplyField, setSessionListReplyField] = useState<LineField>(EMPTY_LINE_FIELD);
+  const [sessionListFilterMode, setSessionListFilterMode] = useState(false);
+  const [sessionListFilterField, setSessionListFilterField] = useState<LineField>(EMPTY_LINE_FIELD);
   const [sessionListFeedback, setSessionListFeedback] = useState<string | undefined>(undefined);
   const [dismissedSuggestionRunId, setDismissedSuggestionRunId] = useState<string | null>(null);
   useEffect(() => {
     setDismissedSuggestionRunId(null);
     setTaskAgents([]);
     setPanelSelection({ index: 0 });
+    setDismissedShellIds(new Set());
+    setFinishedShellsExpanded(false);
     setTaskOverlayOpen(false);
     setShellOutputViewer(null);
     setActorViewer(null);
     setSessionListOpen(false);
     setSessionListReplyMode(false);
     setSessionListReplyField(EMPTY_LINE_FIELD);
+    setSessionListFilterMode(false);
+    setSessionListFilterField(EMPTY_LINE_FIELD);
     setSessionListFeedback(undefined);
   }, [context.sessionId]);
   const [welcomeMenuIndex, setWelcomeMenuIndex] = useState<number | null>(null);
@@ -2504,8 +2518,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       currentProjectRoot,
       showAllProjects: sessionListAllProjects,
       homeDir: homedir(),
+      filterQuery: sessionListFilterField.text,
     }),
-    [hostDocument, context.sessionId, currentProjectRoot, sessionListAllProjects],
+    [hostDocument, context.sessionId, currentProjectRoot, sessionListAllProjects, sessionListFilterField.text],
   );
   useEffect(() => {
     setSessionListSelectedIndex((prev) => {
@@ -2543,8 +2558,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       todos: todoItems,
       agents: taskAgents,
       backgroundShells: clientView?.backgroundShells ?? [],
+      dismissedShellIds,
+      finishedShellsExpanded,
     }),
-    [todoItems, taskAgents, clientView?.backgroundShells],
+    [todoItems, taskAgents, clientView?.backgroundShells, dismissedShellIds, finishedShellsExpanded],
   );
   const panelSelectedIndex = resolveTaskPanelSelection(taskPanelModel.rows, panelSelection);
   const showTaskPanel = !isTranscriptMode && shouldShowRightTaskPanel({
@@ -3549,6 +3566,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const composerLabel = useMemo(() => buildComposerLabel(shellStatus), [shellStatus]);
   const runMeterText = useMemo(() => buildRunMeter(shellStatus), [shellStatus]);
   const selectedPanelRow: TaskPanelRow | undefined = taskPanelModel.rows[panelSelectedIndex];
+  const panelSelectedToggleable = selectedPanelRow?.kind === "shell_fold";
   const panelSelectedOpenable = selectedPanelRow?.kind === "shell" || selectedPanelRow?.kind === "agent";
   const panelSelectedStoppable = (selectedPanelRow?.kind === "shell" && selectedPanelRow.status === "running")
     || (selectedPanelRow?.kind === "agent" && selectedPanelRow.state === "running");
@@ -4125,6 +4143,26 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     const targetOffset = Math.max(0, effectiveTranscriptScrollHeight - baseTranscriptViewportRows - startRow);
     scrollTranscriptTo(targetOffset);
   }, [baseTranscriptViewportRows, effectiveTranscriptScrollHeight, scrollTranscriptTo]);
+  const jumpToUserQueryByScroll = useCallback((direction: "prev" | "next"): boolean => {
+    const startRow = resolveAdjacentUserQueryStartRow({
+      items: currentSurfaceItems,
+      renderModel: activeTranscriptRenderModel,
+      scrollHeight: effectiveTranscriptScrollHeight,
+      scrollOffset: historyScrollOffset,
+      baseViewportHeight: baseTranscriptViewportRows,
+      direction,
+    });
+    if (startRow === undefined) return false;
+    jumpToStickyQuery(startRow);
+    return true;
+  }, [
+    activeTranscriptRenderModel,
+    baseTranscriptViewportRows,
+    currentSurfaceItems,
+    effectiveTranscriptScrollHeight,
+    historyScrollOffset,
+    jumpToStickyQuery,
+  ]);
   const resolveOwnedTranscriptWindow = useCallback((window: ScrollBoxWindow) => (
     resolveTranscriptOwnedWindowGeometry({
       window,
@@ -5028,6 +5066,32 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   // Issue 116: generation counter to discard results from stale (interrupted) rounds.
   // Incremented on each prompt submission; checked after await to detect supersession.
   const promptGenerationRef = useRef(0);
+  const clientRunDetachControllerRef = useRef<AbortController | null>(null);
+  const sessionSwitchRequestRef = useRef(0);
+  const switchHostSessionRef = useRef<(id: string) => Promise<void>>(async () => undefined);
+  const createHostSessionRef = useRef<() => Promise<void>>(async () => undefined);
+  const createClientRunDetachSignal = (): AbortSignal => {
+    const controller = new AbortController();
+    clientRunDetachControllerRef.current = controller;
+    return controller.signal;
+  };
+  const detachActiveClientRun = (): void => {
+    promptGenerationRef.current += 1;
+    const detachController = clientRunDetachControllerRef.current;
+    clientRunDetachControllerRef.current = null;
+    detachController?.abort();
+    followedStopRef.current = undefined;
+    observedStopRef.current = undefined;
+    runtimeStopRef.current = undefined;
+    setPendingClientEcho(undefined);
+    setCanQueueFollowUps(false);
+    setIsLoading(false);
+    stopStreaming();
+    clearResponse();
+    clearThinkingContent();
+    clearChildActivityRecords();
+    setCurrentTool(undefined);
+  };
 
   const queueInterruptedPersistence = useCallback(() => {
     if (interruptPersistenceQueuedRef.current) {
@@ -5535,6 +5599,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         clearTranscriptMouseSelection();
       },
       cycleTranscriptSelection,
+      jumpUserQuery: (direction) => {
+        const nextUserId = resolveAdjacentUserQueryItemId(currentSurfaceItems, selectedTranscriptItemId, direction);
+        if (nextUserId) selectTranscriptItem(nextUserId);
+      },
       copySelectedTranscriptText: () => {
         void copySelectedTranscriptText();
       },
@@ -5683,8 +5751,25 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     };
   }, [activeActorPath, options.clientPlane, context.sessionId]);
 
+  const clearFinishedShells = useCallback(() => {
+    const finishedIds = (clientView?.backgroundShells ?? [])
+      .filter((shell) => (shell.status ?? "running") !== "running")
+      .map((shell) => shell.id);
+    if (finishedIds.length === 0) return;
+    setDismissedShellIds((prev) => {
+      const next = new Set(prev);
+      for (const id of finishedIds) next.add(id);
+      return next;
+    });
+    setFinishedShellsExpanded(false);
+  }, [clientView?.backgroundShells]);
+
   const openTaskPanelRow = useCallback((row: TaskPanelRow | undefined) => {
     if (!row) return;
+    if (row.kind === "shell_fold") {
+      setFinishedShellsExpanded((prev) => !prev);
+      return;
+    }
     if (row.kind === "shell") {
       const preview = readShellOutputPreview(row.outputFile);
       const bodyRows = shellOutputBodyRows(terminalRows);
@@ -5766,9 +5851,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     scope: "global",
     entries: [
       { keys: [{ key: "escape" }], enabled: regionHasFocus, run: stepBackOnEscape },
-      { keys: [{ key: "tab" }], enabled: regionHasFocus, run: cycleFocus },
+      { keys: shortcutChords("cycleFocus"), enabled: regionHasFocus, run: cycleFocus },
+      { keys: [{ key: "up", meta: true }], enabled: regionHasFocus && hasTranscript, run: () => jumpToUserQueryByScroll("prev") },
+      { keys: [{ key: "down", meta: true }], enabled: regionHasFocus && hasTranscript, run: () => jumpToUserQueryByScroll("next") },
       {
         keys: [{ key: "pageup" }, { key: "pagedown" }, { key: "home", ctrl: true }, { key: "end", ctrl: true }],
+        enabled: !isPanelFocused,
         run: handleTranscriptKeyboard,
       },
     ],
@@ -5778,6 +5866,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       binding: resolveShortcutBindingLabel,
       steerKey,
       canFocusTranscript: transcriptOwnsViewport && rendererMode === "owned" && (selectableTranscriptItemIds.length > 0 || showTaskPanel),
+      canFocusPanel: showTaskPanel,
       queued: displayPendingInputs.length > 0 && isInputEmpty,
     }),
   });
@@ -5791,6 +5880,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       hasDiff: selectedHasDiff,
       canFork: canActOnSelectedTurn,
       canRewind: canActOnSelectedTurn,
+      canFocusPanel: showTaskPanel,
+      cycleFocusKey: resolveShortcutBindingLabel("cycleFocus"),
     }),
     otherwise: (key) => {
       const action = resolveFocusedTranscriptKeyAction(key, {
@@ -5818,6 +5909,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         case "select-next":
           cycleTranscriptSelection("next");
           return true;
+        case "jump-prev-user":
+        case "jump-next-user": {
+          const nextUserId = resolveAdjacentUserQueryItemId(
+            currentSurfaceItems,
+            selectedTranscriptItemId,
+            action.kind === "jump-prev-user" ? "prev" : "next",
+          );
+          if (nextUserId) selectTranscriptItem(nextUserId);
+          return true;
+        }
         case "scroll-page-up":
           scrollSurfaceBy(reviewPageSize);
           return true;
@@ -5850,29 +5951,69 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     },
   } : undefined);
 
+  // Shared navigation and row actions for docked TaskPanel and fullscreen TaskPanelOverlay.
+  const handleTaskPanelCommonKey = (key: KeyInfo, viewport: number): boolean => {
+    const listKey = resolveListKey(key);
+    if (listKey && listKey.type !== "close") {
+      const rows = taskPanelModel.rows;
+      setPanelSelection((prev) => {
+        const current = resolveTaskPanelSelection(rows, prev);
+        const next = reduceListScroll({ count: rows.length, viewport, offset: 0, selected: current }, listKey);
+        return moveTaskPanelSelection(rows, prev, (next.selected ?? current) - current);
+      });
+      return true;
+    }
+    if (key.name === "return" || key.name === "enter" || (key.name === "space" && panelSelectedToggleable)) {
+      openTaskPanelRow(taskPanelModel.rows[panelSelectedIndex]);
+      return true;
+    }
+    if (key.sequence === "x" && !key.ctrl && !key.meta) {
+      stopTaskPanelRow(taskPanelModel.rows[panelSelectedIndex]);
+      return true;
+    }
+    if (key.sequence === "c" && !key.ctrl && !key.meta && taskPanelModel.finishedShellCount > 0) {
+      clearFinishedShells();
+      return true;
+    }
+    return false;
+  };
+
   // Task-panel-focus keyboard actions (FEATURE_324 U12).
   useKeyLayer(isPanelFocused && !isSideChatOpen ? {
     scope: "panel",
-    hints: panelHintKeys({ openable: panelSelectedOpenable, stoppable: panelSelectedStoppable }),
+    hints: panelHintKeys({
+      openable: panelSelectedOpenable,
+      stoppable: panelSelectedStoppable,
+      toggleable: panelSelectedToggleable,
+      clearable: taskPanelModel.finishedShellCount > 0,
+    }),
     otherwise: (key) => {
-      if (key.name === "up" || key.sequence === "k") {
-        setPanelSelection((prev) => moveTaskPanelSelection(taskPanelModel.rows, prev, -1));
+      // Pointer wheel belongs to the region under the cursor (FEATURE_333 V03): never steal transcript wheel.
+      if (key.mouse && (key.name === "wheelup" || key.name === "wheeldown")) {
+        const pointerRegion = resolvePointerRegion(pointerRegions.regions(), key.mouse.row, key.mouse.column);
+        if (pointerRegion !== "panel") return false;
+      }
+      const listKey = resolveListKey(key);
+      if (listKey?.type === "close") {
+        setFocusRegion("composer");
         return true;
       }
-      if (key.name === "down" || key.sequence === "j") {
-        setPanelSelection((prev) => moveTaskPanelSelection(taskPanelModel.rows, prev, 1));
-        return true;
-      }
-      if (key.name === "return" || key.name === "enter") {
-        openTaskPanelRow(taskPanelModel.rows[panelSelectedIndex]);
-        return true;
-      }
-      if (key.sequence === "x" && !key.ctrl && !key.meta) {
-        stopTaskPanelRow(taskPanelModel.rows[panelSelectedIndex]);
+      const viewport = Math.max(1, terminalRows - (showTopBar ? 3 : 2));
+      if (handleTaskPanelCommonKey(key, viewport)) return true;
+      if (key.sequence === "s" && !key.ctrl && !key.meta) {
+        toggleSessionList();
         return true;
       }
       if (key.sequence === "n" && !key.ctrl && !key.meta) {
         startNewSession();
+        return true;
+      }
+      // Typing in the panel hands text back to the composer, matching transcript focus.
+      const typed = key.sequence.length > 0 && (key.isPasted || (key.insertable && !key.ctrl && !key.meta && !/[\u0000-\u001f\u007f]/.test(key.sequence)));
+      if (typed) {
+        setFocusRegion("composer");
+        setInputText((prev) => prev + key.sequence);
+        setSideDraftRestore((n) => n + 1);
         return true;
       }
       return false;
@@ -5883,6 +6024,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     setSessionListOpen(false);
     setSessionListReplyMode(false);
     setSessionListReplyField(EMPTY_LINE_FIELD);
+    setSessionListFilterMode(false);
+    setSessionListFilterField(EMPTY_LINE_FIELD);
     setSessionListFeedback(undefined);
   };
   // Actions a key and a click share (FEATURE_333 V10).
@@ -5890,11 +6033,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     if (hasInteractionSurface) return;
     setFocusRegion("composer");
     if (options.clientPlane?.observeHost) {
-      const openingOverSide = isSideChatOpen;
-      if (openingOverSide) closeSide();
-      setSessionListOpen((prev) => (openingOverSide ? true : !prev));
+      const openingOverOther = isSideChatOpen || taskOverlayOpen;
+      if (isSideChatOpen) closeSide();
+      if (taskOverlayOpen) setTaskOverlayOpen(false);
+      setSessionListOpen((prev) => (openingOverOther ? true : !prev));
       setSessionListReplyMode(false);
       setSessionListReplyField(EMPTY_LINE_FIELD);
+      setSessionListFilterMode(false);
+      setSessionListFilterField(EMPTY_LINE_FIELD);
       setSessionListFeedback(undefined);
     } else {
       triggerSlashActionRef.current("/sessions");
@@ -5902,18 +6048,48 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   };
   const startNewSession = () => {
     if (hasInteractionSurface) return;
+    const canSwitchMidRun = Boolean(options.clientPlane && options.sessionCommands);
+    if (isLoading && !canSwitchMidRun) return;
     closeSessionList();
+    setTaskOverlayOpen(false);
     if (isSideChatOpen) closeSide();
     setFocusRegion("composer");
+    if (isLoading && canSwitchMidRun) {
+      void createHostSessionRef.current().catch((err: unknown) => {
+        addHistoryItem({ type: "error", text: `Failed to start new session: ${err instanceof Error ? err.message : String(err)}` });
+      });
+      return;
+    }
     triggerSlashActionRef.current("/new");
+  };
+  const toggleTaskPanel = () => {
+    if (hasInteractionSurface) return;
+    if (showTaskPanel) {
+      if (focusedRegion === "transcript") {
+        setTranscriptDisplayState((prev) => setTranscriptSelectedItem(prev, undefined));
+      }
+      setFocusRegion((prev) => (prev === "panel" ? "composer" : "panel"));
+      return;
+    }
+    if (!taskOverlayOpen) {
+      closeSessionList();
+      if (isSideChatOpen) closeSide();
+    }
+    setTaskOverlayOpen((prev) => !prev);
   };
   const openSessionListRow = (index: number) => {
     if (hasInteractionSurface) return;
     const selected = sessionListModel.rows[index];
     closeSessionList();
-    if (selected && !selected.isCurrent) {
-      triggerSlashActionRef.current(`/resume ${selected.session.id}`);
+    if (!selected || selected.isCurrent) return;
+    if (options.clientPlane && options.sessionCommands?.read) {
+      void switchHostSessionRef.current(selected.session.id).catch((err: unknown) => {
+        addHistoryItem({ type: "error", text: `Failed to switch session: ${err instanceof Error ? err.message : String(err)}` });
+      });
+      return;
     }
+    if (isLoading) return;
+    triggerSlashActionRef.current(`/resume ${selected.session.id}`);
   };
   const activateTaskPanelRow = (rowIndex: number) => {
     if (hasInteractionSurface) return;
@@ -5953,36 +6129,32 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     modal: true,
     hints: [
       { key: "↑↓", label: "select" },
-      ...(panelSelectedOpenable ? [{ key: "Enter", label: "open" }] : []),
+      ...(panelSelectedToggleable ? [{ key: "Enter", label: "toggle" }] : panelSelectedOpenable ? [{ key: "Enter", label: "open" }] : []),
       ...(panelSelectedStoppable ? [{ key: "x", label: "stop" }] : []),
+      ...(taskPanelModel.finishedShellCount > 0 ? [{ key: "c", label: "clear done" }] : []),
       { key: "Esc", label: "close" },
     ],
     otherwise: (key) => {
       const listKey = resolveListKey(key);
-      if (listKey?.type === "close") {
+      const isToggleKey = shortcutChords("toggleTaskPanel").some((chord) => chordMatchesKey(chord, key));
+      if (listKey?.type === "close" || isToggleKey) {
         setTaskOverlayOpen(false);
         return true;
       }
-      if (listKey) {
-        const rows = taskPanelModel.rows;
-        setPanelSelection((prev) => {
-          const current = resolveTaskPanelSelection(rows, prev);
-          const next = reduceListScroll({ count: rows.length, viewport: overlayListRows, offset: 0, selected: current }, listKey);
-          return moveTaskPanelSelection(rows, prev, (next.selected ?? current) - current);
-        });
-        return true;
-      }
-      if (key.name === "return" || key.name === "enter") {
-        openTaskPanelRow(taskPanelModel.rows[panelSelectedIndex]);
-        return true;
-      }
-      if (key.sequence === "x" && !key.ctrl && !key.meta) {
-        stopTaskPanelRow(taskPanelModel.rows[panelSelectedIndex]);
-        return true;
-      }
+      handleTaskPanelCommonKey(key, overlayListRows);
       return true;
     },
   } : undefined);
+
+  const sessionListPaneWidth = useRendererViewportShell ? mainPaneWidth : terminalWidth;
+  const sessionListPaneHeight = useRendererViewportShell ? Math.max(1, terminalRows - (showTopBar ? 1 : 0)) : terminalRows;
+  const selectedSessionPreviewVisible = isSessionPreviewFullyVisible({
+    item: sessionListModel.rows[sessionListSelectedIndex],
+    width: sessionListPaneWidth,
+    height: sessionListPaneHeight,
+    showFilterRow: sessionListFilterMode || sessionListFilterField.text.length > 0,
+    hasFeedbackNotice: Boolean(sessionListFeedback),
+  });
 
   // Session List keyboard handler (Ctrl+\ / Ctrl+G, FEATURE_324 U17).
   useKeyLayer(isSessionListOpen ? {
@@ -5992,12 +6164,15 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     hints: sessionListHints({
       selected: sessionListModel.rows[sessionListSelectedIndex],
       replyMode: sessionListReplyMode,
+      filterMode: sessionListFilterMode,
+      filterQuery: sessionListFilterField.text,
+      previewFullyVisible: selectedSessionPreviewVisible,
       showAllProjects: sessionListModel.showAllProjects,
       currentSessionTitle: clientView?.session.title,
     }),
     otherwise: (key) => {
       const selected = sessionListModel.rows[sessionListSelectedIndex];
-      const canQuickReply = canQuickReplyTo(selected);
+      const canQuickReply = selectedSessionPreviewVisible && canQuickReplyTo(selected);
 
       if (sessionListReplyMode) {
         if (key.name === "escape") {
@@ -6027,10 +6202,35 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         return true;
       }
 
+      if (sessionListFilterMode) {
+        if (key.name === "escape") {
+          setSessionListFilterMode(false);
+          setSessionListFilterField(EMPTY_LINE_FIELD);
+          setSessionListSelectedIndex(0);
+          return true;
+        }
+        if (key.name === "return" || key.name === "enter") {
+          setSessionListFilterMode(false);
+          return true;
+        }
+        setSessionListFilterField((prev) => editLineField(prev, key) ?? prev);
+        setSessionListSelectedIndex(0);
+        return true;
+      }
+
+      if (key.sequence === "/" && !key.ctrl && !key.meta) {
+        setSessionListFilterMode(true);
+        return true;
+      }
+
       const listKey = resolveListKey(key);
       if (listKey?.type === "close" || (key.ctrl && (key.name === "g" || key.sequence === "\x1c"))) {
-        setSessionListOpen(false);
-        setSessionListFeedback(undefined);
+        if (key.name === "escape" && sessionListFilterField.text.length > 0) {
+          setSessionListFilterField(EMPTY_LINE_FIELD);
+          setSessionListSelectedIndex(0);
+          return true;
+        }
+        closeSessionList();
         return true;
       }
       if (listKey) {
@@ -6058,12 +6258,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         setSessionListReplyField(EMPTY_LINE_FIELD);
         return true;
       }
-      // Decision 16 safety guard: direct numeric approval only when preview shows concrete actions.
+      // Decision 16 safety guard: direct numeric approval only when full preview fits in view.
       if (
         key.sequence
         && /^[1-9]$/.test(key.sequence)
         && !key.ctrl
         && !key.meta
+        && selectedSessionPreviewVisible
         && selected?.interactionPreview
         && options.clientPlane?.respondInteraction
       ) {
@@ -6128,6 +6329,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     hints: [
       { key: "↑↓", label: "scroll" },
       { key: "r", label: "refresh" },
+      { key: "c", label: "copy path" },
       ...(shellOutputViewer?.shell.status === "running" ? [{ key: "x", label: "stop" }] : []),
       { key: "Esc", label: "back" },
     ],
@@ -6145,6 +6347,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           ...prev,
           scrollOffset: reduceListScroll({ count: lineCount, viewport: bodyRows, offset: prev.scrollOffset }, listKey).offset,
         } : null);
+        return true;
+      }
+      if (key.sequence === "c" && !key.ctrl && !key.meta) {
+        void copyTextToClipboard(shellOutputViewer.shell.outputFile, { terminalWrite: writeTerminal })
+          .then(() => showClipboardNotice("Copied output file path"))
+          .catch((error: unknown) => showClipboardNotice(buildClipboardFailureNotice("Copy failed", error), "warning"));
         return true;
       }
       if (key.sequence === "r" && !key.ctrl && !key.meta) {
@@ -7861,37 +8069,56 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       : context.messages,
     inputArtifacts?: readonly KodaXInputArtifact[],
     originalPrompt = prompt,
+    submission?: { readonly sessionId: string; readonly detachSignal?: AbortSignal },
   ): Promise<KodaXResult> => {
     // FEATURE_298 T17 — client plane: the round travels the Host input/run
     // faces and display comes from the live session view, so none of the
     // in-process event/run-option assembly below applies.
     if (options.clientPlane) {
-      await settingsWriteRef.current;
-      await ensureClientObservation();
+      const targetSessionId = submission?.sessionId ?? context.sessionId;
+      const targetDetachSignal = submission?.detachSignal ?? createClientRunDetachSignal();
+      const stillViewingTarget = (): boolean => !targetDetachSignal.aborted && context.sessionId === targetSessionId;
+      const scopedStopCallbacks: RuntimeStopCallbacks = {
+        onStopControl: (control) => {
+          if (!stillViewingTarget()) return;
+          runtimeStopCallbacks.onStopControl?.(control);
+        },
+        onStopState: (state, detail) => {
+          if (!stillViewingTarget()) return;
+          runtimeStopCallbacks.onStopState?.(state, detail);
+        },
+      };
+      if (stillViewingTarget()) {
+        await settingsWriteRef.current;
+        await ensureClientObservation();
+      }
       if (opts.toolInvocation) {
         const plane = options.clientPlane;
-        const started = await plane.executeTool({ sessionId: context.sessionId,
+        const started = await plane.executeTool({ sessionId: targetSessionId,
           inputId: mintInkInputId(), ...opts.toolInvocation, rawInput: originalPrompt });
-        return followClientPlaneRun({ plane, sessionId: context.sessionId, runId: started.runId,
-          abortSignal: getSignal(), ...runtimeStopCallbacks, onRunSettled: noteRunSettled,
-          getDisplayedRunId: () => clientViewRef.current?.session.id === context.sessionId
+        return followClientPlaneRun({ plane, sessionId: targetSessionId, runId: started.runId,
+          abortSignal: getSignal(), detachSignal: targetDetachSignal,
+          ...scopedStopCallbacks, onRunSettled: noteRunSettled,
+          getDisplayedRunId: () => clientViewRef.current?.session.id === targetSessionId
             ? viewRunsActive(clientViewRef.current) : undefined });
       }
       let echoedInputId: string | undefined;
       try {
         return await runClientPlaneRound({
-          ...runtimeStopCallbacks,
+          ...scopedStopCallbacks,
           plane: options.clientPlane,
           submit: clientInputQueue ? (input) => clientInputQueue.submit(input, originalPrompt) : undefined,
-          sessionId: context.sessionId,
+          sessionId: targetSessionId,
           prompt,
           abortSignal: getSignal(),
-          getDisplayedRunId: () => clientViewRef.current?.session.id === context.sessionId
+          detachSignal: targetDetachSignal,
+          getDisplayedRunId: () => clientViewRef.current?.session.id === targetSessionId
             ? viewRunsActive(clientViewRef.current) : undefined,
           onRunSettled: noteRunSettled,
           onSubmitting: (input) => {
+            if (!stillViewingTarget()) return;
             echoedInputId = input.inputId;
-            setPendingClientEcho({ sessionId: context.sessionId, ...input });
+            setPendingClientEcho({ sessionId: targetSessionId, ...input });
           },
           ...(inputArtifacts !== undefined && inputArtifacts.length > 0
             ? { inputArtifacts }
@@ -8603,20 +8830,26 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         },
       });
     } finally {
-      setCanQueueFollowUps(false);
+      if (promptGenerationRef.current === sequenceGeneration) {
+        setCanQueueFollowUps(false);
+      }
     }
   }, [peekPendingInputDelivery, recordCompletedAgentRound, shiftPendingInput, stageQueuedPrompt]);
 
-  const refreshHostSession = async (id: string): Promise<void> => {
+  const refreshHostSession = async (
+    id: string,
+    transition?: { readonly beforeApply?: () => void; readonly shouldApply?: () => boolean },
+  ): Promise<void> => {
     try { await settingsWriteRef.current; }
     catch (error: unknown) {
       emitKodaXDiagnostic({ source: 'repl:settings', level: 'warn',
         message: 'Previous settings write failed; reading the selected Session from Host.', detail: String(error) });
     }
-    const changedSession = id !== context.sessionId;
     if (!options.sessionCommands?.read) {
       const stored = await storage.load(id);
       if (!stored) throw new Error(`Session not found: ${id}`);
+      if (transition?.shouldApply && !transition.shouldApply()) return;
+      transition?.beforeApply?.();
       context.messages = stored.messages;
       context.uiHistory = normalizePersistedUiHistory(stored.uiHistory);
       context.lineage = stored.lineage;
@@ -8640,7 +8873,12 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       teamModeHandle?.writer.update({ sessionId: id });
       return;
     }
+    // Phase 1: load target session first so a failure leaves the current session's stop handle intact.
     const loaded = await readClientSession(options.sessionCommands!, id);
+    if (transition?.shouldApply && !transition.shouldApply()) return;
+    const changedSession = id !== context.sessionId;
+    // Phase 2: target is ready — detach any active client run and commit switch atomically.
+    transition?.beforeApply?.();
     applyClientSessionMetadata(context, loaded.session);
     applyInteractiveRuntimeInfo(context.runtimeInfo!);
     settingsSelectionRef.current = { sessionId: id, patch: {} };
@@ -8653,8 +8891,67 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     if (changedSession) { promptBrowse.reset(); clearUIHistory(); }
     setTodoItems([]);
     getActivePasteStore()?.reset();
+    setDismissedShellIds(new Set());
+    setFinishedShellsExpanded(false);
     setSessionId(id);
     teamModeHandle?.writer.update({ sessionId: id });
+  };
+  switchHostSessionRef.current = async (id: string) => {
+    if (!options.clientPlane || !options.sessionCommands?.read) return;
+    if (!enforceSessionTransitionGuard(currentConfigRef.current, 'Resuming a saved session', logSessionTransitionGuard)) return;
+    const reqSeq = ++sessionSwitchRequestRef.current;
+    await refreshHostSession(id, {
+      shouldApply: () => sessionSwitchRequestRef.current === reqSeq,
+      beforeApply: detachActiveClientRun,
+    });
+  };
+  createHostSessionRef.current = async () => {
+    if (!options.clientPlane || !options.sessionCommands) return;
+    const reqSeq = ++sessionSwitchRequestRef.current;
+    // Phase 1: create and configure the new session BEFORE detaching, so failures keep the running session stoppable.
+    const runtime = await newSessionRuntime(undefined, context.runtimeInfo, startupRuntimeInfo);
+    const nextSessionId = await options.sessionCommands.create({
+      title: '',
+      gitRoot: runtime.workspaceRoot ?? undefined,
+      projectPath: runtime.executionCwd ?? runtime.workspaceRoot ?? process.cwd(),
+      surface: 'repl',
+    });
+    await options.clientPlane.updateSettings?.(
+      nextSessionId,
+      clientSessionSettings(currentConfigRef.current, options.maxIter),
+    );
+    if (sessionSwitchRequestRef.current !== reqSeq) return;
+    // Phase 2: target session is ready — detach active run and switch atomically.
+    detachActiveClientRun();
+    const now = new Date().toISOString();
+    context.sessionId = nextSessionId;
+    context.title = '';
+    context.uiHistory = [];
+    context.contextTokenSnapshot = undefined;
+    context.lineage = undefined;
+    context.artifactLedger = undefined;
+    context.extensionState = undefined;
+    context.extensionRecords = undefined;
+    context.extensionStateDirty = false;
+    context.extensionRecordsDirty = false;
+    context.sessionSnapshotDirty = false;
+    persistedUiHistoryRef.current = [];
+    context.createdAt = now;
+    context.lastAccessed = now;
+    applyInteractiveRuntimeInfo(runtime);
+    currentOptionsRef.current.session = {
+      ...currentOptionsRef.current.session,
+      id: nextSessionId,
+    };
+    setLiveTokenCount(null);
+    promptBrowse.reset();
+    clearUIHistory();
+    setTodoItems([]);
+    setDismissedShellIds(new Set());
+    setFinishedShellsExpanded(false);
+    getActivePasteStore()?.reset();
+    setSessionId(nextSessionId);
+    teamModeHandle?.writer.update({ sessionId: nextSessionId });
   };
 
   /**
@@ -9160,6 +9457,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         return;
       }
       if (/^\/tasks(?:\s|$)/i.test(fullText.trim())) {
+        closeSessionList();
+        if (isSideChatOpen) closeSide();
         setTaskOverlayOpen(true);
         setInputText("");
         setIsInputEmpty(true);
@@ -9402,7 +9701,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       userInterruptedRef.current = false;
       interruptPersistenceQueuedRef.current = false;
       // Issue 116: bump generation so stale round completions are discarded
-      ++promptGenerationRef.current;
+      const submitGeneration = ++promptGenerationRef.current;
+      const submittedSessionId = context.sessionId;
+      const submittedExecutionCwd = currentOptionsRef.current.context?.executionCwd ?? process.cwd();
+      const submittedDetachSignal = options.clientPlane ? createClientRunDetachSignal() : undefined;
       setManagedTaskStatus(null);
       setWorkflowBuilderMessage(null);
       managedTaskStatusRef.current = null;
@@ -9430,6 +9732,60 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       // This ensures user message is rendered before command output
       // 50ms is enough for React to batch and render state updates in Ink
       await new Promise((resolve) => setTimeout(resolve, 50));
+      if (promptGenerationRef.current !== submitGeneration || context.sessionId !== submittedSessionId) {
+        const trimmedPrompt = fullText.trim();
+        if (options.clientPlane && trimmedPrompt.startsWith('!')) {
+          const shellCommand = trimmedPrompt.slice(1).trim();
+          if (shellCommand) {
+            await runAgentRound(
+              { ...currentOptionsRef.current, toolInvocation: { name: 'bash', input: { command: shellCommand } } },
+              trimmedPrompt,
+              [],
+              undefined,
+              trimmedPrompt,
+              { sessionId: submittedSessionId, detachSignal: submittedDetachSignal },
+            ).catch((err: unknown) => {
+              if (!isClientRunDetachedError(err)) {
+                emitKodaXDiagnostic({
+                  source: 'repl:submit',
+                  level: 'warn',
+                  message: `Detached shell delivery to session ${submittedSessionId} failed.`,
+                  detail: err,
+                });
+              }
+            });
+          }
+          return;
+        }
+        if (options.clientPlane && !isSlashCommandText(trimmedPrompt)) {
+          const preparedArtifacts = preparePromptInputArtifacts(trimmedPrompt, submittedExecutionCwd);
+          await runAgentRound(
+            currentOptionsRef.current,
+            preparedArtifacts.promptText,
+            [],
+            preparedArtifacts.inputArtifacts,
+            fullText,
+            { sessionId: submittedSessionId, detachSignal: submittedDetachSignal },
+          ).catch((err: unknown) => {
+            if (!isClientRunDetachedError(err)) {
+              emitKodaXDiagnostic({
+                source: 'repl:submit',
+                level: 'warn',
+                message: `Detached prompt delivery to session ${submittedSessionId} failed.`,
+                detail: err,
+              });
+            }
+          });
+          return;
+        }
+        if (trimmedPrompt) {
+          addHistoryItem({
+            type: 'info',
+            text: `Skipped "${trimmedPrompt}" because the session switched before it ran.`,
+          });
+        }
+        return;
+      }
 
       // Process commands — use the EXPANDED text so `/command ...` args that
       // contain paste placeholders resolve to the real content (Issue 121).
@@ -10377,17 +10733,22 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         if (startedRunId && options.clientPlane) {
           setCanQueueFollowUps(true);
           try {
-            await followClientPlaneRun({ ...runtimeStopCallbacks, plane: options.clientPlane, sessionId: context.sessionId,
-              runId: startedRunId, abortSignal: getSignal(), onRunSettled: noteRunSettled,
-              getDisplayedRunId: () => clientViewRef.current?.session.id === context.sessionId
+            await followClientPlaneRun({ ...runtimeStopCallbacks, plane: options.clientPlane, sessionId: submittedSessionId,
+              runId: startedRunId, abortSignal: getSignal(), detachSignal: submittedDetachSignal,
+              onRunSettled: noteRunSettled,
+              getDisplayedRunId: () => clientViewRef.current?.session.id === submittedSessionId
                 ? viewRunsActive(clientViewRef.current) : undefined });
           } catch (error: unknown) {
-            addHistoryItem({ type: 'error', text: error instanceof Error ? error.message : String(error) });
+            if (!isClientRunDetachedError(error) && promptGenerationRef.current === submitGeneration) {
+              addHistoryItem({ type: 'error', text: error instanceof Error ? error.message : String(error) });
+            }
           } finally {
-            setCanQueueFollowUps(false);
-            setIsLoading(false);
-            stopStreaming();
-            clearThinkingContent();
+            if (promptGenerationRef.current === submitGeneration) {
+              setCanQueueFollowUps(false);
+              setIsLoading(false);
+              stopStreaming();
+              clearThinkingContent();
+            }
           }
           return;
         }
@@ -10462,14 +10823,24 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       const processed = await processSpecialSyntax(fullText.trim(), {
         execute: async (command) => {
           const result = await runAgentRound({ ...currentOptionsRef.current,
-            toolInvocation: { name: 'bash', input: { command } } }, `!${command}`);
-          context.messages = result.messages;
-          context.lineage = createSessionLineage(result.messages, context.lineage);
-          applyRuntimeSessionSnapshot(context, result);
+            toolInvocation: { name: 'bash', input: { command } } }, `!${command}`,
+            undefined, undefined, `!${command}`,
+            { sessionId: submittedSessionId, detachSignal: submittedDetachSignal });
+          if (promptGenerationRef.current === submitGeneration) {
+            context.messages = result.messages;
+            context.lineage = createSessionLineage(result.messages, context.lineage);
+            applyRuntimeSessionSnapshot(context, result);
+          }
           return result;
         },
-        onOutput: (text) => appendHistoryItemsWithPersistence([{ type: 'info', text }]),
+        onOutput: (text) => {
+          if (promptGenerationRef.current !== submitGeneration) return;
+          appendHistoryItemsWithPersistence([{ type: 'info', text }]);
+        },
       });
+      if (promptGenerationRef.current !== submitGeneration) {
+        return;
+      }
 
       // Skip if shell command was executed successfully
       if (
@@ -10560,19 +10931,25 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             if (skillResult) return skillResult;
             const preparedArtifacts = preparePromptInputArtifacts(
               prompt,
-              currentOptionsRef.current.context?.executionCwd ?? process.cwd(),
+              submittedExecutionCwd,
             );
-            emitArtifactWarnings(preparedArtifacts.warnings);
+            if (promptGenerationRef.current === submitGeneration) {
+              emitArtifactWarnings(preparedArtifacts.warnings);
+            }
             return runAgentRound(
               currentOptionsRef.current,
               preparedArtifacts.promptText,
               context.messages,
               preparedArtifacts.inputArtifacts,
               prompt === processed ? fullText : prompt,
+              { sessionId: submittedSessionId, detachSignal: submittedDetachSignal },
             );
           },
         );
       } catch (err) {
+        if (isClientRunDetachedError(err) || promptGenerationRef.current !== submitGeneration) {
+          return;
+        }
         const error = err instanceof Error ? err : new Error(String(err));
 
         // Check if this is an abort error (user pressed Ctrl+C)
@@ -10714,9 +11091,10 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       } finally {
         // Restore console.log
         console.log = originalLog;
+        const stillCurrentSubmission = promptGenerationRef.current === submitGeneration;
 
         // Add captured console output to history as info items
-        if (capturedOutput.length > 0) {
+        if (stillCurrentSubmission && capturedOutput.length > 0) {
           // Deduplicate identical captured log lines
           const uniqueOutput = capturedOutput.filter((item, pos, self) => {
             return self.indexOf(item) === pos;
@@ -10747,6 +11125,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         // already cleared `liveToolCalls` and the foreground turn
         // history, so this would be a no-op and adding a Cancelled
         // patch into history items that no longer exist is wasted work.
+        if (stillCurrentSubmission) {
         finalizeOrphanedManagedTools();
         // Idempotent fallback for failures thrown before the catch path could
         // reach its pre-dialog commit. Cleanup remains unconditional when the
@@ -10776,6 +11155,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
             setLiveTokenCount(authoritativeTokens);
           },
         });
+        }
       }
     },
     [
@@ -11135,6 +11515,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       selectedIndex={sessionListSelectedIndex}
       replyMode={sessionListReplyMode}
       replyField={sessionListReplyField}
+      filterMode={sessionListFilterMode}
+      filterField={sessionListFilterField}
       feedbackNotice={sessionListFeedback}
       width={terminalWidth}
       height={terminalRows}
@@ -11165,6 +11547,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       width={terminalWidth}
       height={terminalRows}
       onActivateRow={activateTaskPanelRow}
+      onClearFinishedShells={taskPanelModel.finishedShellCount > 0 ? clearFinishedShells : undefined}
     />
   ) : diffViewerDocument ? (
     <DiffViewerOverlay
@@ -11221,11 +11604,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         canOpenTranscriptSearch={isTranscriptMode && !hasInteractionSurface && !isDiffViewerOpen && !isChangelogOpen && !showHelp && !isPanelOverlayOpen}
         isInteractiveDialogActive={hasInteractionSurface || isDiffViewerOpen || isChangelogOpen || showHelp || isPanelOverlayOpen}
         onToggleSessions={toggleSessionList}
+        onToggleTaskPanel={toggleTaskPanel}
         onNewSession={startNewSession}
         onResumeSession={() => {
           // Resuming starts from the session list, so Ctrl+R opens it rather than toggling.
           if (!sessionListOpen) toggleSessionList();
         }}
+        canSwitchSessionsWhileLoading={Boolean(options.clientPlane && options.sessionCommands)}
         onQuit={() => {
           setFocusRegion("composer");
           triggerSlashActionRef.current("/exit");
@@ -11272,11 +11657,16 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           width={terminalWidth}
           top={showTopBar ? (
             <TopBar
-              title={clientView?.session.title}
+              title={shouldOmitTopBarTitleForStickyHeader(
+                clientView?.session.title,
+                transcriptChrome.stickyHeader?.visible ? transcriptChrome.stickyHeader.label : undefined,
+              ) ? undefined : clientView?.session.title}
               cwd={tildePath(workingDir, homedir())}
               usage={contextUsageView}
               otherPendingSessions={!showTaskPanel ? otherPendingSessions : 0}
               summary={!showTaskPanel && taskPanelModel.hasItems ? `${taskPanelModel.summaryText} · /tasks` : undefined}
+              onOpenSessions={toggleSessionList}
+              onOpenTasks={toggleTaskPanel}
             />
           ) : undefined}
           topRows={showTopBar ? 1 : 0}
@@ -11292,6 +11682,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
               onActivateRow={activateTaskPanelRow}
               onOpenSessions={toggleSessionList}
               onNewSession={startNewSession}
+              onClearFinishedShells={taskPanelModel.finishedShellCount > 0 ? clearFinishedShells : undefined}
             />
           ) : undefined}
           rightWidth={showTaskPanel ? TASK_PANEL_WIDTH : 0}
@@ -11314,8 +11705,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
               selectedIndex={sessionListSelectedIndex}
               replyMode={sessionListReplyMode}
               replyField={sessionListReplyField}
+              filterMode={sessionListFilterMode}
+              filterField={sessionListFilterField}
               feedbackNotice={sessionListFeedback}
               width={mainPaneWidth}
+              height={Math.max(1, terminalRows - (showTopBar ? 1 : 0))}
               onActivateRow={openSessionListRow}
             />
           ) : undefined}
@@ -11324,7 +11718,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
               ? {
                 ...transcriptChrome.stickyHeader,
                 color: theme.colors.hi,
-                backgroundColor: theme.colors.band,
+                backgroundColor: theme.colors.userBand ?? theme.colors.band,
                 onActivate: () => jumpToStickyQuery(transcriptChrome.stickyHeader!.startRow!),
               }
               : transcriptChrome.stickyHeader
@@ -11417,7 +11811,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
  * AutocompleteContextProvider shares autocomplete state between InputPrompt and InkREPL.
  * ShortcutsProvider provides centralized shortcuts management (Issue 083).
  */
-const InkREPL: React.FC<InkREPLProps> = (props) => {
+export const InkREPL: React.FC<InkREPLProps> = (props) => {
   const cwd = process.cwd();
   const gitRoot = props.options?.context?.gitRoot ?? undefined;
 

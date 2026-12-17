@@ -25,6 +25,7 @@ export type ShortcutActionId =
   | 'togglePermissionMode' // Shift+Tab - 切换权限模式
   | 'toggleAgentMode' // Retired; retained for reading saved shortcut configurations.
   | 'toggleSessions' // Ctrl+\ / Ctrl+G - open or close the session list
+  | 'toggleTaskPanel' // Ctrl+P - focus the task panel or toggle the tasks overlay
   | 'newSession' // Ctrl+N - create a new session
   | 'resumeSession' // Ctrl+R - resume a previous session
   | 'quit' // Ctrl+Q - exit the REPL

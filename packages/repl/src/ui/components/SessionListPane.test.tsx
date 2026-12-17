@@ -1,9 +1,15 @@
 import React from "react";
-import { describe, expect, it } from "vitest";
+import { PassThrough } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
 import { render } from "ink-testing-library";
+import {
+  createPointerRegionRegistry,
+  PointerRegionProvider,
+  render as renderTui,
+} from "../../tui/index.js";
 import type { ClientHostDocument } from "../client-plane.js";
 import { buildSessionListModel } from "./session-list-model.js";
-import { SessionListPane } from "./SessionListPane.js";
+import { SessionListPane, windowSessionListBlocks } from "./SessionListPane.js";
 import { KeypressProvider } from "../contexts/KeypressContext.js";
 
 const DOC: ClientHostDocument = {
@@ -109,5 +115,168 @@ describe("SessionListPane", () => {
     expect(lines[0]).toMatch(/◆ Sessions · this project/);
     expect(lines[1]).toMatch(/^ ─{20,}/);
     expect(lines.join("\n")).not.toMatch(/[╭╮╰╯]/);
+  });
+
+  it("allows clicking unselected session rows as well as the selected row", async () => {
+    const model = buildSessionListModel({
+      doc: DOC,
+      currentSessionId: "s-cur",
+      currentProjectRoot: "/home/dev/tank",
+      showAllProjects: false,
+      homeDir: "/home/dev",
+      now: Date.parse("2026-12-05T02:00:00.000Z"),
+    });
+    const registry = createPointerRegionRegistry();
+    const onActivateRow = vi.fn();
+    const stdout = Object.assign(new PassThrough(), { columns: 84, rows: 28, isTTY: true });
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const chunks: string[] = [];
+    stdout.on("data", (chunk) => chunks.push(chunk.toString("utf8")));
+
+    const instance = renderTui(
+      <PointerRegionProvider value={registry}>
+        <KeypressProvider>
+          <SessionListPane
+            model={model}
+            selectedIndex={0}
+            replyMode={false}
+            replyField={{ text: "", cursor: 0 }}
+            width={84}
+            height={28}
+            onActivateRow={onActivateRow}
+          />
+        </KeypressProvider>
+      </PointerRegionProvider>,
+      {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        debug: true,
+      },
+    );
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const plainLines = chunks.join("").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n");
+      const idleRowIndex = plainLines.findIndex((line) => line.includes("Auth tests"));
+      expect(idleRowIndex).toBeGreaterThanOrEqual(0);
+      const col = plainLines[idleRowIndex]!.indexOf("Auth tests") + 1;
+      registry.targetAt(idleRowIndex + 1, col)?.();
+      expect(onActivateRow).toHaveBeenCalledWith(2);
+    } finally {
+      instance.unmount();
+    }
+  });
+
+  it("windows long session lists around the selected row and renders the / filter row", () => {
+    const blocks = Array.from({ length: 12 }, (_, i) => ({
+      key: `s-${i}`,
+      rowIndex: i,
+      height: 2,
+      node: `row-${i}`,
+    }));
+    const topWindow = windowSessionListBlocks(blocks, 0, 8);
+    expect(topWindow.total).toBe(24);
+    expect(topWindow.visible.some((b) => b.rowIndex === 0)).toBe(true);
+    expect(topWindow.visible.some((b) => b.rowIndex === 11)).toBe(false);
+
+    const bottomWindow = windowSessionListBlocks(blocks, 11, 8);
+    expect(bottomWindow.offset).toBeGreaterThan(0);
+    expect(bottomWindow.visible.some((b) => b.rowIndex === 11)).toBe(true);
+    expect(bottomWindow.visible.some((b) => b.rowIndex === 0)).toBe(false);
+
+    const model = buildSessionListModel({
+      doc: DOC,
+      currentSessionId: "s-cur",
+      currentProjectRoot: "/home/dev/tank",
+      showAllProjects: false,
+      homeDir: "/home/dev",
+      filterQuery: "auth",
+      now: Date.parse("2026-12-05T02:00:00.000Z"),
+    });
+    const { lastFrame } = render(
+      <KeypressProvider>
+        <SessionListPane
+          model={model}
+          selectedIndex={0}
+          replyMode={false}
+          replyField={{ text: "", cursor: 0 }}
+          filterMode
+          filterField={{ text: "auth", cursor: 4 }}
+          width={84}
+          height={16}
+        />
+      </KeypressProvider>,
+    );
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("/ auth");
+    expect(frame).toContain("1/3");
+    expect(frame).toContain("Auth tests");
+    expect(frame).not.toContain("Personal blog");
+  });
+
+  it("hides inline approval actions on a narrow 48x12 viewport when wrapped preview would clip", () => {
+    const longCommand = Array.from({ length: 18 }, (_, i) => `segment_${i}_extra_long_token`).join(" ");
+    const narrowDoc: ClientHostDocument = {
+      ...DOC,
+      interactions: [{
+        ...DOC.interactions[0]!,
+        kind: "permission" as const,
+        options: {
+          toolName: "bash",
+          inputPreview: longCommand,
+          reason: "Run long command",
+        },
+      }],
+    };
+    const model = buildSessionListModel({
+      doc: narrowDoc,
+      currentSessionId: "s-cur",
+      currentProjectRoot: "/home/dev/tank",
+      showAllProjects: false,
+      homeDir: "/home/dev",
+      now: Date.parse("2026-12-05T02:00:00.000Z"),
+    });
+    const { lastFrame } = render(
+      <KeypressProvider>
+        <SessionListPane
+          model={model}
+          selectedIndex={0}
+          replyMode={false}
+          replyField={{ text: "", cursor: 0 }}
+          width={48}
+          height={12}
+        />
+      </KeypressProvider>,
+    );
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("Preview exceeds viewport");
+    expect(frame).not.toContain("Allow once");
+  });
+
+  it("hides inline approval actions on a 25-column pane so truncated options cannot be approved blindly", () => {
+    const model = buildSessionListModel({
+      doc: DOC,
+      currentSessionId: "s-cur",
+      currentProjectRoot: "/home/dev/tank",
+      showAllProjects: false,
+      homeDir: "/home/dev",
+      now: Date.parse("2026-12-05T02:00:00.000Z"),
+    });
+    const { lastFrame } = render(
+      <KeypressProvider>
+        <SessionListPane
+          model={model}
+          selectedIndex={0}
+          replyMode={false}
+          replyField={{ text: "", cursor: 0 }}
+          width={25}
+          height={14}
+        />
+      </KeypressProvider>,
+    );
+    const frame = lastFrame() ?? "";
+    expect(frame).toMatch(/Preview exc/);
+    expect(frame).not.toContain("Allow once");
+    expect(frame).not.toContain("Allow in session");
   });
 });

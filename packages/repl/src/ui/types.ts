@@ -152,6 +152,8 @@ export interface ThemeColors {
   success: string;
   /** Something needs attention. */
   warning: string;
+  /** High-pressure warning (e.g. >=90% context usage) in deep red-orange, distinct from error red. */
+  warningStrong?: string;
   /** `✗`, failures, errors and denials; never used for anything else. */
   error: string;
   background: string;
@@ -159,8 +161,10 @@ export interface ThemeColors {
   /** Diff rows' added and removed backgrounds. */
   diffAddBackground?: string;
   diffRemoveBackground?: string;
-  /** The user's message, the selected row and a one-frame notice. Absent where a background would look wrong (16 colours, NO_COLOR). */
+  /** The selected row and a one-frame notice. Absent where a background would look wrong (16 colours, NO_COLOR). */
   band?: string;
+  /** Distinct full-width background for user queries and the sticky query header. Absent like `band`. */
+  userBand?: string;
   /** Background of inline code. Absent like `band`. */
   codeBackground?: string;
 }

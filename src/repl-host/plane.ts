@@ -174,11 +174,28 @@ export function createReplClientPlane(client: KodaXHostClient<'local'>, leases: 
         throw error;
       }
     },
-    async awaitRun(_sessionId, runId) {
+    async awaitRun(_sessionId, runId, signal) {
       for (;;) {
+        if (signal?.aborted) throw new Error('Run observation detached');
         try {
-          return toRoundOutcome((await client.call('run.wait', { runId, timeoutMs: RUN_WAIT_MS })).run);
+          const waitPromise = client.call('run.wait', { runId, timeoutMs: RUN_WAIT_MS });
+          const response = signal
+            ? await new Promise<Awaited<typeof waitPromise>>((resolve, reject) => {
+                const onAbort = () => {
+                  waitPromise.catch(() => undefined);
+                  reject(new Error('Run observation detached'));
+                };
+                if (signal.aborted) { onAbort(); return; }
+                signal.addEventListener('abort', onAbort, { once: true });
+                waitPromise.then(
+                  (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+                  (err) => { signal.removeEventListener('abort', onAbort); reject(err); },
+                );
+              })
+            : await waitPromise;
+          return toRoundOutcome(response.run);
         } catch (error: unknown) {
+          if (signal?.aborted) throw error;
           if (!hasCode(error, 'timeout')) throw error;
         }
       }

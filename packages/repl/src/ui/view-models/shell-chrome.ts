@@ -27,21 +27,48 @@ export interface ContextUsageView {
   window?: string;
   /** The tokens are a live worker's, in its own window. */
   worker: boolean;
+  /** Set when context usage reaches warning (>=70%) or critical (>=90%) share of the window. */
+  tone?: "warning" | "critical";
 }
+
+const CONTEXT_WARNING_RATIO = 0.7;
+const CONTEXT_CRITICAL_RATIO = 0.9;
 
 export function buildContextUsageView(
   status: Pick<ShellStatus, "contextUsage" | "contextTokens">,
 ): ContextUsageView | undefined {
   const usage = status.contextUsage;
   if (usage && usage.contextWindow > 0) {
+    const ratio = usage.currentTokens / usage.contextWindow;
+    const tone: ContextUsageView["tone"] = ratio >= CONTEXT_CRITICAL_RATIO
+      ? "critical"
+      : ratio >= CONTEXT_WARNING_RATIO
+        ? "warning"
+        : undefined;
     return {
       current: formatShellTokens(usage.currentTokens),
       window: formatShellTokens(usage.contextWindow),
       worker: usage.scope === "worker",
+      ...(tone ? { tone } : {}),
     };
   }
   const tokens = status.contextTokens;
   return tokens ? { current: formatShellTokens(tokens.currentTokens), worker: tokens.scope === "worker" } : undefined;
+}
+
+/**
+ * True when the sticky user query bar already displays the same opening text as
+ * the session title, so TopBar can omit the duplicate title row.
+ */
+export function shouldOmitTopBarTitleForStickyHeader(
+  title: string | undefined,
+  stickyLabel: string | undefined,
+): boolean {
+  if (!title || !stickyLabel) return false;
+  const normTitle = title.replace(/\s+/g, " ").trim().replace(/…$/, "").trim();
+  const normSticky = stickyLabel.replace(/^[❯>]\s*/, "").replace(/\s+/g, " ").trim().replace(/…$/, "").trim();
+  if (!normTitle || !normSticky) return false;
+  return normSticky.startsWith(normTitle) || normTitle.startsWith(normSticky);
 }
 
 /** "N% until auto-compact", from 80% of the trigger on; the trigger is a share of the window. */
@@ -176,6 +203,7 @@ export type HintShortcutId =
   | "togglePermissionMode"
   | "interrupt"
   | "toggleSessions"
+  | "toggleTaskPanel"
   | "cycleFocus";
 
 /** `enter` → `Enter`, `Shift+tab` → `Shift+Tab`; only the first of several bindings. */
@@ -201,6 +229,8 @@ export function composerHintKeys(options: {
   steerKey?: "Ctrl+Enter" | "Alt+Enter";
   /** True when the conversation has items to inspect with Tab. */
   canFocusTranscript?: boolean;
+  /** True when the right task panel is visible and reachable directly. */
+  canFocusPanel?: boolean;
   /** Queued messages wait and the input is empty, so ↑ and Esc reach them. */
   queued?: boolean;
 }): HintKey[] {
@@ -215,6 +245,7 @@ export function composerHintKeys(options: {
     if (options.queued) hints.push({ key: "↑", label: "edit queued" }, { key: "Esc", label: "withdraw" });
     addBound("togglePermissionMode", "mode");
     addBound("interrupt", "stop");
+    if (options.canFocusPanel) addBound("toggleTaskPanel", "panel");
     addBound(options.binding("toggleSessions") ? "toggleSessions" : "toggleTranscriptMode",
       options.binding("toggleSessions") ? "sessions" : "detail view");
     return hints;
@@ -222,6 +253,7 @@ export function composerHintKeys(options: {
   addBound("submitInput", "send");
   // Tab acts on one message; Ctrl+O reads everything. Both are offered.
   if (options.canFocusTranscript) addBound("cycleFocus", "select message");
+  if (options.canFocusPanel) addBound("toggleTaskPanel", "panel");
   addBound("toggleTranscriptMode", "detail view");
   addBound("toggleSessions", "sessions");
   addBound("showHelp", "shortcuts");
@@ -235,6 +267,10 @@ export function transcriptHintKeys(selected: {
   hasDiff?: boolean;
   canFork?: boolean;
   canRewind?: boolean;
+  /** True when pressing cycleFocus advances focus from the transcript into the right task panel. */
+  canFocusPanel?: boolean;
+  /** Current binding label for cycling focus (defaults to `Tab`). */
+  cycleFocusKey?: string;
 }): HintKey[] {
   const hints: HintKey[] = [{ key: "↑↓", label: "select" }];
   const expandLabel = selected.expanded ? "collapse" : "expand";
@@ -247,6 +283,7 @@ export function transcriptHintKeys(selected: {
   hints.push({ key: "c", label: "copy" });
   if (selected.canFork) hints.push({ key: "f", label: "fork" });
   if (selected.canRewind) hints.push({ key: "r", label: "rewind" });
+  if (selected.canFocusPanel) hints.push({ key: selected.cycleFocusKey ? displayKey(selected.cycleFocusKey) : "Tab", label: "panel" });
   hints.push({ key: "Esc", label: "input" });
   return hints;
 }
@@ -278,11 +315,18 @@ export function transcriptModeHintKeys(options: {
 }
 
 /** Keys for the task panel's selected row. */
-export function panelHintKeys(selected: { openable: boolean; stoppable: boolean }): HintKey[] {
+export function panelHintKeys(selected: {
+  openable: boolean;
+  stoppable: boolean;
+  toggleable?: boolean;
+  clearable?: boolean;
+}): HintKey[] {
   return [
     { key: "↑↓", label: "select" },
-    ...(selected.openable ? [{ key: "Enter", label: "open" }] : []),
+    ...(selected.toggleable ? [{ key: "Enter", label: "toggle" }] : selected.openable ? [{ key: "Enter", label: "open" }] : []),
     ...(selected.stoppable ? [{ key: "x", label: "stop" }] : []),
+    ...(selected.clearable ? [{ key: "c", label: "clear done" }] : []),
+    { key: "s", label: "sessions" },
     { key: "n", label: "new" },
     { key: "Esc", label: "input" },
   ];

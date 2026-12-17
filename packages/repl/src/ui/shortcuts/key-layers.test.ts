@@ -185,4 +185,58 @@ describe("key layers: registry", () => {
     expect(registry.hints()).toEqual([]);
     expect(listener).toHaveBeenCalledTimes(2);
   });
+
+  it("delivers PgUp/PgDn to panel focus when global paging is gated and lets non-panel wheel fall through", () => {
+    const globalPage = vi.fn(() => true);
+    const panelAction = vi.fn(() => true);
+    const isPanelFocused = true;
+
+    const chain = keyLayerChain([
+      {
+        scope: "global",
+        entries: [{ keys: [{ key: "pageup" }, { key: "pagedown" }], enabled: !isPanelFocused, run: globalPage }],
+      },
+      {
+        scope: "panel",
+        otherwise: (event) => {
+          if (event.mouse && (event.name === "wheelup" || event.name === "wheeldown")) {
+            // Simulate pointer over transcript (col 10) instead of panel (col >= 90).
+            if (event.mouse.column < 90) return false;
+          }
+          return panelAction();
+        },
+      },
+    ]);
+
+    expect(dispatchKey(chain, key(`${ESC}[5~`))).toBe(true);
+    expect(panelAction).toHaveBeenCalledTimes(1);
+    expect(globalPage).not.toHaveBeenCalled();
+
+    // Mouse wheel over transcript (button 64 = wheelup, col 10, row 5) must fall through.
+    expect(dispatchKey(chain, key(`${ESC}[<64;10;5M`))).toBe(false);
+    expect(panelAction).toHaveBeenCalledTimes(1);
+
+    // Mouse wheel over panel (col 95, row 5) is consumed by panel.
+    expect(dispatchKey(chain, key(`${ESC}[<64;95;5M`))).toBe(true);
+    expect(panelAction).toHaveBeenCalledTimes(2);
+  });
+
+  it("routes keys strictly to tasks overlay once sessions overlay is closed on switch", () => {
+    const registry = createKeyLayerRegistry();
+    const sessionsKey = vi.fn(() => true);
+    const tasksKey = vi.fn(() => true);
+    const sessionsId = Symbol("sessions");
+    const tasksId = Symbol("tasks");
+
+    registry.set(sessionsId, { scope: "list", surface: "sessions", modal: true, otherwise: sessionsKey });
+    expect(registry.dispatch(key("1"))).toBe(true);
+    expect(sessionsKey).toHaveBeenCalledTimes(1);
+
+    // Mutually exclusive switch: opening tasks closes sessions.
+    registry.set(sessionsId, undefined);
+    registry.set(tasksId, { scope: "list", surface: "tasks", modal: true, otherwise: tasksKey });
+    expect(registry.dispatch(key("1"))).toBe(true);
+    expect(sessionsKey).toHaveBeenCalledTimes(1);
+    expect(tasksKey).toHaveBeenCalledTimes(1);
+  });
 });

@@ -13,6 +13,8 @@ import { buildTranscriptRows, buildHistoryItemTranscriptSections, buildTranscrip
 import {
   answerClientPlaneInteraction,
   clientViewToHistoryItems,
+  ClientRunDetachedError,
+  isClientRunDetachedError,
   readClientPlaneItemText,
   readClientPlaneHistory,
   readLastAssistantReply,
@@ -1049,5 +1051,71 @@ describe('runClientPlaneRound queue chain (T17)', () => {
     await expect(pending).resolves.toMatchObject({ interrupted: true });
     expect(plane.withdraws).toEqual([plane.submissions[0]!.inputId]);
     expect(plane.stops).toEqual([]);
+  });
+
+  it('detaches runClientPlaneRound mid-run without stopping or withdrawing the Host run', async () => {
+    const detach = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    const plane = scriptedPlane({ firstAcceptance: { runId: 'r-live' }, activeRun: [], outcomes: {} });
+    plane.awaitRun = async (_sessionId, _runId, signal) => {
+      seenSignal = signal;
+      return await new Promise<ClientRoundOutcome>(() => {
+        // Simulates a long-running Host run that continues in background after client detaches.
+      });
+    };
+
+    const pending = runClientPlaneRound({
+      plane,
+      sessionId: 's1',
+      prompt: 'Long task',
+      detachSignal: detach.signal,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    detach.abort();
+
+    const err = await pending.then(() => undefined, (reason: unknown) => reason);
+    expect(err).toBeInstanceOf(ClientRunDetachedError);
+    expect(isClientRunDetachedError(err)).toBe(true);
+    expect(seenSignal).toBe(detach.signal);
+    expect(plane.stops).toEqual([]);
+    expect(plane.withdraws).toEqual([]);
+  });
+
+  it('detaches followClientPlaneRun mid-run without stopping the Host run', async () => {
+    const detach = new AbortController();
+    const plane = scriptedPlane({ firstAcceptance: {}, activeRun: [], outcomes: {} });
+    plane.awaitRun = async () => await new Promise<ClientRoundOutcome>(() => {});
+
+    const pending = followClientPlaneRun({
+      plane,
+      sessionId: 's1',
+      runId: 'r-cmd',
+      detachSignal: detach.signal,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    detach.abort();
+
+    await expect(pending).rejects.toBeInstanceOf(ClientRunDetachedError);
+    expect(plane.stops).toEqual([]);
+    expect(plane.withdraws).toEqual([]);
+  });
+
+  it('detaches a queued input before run admission without withdrawing it from the Host queue', async () => {
+    const detach = new AbortController();
+    const plane = scriptedPlane({ firstAcceptance: {}, activeRun: [], outcomes: {} });
+    plane.activeRun = async () => {
+      detach.abort();
+      return undefined;
+    };
+
+    const pending = runClientPlaneRound({
+      plane,
+      sessionId: 's1',
+      prompt: 'Queued follow-up',
+      detachSignal: detach.signal,
+    });
+    await expect(pending).rejects.toBeInstanceOf(ClientRunDetachedError);
+    expect(plane.stops).toEqual([]);
+    expect(plane.withdraws).toEqual([]);
   });
 });

@@ -98,6 +98,9 @@ export const TextInput: React.FC<TextInputProps> = ({
   // line is drawn here so the label can sit in it, with a flex fill that
   // stretches to whatever width the box resolves to.
   const borderColor = focus ? theme.colors.focus : theme.colors.dim;
+  const cursorProps = theme.colors.focus
+    ? { backgroundColor: theme.colors.focus, color: theme.colors.background }
+    : { inverse: true };
   return (
     <Box flexDirection="column" width={propWidth ?? "100%"}>
       <Box
@@ -118,11 +121,11 @@ export const TextInput: React.FC<TextInputProps> = ({
             <Text color={theme.colors.focus}>{prompt} </Text>
             {showCursor ? (
               <>
-                <Text internal_cursorAnchor backgroundColor={theme.colors.focus} color="#000000"> </Text>
-                <Text dimColor wrap="truncate">{placeholder}</Text>
+                <Text internal_cursorAnchor {...cursorProps}> </Text>
+                <Text color={theme.colors.dim} dimColor={!theme.colors.dim} wrap="truncate">{placeholder}</Text>
               </>
             ) : (
-              <Text dimColor wrap="truncate">{placeholder}</Text>
+              <Text color={theme.colors.dim} dimColor={!theme.colors.dim} wrap="truncate">{placeholder}</Text>
             )}
           </Box>
         ) : (
@@ -138,7 +141,7 @@ export const TextInput: React.FC<TextInputProps> = ({
                 <Box key={visualRowIndex}>
                   <Text color={theme.colors.focus}>{linePrompt} </Text>
                   <Text color={theme.colors.text}>{before}</Text>
-                  <Text internal_cursorAnchor backgroundColor={theme.colors.focus} color="#000000">
+                  <Text internal_cursorAnchor {...cursorProps}>
                     {cursorChar}
                   </Text>
                   <Text color={theme.colors.text}>{after}</Text>

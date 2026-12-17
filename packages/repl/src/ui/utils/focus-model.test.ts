@@ -104,6 +104,8 @@ describe("focus-model", () => {
     // Letters the transcript uses keep their action; control keys never type.
     expect(resolveFocusedTranscriptKeyAction(typed("c"), base)).toEqual({ kind: "copy" });
     expect(resolveFocusedTranscriptKeyAction(typed("j"), base)).toEqual({ kind: "select-next" });
+    expect(resolveFocusedTranscriptKeyAction(typed("["), base)).toEqual({ kind: "jump-prev-user" });
+    expect(resolveFocusedTranscriptKeyAction(typed("]"), base)).toEqual({ kind: "jump-next-user" });
     expect(resolveFocusedTranscriptKeyAction(typed("a", { ctrl: true }), base)).toEqual({ kind: "none" });
   });
 });

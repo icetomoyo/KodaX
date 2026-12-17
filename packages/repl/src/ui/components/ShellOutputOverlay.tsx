@@ -5,6 +5,7 @@ import React from "react";
 import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { Text } from "../tui.js";
+import { LINK_END, link } from "../../tui/substrate/ink/osc.js";
 import { useTheme } from "../themes/index.js";
 import { tildePath } from "../view-models/shell-chrome.js";
 import { OverlayFrame, overlayBodyRows } from "./OverlayFrame.js";
@@ -26,7 +27,7 @@ export function shellOutputBodyRows(height: number): number {
 function wrapOsc8FileLink(filePath: string, label: string): string {
   try {
     const url = pathToFileURL(filePath).href;
-    return `\x1b]8;;${url}\x1b\\${label}\x1b]8;;\x1b\\`;
+    return `${link(url)}${label}${LINK_END}`;
   } catch {
     return label;
   }

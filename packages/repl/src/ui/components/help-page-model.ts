@@ -23,7 +23,7 @@ export interface HelpPageMode {
 
 const ANYWHERE: readonly ShortcutActionId[] = [
   "interrupt", "togglePermissionMode", "toggleThinking", "toggleTranscriptMode", "toggleSessions",
-  "newSession", "resumeSession", "quit", "cycleFocus", "showHelp",
+  "toggleTaskPanel", "newSession", "resumeSession", "quit", "cycleFocus", "showHelp",
 ];
 
 const INPUT: readonly ShortcutActionId[] = [

@@ -21,6 +21,10 @@ describe("colour roles", () => {
       const blue = theme.colors.focus;
       const sharing = Object.entries(theme.colors).filter(([, value]) => value === blue).map(([role]) => role);
       expect(sharing).toEqual(["focus"]);
+      // High-pressure context warning stays deep red-orange, distinct from error red.
+      expect(theme.colors.warningStrong).toBeDefined();
+      expect(theme.colors.warningStrong).not.toBe(theme.colors.error);
+      expect(theme.colors.warningStrong).not.toBe(theme.colors.warning);
     }
   });
 });
@@ -59,6 +63,8 @@ describe("deriveTheme", () => {
   it("lifts the band and code background a little above a dark background", () => {
     const colors = deriveTheme(darkTheme, 3, { r: 0, g: 0, b: 0 }).colors;
     expect(brightness(colors.band!)).toBeGreaterThan(0);
+    expect(brightness(colors.userBand!)).toBeGreaterThan(brightness(colors.band!));
+    expect(colors.userBand).not.toBe(colors.band);
     expect(brightness(colors.codeBackground!)).toBeGreaterThan(brightness(colors.band!));
     expect(colors.hi).toBe(darkTheme.colors.hi);
   });
@@ -66,6 +72,8 @@ describe("deriveTheme", () => {
   it("switches to dark text and a darker band on a light background", () => {
     const colors = deriveTheme(darkTheme, 3, { r: 255, g: 255, b: 255 }).colors;
     expect(brightness(colors.band!)).toBeLessThan(255 * 3);
+    expect(brightness(colors.userBand!)).toBeLessThan(255 * 3);
+    expect(colors.userBand).not.toBe(colors.band);
     expect(brightness(colors.hi)).toBeLessThan(brightness(colors.dim));
     expect(brightness(colors.dim)).toBeLessThan(brightness(colors.faint));
   });
@@ -73,6 +81,7 @@ describe("deriveTheme", () => {
   it("drops every background and names the greys in 16 colours", () => {
     const colors = deriveTheme(darkTheme, 1).colors;
     expect(colors.band).toBeUndefined();
+    expect(colors.userBand).toBeUndefined();
     expect(colors.codeBackground).toBeUndefined();
     expect(colors.diffAddBackground).toBeUndefined();
     expect(colors.diffRemoveBackground).toBeUndefined();

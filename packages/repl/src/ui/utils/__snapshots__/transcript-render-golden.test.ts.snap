@@ -5,7 +5,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > CJK + 
 
 === ACTIVE SECTIONS (2) ===
 # section: u-1
-  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "你好,这是一个测试 with mixed 中英文 and 🎉 emoji"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bold bg=userBand marker="❯ " aside] "你好,这是一个测试 with mixed 中英文 and 🎉 emoji"
   [key=u-1-blank itemId=u-1] " "
 # section: a-1
   [key=a-1-body-0 itemId=a-1 color=hi indent=2 aside] "中文回复:测试通过 ✓ — wide chars render correctly"
@@ -35,7 +35,7 @@ flattened total: 0"
 exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > multi-turn with tool_group — typical coding session 1`] = `
 "=== STATIC SECTIONS (3) ===
 # section: u-1
-  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "Read packages/repl/src/index.ts"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bold bg=userBand marker="❯ " aside] "Read packages/repl/src/index.ts"
   [key=u-1-blank itemId=u-1] " "
 # section: t-1
   [key=t-1-digest-0-summary-0 itemId=t-1 indent=2 marker="◆ " spans=8:textb|12:dim] "Explored read 1 file"
@@ -46,7 +46,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > multi-
 
 === ACTIVE SECTIONS (3) ===
 # section: u-2
-  [key=u-2-body-0 itemId=u-2 color=hi indent=2 bg=band marker="❯ " aside] "Now read packages/agent/src/index.ts"
+  [key=u-2-body-0 itemId=u-2 color=hi indent=2 bold bg=userBand marker="❯ " aside] "Now read packages/agent/src/index.ts"
   [key=u-2-blank itemId=u-2] " "
 # section: t-2
   [key=t-2-digest-0-summary-0 itemId=t-2 indent=2 marker="◆ " spans=8:textb|12:dim] "Explored read 1 file"
@@ -68,9 +68,9 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > narrow
 
 === ACTIVE SECTIONS (2) ===
 # section: u-1
-  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "This is a longer user prompt that will definitely "
-  [key=u-1-body-1 itemId=u-1 color=hi indent=2 bg=band] "wrap at narrow widths to test the text-wrap "
-  [key=u-1-body-2 itemId=u-1 color=hi indent=2 bg=band] "behavior"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bold bg=userBand marker="❯ " aside] "This is a longer user prompt that will definitely "
+  [key=u-1-body-1 itemId=u-1 color=hi indent=2 bold bg=userBand marker="▎ "] "wrap at narrow widths to test the text-wrap "
+  [key=u-1-body-2 itemId=u-1 color=hi indent=2 bold bg=userBand marker="▎ "] "behavior"
   [key=u-1-blank itemId=u-1] " "
 # section: a-1
   [key=a-1-body-0 itemId=a-1 color=hi indent=2 aside] "And here is an assistant response that is also "
@@ -92,7 +92,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > post-t
 
 === ACTIVE SECTIONS (2) ===
 # section: u-1
-  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "Refactor the auth module"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bold bg=userBand marker="❯ " aside] "Refactor the auth module"
   [key=u-1-blank itemId=u-1] " "
 # section: th-1
   [key=th-1-header-0 itemId=th-1 indent=2 marker="› " spans=7:textb] "Thought"
@@ -116,7 +116,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > single
 
 === ACTIVE SECTIONS (2) ===
 # section: u-1
-  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "What's the capital of France?"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bold bg=userBand marker="❯ " aside] "What's the capital of France?"
   [key=u-1-blank itemId=u-1] " "
 # section: a-1
   [key=a-1-body-0 itemId=a-1 color=hi indent=2 aside] "The capital of France is Paris."
@@ -135,7 +135,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > stream
 
 === ACTIVE SECTIONS (1) ===
 # section: u-1
-  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "Explain dependency injection in TypeScript"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bold bg=userBand marker="❯ " aside] "Explain dependency injection in TypeScript"
   [key=u-1-blank itemId=u-1] " "
 
 === PREVIEW SECTIONS (1) ===
@@ -156,7 +156,7 @@ exports[`transcript render data-layer golden — FEATURE_172 Layer 0 G1 > thinki
 
 === ACTIVE SECTIONS (1) ===
 # section: u-1
-  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bg=band marker="❯ " aside] "Plan a refactor of the auth module"
+  [key=u-1-body-0 itemId=u-1 color=hi indent=2 bold bg=userBand marker="❯ " aside] "Plan a refactor of the auth module"
   [key=u-1-blank itemId=u-1] " "
 
 === PREVIEW SECTIONS (1) ===

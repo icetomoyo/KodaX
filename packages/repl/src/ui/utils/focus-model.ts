@@ -62,6 +62,8 @@ export type FocusedTranscriptKeyAction =
   | { readonly kind: "none" }
   | { readonly kind: "select-prev" }
   | { readonly kind: "select-next" }
+  | { readonly kind: "jump-prev-user" }
+  | { readonly kind: "jump-next-user" }
   | { readonly kind: "scroll-page-up" }
   | { readonly kind: "scroll-page-down" }
   | { readonly kind: "scroll-home" }
@@ -140,6 +142,12 @@ function resolveSelectedItemAction(
   }
   if (!key.shift && key.name === "r") {
     return caps.hasSelectedItem && caps.canRewind ? { kind: "rewind" } : { kind: "none" };
+  }
+  if (!key.shift && key.sequence === "[") {
+    return { kind: "jump-prev-user" };
+  }
+  if (!key.shift && key.sequence === "]") {
+    return { kind: "jump-next-user" };
   }
   return { kind: "none" };
 }

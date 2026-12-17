@@ -148,4 +148,59 @@ describe("task-panel-model", () => {
     const gone = buildTaskPanelModel({ todos: [], agents: [], backgroundShells: [shell("a", "running", 1)] }).rows;
     expect(resolveTaskPanelSelection(gone, onB)).toBe(0);
   });
+
+  it("folds finished background shells past 3 by default while keeping all running shells visible", () => {
+    const running = (id: string, startedAt: number) => ({
+      id, command: `run ${id}`, outputFile: `/tmp/${id}.log`, startedAt, status: "running" as const,
+    });
+    const done = (id: string, endedAt: number) => ({
+      id, command: `done ${id}`, outputFile: `/tmp/${id}.log`, startedAt: endedAt - 1000, endedAt, status: "done" as const,
+    });
+    const shells = [
+      running("r1", 100),
+      running("r2", 200),
+      done("d1", 10),
+      done("d2", 20),
+      done("d3", 30),
+      done("d4", 40),
+      done("d5", 50),
+    ];
+
+    const collapsed = buildTaskPanelModel({ todos: [], agents: [], backgroundShells: shells });
+    expect(collapsed.runningShells.map(s => s.id)).toEqual(["r2", "r1"]);
+    expect(collapsed.visibleFinishedShells.map(s => s.id)).toEqual(["d5", "d4", "d3"]);
+    expect(collapsed.finishedShellCount).toBe(5);
+    expect(collapsed.shellFoldRow).toEqual({
+      kind: "shell_fold",
+      id: "finished_shells_toggle",
+      expanded: false,
+      hiddenCount: 2,
+    });
+    expect(collapsed.rows.map(r => r.id)).toEqual(["r2", "r1", "d5", "d4", "d3", "finished_shells_toggle"]);
+
+    const expanded = buildTaskPanelModel({
+      todos: [], agents: [], backgroundShells: shells, finishedShellsExpanded: true,
+    });
+    expect(expanded.visibleFinishedShells.map(s => s.id)).toEqual(["d5", "d4", "d3", "d2", "d1"]);
+    expect(expanded.shellFoldRow?.expanded).toBe(true);
+    expect(expanded.shellFoldRow?.hiddenCount).toBe(0);
+  });
+
+  it("dismissedShellIds clears finished shells but never hides running shells", () => {
+    const model = buildTaskPanelModel({
+      todos: [],
+      agents: [],
+      backgroundShells: [
+        { id: "r1", command: "npm run dev", outputFile: "/tmp/r1.log", startedAt: 100, status: "running" },
+        { id: "d1", command: "npm test", outputFile: "/tmp/d1.log", startedAt: 50, endedAt: 60, status: "done" },
+        { id: "f1", command: "npm lint", outputFile: "/tmp/f1.log", startedAt: 70, endedAt: 80, status: "failed", exitCode: 1 },
+      ],
+      dismissedShellIds: new Set(["r1", "d1", "f1"]),
+    });
+
+    expect(model.runningShells.map(s => s.id)).toEqual(["r1"]);
+    expect(model.visibleFinishedShells).toEqual([]);
+    expect(model.finishedShellCount).toBe(0);
+    expect(model.rows.map(r => r.id)).toEqual(["r1"]);
+  });
 });

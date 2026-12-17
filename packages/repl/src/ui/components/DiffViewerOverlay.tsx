@@ -189,7 +189,7 @@ export const DiffViewerOverlay: React.FC<DiffViewerOverlayProps> = ({
         );
       })}
       <Text
-        color={effectiveState.viewAll ? theme.colors.focus : theme.colors.faint}
+        color={effectiveState.viewAll ? theme.colors.focus : theme.colors.dim}
         bold={effectiveState.viewAll}
         underline={effectiveState.viewAll}
       >

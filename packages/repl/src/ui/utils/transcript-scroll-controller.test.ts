@@ -7,6 +7,8 @@ import {
   buildTranscriptChromeModel,
   incrementTranscriptScrollOffset,
   isTranscriptItemVisible,
+  resolveAdjacentUserQueryItemId,
+  resolveAdjacentUserQueryStartRow,
   resolveStickyQueryHeader,
   resolveTranscriptPageSize,
   resolveTranscriptSearchAnchorItemId,
@@ -414,6 +416,55 @@ describe("transcript-scroll-controller", () => {
         baseViewportHeight: 2,
         width: 40,
       })).toBeUndefined();
+    });
+
+    it("resolves adjacent user query items and scroll rows (matching sticky query jump)", () => {
+      const longReply = Array.from({ length: 12 }, (_, i) => `Line ${i + 1}`).join("\n");
+      const items = [
+        { id: "u-1", type: "user", text: "first query", timestamp: Date.now() },
+        { id: "a-1", type: "assistant", text: longReply, timestamp: Date.now() },
+        { id: "u-2", type: "user", text: "second query", timestamp: Date.now() },
+        { id: "a-2", type: "assistant", text: longReply, timestamp: Date.now() },
+      ] satisfies HistoryItem[];
+
+      expect(resolveAdjacentUserQueryItemId(items, "a-2", "prev")).toBe("u-2");
+      expect(resolveAdjacentUserQueryItemId(items, "u-2", "prev")).toBe("u-1");
+      expect(resolveAdjacentUserQueryItemId(items, "u-1", "next")).toBe("u-2");
+      expect(resolveAdjacentUserQueryItemId(items, "a-1", "next")).toBe("u-2");
+
+      const renderModel = buildTranscriptRenderModel({ items, viewportWidth: 60, windowed: true });
+      const scrollHeight = renderModel.rows.length;
+      const baseViewportHeight = 8;
+      const u2Start = renderModel.sections.slice(0, 2).reduce((sum, s) => sum + s.rows.length, 0);
+
+      // At the bottom (u-2 pinned as sticky query), stepping prev jumps directly to u-2.
+      expect(resolveAdjacentUserQueryStartRow({
+        items,
+        renderModel,
+        scrollHeight,
+        scrollOffset: 0,
+        baseViewportHeight,
+        direction: "prev",
+      })).toBe(u2Start);
+
+      // Once at u-2, stepping prev jumps to u-1 (row 0), and stepping next from row 0 returns u-2.
+      const offsetAtU2 = scrollHeight - baseViewportHeight - u2Start;
+      expect(resolveAdjacentUserQueryStartRow({
+        items,
+        renderModel,
+        scrollHeight,
+        scrollOffset: offsetAtU2,
+        baseViewportHeight,
+        direction: "prev",
+      })).toBe(0);
+      expect(resolveAdjacentUserQueryStartRow({
+        items,
+        renderModel,
+        scrollHeight,
+        scrollOffset: scrollHeight - baseViewportHeight,
+        baseViewportHeight,
+        direction: "next",
+      })).toBe(u2Start);
     });
   });
 

@@ -114,6 +114,73 @@ export function resolveStickyQueryHeader(
   };
 }
 
+/** Finds the previous or next user query item id relative to the current transcript item. */
+export function resolveAdjacentUserQueryItemId(
+  items: readonly HistoryItem[],
+  currentItemId: string | undefined,
+  direction: "prev" | "next",
+): string | undefined {
+  const userIds = items
+    .filter((item): item is Extract<HistoryItem, { type: "user" }> => item.type === "user")
+    .map((item) => item.id);
+  if (userIds.length === 0) return undefined;
+  if (!currentItemId) return direction === "prev" ? userIds.at(-1) : userIds[0];
+  const currentIndex = items.findIndex((item) => item.id === currentItemId);
+  if (currentIndex < 0) return direction === "prev" ? userIds.at(-1) : userIds[0];
+  if (direction === "prev") {
+    for (let i = currentIndex - 1; i >= 0; i -= 1) {
+      if (items[i]?.type === "user") return items[i]!.id;
+    }
+    return userIds[0];
+  }
+  for (let i = currentIndex + 1; i < items.length; i += 1) {
+    if (items[i]?.type === "user") return items[i]!.id;
+  }
+  return userIds.at(-1);
+}
+
+/**
+ * Finds the start row of the previous or next user query relative to the current
+ * viewport top. Stepping backward when a sticky user query is pinned lands directly
+ * on that sticky query (keyboard equivalent of clicking the sticky header).
+ */
+export function resolveAdjacentUserQueryStartRow(options: {
+  items: readonly HistoryItem[];
+  renderModel?: TranscriptRenderModel;
+  scrollHeight: number;
+  scrollOffset: number;
+  baseViewportHeight: number;
+  direction: "prev" | "next";
+}): number | undefined {
+  const { items, renderModel, scrollHeight, scrollOffset, baseViewportHeight, direction } = options;
+  if (!renderModel || baseViewportHeight <= 0 || scrollHeight <= baseViewportHeight) return undefined;
+  const userIds = new Set(items.filter((item) => item.type === "user").map((item) => item.id));
+  if (userIds.size === 0) return undefined;
+
+  const maxOffset = Math.max(0, scrollHeight - baseViewportHeight);
+  const clampedOffset = Math.min(Math.max(0, scrollOffset), maxOffset);
+  const baseViewportTop = Math.max(0, scrollHeight - clampedOffset - baseViewportHeight);
+
+  const userStartRows: number[] = [];
+  let rowCursor = 0;
+  for (const section of renderModel.sections) {
+    if (userIds.has(section.key)) userStartRows.push(rowCursor);
+    rowCursor += section.rows.length;
+  }
+  if (userStartRows.length === 0) return undefined;
+
+  if (direction === "prev") {
+    for (let i = userStartRows.length - 1; i >= 0; i -= 1) {
+      if (userStartRows[i]! < baseViewportTop) return userStartRows[i];
+    }
+    return userStartRows[0];
+  }
+  for (const row of userStartRows) {
+    if (row > baseViewportTop) return row;
+  }
+  return undefined;
+}
+
 export interface TranscriptChromeModel {
   stickyHeader?: {
     visible: boolean;

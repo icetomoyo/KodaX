@@ -4,6 +4,7 @@ import {
   buildSessionListModel,
   countOtherPendingSessions,
   formatRelativeTime,
+  isSessionPreviewFullyVisible,
   SESSION_PREVIEW_BODY_MAX_LINES,
   sessionListHints,
 } from "./session-list-model.js";
@@ -130,6 +131,7 @@ describe("session-list-model", () => {
       { key: "↑↓", label: "preview" },
       { key: "Enter", label: "open" },
       { key: "1-3", label: "approve" },
+      { key: "/", label: "filter" },
       { key: "a", label: "all projects" },
       { key: "n", label: "new" },
       { key: "Esc", label: "back to Tank game" },
@@ -138,6 +140,103 @@ describe("session-list-model", () => {
       { key: "Enter", label: "send" },
       { key: "Esc", label: "cancel reply" },
     ]);
+    expect(sessionListHints({ selected: pending, replyMode: false, filterMode: true, showAllProjects: false })).toEqual([
+      { key: "Enter", label: "done" },
+      { key: "Esc", label: "clear filter" },
+    ]);
+  });
+
+  it("filters sessions by full untruncated title, raw absolute path, summary, or id while tracking unfiltered count", () => {
+    const longTitleDoc: ClientHostDocument = {
+      ...DOC,
+      sessions: [
+        ...DOC.sessions,
+        {
+          id: "s-long",
+          title: "Refactor authentication middleware and token rotation pipeline",
+          gitRoot: "/home/dev/tank",
+          executionCwd: "/home/dev/tank/services/auth-core",
+          archived: false,
+        },
+      ],
+    };
+    const byTail = buildSessionListModel({
+      doc: longTitleDoc,
+      currentSessionId: "s-current",
+      currentProjectRoot: "/home/dev/tank",
+      showAllProjects: true,
+      homeDir: "/home/dev",
+      filterQuery: "rotation pipeline",
+      now: NOW,
+    });
+    expect(byTail.totalCount).toBe(1);
+    expect(byTail.unfilteredCount).toBe(5);
+    expect(byTail.rows.map((row) => row.session.id)).toEqual(["s-long"]);
+
+    const byFullPath = buildSessionListModel({
+      doc: longTitleDoc,
+      currentSessionId: "s-current",
+      currentProjectRoot: "/home/dev/tank",
+      showAllProjects: true,
+      homeDir: "/home/dev",
+      filterQuery: "/home/dev/tank/services/auth-core",
+      now: NOW,
+    });
+    expect(byFullPath.rows.map((row) => row.session.id)).toEqual(["s-long"]);
+  });
+
+  it("disables direct approval and reply hints when a wrapped preview exceeds the viewport (Decision 16)", () => {
+    const longCmd = "powershell -NoProfile -Command " + Array.from({ length: 16 }, (_, i) => `step_${i}_verification_payload`).join(" && ");
+    const longDoc: ClientHostDocument = {
+      ...DOC,
+      interactions: [{
+        ...DOC.interactions[0]!,
+        kind: "permission" as const,
+        options: {
+          toolName: "bash",
+          inputPreview: longCmd,
+          reason: "Run multi-step check",
+        },
+      }],
+    };
+    const model = buildSessionListModel({
+      doc: longDoc,
+      currentSessionId: "s-current",
+      currentProjectRoot: "/home/dev/tank",
+      showAllProjects: false,
+      homeDir: "/home/dev",
+      now: NOW,
+    });
+    const pending = model.needsYou[0]!;
+    expect(isSessionPreviewFullyVisible({ item: pending, width: 48, height: 12 })).toBe(false);
+    expect(isSessionPreviewFullyVisible({ item: pending, width: 100, height: 32 })).toBe(true);
+
+    const hiddenHints = sessionListHints({
+      selected: pending,
+      replyMode: false,
+      previewFullyVisible: false,
+      showAllProjects: false,
+    });
+    expect(hiddenHints.some((h) => h.label === "approve")).toBe(false);
+    expect(hiddenHints.some((h) => h.label === "reply")).toBe(false);
+    expect(hiddenHints.some((h) => h.key === "Enter" && h.label === "open")).toBe(true);
+  });
+
+  it("disables direct approval on an ultra-narrow 25-column pane where an action label cannot fit", () => {
+    const model = buildSessionListModel({
+      doc: DOC,
+      currentSessionId: "s-current",
+      currentProjectRoot: "/home/dev/tank",
+      showAllProjects: false,
+      homeDir: "/home/dev",
+      now: NOW,
+    });
+    const pending = model.needsYou[0]!;
+    // "2 Allow in session" is 18 cols wide; a 25-col pane only leaves 16 cols for actions.
+    expect(isSessionPreviewFullyVisible({ item: pending, width: 25, height: 12 })).toBe(false);
+    expect(isSessionPreviewFullyVisible({ item: pending, width: 25 })).toBe(false);
+    // At 36 cols with enough height, actions wrap across lines cleanly with every option visible.
+    expect(isSessionPreviewFullyVisible({ item: pending, width: 36, height: 16 })).toBe(true);
   });
 
   it("includes other projects when showAllProjects is true", () => {

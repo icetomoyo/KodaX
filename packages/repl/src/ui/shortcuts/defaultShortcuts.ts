@@ -79,6 +79,16 @@ export const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
     configurable: true,
   },
   {
+    id: 'toggleTaskPanel',
+    name: 'Tasks Panel',
+    description: 'Focus the right task panel or open the tasks overlay',
+    defaultBindings: [{ key: 'p', ctrl: true }],
+    context: 'global',
+    priority: 150,
+    category: 'navigation',
+    configurable: true,
+  },
+  {
     id: 'newSession',
     name: 'New Session',
     description: 'Start a fresh session',

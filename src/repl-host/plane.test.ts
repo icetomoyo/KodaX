@@ -10,7 +10,12 @@ import { readClientItemRange } from '@kodax-ai/coding';
 
 import { preparePromptInputArtifacts } from '../../packages/repl/src/common/input-artifacts.js';
 import { createClientInputQueue } from '../../packages/repl/src/ui/client-input-queue.js';
-import { listBackgroundWork, readClientPlaneHistory } from '../../packages/repl/src/ui/client-plane.js';
+import {
+  ClientRunDetachedError,
+  listBackgroundWork,
+  readClientPlaneHistory,
+  runClientPlaneRound,
+} from '../../packages/repl/src/ui/client-plane.js';
 import { disposeReplHosts, LONG_REPLY, MODEL, replHost, viewWhere } from '../../tests/repl-v2-host.js';
 import { createRequestId } from '@kodax-ai/host/host-client';
 import { SUGGESTION_TIMEOUT_MS } from '@kodax-ai/host/internal/next-step-suggestion';
@@ -408,6 +413,49 @@ describe('the REPL client plane over v2', () => {
     } finally {
       close();
     }
+  });
+
+  it('detaches a running Session mid-run so another Session can run concurrently while the first finishes in background', async () => {
+    const { plane, client, sessionId: sessionA } = await replHost('ask');
+    const detach = new AbortController();
+    const roundA = runClientPlaneRound({
+      plane,
+      sessionId: sessionA,
+      prompt: 'pick one',
+      detachSignal: detach.signal,
+    });
+    const viewA = await viewWhere(plane, sessionA, current => current.interactions.length > 0);
+    const [questionA] = viewA.interactions;
+    expect(questionA).toBeDefined();
+
+    // Switching away detaches client waiting without stopping Session A's Run on Host.
+    detach.abort();
+    await expect(roundA).rejects.toBeInstanceOf(ClientRunDetachedError);
+    expect(await plane.activeRun(sessionA)).toBe(questionA!.runId);
+
+    // Create Session B while Session A is still active on the same Host.
+    const createdB = await client.call('session.create', {
+      requestId: createRequestId(),
+      title: 'Concurrent Session B',
+      surface: 'repl',
+    });
+    const sessionB = createdB.session.id;
+    expect(sessionB).not.toBe(sessionA);
+    const submittedB = await plane.submit({ sessionId: sessionB, text: 'second session', inputId: createRequestId() });
+    expect(submittedB.runId).toBeDefined();
+    expect(await plane.activeRun(sessionA)).toBe(questionA!.runId);
+
+    // Answer both Sessions and confirm both settle cleanly on Host.
+    expect(await plane.respondInteraction(questionA!.requestId, { kind: 'question', answer: 'red' })).toBe(true);
+    const viewB = await viewWhere(plane, sessionB, current => current.interactions.length > 0);
+    expect(await plane.respondInteraction(viewB.interactions[0]!.requestId, { kind: 'question', answer: 'blue' })).toBe(true);
+
+    const [outcomeA, outcomeB] = await Promise.all([
+      plane.awaitRun(sessionA, questionA!.runId),
+      plane.awaitRun(sessionB, submittedB.runId!),
+    ]);
+    expect(outcomeA.phase).toBe('completed');
+    expect(outcomeB.phase).toBe('completed');
   });
 });
 

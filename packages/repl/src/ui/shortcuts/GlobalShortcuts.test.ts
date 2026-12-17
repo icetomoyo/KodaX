@@ -418,4 +418,56 @@ describe('GlobalShortcuts', () => {
     expect(shortcutHandlers.get('quit')?.()).toBe(true);
     expect(onQuit).toHaveBeenCalledTimes(1);
   });
+
+  it('wires toggleTaskPanel and gates newSession / resumeSession while loading on canSwitchSessionsWhileLoading', () => {
+    const currentConfig: CurrentConfig = {
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      thinking: false,
+      reasoningMode: 'off',
+      agentMode: 'ama',
+      permissionMode: 'accept-edits',
+    };
+    const onToggleTaskPanel = vi.fn();
+    const onNewSession = vi.fn();
+    const onResumeSession = vi.fn();
+
+    register({
+      currentConfig,
+      setCurrentConfig: vi.fn(),
+      isLoading: true,
+      onToggleHelp: vi.fn(),
+      setShowHelp: vi.fn(),
+      isInputEmpty: true,
+      onToggleTaskPanel,
+      onNewSession,
+      onResumeSession,
+      canSwitchSessionsWhileLoading: false,
+    });
+
+    expect(shortcutHandlers.get('toggleTaskPanel')?.()).toBe(true);
+    expect(onToggleTaskPanel).toHaveBeenCalledTimes(1);
+    expect(shortcutHandlers.get('newSession')?.()).toBe(false);
+    expect(shortcutHandlers.get('resumeSession')?.()).toBe(false);
+    expect(onNewSession).not.toHaveBeenCalled();
+    expect(onResumeSession).not.toHaveBeenCalled();
+
+    register({
+      currentConfig,
+      setCurrentConfig: vi.fn(),
+      isLoading: true,
+      onToggleHelp: vi.fn(),
+      setShowHelp: vi.fn(),
+      isInputEmpty: true,
+      onToggleTaskPanel,
+      onNewSession,
+      onResumeSession,
+      canSwitchSessionsWhileLoading: true,
+    });
+
+    expect(shortcutHandlers.get('newSession')?.()).toBe(true);
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+    expect(shortcutHandlers.get('resumeSession')?.()).toBe(true);
+    expect(onResumeSession).toHaveBeenCalledTimes(1);
+  });
 });

@@ -189,8 +189,8 @@ export interface InkClientPlane {
   readInput?(sessionId: string, inputId: string): Promise<{
     readonly state: 'submitted' | 'queued' | 'withdrawn' | 'dropped';
   } | null>;
-  /** Resolve when the run reaches a terminal phase. */
-  awaitRun(sessionId: string, runId: string): Promise<ClientRoundOutcome>;
+  /** Resolve when the run reaches a terminal phase; optional signal detaches waiting without stopping the run. */
+  awaitRun(sessionId: string, runId: string, signal?: AbortSignal): Promise<ClientRoundOutcome>;
   /** Request a stop for one run (Esc); the receipt never implies terminal state. */
   stop(runId: string): Promise<ClientRunStopReceipt | undefined>;
   /** Newest run in a live phase for the session, or undefined when idle. */
@@ -439,12 +439,54 @@ export function bindClientPlaneSessionStop(input: RuntimeStopCallbacks & { plane
   };
 }
 
+/** Raised when the client detaches from a live Host run (e.g. switching sessions) without stopping it. */
+export class ClientRunDetachedError extends Error {
+  override readonly name = 'ClientRunDetachedError';
+  constructor() {
+    super('Detached from running Host session');
+  }
+}
+
+export function isClientRunDetachedError(error: unknown): boolean {
+  return error instanceof ClientRunDetachedError || (error instanceof Error && error.name === 'ClientRunDetachedError');
+}
+
+async function awaitRunWithDetach(
+  plane: Pick<InkClientPlane, 'awaitRun'>,
+  sessionId: string,
+  runId: string,
+  detachSignal?: AbortSignal,
+): Promise<ClientRoundOutcome> {
+  if (!detachSignal) return plane.awaitRun(sessionId, runId);
+  if (detachSignal.aborted) throw new ClientRunDetachedError();
+  const pending = plane.awaitRun(sessionId, runId, detachSignal);
+  return new Promise<ClientRoundOutcome>((resolve, reject) => {
+    const onDetach = () => {
+      pending.catch(() => undefined);
+      reject(new ClientRunDetachedError());
+    };
+    detachSignal.addEventListener('abort', onDetach, { once: true });
+    pending.then(
+      (outcome) => {
+        detachSignal.removeEventListener('abort', onDetach);
+        resolve(outcome);
+      },
+      (error: unknown) => {
+        detachSignal.removeEventListener('abort', onDetach);
+        reject(detachSignal.aborted ? new ClientRunDetachedError() : error);
+      },
+    );
+  });
+}
+
 /** Follow an already accepted command and its queued continuations without submitting it again. */
 export async function followClientPlaneRun(input: {
   readonly plane: InkClientPlane;
   readonly sessionId: string;
   readonly runId: string;
   readonly abortSignal?: AbortSignal;
+  /** Detach client waiting without stopping the Host run (used when switching sessions mid-run). */
+  readonly detachSignal?: AbortSignal;
   /** Read the Run already displayed to the user synchronously at interruption. */
   readonly getDisplayedRunId?: () => string | undefined;
   /** Each Run this follows, once it ends. */
@@ -453,6 +495,8 @@ export async function followClientPlaneRun(input: {
   let currentRunId = input.runId;
   const sessionStop = bindClientPlaneSessionStop(input, () => input.getDisplayedRunId?.() ?? currentRunId);
   const aborted = (): boolean => input.abortSignal?.aborted === true;
+  const detached = (): boolean => input.detachSignal?.aborted === true;
+  const stopPolling = (): boolean => aborted() || detached();
   let stopping: Promise<void> | undefined;
   const stop = (): void => {
     const runId = input.getDisplayedRunId?.() ?? currentRunId;
@@ -469,15 +513,18 @@ export async function followClientPlaneRun(input: {
   };
   input.abortSignal?.addEventListener('abort', stop, { once: true });
   try {
+    if (detached()) throw new ClientRunDetachedError();
     if (input.abortSignal?.aborted) stop();
     let outcome: ClientRoundOutcome;
     for (;;) {
       const awaitedRunId = currentRunId;
-      outcome = await input.plane.awaitRun(input.sessionId, awaitedRunId);
+      outcome = await awaitRunWithDetach(input.plane, input.sessionId, awaitedRunId, input.detachSignal);
+      if (detached()) throw new ClientRunDetachedError();
       sessionStop.settled(outcome, awaitedRunId);
       input.onRunSettled?.(awaitedRunId, outcome);
       const continuation = await pollActiveRun(input.plane, input.sessionId,
-        (runId) => runId !== currentRunId, CONTINUATION_WINDOW_MS, aborted);
+        (runId) => runId !== currentRunId, CONTINUATION_WINDOW_MS, stopPolling);
+      if (detached()) throw new ClientRunDetachedError();
       if (aborted()) {
         await stopping;
         if (currentRunId !== awaitedRunId) continue;
@@ -503,6 +550,8 @@ export async function runClientPlaneRound(input: {
   readonly sessionId: string;
   readonly prompt: string;
   readonly abortSignal?: AbortSignal;
+  /** Detach client waiting without stopping or withdrawing the Host run (used when switching sessions mid-run). */
+  readonly detachSignal?: AbortSignal;
   /** Read the Run already displayed to the user synchronously at interruption. */
   readonly getDisplayedRunId?: () => string | undefined;
   readonly inputArtifacts?: readonly KodaXInputArtifact[];
@@ -514,6 +563,8 @@ export async function runClientPlaneRound(input: {
   const inputId = mintInkInputId();
   input.onSubmitting?.({ inputId, text: input.prompt });
   const aborted = (): boolean => input.abortSignal?.aborted === true;
+  const detached = (): boolean => input.detachSignal?.aborted === true;
+  const stopPolling = (): boolean => aborted() || detached();
   let stopping: Promise<unknown> | undefined;
   let withdrawalError: Error | undefined;
   const stopRun = (runId: string | undefined): void => {
@@ -573,6 +624,7 @@ export async function runClientPlaneRound(input: {
   };
   input.abortSignal?.addEventListener('abort', stop, { once: true });
   try {
+    if (detached()) throw new ClientRunDetachedError();
     if (aborted()) stopRun(currentRunId);
     for (;;) {
       if (currentRunId === undefined) {
@@ -581,9 +633,10 @@ export async function runClientPlaneRound(input: {
           input.sessionId,
           () => true,
           QUEUED_RUN_WAIT_MS,
-          aborted,
+          stopPolling,
         );
         if (currentRunId === undefined) {
+          if (detached()) throw new ClientRunDetachedError();
           if (aborted()) {
             await stopping;
             if (withdrawalError) throw withdrawalError;
@@ -611,7 +664,8 @@ export async function runClientPlaneRound(input: {
         }
       }
       const awaitedRunId = currentRunId;
-      lastOutcome = await input.plane.awaitRun(input.sessionId, awaitedRunId);
+      lastOutcome = await awaitRunWithDetach(input.plane, input.sessionId, awaitedRunId, input.detachSignal);
+      if (detached()) throw new ClientRunDetachedError();
       sessionStop.settled(lastOutcome, awaitedRunId);
       input.onRunSettled?.(awaitedRunId, lastOutcome);
       const continuation = await pollActiveRun(
@@ -619,8 +673,9 @@ export async function runClientPlaneRound(input: {
         input.sessionId,
         (runId) => runId !== currentRunId,
         CONTINUATION_WINDOW_MS,
-        aborted,
+        stopPolling,
       );
+      if (detached()) throw new ClientRunDetachedError();
       if (aborted()) {
         await stopping;
         if (currentRunId !== awaitedRunId) continue;

@@ -2405,7 +2405,7 @@ describe("sidecar verifier rendering", () => {
 describe("conversation rows", () => {
   const at = new Date(2026, 11, 3, 13, 42).getTime();
 
-  it("draws a user message on a band with a marker and its time at the right edge", () => {
+  it("draws a user message on a distinct userBand with a bold marker and its time at the right edge", () => {
     const rows = buildTranscriptRows({
       items: [{ id: "u", type: "user", text: "做一个坦克对战小游戏", timestamp: at }],
       viewportWidth: 80,
@@ -2413,11 +2413,17 @@ describe("conversation rows", () => {
 
     const body = rows.filter(row => row.itemId === "u" && row.key.startsWith("u-body"));
     expect(body.map(row => row.text)).toEqual(["做一个坦克对战小游戏"]);
-    expect(body[0]).toMatchObject({ bg: "band", color: "hi", marker: { text: "❯ ", style: { color: "dim" } }, aside: "13:42" });
+    expect(body[0]).toMatchObject({
+      bg: "userBand",
+      color: "hi",
+      bold: true,
+      marker: { text: "❯ ", style: { color: "hi", bold: true } },
+      aside: "13:42",
+    });
     expect(rows.some(row => row.text.startsWith("You"))).toBe(false);
   });
 
-  it("keeps the marker and the time on the first row of a wrapped user message", () => {
+  it("keeps the lead marker and time on row 0 and draws a vertical rail on wrapped user rows", () => {
     const rows = buildTranscriptRows({
       items: [{ id: "u", type: "user", text: "word ".repeat(40).trim(), timestamp: at }],
       viewportWidth: 40,
@@ -2425,8 +2431,8 @@ describe("conversation rows", () => {
 
     const body = rows.filter(row => row.key.startsWith("u-body"));
     expect(body.length).toBeGreaterThan(1);
-    expect(body.every(row => row.bg === "band")).toBe(true);
-    expect(body.slice(1).some(row => row.marker || row.aside)).toBe(false);
+    expect(body.every(row => row.bg === "userBand" && row.bold === true)).toBe(true);
+    expect(body.slice(1).every(row => row.marker?.text === "▎ " && !row.aside)).toBe(true);
     // The time needs its own room on the first row.
     expect(body[0]!.text.length).toBeLessThanOrEqual(40 - 2 - "13:42".length - 2);
   });

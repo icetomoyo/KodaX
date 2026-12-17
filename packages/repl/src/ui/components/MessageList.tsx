@@ -246,15 +246,21 @@ export const TranscriptRowRenderer: React.FC<TranscriptRowRendererProps> = memo(
   const isDiffRow = row.bg === "diffAdd" || row.bg === "diffRemove";
   // A selected message keeps its colours: the band and the `❯` on its first row mark it.
   const bandWholeRow = selectedItem && !selectionRange && !isBlankRow && !isDiffRow;
-  // A message already sits on the band, so its flash lights the `❯` instead.
-  const showSelectionMarker = (bandWholeRow && selectedLead) || (flash && row.bg === "band" && Boolean(row.marker));
+  // A message already sits on a band, so its flash lights the `❯` instead.
+  const hasRowBand = row.bg === "band" || row.bg === "userBand";
+  const showSelectionMarker = (bandWholeRow && selectedLead) || (flash && hasRowBand && Boolean(row.marker));
   // The user's band also covers the indent, so it is painted on the outer box.
-  const bandBg = row.bg === "band" || bandWholeRow || (flash && !isBlankRow) ? theme.colors.band : undefined;
+  const bandBg = row.bg === "userBand"
+    ? (theme.colors.userBand ?? theme.colors.band)
+    : row.bg === "band" || bandWholeRow || (flash && !isBlankRow)
+      ? theme.colors.band
+      : undefined;
   const commonTextProps = {
     color,
     bold: row.bold,
     italic: row.italic,
-    dimColor: row.color === "dim",
+    // Avoid stacking SGR dim on top of a truecolor grey; keep dimColor for NO_COLOR fallback.
+    dimColor: row.color === "dim" && !theme.colors.dim,
   } as const;
   const segments = normalizedText
     ? segmentSpansForSelection(spans, selectionRange)

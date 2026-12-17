@@ -14,11 +14,12 @@ const darkColors: ThemeColors = {
   focus: "#01A4FF",
   hi: "#EDEDED",
   text: "#BDBDBD",
-  dim: "#7D7D7D",
+  dim: "#8C8C8C",
   faint: "#4E4E4E",
   thinking: "#A3ADC2", // muted blue-grey, readable for long reasoning
   success: "#19C37D",
   warning: "#FF9F43",
+  warningStrong: "#F97316",
   error: "#FF5F56",
   background: "#141414",
   inputBackground: "#1A1A1A",
@@ -26,6 +27,7 @@ const darkColors: ThemeColors = {
   diffAddBackground: "#213A2B",
   diffRemoveBackground: "#4A221D",
   band: "#222222",
+  userBand: "#1E2A38",
   codeBackground: "#262626",
 };
 

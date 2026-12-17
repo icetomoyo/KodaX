@@ -20,6 +20,7 @@ export type TranscriptKeyboardAction =
   | { kind: "jump-latest" }
   | { kind: "toggle-show-all" }
   | { kind: "cycle-selection"; direction: "prev" | "next" }
+  | { kind: "jump-user"; direction: "prev" | "next" }
   | { kind: "copy-selection" }
   | { kind: "copy-item" }
   | { kind: "copy-tool-input" }
@@ -146,6 +147,18 @@ export function resolveTranscriptKeyboardAction(
   // Enter is the primary action (an Edited row's diff); Space expands.
   if ((key.name === "return" || key.name === "enter") && canOpenSelectedDiff) {
     return { kind: "open-diff" };
+  }
+
+  if (!key.ctrl && !key.meta && !key.shift && key.name === "d") {
+    return canOpenSelectedDiff ? { kind: "open-diff" } : { kind: "none" };
+  }
+
+  if (!key.ctrl && !key.meta && !key.shift && key.sequence === "[") {
+    return { kind: "jump-user", direction: "prev" };
+  }
+
+  if (!key.ctrl && !key.meta && !key.shift && key.sequence === "]") {
+    return { kind: "jump-user", direction: "next" };
   }
 
   if (key.name === "return" || key.name === "enter" || key.name === "space") {

@@ -37,8 +37,11 @@ export interface GlobalShortcutsProps {
   isInputEmpty: boolean;
   onSavePermissionMode?: (mode: PermissionMode) => void;
   onToggleSessions?: () => void;
+  onToggleTaskPanel?: () => void;
   onNewSession?: () => void;
   onResumeSession?: () => void;
+  /** True when Host clientPlane supports detaching a running session to switch/create another. */
+  canSwitchSessionsWhileLoading?: boolean;
   onQuit?: () => void;
 }
 
@@ -96,7 +99,7 @@ export function nearestCycleIndex(cycle: readonly string[], label: string): numb
 type ShortcutRun = (key?: KeyInfo) => boolean;
 
 /** The single-chord keys an action is bound to now. Multi-chord sequences do not run yet. */
-function shortcutChords(id: ShortcutActionId): KeyChord[] {
+export function shortcutChords(id: ShortcutActionId): KeyChord[] {
   const shortcut = getShortcutsRegistry().getAllShortcuts().find((entry) => entry.definition.id === id);
   return (shortcut?.effectiveBindings ?? [])
     .map(normalizeBindingSteps)
@@ -131,8 +134,10 @@ export function globalShortcutHandlers({
   isInputEmpty,
   onSavePermissionMode,
   onToggleSessions,
+  onToggleTaskPanel,
   onNewSession,
   onResumeSession,
+  canSwitchSessionsWhileLoading = false,
   onQuit,
 }: GlobalShortcutsProps): Partial<Record<ShortcutActionId, ShortcutRun>> {
   const handlers: Partial<Record<ShortcutActionId, ShortcutRun>> = {};
@@ -262,9 +267,18 @@ export function globalShortcutHandlers({
     };
   }
 
+  if (onToggleTaskPanel) {
+    handlers.toggleTaskPanel = () => {
+      if (isInteractiveDialogActive) return false;
+      onToggleTaskPanel();
+      setShowHelp(false);
+      return true;
+    };
+  }
+
   if (onNewSession) {
     handlers.newSession = () => {
-      if (isInteractiveDialogActive || isLoading) return false;
+      if (isInteractiveDialogActive || (isLoading && !canSwitchSessionsWhileLoading)) return false;
       onNewSession();
       setShowHelp(false);
       return true;
@@ -273,7 +287,7 @@ export function globalShortcutHandlers({
 
   if (onResumeSession) {
     handlers.resumeSession = () => {
-      if (isInteractiveDialogActive || isLoading) return false;
+      if (isInteractiveDialogActive || (isLoading && !canSwitchSessionsWhileLoading)) return false;
       onResumeSession();
       setShowHelp(false);
       return true;

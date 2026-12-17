@@ -19,6 +19,7 @@ export interface ExecuteTranscriptKeyboardActionOptions {
   scrollTranscriptHome: () => void;
   scrollTranscriptToBottom: () => void;
   cycleTranscriptSelection: (direction: "prev" | "next") => void;
+  jumpUserQuery?: (direction: "prev" | "next") => void;
   copySelectedTranscriptText: () => void;
   copySelectedTranscriptItem: () => void;
   copySelectedTranscriptToolInput: () => void;
@@ -101,6 +102,9 @@ export function executeTranscriptKeyboardAction(
       return true;
     case "cycle-selection":
       options.cycleTranscriptSelection(options.action.direction);
+      return true;
+    case "jump-user":
+      options.jumpUserQuery?.(options.action.direction);
       return true;
     case "copy-selection":
       options.copySelectedTranscriptText();

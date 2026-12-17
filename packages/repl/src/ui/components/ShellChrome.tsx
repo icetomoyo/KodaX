@@ -17,10 +17,15 @@ const SEPARATOR = HINT_SEPARATOR;
 
 export const ContextUsage: React.FC<{ usage: ContextUsageView }> = ({ usage }) => {
   const theme = useTheme();
+  const currentColor = usage.tone === "critical"
+    ? (theme.colors.warningStrong ?? theme.colors.warning)
+    : usage.tone === "warning"
+      ? theme.colors.warning
+      : theme.colors.hi;
   return (
     <Text wrap="truncate">
       {usage.worker ? <Text color={theme.colors.dim}>worker </Text> : null}
-      <Text color={theme.colors.hi} bold>{usage.current}</Text>
+      <Text color={currentColor} bold>{usage.current}</Text>
       {usage.window ? <Text color={theme.colors.dim}> / {usage.window}</Text> : null}
     </Text>
   );
@@ -34,10 +39,22 @@ export interface TopBarProps {
   summary?: string;
   /** Number of OTHER sessions waiting for user input (FEATURE_324 U12/U17). */
   otherPendingSessions?: number;
+  /** Clicking "Sessions ◆ N" opens the session list. */
+  onOpenSessions?: () => void;
+  /** Clicking the compact task summary opens the tasks overlay. */
+  onOpenTasks?: () => void;
 }
 
 /** `title │ ~/x/tank ……… Sessions ◆ 1 │ Tasks 3/6 │ 41k / 1.0M`; fullscreen only. */
-export const TopBar: React.FC<TopBarProps> = ({ title, cwd, usage, summary, otherPendingSessions = 0 }) => {
+export const TopBar: React.FC<TopBarProps> = ({
+  title,
+  cwd,
+  usage,
+  summary,
+  otherPendingSessions = 0,
+  onOpenSessions,
+  onOpenTasks,
+}) => {
   const theme = useTheme();
   const displayTitle = title ? truncateTopBarTitle(title, 40) : undefined;
   return (
@@ -50,19 +67,19 @@ export const TopBar: React.FC<TopBarProps> = ({ title, cwd, usage, summary, othe
         </Text>
       </Box>
       {otherPendingSessions > 0 ? (
-        <Box flexShrink={0} marginLeft={1}>
+        <ClickTarget onActivate={onOpenSessions} flexShrink={0} marginLeft={1}>
           <Text wrap="truncate">
             <Text color={theme.colors.hi}>Sessions</Text>
             <Text color={theme.colors.focus} bold> ◆ {otherPendingSessions}</Text>
           </Text>
-        </Box>
+        </ClickTarget>
       ) : null}
       {summary ? (
-        <Box flexShrink={0} marginLeft={1}>
-          <Text color={theme.colors.dim} wrap="truncate">
-            {otherPendingSessions > 0 ? SEPARATOR : ""}
-            {summary}
-          </Text>
+        <Box flexShrink={0} marginLeft={1} flexDirection="row">
+          {otherPendingSessions > 0 ? <Text color={theme.colors.dim}>{SEPARATOR}</Text> : null}
+          <ClickTarget onActivate={onOpenTasks}>
+            <Text color={theme.colors.dim} wrap="truncate">{summary}</Text>
+          </ClickTarget>
         </Box>
       ) : null}
       {usage ? (

@@ -239,9 +239,13 @@ describe("transcript-key-actions", () => {
     expect(resolve({ name: "up" })).toEqual({ kind: "cycle-selection", direction: "prev" });
     expect(resolve({ name: "return" })).toEqual({ kind: "toggle-detail" });
     expect(resolve({ name: "space" })).toEqual({ kind: "toggle-detail" });
-    // An Edited message: Enter opens its diff, Space expands it.
+    // An Edited message: Enter and d open its diff, Space expands it.
     expect(resolve({ name: "return" }, { canOpenSelectedDiff: true })).toEqual({ kind: "open-diff" });
+    expect(resolve({ name: "d", sequence: "d" }, { canOpenSelectedDiff: true })).toEqual({ kind: "open-diff" });
+    expect(resolve({ name: "d", sequence: "d" }, { canOpenSelectedDiff: false })).toEqual({ kind: "none" });
     expect(resolve({ name: "space" }, { canOpenSelectedDiff: true })).toEqual({ kind: "toggle-detail" });
+    expect(resolve({ name: "[", sequence: "[" })).toEqual({ kind: "jump-user", direction: "prev" });
+    expect(resolve({ name: "]", sequence: "]" })).toEqual({ kind: "jump-user", direction: "next" });
     expect(resolve({ name: "f", sequence: "f" })).toEqual({ kind: "act-on-turn", turnAction: "fork" });
     expect(resolve({ name: "r", sequence: "r" })).toEqual({ kind: "act-on-turn", turnAction: "rewind" });
 

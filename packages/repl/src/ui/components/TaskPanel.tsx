@@ -31,6 +31,8 @@ export interface TaskPanelProps {
   readonly onOpenSessions?: () => void;
   /** A click on "+ New" starts a new session. */
   readonly onNewSession?: () => void;
+  /** A click on "Clear" dismisses finished background shells. */
+  readonly onClearFinishedShells?: () => void;
 }
 
 function statusSymbol(status: TaskPanelStatus): string {
@@ -80,21 +82,27 @@ const TaskPanelRows: React.FC<{
   /** Rows the list may take; longer lists scroll with the selection. */
   readonly maxLines?: number;
   readonly onActivateRow?: (rowIndex: number) => void;
-}> = ({ model, focused, selectedIndex, maxLines, onActivateRow }) => {
+  readonly onClearFinishedShells?: () => void;
+}> = ({ model, focused, selectedIndex, maxLines, onActivateRow, onClearFinishedShells }) => {
   const theme = useTheme();
   const agentStart = model.todos.length;
   const shellStart = agentStart + model.agents.length;
   const isSelected = (index: number): boolean => focused && index === selectedIndex;
   const lines: PanelLine[] = [];
-  const section = (key: string, label: string, count: React.ReactNode): void => {
+  const section = (key: string, label: string, count: React.ReactNode, action?: React.ReactNode): void => {
     lines.push({ key: `${key}-gap`, node: <Text> </Text> });
     lines.push({
       key: `${key}-header`,
       node: (
-        <Text wrap="truncate">
-          <Text color={theme.colors.dim}>▾ {label} </Text>
-          <Text color={theme.colors.hi} bold>{count}</Text>
-        </Text>
+        <Box flexDirection="row" flexGrow={1}>
+          <Box flexGrow={1} flexShrink={1} overflow="hidden">
+            <Text wrap="truncate">
+              <Text color={theme.colors.dim}>▾ {label} </Text>
+              <Text color={theme.colors.hi} bold>{count}</Text>
+            </Text>
+          </Box>
+          {action ? <Box flexShrink={0} marginLeft={1}>{action}</Box> : null}
+        </Box>
       ),
     });
   };
@@ -119,7 +127,7 @@ const TaskPanelRows: React.FC<{
           <Text wrap="truncate">
             <Text color={theme.colors.focus}>{selected ? SYMBOLS.selected : " "} </Text>
             <Text color={iconColor}>{icon} </Text>
-            <Text color={textColor} bold={selected || item.status === "in_progress"} dimColor={!selected && item.status === "completed"}>
+            <Text color={textColor} bold={selected || item.status === "in_progress"} dimColor={!selected && item.status === "completed" && !theme.colors.dim}>
               {item.subject}
             </Text>
           </Text>
@@ -177,16 +185,28 @@ const TaskPanelRows: React.FC<{
   }
 
   if (model.shells.length > 0) {
-    section("shell", "Background", model.shells.length);
-    model.shells.forEach((shell, idx) => {
-      const rowIndex = shellStart + idx;
+    const clearAction = model.finishedShellCount > 0 && onClearFinishedShells ? (
+      <ClickTarget onActivate={onClearFinishedShells}>
+        <Text color={theme.colors.dim}>Clear</Text>
+      </ClickTarget>
+    ) : undefined;
+    section("shell", "Background", model.shells.length, clearAction);
+
+    const pushShellRow = (shell: (typeof model.shells)[number], rowIndex: number): void => {
       const selected = isSelected(rowIndex);
+      const isRunning = shell.status === "running";
       const iconColor = shell.status === "failed"
         ? theme.colors.error
-        : shell.status === "running"
+        : isRunning
           ? theme.colors.text
           : theme.colors.dim;
       const commandLabel = shell.monitor ? `[monitor] ${shell.command}` : shell.command;
+      const labelColor = selected || isRunning ? theme.colors.hi : theme.colors.dim;
+      const durationColor = shell.status === "failed"
+        ? theme.colors.error
+        : isRunning
+          ? theme.colors.dim
+          : theme.colors.faint;
       lines.push({
         key: `shell-${shell.id}`,
         rowIndex,
@@ -195,18 +215,22 @@ const TaskPanelRows: React.FC<{
             <Box flexGrow={1} flexShrink={1} overflow="hidden">
               <Text wrap="truncate">
                 <Text color={theme.colors.focus}>{selected ? `${SYMBOLS.selected} ` : "  "}</Text>
-                {shell.status === "running" ? (
+                {isRunning ? (
                   <Text><Spinner color={theme.colors.text} /> </Text>
                 ) : (
-                  <Text color={iconColor}>{statusSymbol(shell.status)} </Text>
+                  <Text color={iconColor} dimColor={!selected && shell.status !== "failed" && !theme.colors.dim}>{statusSymbol(shell.status)} </Text>
                 )}
-                <Text color={selected || shell.status === "running" ? theme.colors.hi : theme.colors.text} bold={selected || shell.status === "running"}>
+                <Text
+                  color={labelColor}
+                  bold={selected || isRunning}
+                  dimColor={!selected && !isRunning && !theme.colors.dim}
+                >
                   {commandLabel}
                 </Text>
               </Text>
             </Box>
             <Box flexShrink={0} marginLeft={1}>
-              <Text color={shell.status === "failed" ? theme.colors.error : theme.colors.dim}>
+              <Text color={durationColor} dimColor={!selected && !isRunning && shell.status !== "failed" && !theme.colors.dim}>
                 {shell.duration}
                 {shell.status === "failed" && shell.exitCode !== undefined ? ` exit ${shell.exitCode}` : ""}
               </Text>
@@ -214,7 +238,44 @@ const TaskPanelRows: React.FC<{
           </Box>
         ),
       });
-    });
+    };
+
+    model.runningShells.forEach((shell, idx) => pushShellRow(shell, shellStart + idx));
+
+    if (model.visibleFinishedShells.length > 0) {
+      if (model.runningShells.length > 0) {
+        lines.push({
+          key: "shell-finished-header",
+          node: (
+            <Text color={theme.colors.faint} wrap="truncate">
+              {"  "}Finished {model.finishedShellCount}
+            </Text>
+          ),
+        });
+      }
+      const finishedStart = shellStart + model.runningShells.length;
+      model.visibleFinishedShells.forEach((shell, idx) => pushShellRow(shell, finishedStart + idx));
+
+      if (model.shellFoldRow) {
+        const foldRowIndex = finishedStart + model.visibleFinishedShells.length;
+        const selected = isSelected(foldRowIndex);
+        const foldLabel = model.shellFoldRow.expanded
+          ? "▾ Hide finished"
+          : `▸ +${model.shellFoldRow.hiddenCount} more finished`;
+        lines.push({
+          key: "shell-finished-fold",
+          rowIndex: foldRowIndex,
+          node: (
+            <Text wrap="truncate">
+              <Text color={theme.colors.focus}>{selected ? `${SYMBOLS.selected} ` : "  "}</Text>
+              <Text color={selected ? theme.colors.hi : theme.colors.dim} bold={selected} dimColor={!selected && !theme.colors.dim}>
+                {foldLabel}
+              </Text>
+            </Text>
+          ),
+        });
+      }
+    }
   }
 
   const visible = windowTaskPanelLines(lines, focused ? selectedIndex : undefined, maxLines);
@@ -245,6 +306,7 @@ export const TaskPanel: React.FC<TaskPanelProps> = ({
   onActivateRow,
   onOpenSessions,
   onNewSession,
+  onClearFinishedShells,
 }) => {
   const theme = useTheme();
   const displayTitle = sessionTitle ? truncateTopBarTitle(sessionTitle, Math.max(12, width - 14)) : "Current session";
@@ -286,6 +348,7 @@ export const TaskPanel: React.FC<TaskPanelProps> = ({
         selectedIndex={selectedIndex}
         {...(height !== undefined ? { maxLines: Math.max(1, height - 2) } : {})}
         onActivateRow={onActivateRow}
+        onClearFinishedShells={onClearFinishedShells}
       />
     </Box>
   );
@@ -298,6 +361,8 @@ export interface TaskPanelOverlayProps {
   readonly height: number;
   /** A click on a row opens it, as Enter does. */
   readonly onActivateRow?: (rowIndex: number) => void;
+  /** A click on "Clear" dismisses finished background shells. */
+  readonly onClearFinishedShells?: () => void;
 }
 
 /** Full-height overlay for narrow (<120 col) and inline terminals. */
@@ -307,6 +372,7 @@ export const TaskPanelOverlay: React.FC<TaskPanelOverlayProps> = ({
   width,
   height,
   onActivateRow,
+  onClearFinishedShells,
 }) => {
   const theme = useTheme();
 
@@ -318,7 +384,14 @@ export const TaskPanelOverlay: React.FC<TaskPanelOverlayProps> = ({
       height={height}
     >
       {model.hasItems ? (
-        <TaskPanelRows model={model} focused selectedIndex={selectedIndex} maxLines={overlayBodyRows(height)} onActivateRow={onActivateRow} />
+        <TaskPanelRows
+          model={model}
+          focused
+          selectedIndex={selectedIndex}
+          maxLines={overlayBodyRows(height)}
+          onActivateRow={onActivateRow}
+          onClearFinishedShells={onClearFinishedShells}
+        />
       ) : (
         <Text color={theme.colors.dim}>No tasks, subagents, or background commands in this session.</Text>
       )}

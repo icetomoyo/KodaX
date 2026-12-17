@@ -11,7 +11,10 @@ import type {
   ClientInteractionResponse,
   ClientSession,
 } from "@kodax-ai/coding/client-contract";
+import stringWidth from "string-width";
+import wrapAnsi from "wrap-ansi";
 import type { ClientHostDocument } from "../client-plane.js";
+import { OVERLAY_CHROME_ROWS } from "../themes/index.js";
 import { tildePath, truncateTopBarTitle, type HintKey } from "../view-models/shell-chrome.js";
 import { toPlainTextLine } from "../utils/strip-ansi.js";
 
@@ -48,6 +51,8 @@ export interface SessionListItem {
 
 export interface SessionListModel {
   readonly totalCount: number;
+  /** Total visible sessions before applying `filterQuery`. */
+  readonly unfilteredCount?: number;
   readonly needsYou: readonly SessionListItem[];
   readonly running: readonly SessionListItem[];
   readonly idle: readonly SessionListItem[];
@@ -223,6 +228,7 @@ export function buildSessionListModel(input: {
   readonly currentProjectRoot: string;
   readonly showAllProjects: boolean;
   readonly homeDir: string;
+  readonly filterQuery?: string;
   readonly now?: number;
 }): SessionListModel {
   const now = input.now ?? Date.now();
@@ -312,12 +318,37 @@ export function buildSessionListModel(input: {
   running.sort(byRecent);
   idle.sort(byRecent);
 
-  const rows = [...needsYou, ...running, ...idle];
+  const unfilteredCount = needsYou.length + running.length + idle.length;
+  const query = input.filterQuery?.trim().toLowerCase() ?? "";
+  const normalizedQuery = query.replace(/\\/g, "/");
+  const matchesFilter = (item: SessionListItem): boolean => {
+    if (!query) return true;
+    const rawPaths = [
+      item.session.executionCwd,
+      item.session.workspaceRoot,
+      item.session.gitRoot,
+    ].filter((value): value is string => Boolean(value));
+    return (item.session.title ?? "").toLowerCase().includes(query)
+      || item.title.toLowerCase().includes(query)
+      || item.cwdLabel.toLowerCase().includes(normalizedQuery)
+      || rawPaths.some((p) => {
+        const lower = p.toLowerCase();
+        return lower.includes(query) || lower.replace(/\\/g, "/").includes(normalizedQuery);
+      })
+      || item.summaryText.toLowerCase().includes(query)
+      || item.session.id.toLowerCase().includes(query);
+  };
+  const filteredNeedsYou = query ? needsYou.filter(matchesFilter) : needsYou;
+  const filteredRunning = query ? running.filter(matchesFilter) : running;
+  const filteredIdle = query ? idle.filter(matchesFilter) : idle;
+
+  const rows = [...filteredNeedsYou, ...filteredRunning, ...filteredIdle];
   return {
     totalCount: rows.length,
-    needsYou,
-    running,
-    idle,
+    ...(query ? { unfilteredCount } : {}),
+    needsYou: filteredNeedsYou,
+    running: filteredRunning,
+    idle: filteredIdle,
     rows,
     showAllProjects: input.showAllProjects,
   };
@@ -357,22 +388,93 @@ export function canQuickReplyTo(item: SessionListItem | undefined): boolean {
   return Boolean(item && !item.isCurrent && item.interactionPreview?.acceptsTextReply);
 }
 
+function formatSessionActionsText(actions: readonly SessionQuickAction[]): string {
+  return `› ${actions.map((action) => `${action.key} ${action.label}`).join("   ")}`;
+}
+
+/**
+ * Computes the visual row height of a session card, accounting for `wrap="wrap"`
+ * line wrapping on `interactionPreview.body` and inline `actions` at the given pane width.
+ */
+export function estimateSessionRowHeight(
+  item: SessionListItem,
+  selected: boolean,
+  width?: number,
+  reserveScrollbar = false,
+): number {
+  if (!selected) return item.summaryText ? 2 : 1;
+  const preview = item.interactionPreview;
+  if (!preview) return item.summaryText ? 2 : 1;
+  // OverlayFrame body paddingX(2) + optional scrollbar(1) + SessionRowCard paddingX(2) + body paddingLeft(6).
+  const bodyWidth = width !== undefined ? Math.max(1, width - (reserveScrollbar ? 11 : 10)) : undefined;
+  const bodyLines = (preview.body ?? []).reduce((sum, line) => {
+    if (bodyWidth === undefined) return sum + 1;
+    return sum + wrapAnsi(line || " ", bodyWidth, { trim: false, hard: true }).split("\n").length;
+  }, 0);
+  // Actions use paddingLeft(4) instead of 6, so 2 more columns than bodyWidth.
+  const actionsWidth = width !== undefined ? Math.max(1, width - (reserveScrollbar ? 9 : 8)) : undefined;
+  const actionsLines = preview.actions.length === 0
+    ? 0
+    : actionsWidth === undefined
+      ? 1
+      : wrapAnsi(formatSessionActionsText(preview.actions), actionsWidth, { trim: false, hard: true }).split("\n").length;
+  return 1
+    + (preview.detail ? 1 : 0)
+    + 1
+    + bodyLines
+    + actionsLines;
+}
+
+/**
+ * FEATURE_324 Decision 16 safety check: returns true only when the selected
+ * session's full interaction preview and every inline action label fit inside
+ * the visible OverlayFrame without vertical clipping or mid-label truncation.
+ */
+export function isSessionPreviewFullyVisible(input: {
+  readonly item: SessionListItem | undefined;
+  readonly width: number;
+  readonly height?: number;
+  readonly showFilterRow?: boolean;
+  readonly hasFeedbackNotice?: boolean;
+}): boolean {
+  const { item, width, height, showFilterRow = false, hasFeedbackNotice = false } = input;
+  const preview = item?.interactionPreview;
+  if (!preview) return true;
+  const reserveScrollbar = height !== undefined;
+  const actionsWidth = Math.max(1, width - (reserveScrollbar ? 9 : 8));
+  if (preview.actions.some((action) => stringWidth(`${action.key} ${action.label}`) > actionsWidth)) {
+    return false;
+  }
+  if (height === undefined) return true;
+  const fixedAndFooter = (showFilterRow ? 1 : 0)
+    + (hasFeedbackNotice ? 1 : 0)
+    + (canQuickReplyTo(item) ? 3 : 0);
+  const availableBodyRows = Math.max(0, height - OVERLAY_CHROME_ROWS - fixedAndFooter);
+  return estimateSessionRowHeight(item, true, width, true) <= availableBodyRows;
+}
+
 /** The hint line's keys for the session list and its selected row. */
 export function sessionListHints(options: {
   selected: SessionListItem | undefined;
   replyMode: boolean;
+  filterMode?: boolean;
+  filterQuery?: string;
+  previewFullyVisible?: boolean;
   showAllProjects: boolean;
   currentSessionTitle?: string;
 }): HintKey[] {
   if (options.replyMode) return [{ key: "Enter", label: "send" }, { key: "Esc", label: "cancel reply" }];
-  const actions = options.selected?.interactionPreview?.actions.length ?? 0;
+  if (options.filterMode) return [{ key: "Enter", label: "done" }, { key: "Esc", label: "clear filter" }];
+  const previewVisible = options.previewFullyVisible !== false;
+  const actions = previewVisible ? (options.selected?.interactionPreview?.actions.length ?? 0) : 0;
   return [
     { key: "↑↓", label: "preview" },
     { key: "Enter", label: "open" },
     ...(actions > 0 ? [{ key: `1-${actions}`, label: "approve" }] : []),
-    ...(canQuickReplyTo(options.selected) ? [{ key: "r", label: "reply" }] : []),
+    ...(previewVisible && canQuickReplyTo(options.selected) ? [{ key: "r", label: "reply" }] : []),
+    { key: "/", label: options.filterQuery ? "edit filter" : "filter" },
     { key: "a", label: options.showAllProjects ? "this project" : "all projects" },
     { key: "n", label: "new" },
-    { key: "Esc", label: options.currentSessionTitle ? `back to ${options.currentSessionTitle}` : "back" },
+    { key: "Esc", label: options.filterQuery ? "clear filter" : options.currentSessionTitle ? `back to ${options.currentSessionTitle}` : "back" },
   ];
 }

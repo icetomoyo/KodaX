@@ -14,8 +14,11 @@ export interface LineFieldTextProps {
 /** A single-line field with a block cursor on the character it covers. */
 export const LineFieldText: React.FC<LineFieldTextProps> = ({ field, placeholder, masked = false }) => {
   const theme = useTheme();
+  const cursorProps = theme.colors.focus
+    ? { backgroundColor: theme.colors.focus, color: theme.colors.background }
+    : { inverse: true };
   const cursorCell = (text: string) => (
-    <Text backgroundColor={theme.colors.focus} color="#000000">{text}</Text>
+    <Text {...cursorProps}>{text}</Text>
   );
   if (field.text.length === 0) {
     return (
