@@ -1,6 +1,6 @@
 # SDK 统一 Client 契约迁移指南
 
-> **当前目标版本：`v0.8.0-alpha.1`（2026-12-16，Host 协议 `kodax/2` revision 9，Node `>= 22.4.0`）**。Host 协议 v1、v1 客户端/Runtime 入口（`ensureKodaXClient` / `connectKodaXClient` / `createKodaXRuntime` / `createKodaXArtifactPort`）及 `@kodax-ai/kodax/experimental-memory` 已在 `0.8.0-alpha.1` 移除；直升迁移底线为 `>= v0.7.79`（S3），旧 0.7.x `@deprecated` 别名已清理（S4）。下文标“未发布”的各 `v0.8.0` 节均随 `0.8.0-alpha.1` 生效（保留原锚点以便历史链接兼容）。
+> **当前目标版本：`v0.8.0-alpha.2`（2026-12-18，Host 协议 `kodax/2` revision 9，Node `>= 22.4.0`）**。Host 协议 v1、v1 客户端/Runtime 入口（`ensureKodaXClient` / `connectKodaXClient` / `createKodaXRuntime` / `createKodaXArtifactPort`）及 `@kodax-ai/kodax/experimental-memory` 已在 `0.8.0-alpha.1` 移除；直升迁移底线为 `>= v0.7.79`（S3），旧 0.7.x `@deprecated` 别名已清理（S4）。下文标“未发布”的各 `v0.8.0` 节均随 `0.8.0-alpha.1` 生效（保留原锚点以便历史链接兼容）。
 
 升级到 `0.8.0-alpha.1` 时，已有的 A2A v1 配置可以继续使用，无需安装旧版 CLI、停机或运行迁移命令。Host、CLI 和 SDK 读取 `<KODAX_HOME>/integrations/a2a.json` 时会按 v1 规则校验，并在内存中转换为 v2。首次成功保存 A2A 配置变更时，KodaX 才将 v2 写回磁盘。如果共用该目录的旧 daemon 无法应用新配置，CLI 会提示先升级或重启该 daemon，再重试保存。
 
@@ -352,7 +352,7 @@ Space 可信 Main 使用的 `KodaXClientHostAuthorization` 和 `RuntimeExecution
 - **停止覆写内置工具与全局注册锁**：将原先对内置工具的脱敏/审计包装迁至 `api.hook('tool:after', ...)`（fail-closed、默认 `30s` 超时 + `abortSignal` 即时取消，内置工具与 `host_tool` 租约统一经过且 `toolCallId` 与 `tool:before` 一致）；将原先覆写 `undo` 偷窥 `ctx.backups` 的逻辑改为读取 `tool:before` 中的 `context.targetPath`；自定义工具迁回 `lease.register({ kind: 'host_tool' })`（注意：`input.submit({ leases: { hostTools } })` 动态按单次 Run 传入不同工具子集时，需确保未在 `session.policy.leases` 上固定死租约白名单）。
 - **停止正则解析工具文本与 Bash 私有溢出文件**：在 `tool:after` 中直接读取 `bash`（`exitCode`/`interrupted`/`hasStderr`/`outputPath?`）与 `web_fetch`（`url`/`statusCode?`）的 `result.metadata`；读取溢出产物改用 `@kodax-ai/kodax` 导出的 `readBashCaptureArtifact(artifactPath)`，不再硬编码匹配 `kodax-bash-*.txt`、`[KODAX_CAPTURE_COMPLETE]` 或自建流式 GBK 解码。
 - **停止逆向解码 `mcp_search` cursor 与偷塞 `ctx.skillDynamicContext`**：改用 `session.policy` 的 `mcpServers`、`skills` 与 `skillExecution: { dynamicContext?, hooks? }`（只缩窄不放宽）；自定义读路径守卫改用 `api.hook('path:read', ...)`。
-- **Provider 探活、自定义 Provider 与通知事件码**：连接测试改用零落盘的 `provider.verify` RPC；自定义 Provider 若已通过 `provider.key.set` 或 `leases.credential` 提供密钥，可在 `provider.custom.upsert` 中直接省略 `apiKeyEnv`；本机 `owner` 可从 `provider.list` 直接读取 `protocol`/`baseUrl`/`apiKeyEnv`；UI 对限流/长度上限/拒绝/压缩提示改用 `ViewItem.notice.code`（`output_limit`、`rate_limit`、`network`、`provider_declined`、`compaction`）。
+- **Provider 探活、自定义 Provider 与通知事件码**：连接测试改用零落盘的 `provider.verify` RPC；自定义 Provider 若已通过 `provider.key.set` 或 `leases.credential` 提供密钥，可在 `provider.custom.upsert` 中直接省略 `apiKeyEnv`；本机 `owner` 可从 `provider.list` 直接读取 `protocol`/`baseUrl`/`apiKeyEnv`；UI 对限流/长度上限/拒绝/压缩提示改用 `ViewItem.notice.code`（`output_limit_continuing`、`output_limit_exhausted`、`rate_limit`、`network`、`provider_declined`、`compaction`）。`v0.8.0-alpha.2` 起，输出上限恢复中的通知码是 `output_limit_continuing`，三次续写耗尽时是 `output_limit_exhausted`；续写后仍未完成的 Run 以 `status: 'interrupted'` 加 `code: 'output_limit'` 结束，`finalText` 保留未完成的正文。只认旧 `output_limit` 通知码的客户端应改为等待续写并以 Run 的 `outcome` 为准。
 
 ## `kodax host` 命令与健康状态（未发布）
 

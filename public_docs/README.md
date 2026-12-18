@@ -2,8 +2,8 @@
 
 Documentation for KodaX users, product-client integrators and trusted Host developers.
 
-This pre-release tree (`v0.8.0-alpha.1` on `KodaX-next-dev`) runs Host protocol
-v2 exclusively (`kodax/2`, revision `8`; v1 removed in `FEATURE_314`) across
+This pre-release tree (`v0.8.0-alpha.2` on `main`) runs Host protocol
+v2 exclusively (`kodax/2`, revision `9`; v1 removed in `FEATURE_314`) across
 five core workspace packages (`@kodax-ai/host` extracted in `FEATURE_322`,
 Node `>= 22.4.0`), with shared local Host stdio bridging (`kodax host connect --stdio`,
 `FEATURE_341`), cross-process multimodal `host_tool` image results (`FEATURE_342`),
@@ -222,8 +222,8 @@ latency remains tracked in Issue 371.
 
 ## Deployment
 
-- [Run a KodaX Host](./deployment/host.md) — host.json, tokens, lifecycle, health, containers and services, web UI safety (`v0.8.0-alpha.1`).
-- [Remote access](./deployment/remote-access.md) — reach your own Host from a phone through a tunnel and device pairing (`v0.8.0-alpha.1`).
+- [Run a KodaX Host](./deployment/host.md) — host.json, tokens, lifecycle, health, containers and services, web UI safety (`v0.8.0-alpha.2`).
+- [Remote access](./deployment/remote-access.md) — reach your own Host from a phone through a tunnel and device pairing (`v0.8.0-alpha.2`).
 
 ## Guides
 

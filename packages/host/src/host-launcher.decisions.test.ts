@@ -8,13 +8,13 @@ import { chooseHost, chooseReplacement, type LocalHostBuild } from './host-launc
 import type { RuntimeDaemonProbedHost } from './runtime-daemon/state.js';
 
 const LOCAL: LocalHostBuild = {
-  version: '0.8.0-alpha.1', launcherCurrent: true,
+  version: '0.8.0-alpha.2', launcherCurrent: true,
   build: { origin: '/install/a', fingerprint: 'a-new' },
 };
 
 function found(overrides: Partial<RuntimeDaemonProbedHost> = {}): RuntimeDaemonProbedHost {
   return {
-    protocol: 'v2', revision: 2, id: 'host-1', profile: 'default', version: '0.8.0-alpha.1',
+    protocol: 'v2', revision: 2, id: 'host-1', profile: 'default', version: '0.8.0-alpha.2',
     build: { origin: '/install/a', fingerprint: 'a-new' }, ...overrides,
   };
 }

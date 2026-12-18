@@ -5,7 +5,7 @@
 > daemons are retired. Internal Runtime and independent libraries remain. See
 > [migration and ownership limits](SDK_MIGRATION.md#统一-host-sdk-收口随-v0797-alpha12-发布).
 
-Last updated: 2026-12-16. Current development / pre-release tree: `0.8.0-alpha.1`
+Last updated: 2026-12-18. Current development / pre-release tree: `0.8.0-alpha.2`
 (`kodax/2` revision 9, v1 removed in `FEATURE_314`, `@kodax-ai/host` workspace
 in `FEATURE_322`, notes-only memory in `FEATURE_309`, ACP in `FEATURE_340`,
 shared stdio bridge / multimodal `host_tool` / protocol contract & fixtures /

@@ -214,7 +214,7 @@ than the root, and `/repl` is the only one that needs Ink and React.
 
 The Host protocol is `kodax/2`. Within it, the client sends the newest
 `revision` it speaks in `initialize`, and the connection uses the lower of the
-client's and the Host's. This release (`v0.8.0-alpha.1`) speaks revision 8. A
+client's and the Host's. This release (`v0.8.0-alpha.2`) speaks revision 9. A
 client and a Host from different KodaX releases therefore work together, each
 using what both know.
 

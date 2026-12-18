@@ -220,6 +220,11 @@ it('keeps a partially delivered Stop fenced when an older successful request is 
   const f = await fixture(true);
   let controlLock: string | undefined;
   try {
+    // A Stop abandons the provider call (Issue 421), so the stopped Run settles on
+    // its own shortly after. Keep it unconfirmed under the Session write lock until
+    // the partial Stop below is published: once it has settled, a new Stop bound to
+    // it is stale and nothing is fenced.
+    await f.hold();
     const old = { sessionId: f.session.id, expectedRunId: f.run.runId, requestId: 'old-stop' };
     await f.runtime.sessions.cancel(old);
     const queued = await f.runtime.runs.start({ sessionId: f.session.id, prompt: 'must stay fenced',
@@ -227,8 +232,9 @@ it('keeps a partially delivered Stop fenced when an older successful request is 
     controlLock = path.join(f.root, '.kodax', 'runtime', 'profiles', 'default', 'runs', queued.runId, 'status.json.lock');
     await writeFile(controlLock, JSON.stringify({ pid: process.pid, token: 'held-stop-test' }), { flag: 'wx' });
     const current = { ...old, requestId: 'current-stop' };
-    await expect(f.runtime.sessions.cancel(current)).rejects.toThrow();
+    await expect(f.runtime.sessions.cancel(current)).rejects.toThrow('Runtime status lock timed out');
     await rm(controlLock);
+    await f.unlock();
     await f.runtime.sessions.cancel(old);
     f.release();
     await f.run.result;

@@ -8,6 +8,106 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [0.8.0-alpha.2] - 2026-12-18
+
+Second pre-release of the `v0.8.0` line. A provider answer cut off at its
+output limit is resumed and kept instead of dropped, a custom relay can adopt
+a built-in model's capabilities, and the TUI renders Markdown (tables, code
+cards, headings, strikethrough), reaches the task panel and earlier user
+queries from the keyboard, and switches or creates a Session while another is
+still running. Version bumped to `0.8.0-alpha.2` across the root and the
+workspace packages.
+
+### Security & Release
+
+- The `publish-npm` job of `release.yml` runs npm at the `verbose` level, so a
+  refused OIDC token exchange names its reason, and its verification step
+  waits up to twenty minutes for the registry to serve a published version
+  (npm accepted the `0.8.0-alpha.1` publish fourteen minutes before serving
+  it).
+
+### Added
+
+- **Built-in model capability presets on custom relays**:
+  `models[].capabilityPreset: { provider, model }` on a custom provider entry
+  (`createCustomProvider` or `provider.custom.upsert`) copies a built-in
+  model's context and output limits, `maxOutputTokensField`, image cap and
+  reasoning defaults onto a gateway model whose id may differ from the
+  built-in one. The preset's reasoning defaults apply even when the connection
+  sets `reasoning: 'none'`; `reasoning: 'none'` on the model itself disables
+  them for that model, and the connection switch `supportsThinking: false`
+  for every model. For token limits an explicit model field beats the
+  connection default, which beats the preset. An unknown preset, or a built-in
+  provider whose protocol or API differs from the connection's, is rejected.
+  The gateway keeps its own URL, credentials and wire model id; official
+  pricing, cache settings and reasoning replay stay separate.
+  [Custom providers](public_docs/configuration/custom-providers.md#use-a-builtin-model-behind-a-gateway)
+- TUI keyboard: `Ctrl+P` focuses the right task panel or opens the tasks
+  overlay (`PgUp`/`PgDn` scroll it and typing returns to the input); with the
+  transcript focused, `[` / `]` and `Alt+Up` / `Alt+Down` jump to the previous
+  or next user query, which is drawn on a distinct band; `d` opens the diff of
+  a selected edited row. The sessions, tasks, side-chat and help overlays no
+  longer stack.
+- TUI Markdown: GFM tables render with box borders and CJK-aligned columns,
+  wrap proportionally when too wide and fall back to plain lines when
+  impossibly narrow; code cards carry a background, gutter rails and dim
+  language labels; headings, blockquotes, horizontal rules, strikethrough and
+  list hanging indents are rendered, and a multi-word phrase inside a wide
+  table cell can be found by the transcript search.
+- TUI Session list: long lists render through a viewport window, and `/`
+  filters by the full untruncated title, raw path, summary or id.
+- TUI mid-run Session switching: over the Host client plane, `Ctrl+N` and
+  `Ctrl+R` switch to or create a Session while a Run is still streaming. The
+  running Session detaches and finishes in the background, an input submitted
+  just before the switch still reaches its own Session, and the active Session
+  stays stoppable with `Ctrl+C`.
+
+### Changed
+
+- A provider answer cut off at its output limit (`max_tokens` / `length`
+  without a tool call) is resumed up to three times within the Run budget, a
+  reply that produced only thinking included. The Session view reports
+  `notice.code` `output_limit_continuing` while it recovers and
+  `output_limit_exhausted` when the attempts are used, in place of the former
+  `output_limit` notice; the continuation prompt stays internal and is not
+  shown as a user message, and the retry event carries the physical provider
+  request it belongs to. `finalText` joins the segments of one answer without a
+  separator, a tool call starts a new answer, and every continuation shares
+  one assistant item, so `item.read` on that settled item returns the whole
+  answer. `finalTextTruncated` now refers only to the 64,000-unit preview.
+  See [Host client](public_docs/sdk/host-client.md).
+- TUI background shells: finished shells past three fold by default behind
+  dimmed rows, with Clear and `c` to clear them; file links in the shell
+  output overlay are BEL-terminated OSC 8 hyperlinks.
+- TUI visual: WCAG AA dim and focus contrast without double-dimming, a visible
+  cursor under `NO_COLOR`, no TopBar title when the sticky query header shows
+  the same prompt, clickable TopBar pills on narrow terminals, and a deep
+  orange tone from 90% context use.
+
+### Fixed
+
+- An answer that could not be finished after three continuations ended the
+  Run as `completed` with only its last segment. It now ends with `status:
+  'interrupted'` and the new outcome `code: 'output_limit'`, keeps its partial
+  text as `finalText`, and omits `finalText` when no public text was
+  produced. `RunResult.outputLimitReached` and `KodaXResult.outputLimitReached`
+  mark such a result for SDK callers. The continuation counter resets once an
+  answer completes, so the three attempts apply to each cut-off answer.
+- `ask_user_question` options that carry `title`, `text`, `name` or only a
+  `value` or `description` instead of `label` reach the dialog with a readable
+  label. An option object without a usable `label` string used to render as
+  `[object Object]`. An option with no string text at all is refused with a
+  tool error before the dialog opens, and reserved values are checked after
+  normalization.
+
+### Documentation
+
+- `kodax_manual` covers the capability presets, the truncated-answer recovery
+  and the `Ctrl+P` and `[` / `]` keys, and names `v0.8.0-alpha.2` as the
+  current package version.
+
+---
+
 ## [0.8.0-alpha.1] - 2026-12-16
 
 First pre-release of the `v0.8.0` line: Host library & v2-only protocol (`kodax/2` revision 9, v1 removed), exact Runtime Skill resolution & conditional managed admission (`FEATURE_344`), shared Host stdio bridge, cross-process multimodal `host_tool` image results, language-neutral Host protocol contract & conformance fixtures, five-core-package monorepo (`packages/host` extracted with zero import cycles), TUI v2 & REPL interaction unification, Session wake, notes-only memory, two-state `toolMode` (`script` default), native video input, live MCP progress & resource templates, first-class ACP server persistence, Stage 1+2 Session persistence write/read amplification optimization, and npm 12 supply-chain security with OIDC Trusted Publishing.
