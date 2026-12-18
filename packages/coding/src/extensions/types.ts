@@ -212,6 +212,8 @@ export interface ExtensionToolBeforeHookContext extends ExtensionActorIdentity {
   sessionId?: string;
   /** Resolved target file path when not present in input (e.g. `undo` top of backup stack). */
   readonly targetPath?: string;
+  /** Aborts when this policy hook times out (10s) or the enclosing Run is stopped. */
+  readonly abortSignal?: AbortSignal;
 }
 
 /**
@@ -226,6 +228,8 @@ export interface ExtensionToolAfterHookContext extends ExtensionActorIdentity {
   readonly name: string;
   readonly input: Record<string, unknown>;
   readonly result: StructuredToolResult;
+  /** Aborts when this post-processing hook times out (30s) or the enclosing Run is stopped. */
+  readonly abortSignal?: AbortSignal;
 }
 
 /**

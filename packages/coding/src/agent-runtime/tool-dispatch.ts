@@ -314,6 +314,7 @@ export async function executeToolCall(
       ctx.contextIdentitySessionId ?? ctx.sessionId,
       toolCall.name === 'undo' ? resolveUndoTargetPath(ctx.backups) : undefined,
       extensionActorIdentity(ctx),
+      abortSignal ?? ctx.abortSignal,
     );
     if (override !== undefined) {
       if (!toolExecution(toolCall).handoffRequested) {
@@ -617,6 +618,7 @@ async function executeBridgeToolCall(input: {
     input.ctx.contextIdentitySessionId ?? input.ctx.sessionId,
     targetName === 'undo' ? resolveUndoTargetPath(input.ctx.backups) : undefined,
     extensionActorIdentity(input.ctx),
+    input.abortSignal ?? input.ctx.abortSignal,
   );
   if (override !== undefined) {
     if (!toolExecution(input.bridgeCall).handoffRequested) {

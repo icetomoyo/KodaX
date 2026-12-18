@@ -83,6 +83,7 @@ import type {
   ExtensionToolAfterResult,
   ExtensionToolBeforeAsk,
   ExtensionToolBeforeHandoff,
+  ExtensionToolBeforeHookContext,
   KodaXExtensionAPI,
   KodaXExtensionActivationResult,
   KodaXExtensionModule,
@@ -316,28 +317,53 @@ function toolAfterCancelledOutcome(): ToolAfterHookOutcome {
 }
 
 /** Runs one `tool:after` step under the shared timeout and the Run's abort. */
-async function raceToolAfterStep(run: () => unknown, abortSignal?: AbortSignal): Promise<unknown> {
+async function raceToolAfterStep(
+  run: (abortSignal: AbortSignal) => unknown,
+  abortSignal?: AbortSignal,
+): Promise<unknown> {
   if (abortSignal?.aborted) throw new ToolAfterAbortedError();
+  const timeoutController = new AbortController();
+  const hookSignal = abortSignal
+    ? AbortSignal.any([abortSignal, timeoutController.signal])
+    : timeoutController.signal;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
+  let timeoutError: Error | undefined;
   try {
-    const step = Promise.resolve().then(run);
+    let step: Promise<unknown>;
+    try {
+      step = Promise.resolve(run(hookSignal));
+    } catch (error) {
+      step = Promise.reject(error);
+    }
     // Suppress unhandledRejection if timeout or abort settles before a failing handler rejects.
     step.catch(() => {});
     const races: Promise<unknown>[] = [step, new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(
-        () => reject(new Error(`timed out after ${TOOL_AFTER_HOOK_TIMEOUT_MS / 1000}s.`)),
-        TOOL_AFTER_HOOK_TIMEOUT_MS,
-      );
+      timer = setTimeout(() => {
+        timeoutError = new Error(`timed out after ${TOOL_AFTER_HOOK_TIMEOUT_MS / 1000}s.`);
+        reject(timeoutError);
+        timeoutController.abort(timeoutError);
+      }, TOOL_AFTER_HOOK_TIMEOUT_MS);
       timer.unref?.();
     })];
     if (abortSignal) {
       races.push(new Promise<never>((_resolve, reject) => {
+        if (abortSignal.aborted) {
+          reject(new ToolAfterAbortedError());
+          return;
+        }
         onAbort = () => reject(new ToolAfterAbortedError());
         abortSignal.addEventListener('abort', onAbort, { once: true });
       }));
     }
-    return await Promise.race(races);
+    const result = await Promise.race(races);
+    if (abortSignal?.aborted) throw new ToolAfterAbortedError();
+    if (timeoutError) throw timeoutError;
+    return result;
+  } catch (error) {
+    if (abortSignal?.aborted) throw new ToolAfterAbortedError();
+    if (timeoutError) throw timeoutError;
+    throw error;
   } finally {
     clearTimeout(timer);
     if (abortSignal && onAbort) abortSignal.removeEventListener('abort', onAbort);
@@ -1439,8 +1465,12 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
     payload: ExtensionToolAfterHookContext,
     abortSignal?: AbortSignal,
   ): Promise<ToolAfterHookOutcome> {
+    const effectiveAbortSignal = abortSignal ?? payload.abortSignal;
     try {
-      const raw = await raceToolAfterStep(() => handler.value(payload), abortSignal);
+      const raw = await raceToolAfterStep(
+        (hookSignal) => handler.value({ ...payload, abortSignal: hookSignal }),
+        effectiveAbortSignal,
+      );
       const applied = applyToolAfterRewrite(payload.result, raw);
       return {
         result: applied.next,
@@ -1587,6 +1617,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
     const asks: ExtensionToolBeforeAsk[] = [];
     let handoff: ExtensionToolBeforeHandoff | undefined;
     for (const handler of handlers) {
+      if (payload.abortSignal?.aborted) return false;
       const verdict = await this.runToolPolicyHandler(handler, payload);
       if (isExtensionToolBeforeAsk(verdict)) asks.push(verdict);
       else if (isExtensionToolBeforeHandoff(verdict)) handoff ??= verdict;
@@ -1600,23 +1631,67 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
     handler: RuntimeRecord<(payload: unknown) => Promise<unknown> | unknown>,
     payload: Parameters<ExtensionHookMap['tool:before']>[0],
   ): Promise<ToolPolicyVerdict> {
+    const runSignal = payload.abortSignal;
+    if (runSignal?.aborted) return false;
+    const timeoutController = new AbortController();
+    const hookSignal = runSignal
+      ? AbortSignal.any([runSignal, timeoutController.signal])
+      : timeoutController.signal;
+    const handlerPayload: ExtensionToolBeforeHookContext = {
+      ...payload,
+      abortSignal: hookSignal,
+    };
     const timedOut = Symbol('timed-out');
+    const aborted = Symbol('aborted');
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<typeof timedOut>((resolve) => {
-      timer = setTimeout(() => resolve(timedOut), TOOL_BEFORE_HOOK_TIMEOUT_MS);
-      timer.unref?.();
-    });
+    let onAbort: (() => void) | undefined;
+    let timeoutError: Error | undefined;
+    let step: Promise<unknown>;
     try {
-      const result = await Promise.race([Promise.resolve(handler.value(payload)), timeout]);
-      if (result !== timedOut) return toToolPolicyVerdict(result, handler.source.label);
-      throw new Error(`timed out after ${TOOL_BEFORE_HOOK_TIMEOUT_MS / 1000}s.`);
+      step = Promise.resolve(handler.value(handlerPayload));
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.recordFailure('hook', 'tool:before', handler.source, error);
+      step = Promise.reject(error);
+    }
+    // Suppress unhandledRejection if timeout or run abort settles before a failing handler rejects.
+    step.catch(() => {});
+    const races: Promise<unknown>[] = [
+      step,
+      new Promise<typeof timedOut>((resolve) => {
+        timer = setTimeout(() => {
+          timeoutError = new Error(`timed out after ${TOOL_BEFORE_HOOK_TIMEOUT_MS / 1000}s.`);
+          resolve(timedOut);
+          timeoutController.abort(timeoutError);
+        }, TOOL_BEFORE_HOOK_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ];
+    if (runSignal) {
+      races.push(new Promise<typeof aborted>((resolve) => {
+        if (runSignal.aborted) {
+          resolve(aborted);
+          return;
+        }
+        onAbort = () => resolve(aborted);
+        runSignal.addEventListener('abort', onAbort, { once: true });
+      }));
+    }
+    try {
+      const result = await Promise.race(races);
+      if (result === aborted || runSignal?.aborted) return false;
+      if (result === timedOut || timeoutError) {
+        throw timeoutError ?? new Error(`timed out after ${TOOL_BEFORE_HOOK_TIMEOUT_MS / 1000}s.`);
+      }
+      return toToolPolicyVerdict(result, handler.source.label);
+    } catch (error) {
+      if (runSignal?.aborted) return false;
+      const failure = timeoutError ?? error;
+      const message = failure instanceof Error ? failure.message : String(failure);
+      this.recordFailure('hook', 'tool:before', handler.source, failure);
       this.runtimeLogger.warn('Extension tool:before policy failed; blocking the call:', message);
       return `[Tool Error] ${payload.name}: Extension "${handler.source.label}" policy check failed: ${message}`;
     } finally {
       clearTimeout(timer);
+      if (runSignal && onAbort) runSignal.removeEventListener('abort', onAbort);
     }
   }
 
@@ -2626,11 +2701,15 @@ export async function runActiveToolAfterHook(
   if (!runtime || toolResultText(payload.result.content) === CANCELLED_TOOL_RESULT_MESSAGE) {
     return { result: payload.result, failedClosed: false, modified: false };
   }
+  const effectiveAbortSignal = abortSignal ?? payload.abortSignal;
   if (typeof runtime.runToolAfterHook === 'function') {
-    return runtime.runToolAfterHook(payload, abortSignal);
+    return runtime.runToolAfterHook(payload, effectiveAbortSignal);
   }
   try {
-    const raw = await raceToolAfterStep(() => runtime.runHook('tool:after', payload), abortSignal);
+    const raw = await raceToolAfterStep(
+      (hookSignal) => runtime.runHook('tool:after', { ...payload, abortSignal: hookSignal }),
+      effectiveAbortSignal,
+    );
     const applied = applyToolAfterRewrite(payload.result, raw);
     return {
       result: applied.next,

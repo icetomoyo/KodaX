@@ -109,7 +109,11 @@ export async function getToolExecutionOverride(
   sessionId?: string,
   targetPath?: string,
   actorIdentity?: ExtensionActorIdentity,
+  abortSignal?: AbortSignal,
 ): Promise<string | undefined> {
+  if (abortSignal?.aborted) {
+    return CANCELLED_TOOL_RESULT_MESSAGE;
+  }
   const approve = events.beforeToolExecute ?? readOnlyWithoutApproval;
   const allowed = await approve(name, input, { toolId });
   if (allowed === false) {
@@ -121,6 +125,9 @@ export async function getToolExecutionOverride(
     recovery?.denyRead(name, input);
     return allowed;
   }
+  if (abortSignal?.aborted) {
+    return CANCELLED_TOOL_RESULT_MESSAGE;
+  }
 
   const extensionOverride = await runActiveExtensionHook('tool:before', {
     name,
@@ -130,6 +137,7 @@ export async function getToolExecutionOverride(
     gitRoot,
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(targetPath !== undefined ? { targetPath } : {}),
+    ...(abortSignal !== undefined ? { abortSignal } : {}),
     ...actorIdentity,
   });
   if (extensionOverride === false) {

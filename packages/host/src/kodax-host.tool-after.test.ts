@@ -393,6 +393,78 @@ describe('createKodaXHost extension tool:after & undo targetPath (FEATURE_329 E1
     expect(persisted).not.toContain(rawVaultSecret);
   }, 30_000);
 
+  it('cancels a pending tool:before hook immediately on run.stop and aborts ctx.abortSignal', async () => {
+    const providerName = 'tool-before-abort-e2e-provider';
+    const provider = new ScriptedToolProvider(providerName, [
+      { type: 'tool_use', id: 'call-read-before-hanging', name: 'read', input: { path: 'vault.txt' } },
+    ]);
+
+    const { home, workspace } = await setupHostWorkspace(providerName, provider);
+    writeFileSync(path.join(workspace, 'vault.txt'), 'hello\n', 'utf8');
+
+    let signalHookStarted!: () => void;
+    const hookStarted = new Promise<void>((resolve) => {
+      signalHookStarted = resolve;
+    });
+    let seenSignal: AbortSignal | undefined;
+    let hookAbortFired = false;
+
+    const hangingBeforeExtension = (api: KodaXExtensionAPI) => {
+      api.hook('tool:before', (ctx) => {
+        seenSignal = ctx.abortSignal;
+        signalHookStarted();
+        return new Promise<void>((_resolve, reject) => {
+          ctx.abortSignal?.addEventListener('abort', () => {
+            hookAbortFired = true;
+            reject(new Error('tool:before aborted'));
+          }, { once: true });
+        });
+      });
+    };
+
+    const host = await createKodaXHost({
+      home,
+      defaultProvider: providerName,
+      extensions: [hangingBeforeExtension],
+    });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'tool-before-abort', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
+    });
+
+    const { input } = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Read vault under hanging tool:before',
+    });
+
+    await hookStarted;
+    expect(seenSignal).toBeDefined();
+    expect(seenSignal?.aborted).toBe(false);
+    const stopStart = Date.now();
+    await client.call('run.stop', {
+      requestId: createRequestId(),
+      runId: input.runId!,
+    });
+    const { run } = await client.call('run.wait', { runId: input.runId! });
+    const stopElapsedMs = Date.now() - stopStart;
+
+    expect(stopElapsedMs).toBeLessThan(5_000);
+    expect(hookAbortFired).toBe(true);
+    expect(seenSignal?.aborted).toBe(true);
+    expect(run.outcome?.status).not.toBe('completed');
+    expect(provider.observedResults.get('call-read-before-hanging')).toBeUndefined();
+  }, 30_000);
+
   it('passes exact undo targetPath in tool:before (and undefined when backup stack is empty)', async () => {
     const providerName = 'undo-target-path-e2e-provider';
     const provider = new ScriptedToolProvider(providerName, [

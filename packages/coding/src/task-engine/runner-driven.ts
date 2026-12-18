@@ -2221,6 +2221,7 @@ async function runManagedTaskViaRunnerInner(
         baseCtx.contextIdentitySessionId ?? baseCtx.sessionId,
         call.name === 'undo' ? resolveUndoTargetPath(baseCtx.backups) : undefined,
         extensionActorIdentity(baseCtx),
+        options.abortSignal,
       );
       return override ?? true;
     },

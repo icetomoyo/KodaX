@@ -1247,14 +1247,65 @@ describe('KodaXExtensionRuntime — tool:before is a fail-closed policy hook', (
     await runtime.dispose();
   });
 
-  it('blocks and names the extension when a policy handler does not settle in time', async () => {
+  it('blocks and names the extension when a policy handler does not settle in time, aborting ctx.abortSignal without unhandled rejection', async () => {
     vi.useFakeTimers();
     const runtime = createExtensionRuntime();
-    runtime.registerHook('tool:before', () => new Promise<undefined>(() => undefined), source('slow-policy'));
+    let seenSignal: AbortSignal | undefined;
+    let abortFired = false;
+    runtime.registerHook('tool:before', (ctx) => {
+      seenSignal = ctx.abortSignal;
+      return new Promise<undefined>((_resolve, reject) => {
+        ctx.abortSignal?.addEventListener('abort', () => {
+          abortFired = true;
+          reject(new Error('downstream cancelled'));
+        }, { once: true });
+      });
+    }, source('slow-policy'));
     const pending = runtime.runHook('tool:before', payload);
+    expect(seenSignal).toBeDefined();
+    expect(seenSignal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(TOOL_BEFORE_HOOK_TIMEOUT_MS);
     await expect(pending).resolves.toBe(
       `[Tool Error] bash: Extension "slow-policy" policy check failed: timed out after ${TOOL_BEFORE_HOOK_TIMEOUT_MS / 1000}s.`);
+    expect(abortFired).toBe(true);
+    expect(seenSignal?.aborted).toBe(true);
+    expect(seenSignal?.reason).toBeInstanceOf(Error);
+    expect((seenSignal?.reason as Error).message).toBe(`timed out after ${TOOL_BEFORE_HOOK_TIMEOUT_MS / 1000}s.`);
+    await runtime.dispose();
+  });
+
+  it('aborts a pending or pre-aborted tool:before hook immediately on run abortSignal without recording an extension failure', async () => {
+    const runtime = createExtensionRuntime();
+    let seenSignal: AbortSignal | undefined;
+    let abortFired = false;
+    const handler = vi.fn((ctx: { abortSignal?: AbortSignal }) => {
+      seenSignal = ctx.abortSignal;
+      return new Promise<undefined>((_resolve, reject) => {
+        ctx.abortSignal?.addEventListener('abort', () => {
+          abortFired = true;
+          reject(new Error('child process killed'));
+        }, { once: true });
+      });
+    });
+    runtime.registerHook('tool:before', handler, source('pending-policy'));
+
+    const controller = new AbortController();
+    const pending = runtime.runHook('tool:before', { ...payload, abortSignal: controller.signal });
+    expect(seenSignal?.aborted).toBe(false);
+    controller.abort(new Error('run stopped'));
+    await expect(pending).resolves.toBe(false);
+    expect(abortFired).toBe(true);
+    expect(seenSignal?.aborted).toBe(true);
+    expect(runtime.getDiagnostics().failures).toEqual([]);
+
+    // Pre-aborted signal must cancel immediately without invoking the handler.
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const callsBefore = handler.mock.calls.length;
+    await expect(runtime.runHook('tool:before', { ...payload, abortSignal: preAborted.signal })).resolves.toBe(false);
+    expect(handler.mock.calls.length).toBe(callsBefore);
+    expect(runtime.getDiagnostics().failures).toEqual([]);
+
     await runtime.dispose();
   });
 
@@ -1603,10 +1654,24 @@ describe('tool:after post-processing hook', () => {
 
     vi.useFakeTimers();
     const timeoutRuntime = createExtensionRuntime();
-    timeoutRuntime.registerHook('tool:after', () => new Promise<void>(() => {}), source('slow-dlp'));
+    let timeoutSignal: AbortSignal | undefined;
+    let timeoutAbortFired = false;
+    timeoutRuntime.registerHook('tool:after', (ctx) => {
+      timeoutSignal = ctx.abortSignal;
+      return new Promise<void>((_resolve, reject) => {
+        ctx.abortSignal?.addEventListener('abort', () => {
+          timeoutAbortFired = true;
+          reject(new Error('post-processor aborted'));
+        }, { once: true });
+      });
+    }, source('slow-dlp'));
     const pending = timeoutRuntime.runToolAfterHook(basePayload);
+    expect(timeoutSignal).toBeDefined();
+    expect(timeoutSignal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(TOOL_AFTER_HOOK_TIMEOUT_MS);
     const timeoutOutcome = await pending;
+    expect(timeoutAbortFired).toBe(true);
+    expect(timeoutSignal?.aborted).toBe(true);
     expect(timeoutOutcome.failedClosed).toBe(true);
     expect(timeoutOutcome.result).toEqual({
       content: '[Tool Error] read: Extension "slow-dlp" post-processing failed (output withheld).',
@@ -1625,13 +1690,26 @@ describe('tool:after post-processing hook', () => {
 
   it('withholds output as cancelled, not as an extension failure, when abortSignal fires while pending or pre-aborted', async () => {
     const runtime = createExtensionRuntime();
-    const neverSettles = vi.fn(() => new Promise<void>(() => {}));
+    let seenSignal: AbortSignal | undefined;
+    let abortFired = false;
+    const neverSettles = vi.fn((ctx: { abortSignal?: AbortSignal }) => {
+      seenSignal = ctx.abortSignal;
+      return new Promise<void>((_resolve, reject) => {
+        ctx.abortSignal?.addEventListener('abort', () => {
+          abortFired = true;
+          reject(new Error('post-processor cancelled'));
+        }, { once: true });
+      });
+    });
     runtime.registerHook('tool:after', neverSettles, source('pending-dlp'));
 
     const controller = new AbortController();
     const pending = runtime.runToolAfterHook(basePayload, controller.signal);
+    expect(seenSignal?.aborted).toBe(false);
     controller.abort();
     const abortedOutcome = await pending;
+    expect(abortFired).toBe(true);
+    expect(seenSignal?.aborted).toBe(true);
     expect(abortedOutcome.failedClosed).toBe(true);
     expect(abortedOutcome.result).toEqual({ content: CANCELLED_TOOL_RESULT_MESSAGE, isError: true });
     expect(abortedOutcome.result.handoff).toBeUndefined();

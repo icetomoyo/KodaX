@@ -274,6 +274,7 @@ function buildManagedToolCallBridge(
         ctx.contextIdentitySessionId ?? ctx.sessionId,
         parsed.name === 'undo' ? resolveUndoTargetPath(ctx.backups) : undefined,
         extensionActorIdentity(ctx),
+        runnerCtx.abortSignal ?? ctx.abortSignal,
       );
       throwIfManagedToolAborted(runnerCtx.abortSignal);
       if (permissionOverride !== undefined) {
