@@ -43,7 +43,9 @@ interface QueuedInputFact {
   awaitingBinding?: boolean;
   readonly sessionId: string;
   readonly inputId: string;
-  digest: string;
+  baseDigest: string;
+  readonly persistedIntentDigest?: string;
+  executionIntentKey?: string;
   readonly messageId?: string;
   readonly delivery?: ClientSubmitInput['delivery'];
   readonly targetRunId?: string;
@@ -66,6 +68,8 @@ export interface PendingSessionInput {
   readonly plainRunBoundary?: true;
   readonly admissionError?: ClientInputAdmissionError;
   readonly input: ClientSubmitInput;
+  /** Original intent digest when transient prompt.ephemeral was stripped before persistence. */
+  readonly intentDigest?: string;
   /** Keep this persisted name for old checkpoints; true is a Run boundary, not proof of a named Skill. */
   readonly skill: boolean;
   readonly principalId?: string;
@@ -80,6 +84,8 @@ function needsAuthorization(execution: ProductExecutionContext | undefined): boo
 /** Original input retained until its Session is released; never execution authority. */
 export interface WithdrawnSessionInput {
   readonly input: ClientSubmitInput;
+  /** Original intent digest when transient prompt.ephemeral was stripped before persistence. */
+  readonly intentDigest?: string;
   readonly principalId?: string;
   readonly subject?: string;
 }
@@ -100,6 +106,50 @@ function normalizeDigestRunOptions(
       ...runOptions.prompt,
       ephemeral: ephemeral.map(({ key, text }) => ({ key, text })),
     },
+  };
+}
+
+/** Drop transient prompt.ephemeral entries before persisting queued/withdrawn records to disk. */
+function stripEphemeralFromInput(input: ClientSubmitInput): ClientSubmitInput {
+  const cloned = structuredClone(input);
+  const runOptions = cloned.runOptions;
+  if (!runOptions || typeof runOptions !== 'object' || runOptions.prompt === undefined) return cloned;
+  const prompt = runOptions.prompt;
+  if (!prompt || typeof prompt !== 'object' || !('ephemeral' in prompt)) return cloned;
+  const { ephemeral: _ephemeral, ...restPrompt } = prompt;
+  const keptPromptEntries = Object.entries(restPrompt).filter(([, value]) => value !== undefined);
+  const { prompt: _prompt, ...restRunOptions } = runOptions;
+  const nextRunOptions = keptPromptEntries.length > 0
+    ? { ...restRunOptions, prompt: Object.fromEntries(keptPromptEntries) }
+    : restRunOptions;
+  const keptRunOptionEntries = Object.entries(nextRunOptions).filter(([, value]) => value !== undefined);
+  const { runOptions: _runOptions, ...restInput } = cloned;
+  return keptRunOptionEntries.length > 0
+    ? { ...restInput, runOptions: Object.fromEntries(keptRunOptionEntries) as ClientSubmitInput['runOptions'] }
+    : restInput;
+}
+
+function sanitizePendingRecord(value: PendingSessionInput): PendingSessionInput {
+  const baseDigest = value.intentDigest ?? inputIntentDigest(value.input);
+  const persistedInput = stripEphemeralFromInput(value.input);
+  const intentDigest = baseDigest !== inputIntentDigest(persistedInput) ? baseDigest : undefined;
+  const { intentDigest: _prevDigest, ...rest } = value;
+  return {
+    ...rest,
+    input: persistedInput,
+    ...(intentDigest === undefined ? {} : { intentDigest }),
+  };
+}
+
+function sanitizeWithdrawnRecord(value: WithdrawnSessionInput): WithdrawnSessionInput {
+  const baseDigest = value.intentDigest ?? inputIntentDigest(value.input);
+  const persistedInput = stripEphemeralFromInput(value.input);
+  const intentDigest = baseDigest !== inputIntentDigest(persistedInput) ? baseDigest : undefined;
+  const { intentDigest: _prevDigest, ...rest } = value;
+  return {
+    ...rest,
+    input: persistedInput,
+    ...(intentDigest === undefined ? {} : { intentDigest }),
   };
 }
 
@@ -147,16 +197,24 @@ export class SessionInputQueue {
 
   private persistPending(sessionId: string, pending: readonly PendingSessionInput[],
     withdrawn = [...this.withdrawals.values()].filter(value => value.input.sessionId === sessionId)): void {
-    if (!this.restoring) this.persist?.(sessionId, pending, withdrawn);
+    if (!this.restoring) {
+      this.persist?.(sessionId, pending.map(sanitizePendingRecord), withdrawn.map(sanitizeWithdrawnRecord));
+    }
   }
 
   restoreWithdrawn(inputs: readonly WithdrawnSessionInput[]): void {
     for (const value of inputs) {
+      if (value.intentDigest !== undefined && (typeof value.intentDigest !== 'string' || !value.intentDigest.trim() || value.intentDigest.length > 128)) {
+        throw conflict('Malformed withdrawn intent digest.');
+      }
       const key = this.key(value.input.sessionId, value.input.inputId);
       if (this.facts.has(key)) throw conflict('Withdrawn input conflicts with pending input.');
-      this.withdrawals.set(key, structuredClone(value));
+      const sanitized = sanitizeWithdrawnRecord(structuredClone(value));
+      const baseDigest = value.intentDigest ?? inputIntentDigest(value.input);
+      this.withdrawals.set(key, sanitized);
       this.facts.set(key, { sessionId: value.input.sessionId, inputId: value.input.inputId,
-        digest: inputIntentDigest(value.input), principalId: value.principalId, subject: value.subject, skill: false, state: 'withdrawn' });
+        baseDigest, persistedIntentDigest: sanitized.intentDigest,
+        principalId: value.principalId, subject: value.subject, skill: false, state: 'withdrawn' });
     }
   }
 
@@ -164,7 +222,11 @@ export class SessionInputQueue {
     return this.ordered(sessionId).map(({ input, skill, principalId, explicitSkill, plainRunBoundary }) => {
       const fact = this.facts.get(this.key(sessionId, input.inputId));
       const error = fact?.admissionError;
-      return { input: structuredClone(input), skill,
+      const persistedInput = stripEphemeralFromInput(input);
+      const intentDigest = fact?.persistedIntentDigest
+        ?? (fact && fact.baseDigest !== inputIntentDigest(persistedInput) ? fact.baseDigest : undefined);
+      return { input: persistedInput, skill,
+        ...(intentDigest === undefined ? {} : { intentDigest }),
         ...(fact?.requiredWorkMode === undefined ? {} : { requiredWorkMode: fact.requiredWorkMode }),
         ...(explicitSkill === undefined ? {} : { explicitSkill }),
         ...(plainRunBoundary === undefined ? {} : { plainRunBoundary }),
@@ -179,6 +241,8 @@ export class SessionInputQueue {
     const intents = new Map<string, string>();
     for (const value of inputs) {
       if (value.requiredWorkMode !== undefined && value.requiredWorkMode !== 'agent') throw conflict('Malformed queued mode constraint.');
+      if (value.intentDigest !== undefined && (typeof value.intentDigest !== 'string' || !value.intentDigest.trim()
+        || value.intentDigest.length > 128)) throw conflict('Malformed queued intent digest.');
       if (value.explicitSkill !== undefined && value.explicitSkill !== null && (typeof value.explicitSkill !== 'string' || !value.explicitSkill.trim()
         || value.explicitSkill.length > 128)) throw conflict('Malformed queued Skill identity.');
       if (value.plainRunBoundary !== undefined && (value.plainRunBoundary !== true || value.skill !== true
@@ -188,13 +252,14 @@ export class SessionInputQueue {
         || !['execution_binding_unavailable', 'execution_binding_rejected', 'execution_binding_changed', 'default_skill_unavailable', 'execution_mode_mismatch'].includes(error.code)
         || typeof error.message !== 'string' || error.message.length > 512)) throw conflict('Malformed queued admission error.');
       const key = this.key(value.input.sessionId, value.input.inputId);
-      const intent = JSON.stringify([inputIntentDigest(value.input), value.principalId, value.requiredWorkMode]);
+      const valueDigest = value.intentDigest ?? inputIntentDigest(value.input);
+      const intent = JSON.stringify([valueDigest, value.principalId, value.requiredWorkMode]);
       if (intents.has(key) && intents.get(key) !== intent) throw conflict('Input ID already belongs to a different intent.');
       intents.set(key, intent);
       const existing = this.facts.get(key);
       if (existing) {
         if (existing.requiredWorkMode !== value.requiredWorkMode || existing.principalId !== value.principalId
-          || existing.digest !== inputIntentDigest(value.input, existing.awaitingBinding ? undefined : productExecutionIntentKey(existing.execution))) {
+          || existing.baseDigest !== valueDigest) {
           throw conflict('Input ID already belongs to a different intent.');
         }
         continue;
@@ -229,7 +294,8 @@ export class SessionInputQueue {
             continue;
           }
           const awaitingBinding = deferAuthorization || value.admissionError !== undefined || value.principalId !== execution?.principalId;
-          this.enqueueWithExecution(value.input, value.skill, awaitingBinding ? undefined : execution, value, awaitingBinding, value.explicitSkill, value.plainRunBoundary, value.requiredWorkMode);
+          const sanitized = sanitizePendingRecord(value);
+          this.enqueueWithExecution(sanitized.input, sanitized.skill, awaitingBinding ? undefined : execution, sanitized, awaitingBinding, sanitized.explicitSkill, sanitized.plainRunBoundary, sanitized.requiredWorkMode, sanitized.intentDigest ?? value.intentDigest);
           if (value.admissionError !== undefined) this.facts.get(key)!.admissionError = structuredClone(value.admissionError);
         }
       } finally {
@@ -254,11 +320,12 @@ export class SessionInputQueue {
     if (!fact) return undefined;
     if (fact.state === 'withdrawn') {
       this.assertWithdrawalOwner(fact, currentProductExecution());
-      if (fact.digest !== inputIntentDigest(input)) throw conflict('Input ID already belongs to a different intent.', { reason: 'request_id_reused' });
+      if (fact.baseDigest !== inputIntentDigest(input)) throw conflict('Input ID already belongs to a different intent.', { reason: 'request_id_reused' });
       return this.read(input.sessionId, input.inputId);
     }
     if (fact.awaitingBinding && fact.principalId !== currentProductExecution()?.principalId) throw conflict('Pending input requires its original principal to rebind.');
-    if (fact.digest !== inputIntentDigest(input, fact.awaitingBinding ? undefined : productExecutionIntentKey(currentProductExecution()))) {
+    const expectedExecutionKey = fact.awaitingBinding ? undefined : productExecutionIntentKey(currentProductExecution());
+    if (fact.baseDigest !== inputIntentDigest(input) || fact.executionIntentKey !== expectedExecutionKey) {
       throw conflict('Input ID already belongs to a different intent.', { reason: 'request_id_reused' });
     }
     return this.read(input.sessionId, input.inputId);
@@ -271,11 +338,11 @@ export class SessionInputQueue {
       && fact.execution?.bindingAvailable?.() === false) {
       if (fact.principalId !== currentProductExecution()?.principalId) throw conflict('Pending input requires its original principal to rebind.');
       // Validate against the old declaration before replacing only its expired connection.
-      if (fact.digest !== inputIntentDigest(input, productExecutionIntentKey(fact.execution))) {
+      if (fact.baseDigest !== inputIntentDigest(input) || fact.executionIntentKey !== productExecutionIntentKey(fact.execution)) {
         throw conflict('Input ID already belongs to a different intent.', { reason: 'request_id_reused' });
       }
       fact.execution = currentProductExecution();
-      fact.digest = inputIntentDigest(input, productExecutionIntentKey(fact.execution));
+      fact.executionIntentKey = productExecutionIntentKey(fact.execution);
     }
     const found = this.find(input);
     if (fact?.awaitingBinding) {
@@ -285,7 +352,7 @@ export class SessionInputQueue {
         return rest;
       }));
       fact.execution = currentProductExecution();
-      fact.digest = inputIntentDigest(input, productExecutionIntentKey(fact.execution));
+      fact.executionIntentKey = productExecutionIntentKey(fact.execution);
       fact.awaitingBinding = false;
       delete fact.admissionError;
       this.changed(input.sessionId);
@@ -301,13 +368,17 @@ export class SessionInputQueue {
 
   private enqueueWithExecution(input: ClientSubmitInput, skill: boolean, execution: ProductExecutionContext | undefined,
     requester: RuntimeRequester | undefined, awaitingBinding: boolean, explicitSkill?: string | null, plainRunBoundary?: true,
-    requiredWorkMode = execution?.profile?.requiredWorkMode): ClientInputAcceptance {
+    requiredWorkMode = execution?.profile?.requiredWorkMode, restoredIntentDigest?: string): ClientInputAcceptance {
     if (this.queue.count({ agentId: input.sessionId, mode: 'prompt', maxPriority: 'user' }) >= MAX_QUEUED_INPUTS) {
       throw conflict(`Queued follow-up limit reached (${MAX_QUEUED_INPUTS}). Wait or withdraw an input.`);
     }
     const principalId = requester?.principalId;
     const subject = requester?.subject;
-    this.persistPending(input.sessionId, [...this.snapshot(input.sessionId), { input: structuredClone(input), skill,
+    const baseDigest = restoredIntentDigest ?? inputIntentDigest(input);
+    const persistedInput = stripEphemeralFromInput(input);
+    const persistedIntentDigest = baseDigest !== inputIntentDigest(persistedInput) ? baseDigest : undefined;
+    this.persistPending(input.sessionId, [...this.snapshot(input.sessionId), { input: persistedInput, skill,
+      ...(persistedIntentDigest === undefined ? {} : { intentDigest: persistedIntentDigest }),
       ...(requiredWorkMode === undefined ? {} : { requiredWorkMode }),
       ...(explicitSkill === undefined ? {} : { explicitSkill }),
       ...(plainRunBoundary === undefined ? {} : { plainRunBoundary }),
@@ -318,7 +389,10 @@ export class SessionInputQueue {
       ...(input.inputArtifacts !== undefined ? { inputArtifacts: structuredClone(input.inputArtifacts) } : {}),
     });
     this.facts.set(this.key(input.sessionId, input.inputId), {
-      sessionId: input.sessionId, inputId: input.inputId, digest: inputIntentDigest(input, productExecutionIntentKey(execution)), messageId,
+      sessionId: input.sessionId, inputId: input.inputId, baseDigest,
+      ...(persistedIntentDigest === undefined ? {} : { persistedIntentDigest }),
+      executionIntentKey: awaitingBinding ? undefined : productExecutionIntentKey(execution),
+      messageId,
       delivery: input.delivery, targetRunId: input.targetRunId,
       ...(input.runOptions === undefined ? {} : { runOptions: structuredClone(input.runOptions) }),
       execution, principalId, subject, awaitingBinding, requiredWorkMode,
@@ -338,7 +412,8 @@ export class SessionInputQueue {
     const duplicate = this.find(input);
     if (duplicate) return duplicate;
     this.facts.set(this.key(input.sessionId, input.inputId), {
-      sessionId: input.sessionId, inputId: input.inputId, digest: inputIntentDigest(input, productExecutionIntentKey(currentProductExecution())),
+      sessionId: input.sessionId, inputId: input.inputId, baseDigest: inputIntentDigest(input),
+      executionIntentKey: productExecutionIntentKey(currentProductExecution()),
       principalId: currentProductExecution()?.principalId,
       subject: currentProductExecution()?.subject,
       skill: false, state, runId, steerInput: structuredClone(input),
@@ -390,7 +465,7 @@ export class SessionInputQueue {
     const admissionError = { code: error.code, message: error.message.slice(0, 512) };
     this.persistPending(sessionId, this.snapshot(sessionId).map(value => value.input.inputId === inputId ? { ...value, admissionError } : value));
     fact.admissionError = admissionError;
-    fact.digest = inputIntentDigest(queued.input);
+    fact.executionIntentKey = undefined;
     fact.awaitingBinding = true;
     this.changed(sessionId);
   }
@@ -502,6 +577,7 @@ export class SessionInputQueue {
     const original = this.snapshot(sessionId).find(value => value.input.inputId === inputId);
     if (!original) throw conflict('Input is already being submitted.');
     const receipt: WithdrawnSessionInput = { input: structuredClone(original.input),
+      ...(original.intentDigest === undefined ? {} : { intentDigest: original.intentDigest }),
       ...(fact.principalId === undefined ? {} : { principalId: fact.principalId }),
       ...(fact.subject === undefined ? {} : { subject: fact.subject }) };
     this.persistPending(sessionId, this.snapshot(sessionId).filter(value => value.input.inputId !== inputId),
@@ -509,7 +585,7 @@ export class SessionInputQueue {
     const [message] = this.queue.dequeue({ agentId: sessionId, mode: 'prompt', maxPriority: 'user', id: fact.messageId });
     if (!message) throw conflict('Input is already being submitted.');
     fact.state = 'withdrawn';
-    fact.digest = inputIntentDigest(receipt.input);
+    fact.executionIntentKey = undefined;
     this.withdrawals.set(this.key(sessionId, inputId), receipt);
     delete fact.execution;
     this.changed(sessionId);
@@ -519,9 +595,9 @@ export class SessionInputQueue {
   private withdrawSteer(fact: QueuedInputFact, release?: (runId: string) => boolean): ClientSubmitInput {
     const { sessionId, inputId, steerInput, runId } = fact;
     if (!steerInput || !runId) throw conflict('Input has already been submitted or withdrawn.');
-    const receipt: WithdrawnSessionInput = { input: structuredClone(steerInput),
+    const receipt = sanitizeWithdrawnRecord({ input: structuredClone(steerInput),
       ...(fact.principalId === undefined ? {} : { principalId: fact.principalId }),
-      ...(fact.subject === undefined ? {} : { subject: fact.subject }) };
+      ...(fact.subject === undefined ? {} : { subject: fact.subject }) });
     const receipts = [...this.withdrawals.values()].filter(value => value.input.sessionId === sessionId);
     // Commit the receipt first; roll it back if the Run has already started delivering
     // the input or could not record the release.
@@ -534,7 +610,7 @@ export class SessionInputQueue {
     }
     if (!released) throw conflict('Input is already being delivered to its Run.');
     fact.state = 'withdrawn';
-    fact.digest = inputIntentDigest(receipt.input);
+    fact.executionIntentKey = undefined;
     delete fact.steerInput;
     this.withdrawals.set(this.key(sessionId, inputId), receipt);
     this.changed(sessionId);

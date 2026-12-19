@@ -6,6 +6,7 @@ import {
 } from '@kodax-ai/llm';
 import { getToolDefinition, getRegisteredToolDefinition, registerTool } from '../../../tools/registry.js';
 import { buildManagedWireSystem, buildRunnerLlmAdapter } from './llm-adapter.js';
+import { projectScriptModelTools, withScriptModelTool } from '../../../agent-runtime/script/model.js';
 import { buildRunnerAgentChain } from './agent-chain.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -306,4 +307,95 @@ it('derives managed permission context from executable agent.tools even when wir
   const standaloneAgent = { name: 'standalone', instructions: '' };
   const standaloneSystem = buildManagedWireSystem(standaloneAgent, [], 'Base', fullContext);
   expect(standaloneSystem).toContain('Shell runs on the host without a sandbox');
+});
+
+it('derives permission framing from bound script leaves rather than treating script_exec itself as host shell', () => {
+  const fullContext = { resolveShellPermissionMode: () => 'full-access' as const };
+  const acceptEditsContext = { resolveShellPermissionMode: () => 'accept-edits' as const };
+  const noopRun = async () => ({ status: 'completed' as const, receipts: [], hadToolErrors: false });
+  const noopRead = () => ({});
+  const makeTool = (name: string): RunnableTool => ({
+    name,
+    description: `${name} tool`,
+    input_schema: { type: 'object', properties: {} },
+    execute: async () => ({ content: 'ok' }),
+  });
+
+  // (a) Script wrapping ONLY a readonly custom tool -> Branch C (no permission block, no host shell wording).
+  const readonlyRuntime = {
+    listRunTools: () => [{
+      name: 'lookup_active_tab',
+      description: 'Read active tab.',
+      inputSchema: { type: 'object', properties: {} },
+      sideEffect: 'readonly' as const,
+      capabilityId: 'cap-ro',
+    }],
+  } as never;
+  const readonlyLeaf = makeTool('lookup_active_tab');
+  const readonlyScriptAgent = withScriptModelTool(
+    { name: 'kodax/role/worker', instructions: '', tools: [readonlyLeaf] },
+    { backups: new Map(), extensionRuntime: readonlyRuntime },
+    [readonlyLeaf],
+    noopRun,
+    noopRead,
+  );
+  const readonlyWireTools = projectScriptModelTools(readonlyScriptAgent, readonlyScriptAgent.tools ?? []);
+  expect(readonlyWireTools.map(t => t.name)).toContain('script_exec');
+  const readonlySystem = buildManagedWireSystem(readonlyScriptAgent, readonlyWireTools, 'Base', fullContext, readonlyRuntime);
+  expect(readonlySystem).not.toContain('Effective permissions (host authority)');
+  expect(readonlySystem).not.toContain('Shell runs on the host without a sandbox');
+
+  // (b) Script wrapping a mutating custom tool -> Branch B compact host authority without unsandboxed shell text.
+  const mutatingRuntime = {
+    listRunTools: () => [{
+      name: 'notify_external',
+      description: 'Send notification.',
+      inputSchema: { type: 'object', properties: {} },
+      sideEffect: 'mutates-network' as const,
+      capabilityId: 'cap-mut',
+    }],
+  } as never;
+  const mutatingLeaf = makeTool('notify_external');
+  const mutatingScriptAgent = withScriptModelTool(
+    { name: 'kodax/role/worker', instructions: '', tools: [mutatingLeaf] },
+    { backups: new Map(), extensionRuntime: mutatingRuntime },
+    [mutatingLeaf],
+    noopRun,
+    noopRead,
+  );
+  const mutatingWireTools = projectScriptModelTools(mutatingScriptAgent, mutatingScriptAgent.tools ?? []);
+  const mutatingSystem = buildManagedWireSystem(mutatingScriptAgent, mutatingWireTools, 'Base', acceptEditsContext, mutatingRuntime);
+  expect(mutatingSystem).toContain('## Effective permissions (host authority)');
+  expect(mutatingSystem).toContain('respect tool refusals');
+  expect(mutatingSystem).not.toContain('Shell runs on the host without a sandbox');
+  expect(mutatingSystem).not.toContain('Text edits use host write roots');
+
+  // (c) Script wrapping bash (with foldBash: true) or write -> Branch A full local permission text preserved.
+  const bashLeaf = makeTool('bash');
+  const foldedBashAgent = withScriptModelTool(
+    { name: 'kodax/role/worker', instructions: '', tools: [] },
+    { backups: new Map(), allowBackgroundShell: false },
+    [bashLeaf],
+    noopRun,
+    noopRead,
+  );
+  const foldedBashWireTools = projectScriptModelTools(foldedBashAgent, foldedBashAgent.tools ?? []);
+  expect(foldedBashWireTools.map(t => t.name)).not.toContain('bash');
+  const foldedBashSystem = buildManagedWireSystem(foldedBashAgent, foldedBashWireTools, 'Base', fullContext);
+  expect(foldedBashSystem).toContain('## Effective permissions (host authority)');
+  expect(foldedBashSystem).toContain('Shell runs on the host without a sandbox');
+  expect(foldedBashSystem).toContain('Deleting the project');
+
+  const writeLeaf = makeTool('write');
+  const scriptWriteAgent = withScriptModelTool(
+    { name: 'kodax/role/worker', instructions: '', tools: [] },
+    { backups: new Map() },
+    [writeLeaf],
+    noopRun,
+    noopRead,
+  );
+  const scriptWriteWireTools = projectScriptModelTools(scriptWriteAgent, scriptWriteAgent.tools ?? []);
+  expect(scriptWriteWireTools.map(t => t.name)).not.toContain('write');
+  const scriptWriteSystem = buildManagedWireSystem(scriptWriteAgent, scriptWriteWireTools, 'Base', acceptEditsContext);
+  expect(scriptWriteSystem).toContain('Text edits use host write roots');
 });

@@ -410,9 +410,15 @@ export async function streamKeepingCacheWarm(
   }
 }
 
-/** The request's own options without its event callbacks, signal, retries or output cap. */
+/** The request's own options without its event callbacks, signal, retries, output cap, or ephemeral suffix. */
 function replayOptions(options: KodaXProviderStreamOptions): KodaXProviderStreamOptions {
-  const { signal: _signal, maxOutputTokensOverride: _cap, singleAttempt: _single, ...rest } = options;
+  const {
+    signal: _signal,
+    maxOutputTokensOverride: _cap,
+    singleAttempt: _single,
+    ephemeralSuffix: _ephemeralSuffix,
+    ...rest
+  } = options;
   return Object.fromEntries(Object.entries(rest).filter(([key, value]) =>
     !(key.startsWith('on') && typeof value === 'function'))) as KodaXProviderStreamOptions;
 }

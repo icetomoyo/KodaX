@@ -100,6 +100,11 @@ export function buildScriptModelDescription(leaves: readonly KodaXToolDefinition
   return `${head}Callable tools (TypeScript signatures; each call resolves to a Leaf):\n${SCRIPT_LEAF_TYPE}\n${contracts}`;
 }
 
+/** Read-only callable leaf definitions bound to a Script-wrapped Agent. */
+export function getBoundScriptModelLeaves(agent: Agent): readonly KodaXToolDefinition[] | undefined {
+  return scriptContracts.get(agent)?.leaves;
+}
+
 /** Only actually disclosed, unchanged bindings prove leaf-contract coverage. */
 export function getScriptModelContracts(agent: Agent, tools: readonly KodaXToolDefinition[]): ScriptModelContracts | undefined {
   const bound = scriptContracts.get(agent);

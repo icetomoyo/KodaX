@@ -35,7 +35,14 @@ import { projectManagedToolActivation, type ManagedToolActivationFacts } from '.
 import { getRegisteredToolDefinition } from '../../../tools/registry.js';
 import { filterModelToolAliases } from '../../../agent-runtime/tool-resolution.js';
 
-import { canReadWithModelTools, getScriptModelContracts, projectScriptModelTools, withScriptModeGuidance } from '../../../agent-runtime/script/model.js';
+import {
+  canReadWithModelTools,
+  getBoundScriptModelLeaves,
+  getScriptModelContracts,
+  projectScriptModelTools,
+  SCRIPT_MODEL_TOOL_NAMES,
+  withScriptModeGuidance,
+} from '../../../agent-runtime/script/model.js';
 import type {
   KodaXContentBlock,
   KodaXEphemeralSuffix,
@@ -248,10 +255,31 @@ function resolveManagedPermissionTools(
 ): readonly PermissionContextToolSummary[] | undefined {
   // Prefer the executable tool inventory (`agent.tools`) over projected wire
   // tools so context-folding or deferred loading behind `tool_call` never
-  // downgrades permission wording. An Agent created without `agent.tools`
-  // falls back to `tools` (or `undefined` when empty for legacy full text).
-  const capabilityTools = agent.tools ?? tools;
-  if (agent.tools === undefined && capabilityTools.length === 0) return undefined;
+  // downgrades permission wording. For Script-wrapped agents, replace the
+  // `script_*` wrappers with their bound callable leaves so permission
+  // framing reflects actual executable capabilities rather than the sandbox
+  // entry itself. An Agent created without `agent.tools` falls back to
+  // `tools` (or `undefined` when empty for legacy full text).
+  const boundLeaves = getBoundScriptModelLeaves(agent);
+  const baseTools = agent.tools ?? tools;
+  if (agent.tools === undefined && boundLeaves === undefined && baseTools.length === 0) return undefined;
+  const capabilityTools: readonly { readonly name: string }[] = boundLeaves === undefined
+    ? baseTools
+    : (() => {
+        const seen = new Set<string>();
+        const combined: Array<{ readonly name: string }> = [];
+        for (const tool of baseTools) {
+          if (SCRIPT_MODEL_TOOL_NAMES.includes(tool.name) || seen.has(tool.name)) continue;
+          seen.add(tool.name);
+          combined.push(tool);
+        }
+        for (const leaf of boundLeaves) {
+          if (seen.has(leaf.name)) continue;
+          seen.add(leaf.name);
+          combined.push(leaf);
+        }
+        return combined;
+      })();
   const managedContext = getRegistryManagedAgentContext(agent);
   const runScopedTools = runScopedToolMap(
     listRunScopedTools(managedContext?.extensionRuntime ?? extensionRuntime),

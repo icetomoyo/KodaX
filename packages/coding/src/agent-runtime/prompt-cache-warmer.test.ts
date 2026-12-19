@@ -318,4 +318,19 @@ describe('last request of a Session, kept for the next-step suggestion', () => {
     expect(takeLastSessionModelRequest('session-0')).toBeUndefined();
     expect(takeLastSessionModelRequest(`session-${MAX_RECORDED_SESSION_REQUESTS}`)).toBeDefined();
   });
+
+  it('strips ephemeralSuffix from recorded Session requests and background cache_refresh replays', async () => {
+    const { provider, calls } = fakeProvider(LARGE);
+    await runWithPromptCacheWarming({ session: { id: 'session-ephemeral' } } as KodaXOptions, async () => {
+      await modelTurn(provider, { ephemeralSuffix: { content: 'TRANSIENT_EPHEMERAL_SNAPSHOT' } });
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.ephemeralSuffix?.content).toBe('TRANSIENT_EPHEMERAL_SNAPSHOT');
+    expect(peekLastSessionModelRequest('session-ephemeral')?.options.ephemeralSuffix).toBeUndefined();
+    expect(takeLastSessionModelRequest('session-ephemeral')?.options.ephemeralSuffix).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.ephemeralSuffix).toBeUndefined();
+  });
 });

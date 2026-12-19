@@ -225,7 +225,9 @@ function mergePendingInputs(source: string, target: string, item: string, state:
   const overflow = added.slice(kept.length);
   const pending = [...canonical.pending, ...kept];
   const withdrawn = [...canonical.withdrawn, ...legacy.withdrawn.filter(entry => !known.has(inputId(entry))),
-    ...overflow.map(entry => ({ input: entry.input, ...(entry.principalId === undefined ? {} : { principalId: entry.principalId }) }))];
+    ...overflow.map(entry => ({ input: entry.input,
+      ...(entry.intentDigest === undefined ? {} : { intentDigest: entry.intentDigest }),
+      ...(entry.principalId === undefined ? {} : { principalId: entry.principalId }) }))];
   if (overflow.length > 0) {
     state.conflicts.push(`${item}: withdrew ${overflow.map(inputId).join(', ')} over the ${MAX_QUEUED_INPUTS}-input queue limit`);
   }

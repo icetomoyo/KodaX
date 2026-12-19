@@ -228,7 +228,8 @@ export function createRuntimePersistence(
         const receipts: unknown = Array.isArray(stored) ? [] : isRecord(stored) && stored.version === 2 ? stored.withdrawn : undefined;
         const validIdentity = (value: unknown) => isRecord(value)
           && (value.principalId === undefined || typeof value.principalId === 'string')
-          && (value.subject === undefined || typeof value.subject === 'string') && isRecord(value.input)
+          && (value.subject === undefined || typeof value.subject === 'string')
+          && (value.intentDigest === undefined || typeof value.intentDigest === 'string') && isRecord(value.input)
           && typeof value.input.sessionId === 'string' && `${encodeURIComponent(value.input.sessionId)}.json` === name
           && isStoredSubmitInput(value.input);
         if (!Array.isArray(values) || !values.every(value => isRecord(value) && typeof value.skill === 'boolean'

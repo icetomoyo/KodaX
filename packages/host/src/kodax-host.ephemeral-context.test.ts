@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -44,18 +44,21 @@ class ScriptedEphemeralProvider extends KodaXBaseProvider {
   private scriptedCalls: KodaXToolUseBlock[] = [];
   private readonly nativeEphemeralSuffix: boolean;
   private readonly shouldConsumeScriptedCall?: (call: ObservedStreamCall) => boolean;
+  private readonly responseUsage?: KodaXStreamResult['usage'];
 
   constructor(
     providerName: string,
     options?: {
       readonly supportsEphemeralSuffix?: boolean;
       readonly shouldConsumeScriptedCall?: (call: ObservedStreamCall) => boolean;
+      readonly responseUsage?: KodaXStreamResult['usage'];
     },
   ) {
     super();
     this.name = providerName;
     this.nativeEphemeralSuffix = options?.supportsEphemeralSuffix ?? true;
     this.shouldConsumeScriptedCall = options?.shouldConsumeScriptedCall;
+    this.responseUsage = options?.responseUsage;
     this.config = {
       apiKeyEnv: 'KODAX_EPHEMERAL_HOST_TEST_KEY',
       model: providerName,
@@ -93,7 +96,13 @@ class ScriptedEphemeralProvider extends KodaXBaseProvider {
     if (nextCall) {
       return { textBlocks: [], thinkingBlocks: [], stopReason: 'tool_use', toolBlocks: [nextCall] };
     }
-    return { textBlocks: [{ type: 'text', text: 'done' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+    return {
+      textBlocks: [{ type: 'text', text: 'done' }],
+      thinkingBlocks: [],
+      toolBlocks: [],
+      stopReason: 'end_turn',
+      ...(this.responseUsage ? { usage: this.responseUsage } : {}),
+    };
   }
 }
 
@@ -102,6 +111,7 @@ async function setupHostWorkspace(
   options?: {
     readonly supportsEphemeralSuffix?: boolean;
     readonly shouldConsumeScriptedCall?: (call: ObservedStreamCall) => boolean;
+    readonly responseUsage?: KodaXStreamResult['usage'];
   },
 ) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'kodax-host-ephemeral-')));
@@ -165,8 +175,11 @@ async function createDirectSession(
 
 function createGateToolExtension(name: string, description: string) {
   let markStarted!: () => void;
-  let release!: () => void;
+  let release: (() => void) | undefined;
+  let released = false;
   const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  const doRelease = () => { released = true; release?.(); };
+  cleanup.push(doRelease);
   const extension = (api: KodaXExtensionAPI) => {
     api.registerTool({
       name,
@@ -176,12 +189,12 @@ function createGateToolExtension(name: string, description: string) {
       input_schema: { type: 'object', properties: {} },
       handler: async () => {
         markStarted();
-        await new Promise<void>((resolve) => { release = resolve; });
+        if (!released) await new Promise<void>((resolve) => { release = resolve; });
         return `${name}_done`;
       },
     });
   };
-  return { started, release: () => release(), extension };
+  return { started, release: doRelease, extension };
 }
 
 describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_345 T02)', () => {
@@ -576,8 +589,37 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
       delivery: 'after_turn',
       prompt: { ephemeral: [{ key: 'screen', text: 'QUEUED_EPH_C' }] },
     });
+    const reqW = createRequestId();
+    const queuedW = await client.call('input.submit', {
+      requestId: reqW,
+      sessionId: session.id,
+      text: 'Queued W withdraw',
+      delivery: 'after_turn',
+      prompt: { ephemeral: [{ key: 'screen', text: 'QUEUED_EPH_WITHDRAW' }] },
+    });
     expect(queuedB.input.state).toBe('queued');
     expect(queuedC.input.state).toBe('queued');
+    expect(queuedW.input.state).toBe('queued');
+
+    const readPendingInputsOnDisk = (): string => {
+      const dir = path.join(home, 'runtime', 'profiles', 'default', 'pending-inputs');
+      if (!existsSync(dir)) return '';
+      return readdirSync(dir)
+        .filter((name) => name.endsWith('.json'))
+        .map((name) => readFileSync(path.join(dir, name), 'utf8'))
+        .join('\n');
+    };
+    const pendingBeforeWithdraw = readPendingInputsOnDisk();
+    expect(pendingBeforeWithdraw).toContain('Queued A');
+    expect(pendingBeforeWithdraw).not.toContain('QUEUED_EPH_A');
+    expect(pendingBeforeWithdraw).not.toContain('QUEUED_EPH_C');
+    expect(pendingBeforeWithdraw).not.toContain('QUEUED_EPH_WITHDRAW');
+
+    await client.call('input.withdraw', { requestId: createRequestId(), sessionId: session.id, inputId: reqW });
+    const pendingAfterWithdraw = readPendingInputsOnDisk();
+    expect(pendingAfterWithdraw).toContain('Queued W withdraw');
+    expect(pendingAfterWithdraw).not.toContain('QUEUED_EPH_WITHDRAW');
+    expect(pendingAfterWithdraw).not.toContain('QUEUED_EPH_A');
 
     // Release Run 1 and wait for all 3 queued inputs to run in separate Runs.
     gate.release();
@@ -729,5 +771,28 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     }
 
     expect((await client.call('run.list', { sessionId: session.id })).items).toHaveLength(0);
+  }, 60_000);
+
+  it('omits ephemeralSuffix from post-run next_step_suggestion requests (FEATURE_345)', async () => {
+    const providerName = 'feature-345-suggestion-strip-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName, {
+      responseUsage: { inputTokens: 2_000, outputTokens: 20, totalTokens: 2_020, cachedReadTokens: 1_800 },
+    });
+    const { client } = await openConnectedHost(home, providerName, 'feature-345-suggestion-strip');
+    const session = await createDirectSession(client, workspace, providerName, {
+      tools: [], mcpServers: [], skills: [], prompt: { kodaxGuidance: 'omit' },
+    });
+    const submit = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Summarize the active tab.',
+      prompt: { ephemeral: [{ key: 'screen', text: 'STALE_SUGGESTION_EPHEMERAL_SENTINEL' }] },
+    });
+    expect((await client.call('run.wait', { runId: submit.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+    await vi.waitFor(() => { expect(provider.observedCalls.length).toBeGreaterThanOrEqual(2); }, { timeout: 10_000, interval: 50 });
+
+    expect(provider.observedCalls[0]!.ephemeralSuffix).toContain('STALE_SUGGESTION_EPHEMERAL_SENTINEL');
+    expect(provider.observedCalls[1]!.ephemeralSuffix).toBeUndefined();
+    expect(JSON.stringify(provider.observedCalls[1]!.messages)).not.toContain('STALE_SUGGESTION_EPHEMERAL_SENTINEL');
   }, 60_000);
 });

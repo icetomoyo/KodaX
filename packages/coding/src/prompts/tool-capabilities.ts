@@ -8,7 +8,7 @@
  * - Any explicit array (including `[]`) is authoritative.
  */
 
-export const SHELL_TOOL_NAMES = ['bash', 'script_exec'] as const;
+export const SHELL_TOOL_NAMES = ['bash'] as const;
 
 export const FS_READ_TOOL_NAMES = ['read', 'grep', 'glob'] as const;
 

@@ -39,7 +39,6 @@ describe('effective task permission context', () => {
       [{ name: 'write', sideEffect: 'mutates-fs' as const }],
       [{ name: 'edit', sideEffect: 'mutates-fs' as const }],
       [{ name: 'bash', sideEffect: 'mutates-shell' as const }],
-      [{ name: 'script_exec' }],
     ]) {
       const text = withEffectivePermissionContext('Base', context, tools);
       expect(text).toContain('## Effective permissions (host authority)');
@@ -63,8 +62,10 @@ describe('effective task permission context', () => {
         [{ name: 'billing_refund', sideEffect: 'mutates-network' as const }],
         [{ name: 'update_ticket', sideEffect: 'mutates-state' as const }],
         [{ name: 'fetch_status', sideEffect: 'reads-network' as const }],
-        // Missing sideEffect is treated conservatively as non-readonly (fail-closed).
+        // Missing sideEffect (or bare script_exec without host shell/FS-write leaves)
+        // is treated conservatively as non-readonly (fail-closed) without claiming host shell.
         [{ name: 'unknown_custom_tool' }],
+        [{ name: 'script_exec' }],
       ]) {
         const text = withEffectivePermissionContext(
           'Base',

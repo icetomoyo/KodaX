@@ -266,4 +266,45 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
     expect(fullContext).toContain(`Project: ${path.basename(workspace)}`);
     expect(fullContext).toContain('Git Branch:');
   }, 60_000);
+
+  it('does not misclassify toolMode: script wrapping a single readonly custom host_tool as host Shell capability', async () => {
+    const providerName = 'feature-345-script-readonly-custom-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName);
+    const { client } = await openConnectedHost(home, providerName, 'feature-345-script-readonly');
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(),
+      kind: 'host_tool',
+      tools: [{
+        name: 'lookup_active_tab',
+        description: 'Read the active tab title.',
+        inputSchema: { type: 'object', properties: {} },
+        sideEffect: 'none',
+      }],
+    });
+    client.answerToolCalls(async () => ({ content: 'tab:overview' }));
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: { tools: ['lookup_active_tab'], mcpServers: [], skills: [], prompt: { kodaxGuidance: 'omit' } },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, workMode: 'agent', toolMode: 'script' },
+    });
+    const runInput = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Summarize the active tab in script mode.',
+      leases: { hostTools: lease.id },
+    });
+    const run = await client.call('run.wait', { runId: runInput.input.runId!, timeoutMs: 20_000 });
+    expect(run.run.outcome?.status).toBe('completed');
+
+    expect(provider.observedToolNames.at(-1)).toContain('script_exec');
+    const system = provider.observedSystems.at(-1) ?? '';
+    expect(system).not.toContain('Shell runs on the host without a sandbox.');
+    expect(system).not.toContain('Effective permissions (host authority)');
+  }, 60_000);
 });

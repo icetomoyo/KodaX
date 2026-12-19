@@ -388,3 +388,76 @@ it('normalizes prompt.ephemeral in inputIntentDigest and reports request_id_reus
     data: { reason: 'request_id_reused' },
   });
 });
+
+it('strips prompt.ephemeral from persisted pending and withdrawn records while preserving intentDigest and live in-memory delivery', () => {
+  let savedPending: readonly PendingSessionInput[] = [];
+  let savedWithdrawn: readonly { readonly input: unknown; readonly intentDigest?: string }[] = [];
+  const queue = new SessionInputQueue(
+    () => {},
+    (_sessionId, pending, withdrawn) => {
+      savedPending = JSON.parse(JSON.stringify(pending)) as readonly PendingSessionInput[];
+      savedWithdrawn = JSON.parse(JSON.stringify(withdrawn)) as typeof savedWithdrawn;
+    },
+  );
+  const ephemeralOnly = {
+    sessionId: 's',
+    inputId: 'eph-only',
+    text: 'Check live viewport',
+    delivery: 'after_turn' as const,
+    runOptions: {
+      prompt: { ephemeral: [{ key: 'screen', text: 'SECRET_EPHEMERAL_ONLY' }] },
+    },
+  };
+  const mixedOptions = {
+    sessionId: 's',
+    inputId: 'eph-mixed',
+    text: 'Check with budget and guidance',
+    delivery: 'after_turn' as const,
+    runOptions: {
+      budget: { maxIter: 2 },
+      prompt: { kodaxGuidance: 'omit' as const, ephemeral: [{ key: 'screen', text: 'SECRET_EPHEMERAL_MIXED' }] },
+    },
+  };
+
+  queue.enqueue(ephemeralOnly, false);
+  queue.enqueue(mixedOptions, false);
+
+  // Persisted pending records must contain zero ephemeral text while preserving intentDigest.
+  expect(JSON.stringify(savedPending)).not.toContain('SECRET_EPHEMERAL_ONLY');
+  expect(JSON.stringify(savedPending)).not.toContain('SECRET_EPHEMERAL_MIXED');
+  expect(savedPending[0]?.input).not.toHaveProperty('runOptions');
+  expect(savedPending[0]?.intentDigest).toBe(inputIntentDigest(ephemeralOnly));
+  expect(savedPending[1]?.input.runOptions).toEqual({ budget: { maxIter: 2 }, prompt: { kodaxGuidance: 'omit' } });
+  expect(savedPending[1]?.intentDigest).toBe(inputIntentDigest(mixedOptions));
+
+  // Live in-memory queue still delivers original runOptions.prompt.ephemeral.
+  expect(queue.batch('s')).toMatchObject([{ input: ephemeralOnly }]);
+
+  // Withdraw ephemeralOnly: persisted receipt and return value must strip ephemeral while preserving intentDigest.
+  const withdrawnReturn = queue.withdraw('s', 'eph-only');
+  expect(withdrawnReturn).not.toHaveProperty('runOptions');
+  expect(JSON.stringify(withdrawnReturn)).not.toContain('SECRET_EPHEMERAL_ONLY');
+  expect(JSON.stringify(savedWithdrawn)).not.toContain('SECRET_EPHEMERAL_ONLY');
+  expect(savedWithdrawn).toHaveLength(1);
+  expect(savedWithdrawn[0]?.intentDigest).toBe(inputIntentDigest(ephemeralOnly));
+  expect(JSON.stringify(savedPending)).not.toContain('SECRET_EPHEMERAL_MIXED');
+
+  // Restore into a fresh queue (simulating Host restart): stale ephemeral is dropped,
+  // while exact idempotency and request_id_reused conflict detection remain intact.
+  const restored = new SessionInputQueue(() => {});
+  restored.restore(savedPending, true);
+  restored.restoreWithdrawn(savedWithdrawn as Parameters<SessionInputQueue['restoreWithdrawn']>[0]);
+
+  expect(restored.rebind(mixedOptions)).toMatchObject({ inputId: 'eph-mixed', state: 'queued' });
+  expect(restored.batch('s')[0]?.input.runOptions).toEqual({ budget: { maxIter: 2 }, prompt: { kodaxGuidance: 'omit' } });
+  expect(() => restored.find({
+    ...mixedOptions,
+    runOptions: { ...mixedOptions.runOptions, prompt: { kodaxGuidance: 'omit', ephemeral: [{ key: 'screen', text: 'DIFFERENT_EPH' }] } },
+  })).toThrow(/different intent/);
+
+  expect(restored.find(ephemeralOnly)).toMatchObject({ inputId: 'eph-only', state: 'withdrawn' });
+  expect(() => restored.find({
+    ...ephemeralOnly,
+    runOptions: { prompt: { ephemeral: [{ key: 'screen', text: 'DIFFERENT_WITHDRAWN_EPH' }] } },
+  })).toThrow(/different intent/);
+});
