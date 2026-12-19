@@ -3,7 +3,11 @@
  * history and its Runs have their own methods; these create, find and retire it.
  */
 import { z } from 'zod/v4';
-import { KODAX_MAX_BASH_TIMEOUT_SECONDS, PROMPT_SPEC_TEXT_LIMIT } from '@kodax-ai/coding';
+import {
+  KODAX_MAX_BASH_TIMEOUT_SECONDS,
+  PROMPT_SPEC_KEY_PATTERN,
+  PROMPT_SPEC_TEXT_LIMIT,
+} from '@kodax-ai/coding';
 
 import {
   HostId, HostPath, WorkspacePath, hostCommandParams, hostList, hostParams, hostResult, type HostMethodRegistry,
@@ -93,7 +97,7 @@ export const PromptSpec = z.strictObject({
   kodaxGuidance: z.enum(['keep', 'omit']).optional(),
   /** Each key names one entry. All the text together stays within 32,000 characters. */
   context: z.array(z.strictObject({
-    key: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
+    key: z.string().regex(PROMPT_SPEC_KEY_PATTERN),
     /** A `rule` is to be followed; a `reference` is material to draw on. */
     kind: z.enum(['rule', 'reference']),
     text: z.string().regex(/\S/).max(PROMPT_SPEC_TEXT_LIMIT),

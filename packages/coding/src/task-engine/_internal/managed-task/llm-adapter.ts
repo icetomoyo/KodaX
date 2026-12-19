@@ -246,15 +246,18 @@ function resolveManagedPermissionTools(
   tools: readonly KodaXToolDefinition[],
   extensionRuntime?: KodaXOptions['extensionRuntime'],
 ): readonly PermissionContextToolSummary[] | undefined {
-  // An Agent created without a `tools` snapshot preserves legacy full-capability
-  // permission wording; an explicit array (including `[]`) is authoritative.
-  if (agent.tools === undefined && tools.length === 0) return undefined;
+  // Prefer the executable tool inventory (`agent.tools`) over projected wire
+  // tools so context-folding or deferred loading behind `tool_call` never
+  // downgrades permission wording. An Agent created without `agent.tools`
+  // falls back to `tools` (or `undefined` when empty for legacy full text).
+  const capabilityTools = agent.tools ?? tools;
+  if (agent.tools === undefined && capabilityTools.length === 0) return undefined;
   const managedContext = getRegistryManagedAgentContext(agent);
   const runScopedTools = runScopedToolMap(
     listRunScopedTools(managedContext?.extensionRuntime ?? extensionRuntime),
   );
   return summarizePermissionContextTools(
-    tools,
+    capabilityTools,
     (name) => getRegisteredToolDefinition(name)?.sideEffect ?? runScopedTools.get(name)?.sideEffect,
   );
 }

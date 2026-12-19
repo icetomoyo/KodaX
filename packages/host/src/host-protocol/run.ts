@@ -5,7 +5,12 @@
  * the result is read from the Session view or from the Run.
  */
 import { z } from 'zod/v4';
-import { EPHEMERAL_CONTEXT_MAX_ENTRIES, EPHEMERAL_CONTEXT_TEXT_LIMIT } from '@kodax-ai/coding';
+import {
+  EPHEMERAL_CONTEXT_MAX_ENTRIES,
+  EPHEMERAL_CONTEXT_TEXT_LIMIT,
+  PROMPT_SPEC_ENVELOPE_MARKER,
+  PROMPT_SPEC_KEY_PATTERN,
+} from '@kodax-ai/coding';
 
 import {
   HostPath, hostCommandParams, hostList, hostParams, hostResult, type HostMethodRegistry,
@@ -19,11 +24,9 @@ import { PromptSpec, RunBudget, RunEndStatus, SessionRef } from './session.js';
 const RunRef = z.string().min(1).max(256);
 const InputRef = z.string().min(1).max(256);
 
-const ENVELOPE_MARKER = /=+\s*(End\s+)?Managed\s+Run\s+Context\s*=+/i;
-
 /** Untrusted per-turn reference data attached to one Run only; never persisted on a Session. */
 export const EphemeralContextEntry = z.strictObject({
-  key: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
+  key: z.string().regex(PROMPT_SPEC_KEY_PATTERN),
   text: z.string().regex(/\S/).max(EPHEMERAL_CONTEXT_TEXT_LIMIT),
 });
 
@@ -46,7 +49,7 @@ export const RunPromptSpec = z.strictObject({
       });
     }
     keys.add(entry.key);
-    if (ENVELOPE_MARKER.test(entry.text)) {
+    if (PROMPT_SPEC_ENVELOPE_MARKER.test(entry.text)) {
       ctx.addIssue({
         code: 'custom',
         path: ['ephemeral', i, 'text'],

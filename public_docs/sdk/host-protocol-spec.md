@@ -30,8 +30,10 @@ in the four fixture arrays independently and compare with `expected`.
 - `wireSamples` contains decoded frames. Check the envelope first. Select
   the schema by method or by `responseTo` for a success. Check request
   parameters strictly and decode Host outputs tolerantly. `reject` means
-  Host Zod validation failed, including retention checks absent from the
-  generated schema. After validation check for `answer_required`,
+  Host Zod validation failed, including checks absent from the generated
+  JSON Schema: retention checks and `prompt.ephemeral` checks (duplicate
+  keys, `Managed Run Context` envelope markers, and the 16,000-character
+  aggregate length limit). After validation check for `answer_required`,
   `host_tool_blocks_unsupported` (revisions below 8), rejection of
   `input.submit` with `skill` on revisions below 9, and rejection of
   `input.submit` with `prompt.ephemeral` on revisions below 10. Use the row's

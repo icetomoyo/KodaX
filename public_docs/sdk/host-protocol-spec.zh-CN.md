@@ -25,7 +25,9 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
 - `closeCodes` 给出每个数字关闭码对应的动作和客户端错误。
 - `wireSamples` 提供已解码的帧。先检查信封，再按方法名或成功帧的 `responseTo`
   选择 Schema。严格校验请求参数，宽容读取 Host 输出。`reject` 表示 Host 的
-  Zod 校验失败，包括生成的 Schema 中缺失的保留策略检查。校验通过后按下文检查
+  Zod 校验失败，包括生成的 JSON Schema 中无法表达的检查：保留策略检查与
+  `prompt.ephemeral` 检查（重复键、`Managed Run Context` 信封标记以及
+  16,000 字符的总长度上限）。校验通过后按下文检查
   `answer_required`、`host_tool_blocks_unsupported`（低于修订版 8）、
   低于修订版 9 时拒绝含 `skill` 的 `input.submit`，以及
   低于修订版 10 时拒绝含 `prompt.ephemeral` 的 `input.submit`。

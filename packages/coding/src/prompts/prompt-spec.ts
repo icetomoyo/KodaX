@@ -18,10 +18,12 @@ export const PROMPT_SPEC_TEXT_LIMIT = 32_000;
 export const EPHEMERAL_CONTEXT_TEXT_LIMIT = 16_000;
 /** Maximum number of ephemeral reference entries per Run. */
 export const EPHEMERAL_CONTEXT_MAX_ENTRIES = 16;
-const KEY_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+/** Valid key pattern for `context.prompt` entries (`context` and `ephemeral`). */
+export const PROMPT_SPEC_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 // Envelope trust is positional, but a forged marker inside an entry would still read as a boundary.
 // Spacing and '=' count vary because models read near-miss markers as the real one.
-const ENVELOPE_MARKER = /=+\s*(End\s+)?Managed\s+Run\s+Context\s*=+/i;
+/** Detects forged or near-miss Managed Run Context envelope markers in prompt entry text. */
+export const PROMPT_SPEC_ENVELOPE_MARKER = /=+\s*(End\s+)?Managed\s+Run\s+Context\s*=+/i;
 const SPEC_FIELDS = new Set(['kodaxGuidance', 'context', 'ephemeral']);
 const ENTRY_FIELDS = new Set(['key', 'kind', 'text']);
 const EPHEMERAL_ENTRY_FIELDS = new Set(['key', 'text']);
@@ -44,30 +46,46 @@ function assertKnownFields(value: Record<string, unknown>, allowed: ReadonlySet<
   if (unknown !== undefined) throw invalid(`unknown field ${where}${unknown}`);
 }
 
+function assertKeyedEntry(
+  value: unknown,
+  where: string,
+  allowedFields: ReadonlySet<string>,
+  keys: Set<string>,
+  duplicateLabel: string,
+): { readonly key: string; readonly text: string; readonly record: Record<string, unknown> } {
+  if (!isRecord(value)) throw invalid(`${where} must be an object`);
+  assertKnownFields(value, allowedFields, `${where}.`);
+  const { key, text } = value;
+  if (typeof key !== 'string' || !PROMPT_SPEC_KEY_PATTERN.test(key)) {
+    throw invalid(`${where}.key must match ${PROMPT_SPEC_KEY_PATTERN.source}`);
+  }
+  if (keys.has(key)) throw invalid(`${duplicateLabel} ${key}`);
+  keys.add(key);
+  if (typeof text !== 'string' || text.trim().length === 0) {
+    throw invalid(`${where}.text must be a nonempty string`);
+  }
+  if (PROMPT_SPEC_ENVELOPE_MARKER.test(text)) {
+    throw invalid(`${where}.text contains a Managed Run Context marker`);
+  }
+  return { key, text, record: value };
+}
+
 function assertEntry(value: unknown, index: number, keys: Set<string>): KodaXPromptContextEntry {
   const where = `context[${index}]`;
-  if (!isRecord(value)) throw invalid(`${where} must be an object`);
-  assertKnownFields(value, ENTRY_FIELDS, `${where}.`);
-  const { key, kind, text } = value;
-  if (typeof key !== 'string' || !KEY_PATTERN.test(key)) throw invalid(`${where}.key must match ${KEY_PATTERN.source}`);
-  if (keys.has(key)) throw invalid(`duplicate key ${key}`);
-  keys.add(key);
+  const { key, text, record } = assertKeyedEntry(value, where, ENTRY_FIELDS, keys, 'duplicate key');
+  const { kind } = record;
   if (kind !== 'rule' && kind !== 'reference') throw invalid(`${where}.kind must be rule or reference`);
-  if (typeof text !== 'string' || text.trim().length === 0) throw invalid(`${where}.text must be a nonempty string`);
-  if (ENVELOPE_MARKER.test(text)) throw invalid(`${where}.text contains a Managed Run Context marker`);
   return { key, kind, text };
 }
 
 function assertEphemeralEntry(value: unknown, index: number, keys: Set<string>): KodaXEphemeralContextEntry {
-  const where = `ephemeral[${index}]`;
-  if (!isRecord(value)) throw invalid(`${where} must be an object`);
-  assertKnownFields(value, EPHEMERAL_ENTRY_FIELDS, `${where}.`);
-  const { key, text } = value;
-  if (typeof key !== 'string' || !KEY_PATTERN.test(key)) throw invalid(`${where}.key must match ${KEY_PATTERN.source}`);
-  if (keys.has(key)) throw invalid(`duplicate ephemeral key ${key}`);
-  keys.add(key);
-  if (typeof text !== 'string' || text.trim().length === 0) throw invalid(`${where}.text must be a nonempty string`);
-  if (ENVELOPE_MARKER.test(text)) throw invalid(`${where}.text contains a Managed Run Context marker`);
+  const { key, text } = assertKeyedEntry(
+    value,
+    `ephemeral[${index}]`,
+    EPHEMERAL_ENTRY_FIELDS,
+    keys,
+    'duplicate ephemeral key',
+  );
   return { key, text };
 }
 

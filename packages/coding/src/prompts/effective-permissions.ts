@@ -40,17 +40,18 @@ const COMPACT_MODE_GUIDANCE: Record<KodaXShellPermissionMode, string> = {
   'full-access': 'Routine operations run without a prompt unless host policy or explicit rules require approval.',
 };
 
-const FULL_AUTHORITY_FOOTER =
+const AUTHORITY_FOOTER_PREFIX =
   'This live host context is authoritative for this request. config.json contains defaults, not the current Session mode. '
-  + 'The host may change the mode during a Run; use the fresh context on each request. '
-  + 'Explicit forbids, protected Runtime/control files, and native file transaction integrity checks still apply. '
-  + 'This description does not itself authorize an operation; respect tool refusals.';
+  + 'The host may change the mode during a Run; use the fresh context on each request. ';
 
-const COMPACT_AUTHORITY_FOOTER =
-  'This live host context is authoritative for this request. config.json contains defaults, not the current Session mode. '
-  + 'The host may change the mode during a Run; use the fresh context on each request. '
-  + 'Explicit forbids and host policy checks still apply. '
-  + 'This description does not itself authorize an operation; respect tool refusals.';
+const AUTHORITY_FOOTER_SUFFIX =
+  'This description does not itself authorize an operation; respect tool refusals.';
+
+const FULL_AUTHORITY_POLICY =
+  'Explicit forbids, protected Runtime/control files, and native file transaction integrity checks still apply. ';
+
+const COMPACT_AUTHORITY_POLICY =
+  'Explicit forbids and host policy checks still apply. ';
 
 /** Request-only live authority: never persist a stale mode into conversation history. */
 export function withEffectivePermissionContext(
@@ -62,27 +63,18 @@ export function withEffectivePermissionContext(
   const readOnly = context?.permissionIntent?.readOnly === true;
   if (mode === undefined && !readOnly) return system;
 
-  if (tools === undefined) {
-    const scope = readOnly
-      ? staticText("permissions.read-only-scope")
-      : MODE_GUIDANCE[mode!];
-    return `${system}\n\n## Effective permissions (host authority)\n${mode === undefined ? '' : `Current permission mode: ${mode}\n`}${scope}\n${FULL_AUTHORITY_FOOTER}`;
-  }
-
-  const hasFsWriteOrShell = tools.some((tool) => FS_WRITE_OR_SHELL_TOOL_NAME_SET.has(tool.name));
-  if (hasFsWriteOrShell) {
-    const scope = readOnly
-      ? staticText("permissions.read-only-scope")
-      : MODE_GUIDANCE[mode!];
-    return `${system}\n\n## Effective permissions (host authority)\n${mode === undefined ? '' : `Current permission mode: ${mode}\n`}${scope}\n${FULL_AUTHORITY_FOOTER}`;
-  }
+  const useFull = tools === undefined
+    || tools.some((tool) => FS_WRITE_OR_SHELL_TOOL_NAME_SET.has(tool.name));
 
   // Missing sideEffect is treated conservatively as non-readonly (fail-closed).
-  const hasNonReadOnlyTool = tools.some((tool) => tool.sideEffect !== 'readonly');
-  if (!hasNonReadOnlyTool && !readOnly) return system;
+  if (!useFull && !readOnly && !tools.some((tool) => tool.sideEffect !== 'readonly')) {
+    return system;
+  }
 
+  const modeLine = mode === undefined ? '' : `Current permission mode: ${mode}\n`;
   const scope = readOnly
     ? staticText("permissions.read-only-scope")
-    : COMPACT_MODE_GUIDANCE[mode!];
-  return `${system}\n\n## Effective permissions (host authority)\n${mode === undefined ? '' : `Current permission mode: ${mode}\n`}${scope}\n${COMPACT_AUTHORITY_FOOTER}`;
+    : (useFull ? MODE_GUIDANCE : COMPACT_MODE_GUIDANCE)[mode!];
+  const footer = `${AUTHORITY_FOOTER_PREFIX}${useFull ? FULL_AUTHORITY_POLICY : COMPACT_AUTHORITY_POLICY}${AUTHORITY_FOOTER_SUFFIX}`;
+  return `${system}\n\n## Effective permissions (host authority)\n${modeLine}${scope}\n${footer}`;
 }

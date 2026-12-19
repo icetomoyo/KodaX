@@ -5,7 +5,7 @@ import {
   type KodaXMessage, type KodaXToolDefinition, type KodaXStreamResult,
 } from '@kodax-ai/llm';
 import { getToolDefinition, getRegisteredToolDefinition, registerTool } from '../../../tools/registry.js';
-import { buildRunnerLlmAdapter } from './llm-adapter.js';
+import { buildManagedWireSystem, buildRunnerLlmAdapter } from './llm-adapter.js';
 import { buildRunnerAgentChain } from './agent-chain.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -270,4 +270,40 @@ it.each(['custom', 'kodax/role/worker', 'clone'])('preserves independent %s Agen
     : { name, instructions: '', tools };
   await adapter([{ role: 'user', content: 'Inspect the independent tools.' }], agent);
   expect(sent).toEqual(tools.map(({ execute: _execute, ...definition }) => definition));
+});
+
+it('derives managed permission context from executable agent.tools even when wireTools folds bash/write/edit behind tool_call', () => {
+  const fullContext = { resolveShellPermissionMode: () => 'full-access' as const };
+  const makeTool = (name: string): RunnableTool => ({
+    name,
+    description: `${name} tool`,
+    input_schema: { type: 'object', properties: {} },
+    execute: async () => ({ content: 'ok' }),
+  });
+
+  // Under context pressure or deferred projection, bash/write/edit may be absent
+  // from wireTools while still executable via agent.tools / tool_call.
+  const workerWithWriteAndShell = {
+    name: 'kodax/role/worker',
+    instructions: '',
+    tools: [makeTool('read'), makeTool('write'), makeTool('edit'), makeTool('bash'), makeTool('tool_call')],
+  };
+  const foldedWireTools: KodaXToolDefinition[] = [
+    { name: 'read', description: 'read tool', input_schema: { type: 'object', properties: {} } },
+    { name: 'tool_call', description: 'bridge tool', input_schema: { type: 'object', properties: {} } },
+  ];
+
+  const foldedSystem = buildManagedWireSystem(workerWithWriteAndShell, foldedWireTools, 'Base', fullContext);
+  expect(foldedSystem).toContain('## Effective permissions (host authority)');
+  expect(foldedSystem).toContain('Shell runs on the host without a sandbox');
+  expect(foldedSystem).toContain('Deleting the project');
+
+  // Explicit empty agent.tools omits the permission block (Branch C).
+  const emptyAgent = { name: 'custom', instructions: '', tools: [] as RunnableTool[] };
+  expect(buildManagedWireSystem(emptyAgent, [], 'Base', fullContext)).toBe('Base');
+
+  // Standalone Agent with undefined agent.tools and empty wireTools preserves legacy full wording.
+  const standaloneAgent = { name: 'standalone', instructions: '' };
+  const standaloneSystem = buildManagedWireSystem(standaloneAgent, [], 'Base', fullContext);
+  expect(standaloneSystem).toContain('Shell runs on the host without a sandbox');
 });
