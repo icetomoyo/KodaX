@@ -24,9 +24,11 @@ import { listConstructedAgents, type KodaXAgentScope } from '../construction/age
 import { resolveExecutionCwd } from '../runtime-paths.js';
 import type { KodaXOptions } from '../types.js';
 import { isToolDiscoverable } from '../tools/tool-search.js';
+import { getRegisteredToolDefinition } from '../tools/registry-state.js';
 import { lookupRunScopedTool } from '../agent-runtime/run-scoped-tools.js';
 import { getModelSkillCatalog } from '../agent-runtime/tool-resolution.js';
 import { resolveWorkMode } from '../work-mode.js';
+import { LOCAL_WORKSPACE_TOOL_NAMES } from './tool-capabilities.js';
 
 import { convertLegacyMemory, renderNoteMemorySection, resolveNotePlace } from '../memory/note-memory.js';
 import { hostMemoryVisible } from '../host-memory.js';
@@ -57,7 +59,7 @@ export async function buildCapabilityContextSections(
 ): Promise<KodaXPromptSection[]> {
   const executionCwd = executionCwdOverride ?? resolveExecutionCwd(options.context);
   const sections: KodaXPromptSection[] = [];
-  if (isNewSession) {
+  if (isNewSession && hasLocalWorkspaceTools(options)) {
     const gitContext = await getGitContext(executionCwd);
     if (gitContext) {
       sections.push(
@@ -367,6 +369,25 @@ function isManualToolAvailable(options: KodaXOptions): boolean {
     ...options.context,
     extensionRuntime: options.extensionRuntime,
     workMode: resolveWorkMode(options),
+  });
+}
+
+export function hasLocalWorkspaceTools(options: KodaXOptions): boolean {
+  const activeTools = options.extensionRuntime?.getDefaults?.().activeTools;
+  const discoveryContext = {
+    ...options.context,
+    extensionRuntime: options.extensionRuntime,
+    workMode: resolveWorkMode(options),
+  };
+  return LOCAL_WORKSPACE_TOOL_NAMES.some((name) => {
+    const runScopedTool = lookupRunScopedTool(options.extensionRuntime, name);
+    if (!getRegisteredToolDefinition(name) && !runScopedTool) {
+      return false;
+    }
+    if (activeTools && !activeTools.includes(name) && !runScopedTool) {
+      return false;
+    }
+    return isToolDiscoverable(name, discoveryContext);
   });
 }
 

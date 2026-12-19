@@ -7,7 +7,10 @@
 import type { ProposedFileChange } from '../tools/file-change.js';
 import { randomUUID } from 'node:crypto';
 import { buildLocalExecutionFailure, buildProviderExecutionFailure } from '../execution-failure.js';
-import { withEffectivePermissionContext } from '../prompts/effective-permissions.js';
+import {
+  summarizePermissionContextTools,
+  withEffectivePermissionContext,
+} from '../prompts/effective-permissions.js';
 ﻿import {
   KodaXExtensionSessionRecord,
   KodaXExtensionSessionState,
@@ -65,7 +68,7 @@ import { countTokens, estimateTokens } from '../tokenizer.js';
 // public barrel `index.ts` re-exports `KodaXClient` directly from
 // `./client.js` instead — see line ~592.
 import { resolveProvider } from '../providers/index.js';
-import { listToolDefinitions } from '../tools/index.js';
+import { getRegisteredToolDefinition, listToolDefinitions } from '../tools/index.js';
 import { commitActorNotificationReceipts } from '../tools/agent-collaboration.js';
 import { mergeManagedProtocolPayload } from '../managed-protocol.js';
 // CAP-075 (`getManagedBlockNameForRole`, `hasManagedProtocolForRole`,
@@ -1412,7 +1415,6 @@ async function runSubstrateInContext(
         executionMode: effectiveReasoningPlan.decision.recommendedMode,
         baseSystemPrompt: preparedProviderState.systemPrompt,
       });
-      let effectiveSystemPrompt = withEffectivePermissionContext(policySystemPrompt, options.context);
       validateInputArtifactsForModel(
         currentExecution.effectiveOptions.context?.inputArtifacts ?? [],
         {
@@ -1469,6 +1471,15 @@ async function runSubstrateInContext(
       // before optional model-only schema hiding. Children use this path too.
       const fullActiveToolDefinitions = resolvedActiveToolDefinitions.filter(
         (tool) => isToolDiscoverable(tool.name, ctx),
+      );
+      const permissionTools = summarizePermissionContextTools(
+        fullActiveToolDefinitions,
+        (name) => getRegisteredToolDefinition(name)?.sideEffect ?? runScopedToolDefsByName.get(name)?.sideEffect,
+      );
+      let effectiveSystemPrompt = withEffectivePermissionContext(
+        policySystemPrompt,
+        options.context,
+        permissionTools,
       );
       const diagnosticScope = liveTurnScopeRef.current;
       const diagnosticContextIdentity = {
@@ -1747,7 +1758,11 @@ async function runSubstrateInContext(
             }),
           );
         }
-        effectiveSystemPrompt = withEffectivePermissionContext(policySystemPrompt, options.context);
+        effectiveSystemPrompt = withEffectivePermissionContext(
+          policySystemPrompt,
+          options.context,
+          permissionTools,
+        );
         attempt += 1;
         // Recovery may replace providerMessages between attempts. Rebase the
         // same fixed request overhead onto the exact messages sent next.
@@ -1944,7 +1959,11 @@ async function runSubstrateInContext(
             // failure, fall through to recovery-action branches with
             // the new error.
             emitContextBudgetSnapshot(wireMessages, requestMaxOutputTokens);
-            effectiveSystemPrompt = withEffectivePermissionContext(policySystemPrompt, options.context);
+            effectiveSystemPrompt = withEffectivePermissionContext(
+              policySystemPrompt,
+              options.context,
+              permissionTools,
+            );
             let fallbackCacheDiagnostic = emitPromptCacheDiagnosticRequest({
               events,
               enabled: options.context?.contextDiagnostics === true,

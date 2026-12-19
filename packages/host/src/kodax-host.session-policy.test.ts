@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -502,5 +503,260 @@ describe('createKodaXHost session.policy mcpServers, skills & skillExecution (FE
     });
     const forkedPolicy = await client.call('session.policy.get', { sessionId: forked.session.id });
     expect(forkedPolicy.policy).toEqual({ allowBackgroundShell: false });
+  }, 60_000);
+});
+
+describe('createKodaXHost capability-gated prompt surface & workspace probes (FEATURE_345 T01)', () => {
+  function initRealGitWorkspace(dir: string, agentsMarker: string): void {
+    execFileSync('git', ['init', '-q'], { cwd: dir, windowsHide: true });
+    writeFileSync(path.join(dir, 'README.md'), '# feature-345 fixture\n', 'utf8');
+    writeFileSync(path.join(dir, 'AGENTS.md'), `${agentsMarker}\n`, 'utf8');
+  }
+
+  it('gates coding/workspace prompts, local permission wording, and git/snapshot probes for readonly custom-tool agent sessions while preserving AGENTS.md by projectRoot', async () => {
+    const providerName = 'feature-345-readonly-custom-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName);
+    const repoAgentsMarker = 'FEATURE_345_REPO_AGENTS_SENTINEL';
+    initRealGitWorkspace(workspace, repoAgentsMarker);
+
+    const cleanProjectRoot = path.join(workspace, 'clean-agent-root');
+    mkdirSync(cleanProjectRoot, { recursive: true });
+
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'feature-345-readonly-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(),
+      kind: 'host_tool',
+      tools: [
+        {
+          name: 'lookup_active_tab',
+          description: 'Read the active tab title.',
+          inputSchema: { type: 'object', properties: {} },
+          sideEffect: 'none',
+        },
+      ],
+    });
+    client.answerToolCalls(async () => ({ content: 'tab:billing' }));
+
+    // 1. Session pointed at real git repo: skips git-context & project-snapshot, retains repo AGENTS.md.
+    const { session: repoSession } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: {
+        tools: ['lookup_active_tab'],
+        mcpServers: [],
+        skills: [],
+        prompt: { kodaxGuidance: 'omit' },
+      },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: repoSession.id,
+      patch: {
+        permissionMode: 'full-access',
+        provider: providerName,
+        model: providerName,
+        workMode: 'agent',
+        toolMode: 'direct',
+      },
+    });
+
+    const run1Input = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: repoSession.id,
+      text: 'Summarize the active tab.',
+      leases: { hostTools: lease.id },
+    });
+    const run1 = await client.call('run.wait', { runId: run1Input.input.runId!, timeoutMs: 20_000 });
+    expect(run1.run.outcome?.status).toBe('completed');
+
+    expect(provider.observedToolNames.at(-1)).toEqual(['lookup_active_tab']);
+    const system1 = provider.observedSystems.at(-1) ?? '';
+    const fullContext1 = [system1, ...provider.observedUserTexts].join('\n');
+
+    expect(system1).toContain(`Provider: ${providerName}`);
+    expect(system1).toContain(`Model: ${providerName}`);
+    expect(system1).toContain('MANAGED RUN CONTEXT TRUST:');
+    expect(system1).toContain('Preserve any exact machine-readable closing contract requested by the original task.');
+    for (const absent of [
+      'REVIEW SCOPE:',
+      'Working Directory:',
+      'Git Root:',
+      'Shell defaults:',
+      'Workspace discipline:',
+      'mkdir',
+      'live descendants',
+      'Effective permissions (host authority)',
+      'Shell runs on the host without a sandbox',
+      'Text edits use host write roots',
+    ]) {
+      expect(system1, `system1 should omit "${absent}"`).not.toContain(absent);
+    }
+
+    expect(fullContext1).not.toContain('Git Branch:');
+    expect(fullContext1).not.toContain('Git Status:');
+    expect(fullContext1).not.toContain(`Project: ${path.basename(workspace)}`);
+    expect(fullContext1).toContain(repoAgentsMarker);
+
+    // 2. Session pointed at clean subdirectory projectRoot: does not load parent repo AGENTS.md.
+    provider.observedSystems.length = 0;
+    provider.observedUserTexts.length = 0;
+    const { session: cleanSession } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: cleanProjectRoot,
+      policy: {
+        tools: ['lookup_active_tab'],
+        mcpServers: [],
+        skills: [],
+        prompt: { kodaxGuidance: 'omit' },
+      },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: cleanSession.id,
+      patch: {
+        permissionMode: 'full-access',
+        provider: providerName,
+        model: providerName,
+        workMode: 'agent',
+        toolMode: 'direct',
+      },
+    });
+
+    const run2Input = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: cleanSession.id,
+      text: 'Summarize from isolated root.',
+      leases: { hostTools: lease.id },
+    });
+    const run2 = await client.call('run.wait', { runId: run2Input.input.runId!, timeoutMs: 20_000 });
+    expect(run2.run.outcome?.status).toBe('completed');
+
+    const fullContext2 = [provider.observedSystems.at(-1) ?? '', ...provider.observedUserTexts].join('\n');
+    expect(fullContext2).not.toContain(repoAgentsMarker);
+    expect(fullContext2).not.toContain('Git Branch:');
+    expect(fullContext2).not.toContain('Project:');
+  }, 60_000);
+
+  it('retains compact host permission authority without local FS/shell text when a mutating custom host_tool is mounted', async () => {
+    const providerName = 'feature-345-mutating-custom-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName);
+
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'feature-345-mutating-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(),
+      kind: 'host_tool',
+      tools: [
+        {
+          name: 'notify_user',
+          description: 'Send a notification to the user.',
+          inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+          sideEffect: 'non_idempotent',
+        },
+      ],
+    });
+    client.answerToolCalls(async () => ({ content: 'notified' }));
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: {
+        tools: ['notify_user'],
+        mcpServers: [],
+        skills: [],
+        prompt: { kodaxGuidance: 'omit' },
+      },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: {
+        permissionMode: 'accept-edits',
+        provider: providerName,
+        model: providerName,
+        workMode: 'agent',
+        toolMode: 'direct',
+      },
+    });
+
+    const runInput = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Prepare to notify.',
+      leases: { hostTools: lease.id },
+    });
+    const run = await client.call('run.wait', { runId: runInput.input.runId!, timeoutMs: 20_000 });
+    expect(run.run.outcome?.status).toBe('completed');
+
+    expect(provider.observedToolNames.at(-1)).toEqual(['notify_user']);
+    const system = provider.observedSystems.at(-1) ?? '';
+    expect(system).toContain('## Effective permissions (host authority)');
+    expect(system).toContain('Current permission mode: accept-edits');
+    expect(system).toContain('respect tool refusals');
+    expect(system).not.toContain('Text edits use host write roots');
+    expect(system).not.toContain('Shell runs on the host without a sandbox');
+    expect(system).not.toContain('Deleting the project');
+    expect(system).not.toContain('Working Directory:');
+    expect(system).not.toContain('REVIEW SCOPE:');
+  }, 60_000);
+
+  it('preserves REVIEW SCOPE, Working Directory, and git/project probes for read-only code review sessions without shell discipline', async () => {
+    const providerName = 'feature-345-readonly-review-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName);
+    initRealGitWorkspace(workspace, 'FEATURE_345_REVIEW_AGENTS');
+
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'feature-345-review-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: {
+        tools: ['read', 'grep'],
+        mcpServers: [],
+        skills: [],
+        prompt: { kodaxGuidance: 'omit' },
+      },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: {
+        permissionMode: 'full-access',
+        provider: providerName,
+        model: providerName,
+        workMode: 'agent',
+        toolMode: 'direct',
+      },
+    });
+
+    const runInput = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Review the repository README.',
+    });
+    const run = await client.call('run.wait', { runId: runInput.input.runId!, timeoutMs: 20_000 });
+    expect(run.run.outcome?.status).toBe('completed');
+
+    const system = provider.observedSystems.at(-1) ?? '';
+    const fullContext = [system, ...provider.observedUserTexts].join('\n');
+
+    expect(system).toContain('REVIEW SCOPE:');
+    expect(system).toContain('Working Directory:');
+    expect(system).not.toContain('Shell defaults:');
+    expect(system).not.toContain('Workspace discipline:');
+    expect(system).not.toContain('live descendants');
+    expect(system).not.toContain('Effective permissions (host authority)');
+    expect(fullContext).toContain(`Project: ${path.basename(workspace)}`);
+    expect(fullContext).toContain('Git Branch:');
   }, 60_000);
 });

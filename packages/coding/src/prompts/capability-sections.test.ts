@@ -3,6 +3,7 @@
  * when, and in what order.
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -605,5 +606,98 @@ describe('FEATURE_191 — specialist-agents section (A.3)', () => {
     expect(withManual).toContain('Project rules block');
     expect(withManual).toContain('kodax_manual');
     expect(withManual).toContain('Tool construction block');
+  });
+});
+
+describe('FEATURE_345 T01 — capability-gated workspace probes', () => {
+  const cleanupDirs: string[] = [];
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    setAgentConfigHome(undefined);
+    for (const dir of cleanupDirs.splice(0)) {
+      await removeTempDir(dir);
+    }
+  });
+
+  async function initGitRepoFixture(): Promise<string> {
+    const repoDir = await createTempDir('kodax-capsec-git-gate-');
+    cleanupDirs.push(repoDir);
+    execFileSync('git', ['init', '-q'], { cwd: repoDir, windowsHide: true });
+    await fs.writeFile(path.join(repoDir, 'README.md'), '# fixture repo\n', 'utf8');
+    await fs.writeFile(path.join(repoDir, 'AGENTS.md'), 'REPO_AGENTS_MARKER_345\n', 'utf8');
+    return repoDir;
+  }
+
+  it.each(['policy', 'runtime', 'excluded'] as const)(
+    'skips git-context and project-snapshot for new sessions without local workspace tools (%s) while keeping AGENTS.md',
+    async (mode) => {
+      const repoDir = await initGitRepoFixture();
+      const fakeHome = await createTempDir('kodax-capsec-git-home-');
+      cleanupDirs.push(fakeHome);
+      vi.stubEnv('KODAX_HOME', fakeHome);
+      setAgentConfigHome(fakeHome);
+
+      const options = makeOptions({ executionCwd: repoDir, gitRoot: repoDir });
+      options.workMode = 'agent';
+      if (mode === 'policy') {
+        options.context!.toolVisibilityPolicy = ({ name }) => name === 'lookup_active_tab';
+      } else if (mode === 'runtime') {
+        options.extensionRuntime = {
+          getDefaults: () => ({ activeTools: ['lookup_active_tab'] }),
+          getCapabilityPromptContext: async () => undefined,
+        } as unknown as KodaXOptions['extensionRuntime'];
+      } else {
+        options.context!.excludeTools = [
+          'bash', 'read', 'grep', 'glob', 'write', 'edit', 'multi_edit', 'insert_after_anchor',
+          'changed_diff', 'changed_diff_bundle', 'relationship_scan', 'module_context',
+          'symbol_context', 'impact_estimate', 'process_context', 'repo_overview',
+          'changed_scope', 'semantic_lookup', 'lsp_workspace_symbols', 'lsp_implementation',
+          'lsp_incoming_calls', 'lsp_outgoing_calls',
+        ];
+      }
+
+      const sections = await buildCapabilityContextSections(options, true, repoDir);
+      expect(ids(sections)).not.toContain('git-context');
+      expect(ids(sections)).not.toContain('project-snapshot');
+      expect(ids(sections)).toContain('project-agents');
+      expect(sections.find((s) => s.id === 'project-agents')?.content).toContain('REPO_AGENTS_MARKER_345');
+    },
+  );
+
+  it('does not traverse above a clean projectRoot for AGENTS.md when workspace tools are absent', async () => {
+    const repoDir = await initGitRepoFixture();
+    const cleanRoot = path.join(repoDir, 'isolated-agent-root');
+    await fs.mkdir(cleanRoot, { recursive: true });
+    const fakeHome = await createTempDir('kodax-capsec-clean-home-');
+    cleanupDirs.push(fakeHome);
+    vi.stubEnv('KODAX_HOME', fakeHome);
+    setAgentConfigHome(fakeHome);
+
+    const options = makeOptions({ executionCwd: cleanRoot, gitRoot: cleanRoot });
+    options.workMode = 'agent';
+    options.context!.toolVisibilityPolicy = ({ name }) => name === 'lookup_active_tab';
+
+    const sections = await buildCapabilityContextSections(options, true, cleanRoot);
+    expect(ids(sections)).not.toContain('git-context');
+    expect(ids(sections)).not.toContain('project-snapshot');
+    expect(sections.map((s) => s.content).join('\n')).not.toContain('REPO_AGENTS_MARKER_345');
+  });
+
+  it('keeps git-context and project-snapshot for new sessions when local file/shell tools are discoverable', async () => {
+    const repoDir = await initGitRepoFixture();
+    const fakeHome = await createTempDir('kodax-capsec-read-home-');
+    cleanupDirs.push(fakeHome);
+    vi.stubEnv('KODAX_HOME', fakeHome);
+    setAgentConfigHome(fakeHome);
+
+    const options = makeOptions({ executionCwd: repoDir, gitRoot: repoDir });
+    options.workMode = 'agent';
+    options.context!.toolVisibilityPolicy = ({ name }) => name === 'read' || name === 'grep';
+
+    const sections = await buildCapabilityContextSections(options, true, repoDir);
+    expect(ids(sections)).toContain('git-context');
+    expect(ids(sections)).toContain('project-snapshot');
+    expect(sections.find((s) => s.id === 'project-snapshot')?.content).toContain('README.md');
   });
 });

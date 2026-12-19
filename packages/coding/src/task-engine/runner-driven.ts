@@ -2097,7 +2097,8 @@ async function runManagedTaskViaRunnerInner(
     ...(scriptMode ? { canReadPagedContent: canReadWithModelTools(entryAgent, wireCompactionTools) } : {}),
     get reasoning() { return resolveManagedProviderReasoning({ ...options,
       effort: runtimeSessionState.thinkingLevel ?? options.effort }, entryAgent); },
-    projectWireSystem: (rawSystem, tools) => buildManagedWireSystem(entryAgent, tools, rawSystem, options.context),
+    projectWireSystem: (rawSystem, tools) =>
+      buildManagedWireSystem(entryAgent, tools, rawSystem, options.context, options.extensionRuntime),
     projectWireMessages: (rawMessages, tools) =>
       projectManagedWireMessages(entryAgent, rawMessages, tools, options, rollingVideoRetentionState),
     rollingVideoRetentionState,

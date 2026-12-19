@@ -7,6 +7,11 @@ import type {
 } from '../types.js';
 import { EXECUTION_GUIDANCE, PLAN_BATCH_GUIDANCE, TOOL_RECOVERY_GUIDANCE } from '../prompts/execution-guidance.js';
 import type { KodaXPromptSectionTag } from '../prompts/sections.js';
+import {
+  AGENT_CONTROL_TOOLS,
+  REPO_GUIDED_TOOLS,
+  REPO_INTELLIGENCE_SECTION_TOOL_NAMES,
+} from '../prompts/tool-capabilities.js';
 // F270 keeps the prompt on the canonical Actor wait/completion vocabulary;
 // the runner may still use its generic wake loop internally.
 
@@ -123,14 +128,6 @@ interface WorkerSectionDefinition {
   readonly render: (tools: WorkerTools) => string | undefined;
 }
 
-// Tools the REPO INTELLIGENCE lines teach; without one of them the block may not claim that heading.
-const REPO_GUIDED_TOOLS = ['relationship_scan', 'module_context', 'symbol_context', 'impact_estimate', 'process_context',
-  'repo_overview', 'changed_scope', 'changed_diff', 'changed_diff_bundle', 'semantic_lookup',
-  'lsp_workspace_symbols', 'lsp_implementation', 'lsp_incoming_calls', 'lsp_outgoing_calls'];
-
-// Tools that start, steer or read child Agents; the integration rules apply only with one of them.
-const AGENT_CONTROL_TOOLS = ['spawn_agent', 'wait_agent', 'send_message', 'followup_task', 'list_agents', 'agent_output', 'interrupt_agent'];
-
 function workerTools(names: readonly string[] | undefined, omitGuidance: boolean): WorkerTools {
   const has = (name: string): boolean => names === undefined || names.includes(name);
   return {
@@ -228,6 +225,7 @@ function renderCollaboration(tools: WorkerTools): string | undefined {
 
 function renderRepoIntelligenceTools(tools: WorkerTools): string | undefined {
   const hasTool = tools.has;
+  if (!REPO_INTELLIGENCE_SECTION_TOOL_NAMES.some(hasTool)) return undefined;
   const diffTool = hasTool('changed_diff') ? 'changed_diff'
     : hasTool('changed_diff_bundle') ? 'changed_diff_bundle' : undefined;
   // Keep first-choice guidance visible even when rich tool descriptions are deferred.
@@ -316,7 +314,9 @@ function renderLimitedCollaboration(tools: WorkerTools): string | undefined {
 
 function renderTermination(tools: WorkerTools): string {
   return block('TERMINATION:', [
-    staticText("worker.limited-termination.verify"),
+    AGENT_CONTROL_TOOLS.some(tools.has)
+      ? staticText("worker.limited-termination.verify")
+      : staticText("worker.limited-termination.verify-local"),
     tools.has('todo_update')
       ? staticText("worker.limited-termination.todo-check") : undefined,
     staticText("worker.limited-termination.summary"),

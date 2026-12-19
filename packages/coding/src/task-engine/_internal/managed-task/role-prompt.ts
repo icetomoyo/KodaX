@@ -29,6 +29,13 @@ import type {
   KodaXTaskVerificationContract,
 } from '../../../types.js';
 import { formatShellDefaultHint } from '../../../shell-execution/resolver.js';
+import {
+  AGENT_CONTROL_TOOLS,
+  FS_READ_TOOL_NAMES,
+  FS_WRITE_TOOL_NAMES,
+  hasAnyToolName,
+  SHELL_TOOL_NAMES,
+} from '../../../prompts/tool-capabilities.js';
 // FEATURE_193 (v0.7.43): MANAGED_TASK_CONTRACT_BLOCK, MANAGED_TASK_VERDICT_BLOCK,
 // and isRepoIntelligenceWorkingToolName removed — only used by deleted V1 cases.
 import {
@@ -59,9 +66,13 @@ import {
 // F184/F190 architecture with no emit tool.
 
 // Without a workspace block the Worker does not know the host shell, so these spell out both platforms.
+const WORKER_CLOSING_CONTRACT =
+  'Preserve any exact machine-readable closing contract requested by the original task.';
+const WORKER_ACTOR_RESUME_LANGUAGE_RULE =
+  'Language continuity also applies to Actor-event resume summaries: match the primary natural language of the original user request.';
 const WORKER_CLOSING_RULE = [
-    'Preserve any exact machine-readable closing contract requested by the original task.',
-    'Language continuity also applies to Actor-event resume summaries: match the primary natural language of the original user request.',
+    WORKER_CLOSING_CONTRACT,
+    WORKER_ACTOR_RESUME_LANGUAGE_RULE,
     'When running shell commands, or giving command examples for this machine, match the current host OS and shell, because Unix-only tools such as head fail on Windows.',
     // Unscoped, this rule pulled answers about Linux servers and containers toward the Windows host.
     'When the user asks about another system, such as a Linux server, a container or a remote host, write commands for that system.',
@@ -120,21 +131,30 @@ export function createRolePrompt(
   // Without this block, managed workers guess paths (e.g.
   // `cd /d/user/kodax/workspace` when the real cwd is
   // `C:\Works\GitWorks\...`).
+  const availableToolNames = rolePromptContext?.availableToolNames;
+  const hasShellTools = hasAnyToolName(availableToolNames, SHELL_TOOL_NAMES);
+  const hasFileTools = hasAnyToolName(availableToolNames, FS_READ_TOOL_NAMES)
+    || hasAnyToolName(availableToolNames, FS_WRITE_TOOL_NAMES);
+  const hasWorkspaceTools = hasShellTools || hasFileTools;
+  const hasScratchTools = hasShellTools || hasAnyToolName(availableToolNames, FS_WRITE_TOOL_NAMES);
+  const hasActorTools = hasAnyToolName(availableToolNames, AGENT_CONTROL_TOOLS);
+
   const workspace = rolePromptContext?.workspace;
-  const workspaceSection = workspace
+  const workspaceLines = workspace
     ? [
-      '## Environment',
-      `Working Directory: ${workspace.executionCwd}`,
-      workspace.gitRoot && workspace.gitRoot !== workspace.executionCwd
+      hasWorkspaceTools ? `Working Directory: ${workspace.executionCwd}` : undefined,
+      hasWorkspaceTools && workspace.gitRoot && workspace.gitRoot !== workspace.executionCwd
         ? `Git Root: ${workspace.gitRoot}`
         : undefined,
-      `Platform: ${
-        workspace.platform === 'win32'
-          ? 'Windows'
-          : workspace.platform === 'darwin'
-            ? 'macOS'
-            : workspace.platform
-      }${workspace.osRelease ? ` (${workspace.osRelease})` : ''}`,
+      hasWorkspaceTools
+        ? `Platform: ${
+          workspace.platform === 'win32'
+            ? 'Windows'
+            : workspace.platform === 'darwin'
+              ? 'macOS'
+              : workspace.platform
+        }${workspace.osRelease ? ` (${workspace.osRelease})` : ''}`
+        : undefined,
       // Runtime fact — without it the Worker and its children have no
       // provider / model context, causing the LLM to fall back on pretraining
       // identity (e.g. GLM-5.1 self-reporting as Claude). Preflight
@@ -142,15 +162,15 @@ export function createRolePrompt(
       // answer from "I'm Claude" to "I'm GLM-5.1".
       workspace.provider ? `Provider: ${workspace.provider}` : undefined,
       workspace.model ? `Model: ${workspace.model}` : undefined,
-      formatShellDefaultHint(workspace.platform, workspace.shellKind),
-      'All relative paths you emit in tool calls (read/write/edit/bash) resolve against the Working Directory above. Do NOT `cd` into invented paths or assume a different cwd.',
-    ].filter((line): line is string => Boolean(line)).join('\n')
+      hasShellTools ? formatShellDefaultHint(workspace.platform, workspace.shellKind) : undefined,
+      hasWorkspaceTools
+        ? 'All relative paths you emit in tool calls (read/write/edit/bash) resolve against the Working Directory above. Do NOT `cd` into invented paths or assume a different cwd.'
+        : undefined,
+    ].filter((line): line is string => Boolean(line))
+    : [];
+  const workspaceSection = workspaceLines.length > 0
+    ? ['## Environment', ...workspaceLines].join('\n')
     : undefined;
-  const hasScratchTools = rolePromptContext?.availableToolNames === undefined
-    || rolePromptContext.availableToolNames.some((name) =>
-      name === 'bash' || name === 'script_exec' || name === 'write'
-      || name === 'edit' || name === 'multi_edit' || name === 'insert_after_anchor',
-    );
   const workspaceRunContextSection = workspace?.scratchDir && hasScratchTools
     ? [
       '## Session Environment',
@@ -197,9 +217,14 @@ export function createRolePrompt(
   // project root / system tmp instead of `.agent/tmp/`. This shared block is
   // prepended to every role's prompt.
   // The workspace block states the host shell, so the dense rules drop the per-platform command table.
-  const sharedWorkerDiscipline = workspace
-    ? staticText("managed-worker.workspace-discipline.known-host") : WORKER_WORKSPACE_DISCIPLINE;
-  const sharedClosingRule = workspace ? staticText("managed-worker.closing.known-host") : WORKER_CLOSING_RULE;
+  const sharedWorkerDiscipline = hasScratchTools
+    ? (workspace ? staticText("managed-worker.workspace-discipline.known-host") : WORKER_WORKSPACE_DISCIPLINE)
+    : undefined;
+  const sharedClosingRule = hasShellTools
+    ? (workspace ? staticText("managed-worker.closing.known-host") : WORKER_CLOSING_RULE)
+    : (!workspace && hasActorTools
+      ? [WORKER_CLOSING_CONTRACT, WORKER_ACTOR_RESUME_LANGUAGE_RULE].join('\n')
+      : WORKER_CLOSING_CONTRACT);
   const originalTaskSection = `Original user request:\n${originalTask}`;
   const roundInstructionSection = prompt !== originalTask
     ? `Current round instructions:\n${prompt}`

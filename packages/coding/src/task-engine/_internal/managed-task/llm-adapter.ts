@@ -23,7 +23,11 @@ import { applyProviderPrepareHook } from '../../../agent-runtime/provider-hook.j
 import { notifyOutputLimit, outputContinuationPrompt } from '../../../agent-runtime/max-tokens-continuation.js';
 import type { RuntimeSessionState } from '../../../agent-runtime/runtime-session-state.js';
 import { markRuntimeSelectionChanged } from '../../../agent-runtime/runtime-session-state.js';
-import { withEffectivePermissionContext } from '../../../prompts/effective-permissions.js';
+import {
+  summarizePermissionContextTools,
+  withEffectivePermissionContext,
+  type PermissionContextToolSummary,
+} from '../../../prompts/effective-permissions.js';
 import { getRegistryManagedAgentContext } from '../../../tools/model-tool-definition.js';
 import { usesManagedToolView } from '../../../tools/managed-tool-contract.js';
 import { projectToolSearchResultParameters } from '../../../tools/tool-search-model-result.js';
@@ -120,7 +124,7 @@ import {
   type CostTracker,
 } from '../../../agent-runtime/middleware/cost-tracker.js';
 import { countTokens, estimateTokens } from '../../../tokenizer.js';
-import { listRunScopedTools } from '../../../agent-runtime/run-scoped-tools.js';
+import { listRunScopedTools, runScopedToolMap } from '../../../agent-runtime/run-scoped-tools.js';
 import {
   applyDeferredToolLoading,
   collectDeferredToolNames,
@@ -237,13 +241,36 @@ export function resolveManagedWireTools(
   return applyDeferredToolLoading(projected, collectDeferredToolNames(projected, runScopedToolDefs));
 }
 
+function resolveManagedPermissionTools(
+  agent: Agent,
+  tools: readonly KodaXToolDefinition[],
+  extensionRuntime?: KodaXOptions['extensionRuntime'],
+): readonly PermissionContextToolSummary[] | undefined {
+  // An Agent created without a `tools` snapshot preserves legacy full-capability
+  // permission wording; an explicit array (including `[]`) is authoritative.
+  if (agent.tools === undefined && tools.length === 0) return undefined;
+  const managedContext = getRegistryManagedAgentContext(agent);
+  const runScopedTools = runScopedToolMap(
+    listRunScopedTools(managedContext?.extensionRuntime ?? extensionRuntime),
+  );
+  return summarizePermissionContextTools(
+    tools,
+    (name) => getRegisteredToolDefinition(name)?.sideEffect ?? runScopedTools.get(name)?.sideEffect,
+  );
+}
+
 export function buildManagedWireSystem(
   agent: Agent,
   tools: readonly KodaXToolDefinition[],
   baseSystem: string,
   context?: KodaXOptions['context'],
+  extensionRuntime?: KodaXOptions['extensionRuntime'],
 ): string {
-  return withEffectivePermissionContext(withScriptModeGuidance(agent, tools, baseSystem), context);
+  return withEffectivePermissionContext(
+    withScriptModeGuidance(agent, tools, baseSystem),
+    context,
+    resolveManagedPermissionTools(agent, tools, extensionRuntime),
+  );
 }
 
 export function projectManagedWireMessages(
@@ -609,7 +636,6 @@ export function buildRunnerLlmAdapter(
       markRuntimeSelectionChanged(selection);
     }
     const baseSystem = prepared.systemPrompt;
-    let system = withEffectivePermissionContext(baseSystem, options.context);
     let transcript = messages.slice(cut);
     // Injected reminders commit only with a successful turn, so a failure
     // hands back exactly what the Runner passed in.
@@ -703,7 +729,12 @@ export function buildRunnerLlmAdapter(
       return projectToolSearchResultParameters(source, [...tools, ...leaves]);
     };
     const buildWireSystem = (source: string, tools: readonly KodaXToolDefinition[]) =>
-      buildManagedWireSystem(agent, tools, source, options.context);
+      buildManagedWireSystem(agent, tools, source, options.context, options.extensionRuntime);
+    let system = withEffectivePermissionContext(
+      baseSystem,
+      options.context,
+      resolveManagedPermissionTools(agent, assembledTools, options.extensionRuntime),
+    );
     let lastSentWireMessages: readonly KodaXMessage[] = transcript;
     let lastWireEstimateOpts: { readonly includeThinking: boolean } | undefined;
 
@@ -1054,8 +1085,12 @@ export function buildRunnerLlmAdapter(
           while (candidate[leading]?.role === 'system') leading += 1;
           const candidateBaseSystem = candidate.slice(0, leading)
             .map(message => typeof message.content === 'string' ? message.content : '').join('\n\n');
-          const candidateFullSystem = withEffectivePermissionContext(candidateBaseSystem, options.context);
           const candidateAvailableTools = activateTools(candidate.slice(leading));
+          const candidateFullSystem = withEffectivePermissionContext(
+            candidateBaseSystem,
+            options.context,
+            resolveManagedPermissionTools(agent, candidateAvailableTools, options.extensionRuntime),
+          );
           const window = contextTokenSnapshotRef.contextWindow ?? recoveryContextWindow
             ?? schemaContextWindow;
           if (window === undefined) return estimateTokens(projectSearchResults(candidate.slice(leading), candidateAvailableTools), wireEstimateOpts)

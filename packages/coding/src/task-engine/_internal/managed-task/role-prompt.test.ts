@@ -115,7 +115,8 @@ describe('createRolePrompt — runtime identity in workspace section', () => {
         }
         expect(firstRequest).not.toContain('Split a review this broad into read-only Agents');
         expect(firstRequest.includes('`module_context`')).toBe(availableToolNames.length > 0);
-        expect(firstRequest).toContain('requested scope');
+        // REVIEW SCOPE is gated on repo/diff/FS-read/shell/skill tools (FEATURE_345 T01).
+        expect(firstRequest.includes('requested scope')).toBe(availableToolNames.length > 0);
         // With no repository tools at all, a read/grep fallback would name absent tools.
         expect(firstRequest.includes('read/grep')).toBe(availableToolNames.length > 0);
         expect(firstRequest).toContain('verify the requested result');
@@ -950,5 +951,175 @@ describe('F270 — explicit Workflow activation policy', () => {
     expect(rendered.match(/REVIEW BREADTH:/g)).toHaveLength(1);
     expect(rendered).toContain('Split a review this broad into read-only Agents');
     expect(rendered).not.toContain('No child slot is free');
+  });
+});
+
+describe('FEATURE_345 T01 — tool-capability-gated role prompt', () => {
+  it('omits workspace paths, shell defaults, workspace discipline, and OS/shell closing rules for custom-only tool sets while preserving Provider/Model and trust contract', () => {
+    const decision = buildFallbackRoutingDecision(userQuestion);
+    const rendered = createRolePrompt(
+      'worker',
+      userQuestion,
+      decision,
+      undefined,
+      undefined,
+      'kodax/role/worker',
+      undefined,
+      {
+        originalTask: userQuestion,
+        omitKodaxGuidance: true,
+        availableToolNames: ['lookup_active_tab', 'notify_user'],
+        workspace: {
+          executionCwd: 'C:\\Works\\Repo',
+          gitRoot: 'C:\\Works\\GitRoot',
+          platform: 'win32',
+          osRelease: '10.0.19045',
+          provider: 'ark-coding',
+          model: 'glm-5.2',
+          scratchDir: 'C:\\Works\\Repo\\.agent\\tmp\\sessions\\s1',
+        },
+      },
+      undefined,
+      false,
+      'stable',
+    );
+
+    expect(rendered).toContain('## Environment');
+    expect(rendered).toContain('Provider: ark-coding');
+    expect(rendered).toContain('Model: glm-5.2');
+    expect(rendered).toContain('MANAGED RUN CONTEXT TRUST:');
+    expect(rendered).toContain('Preserve any exact machine-readable closing contract requested by the original task.');
+
+    for (const absent of [
+      'Working Directory:',
+      'Git Root:',
+      'Platform:',
+      'Shell defaults:',
+      'All relative paths',
+      'Workspace discipline:',
+      'mkdir',
+      'REVIEW SCOPE:',
+      'live descendants',
+      'Match host OS/shell',
+      'When running shell commands',
+    ]) {
+      expect(rendered, `should omit "${absent}"`).not.toContain(absent);
+    }
+  });
+
+  it('omits the entire ## Environment section when no workspace tools and no Provider/Model are present', () => {
+    const decision = buildFallbackRoutingDecision(userQuestion);
+    const rendered = createRolePrompt(
+      'worker',
+      userQuestion,
+      decision,
+      undefined,
+      undefined,
+      'kodax/role/worker',
+      undefined,
+      {
+        originalTask: userQuestion,
+        omitKodaxGuidance: true,
+        availableToolNames: [],
+        workspace: {
+          executionCwd: '/fixture',
+          platform: 'linux',
+        },
+      },
+      undefined,
+      false,
+      'stable',
+    );
+
+    expect(rendered).not.toContain('## Environment');
+    expect(rendered).not.toContain('Working Directory:');
+    expect(rendered).not.toContain('Platform:');
+    expect(rendered).toContain('Preserve any exact machine-readable closing contract requested by the original task.');
+  });
+
+  it('keeps Working Directory and REVIEW SCOPE for read-only code review tools while omitting shell defaults and workspace discipline', () => {
+    const decision = buildFallbackRoutingDecision(userQuestion);
+    const rendered = createRolePrompt(
+      'worker',
+      userQuestion,
+      decision,
+      undefined,
+      undefined,
+      'kodax/role/worker',
+      undefined,
+      {
+        originalTask: userQuestion,
+        omitKodaxGuidance: true,
+        availableToolNames: ['read', 'grep'],
+        workspace: {
+          executionCwd: '/fixture/repo',
+          platform: 'linux',
+          provider: 'anthropic',
+          model: 'claude-sonnet',
+        },
+      },
+      undefined,
+      false,
+      'stable',
+    );
+
+    expect(rendered).toContain('## Environment');
+    expect(rendered).toContain('Working Directory: /fixture/repo');
+    expect(rendered).toContain('Platform: linux');
+    expect(rendered).toContain('Provider: anthropic');
+    expect(rendered).toContain('Model: claude-sonnet');
+    expect(rendered).toContain('All relative paths');
+    expect(rendered).toContain('REVIEW SCOPE:');
+    expect(rendered).toContain('Preserve any exact machine-readable closing contract requested by the original task.');
+
+    expect(rendered).not.toContain('Shell defaults:');
+    expect(rendered).not.toContain('Workspace discipline:');
+    expect(rendered).not.toContain('Match host OS/shell');
+    expect(rendered).not.toContain('live descendants');
+  });
+
+  it('retains Actor-event resume language continuity in closing rule only when no workspace and actor tools are present without shell tools', () => {
+    const decision = buildFallbackRoutingDecision(userQuestion);
+    const withActor = createRolePrompt(
+      'worker',
+      userQuestion,
+      decision,
+      undefined,
+      undefined,
+      'kodax/role/worker',
+      undefined,
+      {
+        originalTask: userQuestion,
+        omitKodaxGuidance: true,
+        availableToolNames: ['spawn_agent'],
+      },
+      undefined,
+      false,
+      'stable',
+    );
+    expect(withActor).toContain('Preserve any exact machine-readable closing contract requested by the original task.');
+    expect(withActor).toContain('Language continuity also applies to Actor-event resume summaries');
+    expect(withActor).not.toContain('When running shell commands');
+
+    const withoutActor = createRolePrompt(
+      'worker',
+      userQuestion,
+      decision,
+      undefined,
+      undefined,
+      'kodax/role/worker',
+      undefined,
+      {
+        originalTask: userQuestion,
+        omitKodaxGuidance: true,
+        availableToolNames: ['lookup_active_tab'],
+      },
+      undefined,
+      false,
+      'stable',
+    );
+    expect(withoutActor).toContain('Preserve any exact machine-readable closing contract requested by the original task.');
+    expect(withoutActor).not.toContain('Language continuity also applies to Actor-event resume summaries');
+    expect(withoutActor).not.toContain('When running shell commands');
   });
 });

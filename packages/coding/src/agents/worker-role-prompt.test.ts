@@ -354,4 +354,25 @@ describe('buildWorkerInstructions', () => {
     expect(buildWorkerRoutingContext({ ...baseDecision, reviewScale: 'large', reviewTarget: 'current-worktree' }))
       .toContain('- Review scale: large\n- Review target: current-worktree');
   });
+
+  it('omits REVIEW SCOPE and live-descendant termination wording when no repo/file/shell/skill or actor tools are available (FEATURE_345 T01)', () => {
+    const customOnly = buildWorkerInstructions(baseDecision, undefined, false, undefined, ['lookup_active_tab', 'notify_user']);
+    expect(customOnly).not.toContain('REVIEW SCOPE:');
+    expect(customOnly).not.toContain('REPO INTELLIGENCE TOOLS:');
+    expect(customOnly).not.toContain('live descendants');
+    expect(customOnly).not.toContain('unresolved ownership');
+    expect(customOnly).toContain('MANAGED RUN CONTEXT TRUST:');
+    expect(customOnly).toContain('TERMINATION:');
+    expect(customOnly).toContain('report checks you could not perform.');
+
+    // Read-only code review tools still preserve REVIEW SCOPE while omitting descendant termination wording.
+    const readOnlyReview = buildWorkerInstructions(baseDecision, undefined, false, undefined, ['read', 'grep']);
+    expect(readOnlyReview).toContain('REVIEW SCOPE:');
+    expect(readOnlyReview).not.toContain('live descendants');
+    expect(readOnlyReview).not.toContain('unresolved ownership');
+
+    // Skill-only or shell-only tool sets still retain REVIEW SCOPE.
+    expect(buildWorkerInstructions(baseDecision, undefined, false, undefined, ['skill'])).toContain('REVIEW SCOPE:');
+    expect(buildWorkerInstructions(baseDecision, undefined, false, undefined, ['bash'])).toContain('REVIEW SCOPE:');
+  });
 });

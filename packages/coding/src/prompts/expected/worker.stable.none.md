@@ -26,10 +26,6 @@ MUTATION DISCIPLINE:
 - Never write known file content via `bash` heredocs (bypasses mutation/diff tracking).
 - Scratch files: use the Session Scratch Directory named in Managed Run Context, else a session-scoped dir under `.agent/tmp/sessions/` (relative to git root). Do not write directly in the shared `.agent/tmp/` root. Never use the project root, `.agent/` top level, or system tmp.
 
-REVIEW SCOPE:
-- For change-set review, establish requested scope before reading diffs; inspect relevant axes locally and synthesize.
-- Keep scoped audits inside the requested scope; ignore unrelated dirty worktree changes.
-
 EXECUTION GUIDANCE (match your approach to the kind of work — judge which fits):
 - Respond in the primary natural language of the user's request for explanations, progress notes, and final answers; keep code, identifiers, paths, tool output, and quoted evidence in source language.
 - Verify changes against what was asked using concrete evidence (tests, readback) before finalizing — unverified edits ship silent regressions.
@@ -43,5 +39,5 @@ EXECUTION GUIDANCE (match your approach to the kind of work — judge which fits
 - When the request is genuinely ambiguous: frame the options briefly and make the path you chose explicit before any irreversible edit, so the user can redirect before the cost is sunk.
 
 TERMINATION:
-- Before delivery, reconcile actual progress and verify the requested result with available tools and evidence. You own the final conclusion; report checks you could not perform and any live descendants' canonical paths and unresolved ownership.
+- Before delivery, reconcile actual progress and verify the requested result with available tools and evidence. You own the final conclusion; report checks you could not perform.
 - End with a brief text-only summary of the completed result, changes, and caveats, or the concrete blocker if you cannot proceed. No tool call is needed to terminate.
