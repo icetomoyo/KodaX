@@ -42,6 +42,13 @@ const CONTEXT_KEYS = new Set(['gitRoot', 'executionCwd', 'shellExecution', 'cont
   'managedProtocolEmission', 'excludeTools', 'systemPromptOverride', 'taskMetadata', 'taskVerification',
   'agentProfile', 'prompt', 'workModePolicy', 'currentAgentId', 'parentAgentId', 'workflowIntent']);
 
+/** Drop per-Run ephemeral reference entries from a prompt spec so recovery never replays stale snapshots. */
+export function stripEphemeralPromptSpec<T>(prompt: T): T | undefined {
+  if (!prompt || typeof prompt !== 'object' || Array.isArray(prompt)) return prompt;
+  const entries = Object.entries(prompt).filter(([key, value]) => key !== 'ephemeral' && value !== undefined);
+  return entries.length === 0 ? undefined : Object.fromEntries(entries) as T;
+}
+
 /** Persist resolved input/configuration; process-local authority must be rebound. */
 export function captureGenerationResume(input: { readonly prompt: string; readonly options: RuntimeKodaXOptions }): RuntimeGenerationResume {
   const values: Record<string, unknown> = {};
@@ -63,7 +70,10 @@ export function captureGenerationResume(input: { readonly prompt: string; readon
       const context: Record<string, unknown> = {};
       for (const [name, item] of Object.entries(value)) {
         if (item === undefined) continue;
-        if (CONTEXT_KEYS.has(name)) context[name] = item;
+        if (name === 'prompt') {
+          const persistedPrompt = stripEphemeralPromptSpec(item);
+          if (persistedPrompt !== undefined) context[name] = persistedPrompt;
+        } else if (CONTEXT_KEYS.has(name)) context[name] = item;
         else requireBinding(`context.${name}`, item);
       }
       values.context = context;

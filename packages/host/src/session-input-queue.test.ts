@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { isStoredSubmitInput, SessionInputQueue, type PendingSessionInput } from './session-input-queue.js';
+import { inputIntentDigest, isStoredSubmitInput, SessionInputQueue, type PendingSessionInput } from './session-input-queue.js';
 import { withProductExecution, type ProductExecutionContext } from './product-execution-authorization.js';
 
 it('keeps a restored mode floor as a batch boundary after rebinding both inputs to one static authority', () => {
@@ -340,4 +340,51 @@ const REFUSED_STORED_INPUTS: readonly unknown[] = [
 it('reads a stored input by its own schema, accepting what the v1 schema accepted and never an authorization', () => {
   for (const value of ACCEPTED_STORED_INPUTS) expect({ value, ok: isStoredSubmitInput(value) }).toEqual({ value, ok: true });
   for (const value of REFUSED_STORED_INPUTS) expect({ value, ok: isStoredSubmitInput(value) }).toEqual({ value, ok: false });
+});
+
+it('normalizes prompt.ephemeral in inputIntentDigest and reports request_id_reused on queued intent mismatch (FEATURE_345 T03)', () => {
+  const queue = new SessionInputQueue(() => {});
+  const first = {
+    sessionId: 's',
+    inputId: 'ephemeral-1',
+    text: 'Check screen',
+    delivery: 'after_turn' as const,
+    runOptions: {
+      prompt: {
+        ephemeral: [{ key: 'screen', text: 'V1' }],
+      },
+    },
+  };
+  const sameDifferentKeyOrder = {
+    ...first,
+    runOptions: {
+      prompt: {
+        ephemeral: [{ text: 'V1', key: 'screen' }],
+      },
+    },
+  };
+  const differentText = {
+    ...first,
+    runOptions: {
+      prompt: {
+        ephemeral: [{ key: 'screen', text: 'V2' }],
+      },
+    },
+  };
+
+  expect(inputIntentDigest(first)).toBe(inputIntentDigest(sameDifferentKeyOrder));
+  expect(inputIntentDigest(first)).not.toBe(inputIntentDigest(differentText));
+
+  expect(queue.enqueue(first, false)).toMatchObject({ inputId: 'ephemeral-1', state: 'queued' });
+  expect(queue.enqueue(sameDifferentKeyOrder, false)).toMatchObject({ inputId: 'ephemeral-1', state: 'queued' });
+  let conflictError: unknown;
+  try {
+    queue.enqueue(differentText, false);
+  } catch (error: unknown) {
+    conflictError = error;
+  }
+  expect(conflictError).toMatchObject({
+    code: 'conflict',
+    data: { reason: 'request_id_reused' },
+  });
 });

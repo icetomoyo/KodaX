@@ -5004,3 +5004,51 @@ describe('FEATURE_330 toolMode storage and leaf fail-closed boundaries', () => {
     expect(seenToolNames[0]).toEqual([]);
   });
 });
+
+describe('FEATURE_345 prompt.ephemeral provider capability fail-fast', () => {
+  it('throws ephemeral_context_unsupported before calling provider.stream when supportsEphemeralSuffix() is false', async () => {
+    const { KodaXBaseProvider, registerModelProvider } = await import('@kodax-ai/llm');
+    const providerName = 'feature-345-no-ephemeral-suffix-provider';
+    const streamSpy = vi.fn();
+
+    class UnsupportedEphemeralProvider extends KodaXBaseProvider {
+      readonly name = providerName;
+      readonly supportsThinking = false;
+      protected readonly config = {
+        apiKeyEnv: 'KODAX_FEATURE_345_TEST_KEY',
+        model: providerName,
+        supportsThinking: false,
+      };
+      override supportsEphemeralSuffix(): boolean {
+        return false;
+      }
+      async stream(): Promise<KodaXStreamResult> {
+        streamSpy();
+        return { textBlocks: [{ type: 'text', text: 'unexpected' }], thinkingBlocks: [], toolBlocks: [] };
+      }
+    }
+
+    vi.stubEnv('KODAX_FEATURE_345_TEST_KEY', 'offline-test');
+    const unregister = registerModelProvider(providerName, () => new UnsupportedEphemeralProvider());
+    try {
+      const base = makeOptions();
+      await expect(runManagedTaskViaRunner({
+        ...base,
+        provider: providerName,
+        context: {
+          ...base.context,
+          toolVisibilityPolicy: () => false,
+          prompt: {
+            ephemeral: [{ key: 'viewport', text: 'LIVE_VIEWPORT_DATA' }],
+          },
+        },
+      }, 'Inspect viewport.')).rejects.toMatchObject({
+        code: 'ephemeral_context_unsupported',
+        message: expect.stringContaining('does not support native ephemeralSuffix'),
+      });
+      expect(streamSpy).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+});

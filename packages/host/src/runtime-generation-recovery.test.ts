@@ -144,4 +144,41 @@ describe('generation recovery admission', () => {
     expect(rebindGenerationOptions(resume, { context: { assertReadablePath: () => {} } }).context?.toolVisibilityPolicy)
       .toBeTypeOf('function');
   });
+
+  it('strips prompt.ephemeral from generation recovery payloads and omits prompt when only ephemeral was present (FEATURE_345 T03)', () => {
+    const withPersistent = captureGenerationResume({
+      prompt: 'Continue work.',
+      options: {
+        workMode: 'agent',
+        context: {
+          prompt: {
+            kodaxGuidance: 'omit',
+            context: [{ key: 'tone', kind: 'rule', text: 'Be brief.' }],
+            ephemeral: [{ key: 'screen', text: 'STALE_VIEWPORT_SNAPSHOT' }],
+          },
+        },
+      },
+    });
+    expect(withPersistent.options.context?.prompt).toEqual({
+      kodaxGuidance: 'omit',
+      context: [{ key: 'tone', kind: 'rule', text: 'Be brief.' }],
+    });
+    expect(JSON.stringify(withPersistent)).not.toContain('STALE_VIEWPORT_SNAPSHOT');
+    expect('ephemeral' in (withPersistent.options.context?.prompt ?? {})).toBe(false);
+
+    const ephemeralOnly = captureGenerationResume({
+      prompt: 'Continue work.',
+      options: {
+        workMode: 'agent',
+        context: {
+          prompt: {
+            ephemeral: [{ key: 'screen', text: 'EPHEMERAL_ONLY_SNAPSHOT' }],
+          },
+        },
+      },
+    });
+    expect(ephemeralOnly.options.context).toBeDefined();
+    expect('prompt' in (ephemeralOnly.options.context ?? {})).toBe(false);
+    expect(JSON.stringify(ephemeralOnly)).not.toContain('EPHEMERAL_ONLY_SNAPSHOT');
+  });
 });

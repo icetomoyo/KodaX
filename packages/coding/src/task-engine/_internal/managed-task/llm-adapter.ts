@@ -876,6 +876,16 @@ export function buildRunnerLlmAdapter(
       const supportsNativeEphemeralSuffix =
         typeof provider.supportsEphemeralSuffix === 'function'
         && provider.supportsEphemeralSuffix();
+      if (!supportsNativeEphemeralSuffix && (options.context?.prompt?.ephemeral?.length ?? 0) > 0) {
+        const error = Object.assign(
+          new Error(
+            `Provider "${providerName}" does not support native ephemeralSuffix required by prompt.ephemeral.`,
+          ),
+          { code: 'ephemeral_context_unsupported' as const },
+        );
+        attachRunnerRecoveryTranscript(error, recoveryTranscript);
+        throw error;
+      }
       const nativeEphemeralSuffix = supportsNativeEphemeralSuffix
         ? ephemeralSuffix
         : undefined;

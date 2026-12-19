@@ -89,10 +89,25 @@ export interface SessionInputState {
   readonly withdrawn: readonly WithdrawnSessionInput[];
 }
 
+function normalizeDigestRunOptions(
+  runOptions: ClientSubmitInput['runOptions'],
+): ClientSubmitInput['runOptions'] {
+  const ephemeral = runOptions?.prompt?.ephemeral;
+  if (runOptions === undefined || ephemeral === undefined) return runOptions;
+  return {
+    ...runOptions,
+    prompt: {
+      ...runOptions.prompt,
+      ephemeral: ephemeral.map(({ key, text }) => ({ key, text })),
+    },
+  };
+}
+
 export function inputIntentDigest(input: ClientSubmitInput, executionKey?: string): string {
   // targetRunId, inputArtifacts, runOptions and skill are appended only when present
   // so inputs without them keep the digest formula that earlier Host builds
   // persisted in Run statuses.
+  const normalizedRunOptions = normalizeDigestRunOptions(input.runOptions);
   const normalizedSkill = input.skill === undefined
     ? undefined
     : {
@@ -103,7 +118,7 @@ export function inputIntentDigest(input: ClientSubmitInput, executionKey?: strin
     input.text, input.delivery ?? 'immediate',
     ...(input.targetRunId !== undefined ? [input.targetRunId] : []),
     ...(input.inputArtifacts !== undefined ? [input.inputArtifacts] : []),
-    ...(input.runOptions !== undefined ? [{ runOptions: input.runOptions }] : []),
+    ...(normalizedRunOptions !== undefined ? [{ runOptions: normalizedRunOptions }] : []),
     ...(normalizedSkill !== undefined ? [{ skill: normalizedSkill }] : []),
     ...(executionKey !== undefined ? [executionKey] : []),
   ])).digest('hex');
@@ -239,11 +254,13 @@ export class SessionInputQueue {
     if (!fact) return undefined;
     if (fact.state === 'withdrawn') {
       this.assertWithdrawalOwner(fact, currentProductExecution());
-      if (fact.digest !== inputIntentDigest(input)) throw conflict('Input ID already belongs to a different intent.');
+      if (fact.digest !== inputIntentDigest(input)) throw conflict('Input ID already belongs to a different intent.', { reason: 'request_id_reused' });
       return this.read(input.sessionId, input.inputId);
     }
     if (fact.awaitingBinding && fact.principalId !== currentProductExecution()?.principalId) throw conflict('Pending input requires its original principal to rebind.');
-    if (fact.digest !== inputIntentDigest(input, fact.awaitingBinding ? undefined : productExecutionIntentKey(currentProductExecution()))) throw conflict('Input ID already belongs to a different intent.');
+    if (fact.digest !== inputIntentDigest(input, fact.awaitingBinding ? undefined : productExecutionIntentKey(currentProductExecution()))) {
+      throw conflict('Input ID already belongs to a different intent.', { reason: 'request_id_reused' });
+    }
     return this.read(input.sessionId, input.inputId);
   }
 
@@ -254,7 +271,9 @@ export class SessionInputQueue {
       && fact.execution?.bindingAvailable?.() === false) {
       if (fact.principalId !== currentProductExecution()?.principalId) throw conflict('Pending input requires its original principal to rebind.');
       // Validate against the old declaration before replacing only its expired connection.
-      if (fact.digest !== inputIntentDigest(input, productExecutionIntentKey(fact.execution))) throw conflict('Input ID already belongs to a different intent.');
+      if (fact.digest !== inputIntentDigest(input, productExecutionIntentKey(fact.execution))) {
+        throw conflict('Input ID already belongs to a different intent.', { reason: 'request_id_reused' });
+      }
       fact.execution = currentProductExecution();
       fact.digest = inputIntentDigest(input, productExecutionIntentKey(fact.execution));
     }
@@ -553,6 +572,12 @@ export class SessionInputQueue {
   }
 }
 
-function conflict(message: string): Error & { readonly code: 'conflict' } {
-  return Object.assign(new Error(message), { code: 'conflict' as const });
+function conflict(
+  message: string,
+  data?: Readonly<Record<string, unknown>>,
+): Error & { readonly code: 'conflict'; readonly data?: Readonly<Record<string, unknown>> } {
+  return Object.assign(
+    new Error(message),
+    { code: 'conflict' as const, ...(data !== undefined ? { data } : {}) },
+  );
 }

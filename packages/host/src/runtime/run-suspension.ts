@@ -3,7 +3,7 @@ import { createExecutionToolPolicy, intersectExecutionToolCeilings } from '../ex
 import { currentProductExecution } from '../product-execution-authorization.js';
 import { sameRequester } from '../requester-identity.js';
 import { inspectRuntimeActorOwner } from '../runtime-actor-owner-liveness.js';
-import { rebindGenerationOptions, resolveGenerationRecoveryModes } from '../runtime-generation-recovery.js';
+import { rebindGenerationOptions, resolveGenerationRecoveryModes, stripEphemeralPromptSpec } from '../runtime-generation-recovery.js';
 import { prepareRuntimeVisualInput } from '../runtime-visual-input.js';
 import { createRuntimeConflictError, createRuntimeCredentialUnavailableError } from './errors.js';
 import type { RuntimeRunRecord, RuntimeRunServiceInternal, RuntimeTrustedStartRunInput } from './internal-types.js';
@@ -135,6 +135,13 @@ export function createRunSuspension(deps: Pick<RuntimeRunServiceDeps,
         recovery.start.options.executionToolCeiling, selected?.executionToolCeiling,
       );
       const freshPolicy = bindings.context?.toolVisibilityPolicy;
+      const recoveredContext = recovery.start.options.context === undefined
+        ? undefined
+        : (() => {
+            const { prompt, ...rest } = recovery.start.options.context;
+            const sanitizedPrompt = prompt === undefined ? undefined : stripEphemeralPromptSpec(prompt);
+            return sanitizedPrompt === undefined ? rest : { ...rest, prompt: sanitizedPrompt };
+          })();
       const runOptions: RuntimeKodaXOptions = { ...bindings, ...recovery.start.options,
         workMode, toolMode,
         ...(executionToolCeiling === undefined ? {} : { executionToolCeiling }),
@@ -142,7 +149,7 @@ export function createRunSuspension(deps: Pick<RuntimeRunServiceDeps,
         model: selected?.model ?? persisted.status.model,
         modelOverride: selected?.modelOverride ?? selected?.model ?? persisted.status.model,
         reasoningMode: selected?.reasoningMode ?? persisted.status.reasoning,
-        context: { ...bindings.context, ...recovery.start.options.context,
+        context: { ...bindings.context, ...recoveredContext,
           ...(executionToolCeiling === undefined ? {} : { toolVisibilityPolicy: createExecutionToolPolicy(executionToolCeiling, freshPolicy) }),
         },
       };
