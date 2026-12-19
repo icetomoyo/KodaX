@@ -58,7 +58,7 @@ import {
   createUserInputDegradationCache,
 } from '../capacity-recovery.js';
 import { buildCapabilityContextSections, workerStableCapabilityContent } from '../prompts/capability-sections.js';
-import { omitsKodaXGuidance, renderApplicationContextSections } from '../prompts/prompt-spec.js';
+import { omitsKodaXGuidance, renderApplicationContextSections, renderEphemeralContextSuffix } from '../prompts/prompt-spec.js';
 import { getSessionScratchDir } from '../session-scratch.js';
 import { buildAutoRepoIntelligenceContext } from '../agent-runtime/middleware/repo-intelligence.js';
 import { emitResilienceDebug } from '../agent-runtime/resilience-debug.js';
@@ -1569,6 +1569,7 @@ async function runManagedTaskViaRunnerInner(
     || Boolean(options.context?.systemPromptOverride?.trim());
   const neutralIdentity = !omitKodaxGuidance && Boolean(options.context?.agentProfile?.instructions?.trim());
   const applicationSections = renderApplicationContextSections(options.context?.prompt);
+  const runEphemeralContext = renderEphemeralContextSuffix(options.context?.prompt);
   let workerAvailableToolNames: readonly string[] | undefined;
   const rolePromptContextFactory: RolePromptContextFactory = (role) => {
     let teamModeBlock: string | undefined;
@@ -1774,14 +1775,15 @@ async function runManagedTaskViaRunnerInner(
   const getEphemeralSuffix = (): KodaXEphemeralSuffix | undefined => {
     if (wrapUpTurnRef.current !== undefined) {
       if (wrapUpTurnRef.current.kind === 'tool_wrap_up') {
-        return {
+        return composeEphemeralSuffixes(runEphemeralContext, {
           content: wrapUpTurnRef.current.instruction ?? STALL_CIRCUIT_BREAKER_WRAP_UP_INSTRUCTION,
-        };
+        });
       }
-      return WRAP_UP_ON_LAST_ITER_SUFFIX;
+      return composeEphemeralSuffixes(runEphemeralContext, WRAP_UP_ON_LAST_ITER_SUFFIX);
     }
     const effort = runtimeSessionState.thinkingLevel ?? resolveInitialRuntimeThinkingLevel(options);
     return composeEphemeralSuffixes(
+      runEphemeralContext,
       consumeCodeCraftReflectionSuffix({
         tracker: mutationTracker,
         effort,

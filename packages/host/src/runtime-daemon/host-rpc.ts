@@ -764,6 +764,11 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
         reason: 'exact_skill_unsupported',
       });
     }
+    if (prompt?.ephemeral !== undefined && caller.revision < 10) {
+      throw new HostProtocolError('invalid_params', 'Per-run prompt.ephemeral requires protocol revision 10.', {
+        reason: 'ephemeral_context_unsupported',
+      });
+    }
     if (skill !== undefined && delivery !== undefined && delivery !== 'immediate') {
       throw new HostProtocolError('invalid_params', 'Skill submissions only support immediate delivery.', {
         reason: 'skill_delivery_not_allowed',

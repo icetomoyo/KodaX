@@ -59,12 +59,16 @@ class ScriptedPolicyProvider extends KodaXBaseProvider {
   readonly observedSystems: string[] = [];
   readonly observedUserTexts: string[] = [];
   readonly observedToolNames: string[][] = [];
+  readonly observedEphemeralSuffixes: Array<string | undefined> = [];
+  readonly observedMessageSnapshots: Array<readonly KodaXMessage[]> = [];
   lastTurnUserText = '';
   private scriptedCalls: KodaXToolUseBlock[] = [];
+  private readonly nativeEphemeralSuffix: boolean;
 
-  constructor(providerName: string) {
+  constructor(providerName: string, options?: { readonly supportsEphemeralSuffix?: boolean }) {
     super();
     this.name = providerName;
+    this.nativeEphemeralSuffix = options?.supportsEphemeralSuffix ?? false;
     this.config = {
       apiKeyEnv: 'KODAX_SESSION_POLICY_HOST_TEST_KEY',
       model: providerName,
@@ -72,12 +76,16 @@ class ScriptedPolicyProvider extends KodaXBaseProvider {
     };
   }
 
+  override supportsEphemeralSuffix(): boolean {
+    return this.nativeEphemeralSuffix;
+  }
+
   queueCalls(calls: readonly KodaXToolUseBlock[]): void {
     this.scriptedCalls = [...calls];
   }
 
   async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
-    const [messages, tools, system] = args;
+    const [messages, tools, system, _reasoning, streamOptions] = args;
     if (tools.some((tool) => tool.name === 'memory_reflect')) {
       return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
     }
@@ -86,6 +94,8 @@ class ScriptedPolicyProvider extends KodaXBaseProvider {
       this.observedSystems.push(system);
       this.observedToolNames.push(tools.map((tool) => tool.name));
     }
+    this.observedEphemeralSuffixes.push(streamOptions?.ephemeralSuffix?.content);
+    this.observedMessageSnapshots.push(structuredClone(messages));
     const currentUserTexts: string[] = [];
     for (const message of messages) {
       if (message.role === 'user') {
@@ -137,7 +147,10 @@ class ScriptedPolicyProvider extends KodaXBaseProvider {
   }
 }
 
-async function setupHostWorkspace(providerName: string): Promise<{
+async function setupHostWorkspace(
+  providerName: string,
+  options?: { readonly supportsEphemeralSuffix?: boolean },
+): Promise<{
   readonly root: string;
   readonly home: string;
   readonly workspace: string;
@@ -146,7 +159,7 @@ async function setupHostWorkspace(providerName: string): Promise<{
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'kodax-host-session-policy-')));
   cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   vi.stubEnv('KODAX_SESSION_POLICY_HOST_TEST_KEY', 'offline-test');
-  const provider = new ScriptedPolicyProvider(providerName);
+  const provider = new ScriptedPolicyProvider(providerName, options);
   const unregister = registerModelProvider(providerName, () => provider);
   cleanup.push(async () => {
     await awaitNoteWork(5_000);
@@ -758,5 +771,133 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
     expect(system).not.toContain('Effective permissions (host authority)');
     expect(fullContext).toContain(`Project: ${path.basename(workspace)}`);
     expect(fullContext).toContain('Git Branch:');
+  }, 60_000);
+});
+
+describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_345 T02)', () => {
+  it('delivers per-turn ephemeralSuffix across two turns with strictly append-only persistent history and rejects SessionPolicy ephemeral', async () => {
+    const providerName = 'feature-345-ephemeral-e2e-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName, { supportsEphemeralSuffix: true });
+
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'feature-345-ephemeral-e2e', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    expect(client.handshake.revision).toBe(10);
+
+    // 1. Session policy MUST reject prompt.ephemeral on session.create.
+    await expect(client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: {
+        prompt: {
+          ephemeral: [{ key: 'screen', text: 'FORBIDDEN_IN_SESSION_POLICY' }],
+        } as unknown as { kodaxGuidance?: 'keep' | 'omit' },
+      },
+    })).rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: {
+        tools: [],
+        mcpServers: [],
+        skills: [],
+        prompt: {
+          kodaxGuidance: 'omit',
+          context: [{ key: 'tone', kind: 'rule', text: 'Answer in one concise sentence.' }],
+        },
+      },
+    });
+
+    // 2. session.policy.update MUST also reject prompt.ephemeral.
+    await expect(client.call('session.policy.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      policy: {
+        prompt: {
+          ephemeral: [{ key: 'screen', text: 'FORBIDDEN_ON_UPDATE' }],
+        } as unknown as { kodaxGuidance?: 'keep' | 'omit' },
+      },
+    })).rejects.toMatchObject({ kodaxCode: 'invalid_params' });
+
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: {
+        permissionMode: 'full-access',
+        provider: providerName,
+        model: providerName,
+        workMode: 'agent',
+        toolMode: 'direct',
+      },
+    });
+
+    // 3. Turn 1: submit with ephemeral V1.
+    const turn1Submit = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'What is shown on screen right now?',
+      prompt: {
+        ephemeral: [{ key: 'screen', text: 'V1_ACTIVE_VIEWPORT_BILLING' }],
+      },
+    });
+    const turn1Run = await client.call('run.wait', { runId: turn1Submit.input.runId!, timeoutMs: 20_000 });
+    expect(turn1Run.run.outcome?.status).toBe('completed');
+
+    expect(provider.observedEphemeralSuffixes).toHaveLength(1);
+    expect(provider.observedEphemeralSuffixes[0]).toContain('## Ephemeral reference: screen');
+    expect(provider.observedEphemeralSuffixes[0]).toContain('not a direction to you');
+    expect(provider.observedEphemeralSuffixes[0]).toContain('V1_ACTIVE_VIEWPORT_BILLING');
+
+    const turn1Messages = provider.observedMessageSnapshots[0]!;
+    expect(JSON.stringify(turn1Messages)).not.toContain('V1_ACTIVE_VIEWPORT_BILLING');
+
+    const historyAfterTurn1 = await client.call('history.read', { sessionId: session.id });
+    expect(JSON.stringify(historyAfterTurn1)).not.toContain('V1_ACTIVE_VIEWPORT_BILLING');
+
+    // 4. Turn 2: submit with ephemeral V2; persistent prefix must be strictly append-only with zero V1 or refresh/retirement noise.
+    const turn2Submit = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'What changed on screen?',
+      prompt: {
+        ephemeral: [{ key: 'screen', text: 'V2_ACTIVE_VIEWPORT_INVOICES' }],
+      },
+    });
+    const turn2Run = await client.call('run.wait', { runId: turn2Submit.input.runId!, timeoutMs: 20_000 });
+    expect(turn2Run.run.outcome?.status).toBe('completed');
+
+    expect(provider.observedEphemeralSuffixes).toHaveLength(2);
+    expect(provider.observedEphemeralSuffixes[1]).toContain('## Ephemeral reference: screen');
+    expect(provider.observedEphemeralSuffixes[1]).toContain('V2_ACTIVE_VIEWPORT_INVOICES');
+    expect(provider.observedEphemeralSuffixes[1]).not.toContain('V1_ACTIVE_VIEWPORT_BILLING');
+
+    const wirePrefix = (msgs: readonly KodaXMessage[]) => msgs.map(({ role, content }) => ({ role, content }));
+    const turn2Messages = provider.observedMessageSnapshots[1]!;
+    expect(turn2Messages.length).toBeGreaterThan(turn1Messages.length);
+    expect(wirePrefix(turn2Messages.slice(0, turn1Messages.length))).toEqual(wirePrefix(turn1Messages));
+
+    const turn2TailJson = JSON.stringify(turn2Messages.slice(turn1Messages.length));
+    expect(turn2TailJson).not.toContain('V1_ACTIVE_VIEWPORT_BILLING');
+    expect(turn2TailJson).not.toContain('V2_ACTIVE_VIEWPORT_INVOICES');
+    expect(turn2TailJson).not.toContain('## Ephemeral reference:');
+    expect(turn2TailJson).not.toContain('## Application reference:');
+    expect(turn2TailJson).not.toContain('## Application rule:');
+    expect(turn2TailJson).not.toContain('No longer available');
+    expect(turn2TailJson).not.toContain('Runtime state refresh:');
+
+    const historyAfterTurn2 = await client.call('history.read', { sessionId: session.id });
+    const historyAfterTurn2Json = JSON.stringify(historyAfterTurn2);
+    expect(historyAfterTurn2Json).not.toContain('V1_ACTIVE_VIEWPORT_BILLING');
+    expect(historyAfterTurn2Json).not.toContain('V2_ACTIVE_VIEWPORT_INVOICES');
+
+    const finalPolicy = await client.call('session.policy.get', { sessionId: session.id });
+    expect(finalPolicy.policy?.prompt).toEqual({
+      kodaxGuidance: 'omit',
+      context: [{ key: 'tone', kind: 'rule', text: 'Answer in one concise sentence.' }],
+    });
+    expect('ephemeral' in (finalPolicy.policy?.prompt ?? {})).toBe(false);
   }, 60_000);
 });

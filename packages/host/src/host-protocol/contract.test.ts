@@ -5,10 +5,10 @@ import { HOST_METHODS } from './methods.js';
 
 const contract = hostProtocolContract();
 
-it('describes the revision 9 envelope and all client methods, including multimodal tool results and skill.resolve', () => {
+it('describes the revision 10 envelope and all client methods, including multimodal tool results, skill.resolve, and prompt.ephemeral', () => {
   expect(contract).toMatchObject({
     $schema: 'https://json-schema.org/draft/2020-12/schema',
-    contractFormat: 1, protocol: 'kodax/2', revision: 9,
+    contractFormat: 1, protocol: 'kodax/2', revision: 10,
     envelope: {
       jsonrpc: '2.0', batches: false, positionalParams: false, parseErrorCode: -32700, invalidRequestCode: -32600,
       rpcId: { $comment: expect.stringContaining('UTF-16'), anyOf: [{ type: 'string', minLength: 1, maxLength: 128 }, { type: 'integer' }] },

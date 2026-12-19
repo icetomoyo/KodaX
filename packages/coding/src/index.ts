@@ -205,6 +205,7 @@ export type {
   KodaXAgentProfile,
   KodaXPromptSpec,
   KodaXPromptContextEntry,
+  KodaXEphemeralContextEntry,
   KodaXEffectiveTaskConfig,
   KodaXToolVisibilityMeta,
   KodaXToolVisibilityPolicy,
@@ -620,7 +621,14 @@ export {
   renderPromptSections,
 } from './prompts/index.js';
 
-export { PROMPT_SPEC_TEXT_LIMIT, assertKodaXPromptSpec, assertPromptSpecOnManagedRun } from './prompts/prompt-spec.js';
+export {
+  EPHEMERAL_CONTEXT_MAX_ENTRIES,
+  EPHEMERAL_CONTEXT_TEXT_LIMIT,
+  PROMPT_SPEC_TEXT_LIMIT,
+  assertKodaXPromptSpec,
+  assertPromptSpecOnManagedRun,
+  renderEphemeralContextSuffix,
+} from './prompts/prompt-spec.js';
 export {
   NEXT_STEP_SUGGESTION_PROMPT,
   SESSION_TITLE_CONVERSATION_LEAD,

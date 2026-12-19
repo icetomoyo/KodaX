@@ -165,8 +165,8 @@ describe('kodax/2 rev 9 skill.resolve black-box contract (FEATURE_344 S02)', () 
     cleanup.push(() => client.close());
 
     // 1. Handshake capability probe
-    expect(HOST_PROTOCOL_REVISION).toBe(9);
-    expect(client.handshake.revision).toBe(9);
+    expect(HOST_PROTOCOL_REVISION).toBe(10);
+    expect(client.handshake.revision).toBe(10);
     expect(client.handshake.methods).toContain('skill.resolve');
 
     let credentialRequests = 0;

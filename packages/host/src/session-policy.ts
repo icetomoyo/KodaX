@@ -252,7 +252,7 @@ export function parseSessionPolicy(value: unknown): ClientSessionPolicy | undefi
   const maxBashTimeoutSeconds = value.maxBashTimeoutSeconds === undefined
     ? undefined
     : parseMaxBashTimeoutSeconds(value.maxBashTimeoutSeconds);
-  if (value.prompt !== undefined) assertKodaXPromptSpec(value.prompt);
+  if (value.prompt !== undefined) assertKodaXPromptSpec(value.prompt, { allowEphemeral: false });
   const leases = value.leases === undefined ? undefined : parseLeases(value.leases);
   const { interactions } = value;
   if (interactions !== undefined && interactions !== 'wait' && interactions !== 'reject') {
@@ -304,9 +304,11 @@ function joinPrompts(session: KodaXPromptSpec, run: KodaXPromptSpec | undefined)
   const fixed = session.context ?? [];
   const added = (run?.context ?? []).filter(entry => !fixed.some(own => isDeepStrictEqual(own, entry)));
   const kodaxGuidance = session.kodaxGuidance ?? run?.kodaxGuidance;
+  const ephemeral = run?.ephemeral ?? session.ephemeral;
   const joined: KodaXPromptSpec = structuredClone({
     ...(kodaxGuidance === undefined ? {} : { kodaxGuidance }),
     ...(fixed.length + added.length > 0 ? { context: [...fixed, ...added] } : {}),
+    ...(ephemeral !== undefined && ephemeral.length > 0 ? { ephemeral } : {}),
   });
   assertKodaXPromptSpec(joined);
   return joined;

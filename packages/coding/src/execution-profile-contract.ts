@@ -84,6 +84,13 @@ export interface KodaXAgentProfile {
   readonly verification?: KodaXTaskVerificationContract;
 }
 
+export interface KodaXEphemeralContextEntry {
+  /** Stable name, `[a-z0-9][a-z0-9._-]{0,63}`, unique within the Run's ephemeral array. */
+  readonly key: string;
+  /** Non-empty untrusted reference text; must not contain Managed Run Context envelope markers. */
+  readonly text: string;
+}
+
 /**
  * Application prompt customization for one managed Run. The direct engine
  * (`runKodaX`, `runs.start` in `coding` mode) rejects it.
@@ -96,6 +103,11 @@ export interface KodaXPromptSpec {
   readonly kodaxGuidance?: 'keep' | 'omit';
   /** Exactly this Run's entries; an entry absent from a later Run is retired. */
   readonly context?: readonly KodaXPromptContextEntry[];
+  /**
+   * Untrusted per-turn reference snapshots for this Run only. Never persisted in
+   * canonical history or Managed Run Context retention; forbidden on SessionPolicy.
+   */
+  readonly ephemeral?: readonly KodaXEphemeralContextEntry[];
 }
 
 export interface KodaXPromptContextEntry {

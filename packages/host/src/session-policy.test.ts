@@ -77,6 +77,8 @@ describe('reading a Session policy', () => {
     ['a persona with a verification contract', { agentProfile: { name: 'Clerk', verification: {} } }],
     ['a persona field that is not text', { agentProfile: { name: 7 } }],
     ['a malformed application prompt', { prompt: { context: [{ key: 'Tone', kind: 'rule', text: 'x' }] } }],
+    ['ephemeral entries on Session policy prompt', { prompt: { ephemeral: [{ key: 'screen', text: 'V1' }] } }],
+    ['an empty ephemeral list on Session policy prompt', { prompt: { ephemeral: [] } }],
     ['a way to treat questions it does not know', { interactions: 'ask' }],
     ['a default Skill that is not an object', { defaultSkill: 'contract-review' }],
     ['a default Skill without a name', { defaultSkill: { name: ' ' } }],
@@ -169,7 +171,10 @@ describe('reading the options of one Run', () => {
   it('keeps limits and application prompt entries, and reads none as none', () => {
     const options = {
       budget: { maxIter: 2, maxDurationMs: 30_000, maxTokens: 4_000, wrapUpOnLastIter: true },
-      prompt: { context: [{ key: 'order', kind: 'reference', text: 'Order 42 shipped on Friday.' }] },
+      prompt: {
+        context: [{ key: 'order', kind: 'reference', text: 'Order 42 shipped on Friday.' }],
+        ephemeral: [{ key: 'screen', text: 'Page: Billing' }],
+      },
     };
     expect(parseRunOptions(options)).toEqual(options);
     expect(parseRunOptions(undefined)).toBeUndefined();
@@ -185,6 +190,7 @@ describe('reading the options of one Run', () => {
     ['a token limit below one', { budget: { maxTokens: 0 } }],
     ['a non-boolean wrapUpOnLastIter', { budget: { wrapUpOnLastIter: 1 } }],
     ['a malformed application prompt', { prompt: { context: [{ key: 'Tone', kind: 'rule', text: 'x' }] } }],
+    ['a malformed ephemeral entry on Run options', { prompt: { ephemeral: [{ key: 'screen', kind: 'rule', text: 'x' }] } }],
   ])('refuses %s', (_what, value) => {
     expect(() => parseRunOptions(value)).toThrow(expect.objectContaining({ code: 'invalid_params' }));
   });
@@ -298,6 +304,26 @@ describe('binding a Run to its Session policy', () => {
     // A Run that is continued already carries what the Session gave it.
     expect(applySessionPolicy(bound, policy).context!.prompt).toEqual({ kodaxGuidance: 'omit', context: [tone, order] });
     expect(applySessionPolicy({}, policy).context!.prompt).toEqual({ kodaxGuidance: 'omit', context: [tone] });
+  });
+
+  it('forwards per-Run ephemeral entries through joinPrompts without mutating Session policy', () => {
+    const tone = { key: 'tone', kind: 'rule' as const, text: 'Answer in one sentence.' };
+    const screen = { key: 'screen', text: 'Active tab: Invoices' };
+    const sessionPolicy = { prompt: { kodaxGuidance: 'omit' as const, context: [tone] } };
+
+    // 1. Run has ephemeral only, Session has no prompt.
+    const runOnly = applySessionPolicy({}, parseRunOptions({ prompt: { ephemeral: [screen] } }));
+    expect(runOnly.context?.prompt).toEqual({ ephemeral: [screen] });
+
+    // 2. Session has policy.prompt, Run adds ephemeral.
+    const joined = applySessionPolicy(runOnly, sessionPolicy);
+    expect(joined.context?.prompt).toEqual({
+      kodaxGuidance: 'omit',
+      context: [tone],
+      ephemeral: [screen],
+    });
+    expect(sessionPolicy.prompt).toEqual({ kodaxGuidance: 'omit', context: [tone] });
+    expect('ephemeral' in sessionPolicy.prompt).toBe(false);
   });
 
   it('refuses a Run that restates an entry of the Session differently', () => {

@@ -149,7 +149,7 @@ import type {
 // `./tools/types.js`) so there is no import cycle — `tools/types.ts` imports
 // `KodaXToolExecutionContext` back from here.
 import type { KodaXEffectiveTaskConfig, KodaXAgentProfile, KodaXPromptSpec, KodaXTaskVerificationContract, KodaXToolVisibilityPolicy } from './execution-profile-contract.js';
-export type { KodaXEffectiveTaskConfig, KodaXAgentProfile, KodaXPromptSpec, KodaXPromptContextEntry, KodaXTaskCapabilityHint, KodaXTaskVerificationCriterion, KodaXRuntimeVerificationContract, KodaXTaskVerificationContract, KodaXToolVisibilityMeta, KodaXToolVisibilityPolicy } from './execution-profile-contract.js';
+export type { KodaXEffectiveTaskConfig, KodaXAgentProfile, KodaXEphemeralContextEntry, KodaXPromptSpec, KodaXPromptContextEntry, KodaXTaskCapabilityHint, KodaXTaskVerificationCriterion, KodaXRuntimeVerificationContract, KodaXTaskVerificationContract, KodaXToolVisibilityMeta, KodaXToolVisibilityPolicy } from './execution-profile-contract.js';
 import type { KodaXAgentScope } from './construction/agent-scope-types.js';
 
 export interface ToolResultRecovery {

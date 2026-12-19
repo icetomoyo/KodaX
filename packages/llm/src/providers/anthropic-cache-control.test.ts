@@ -427,4 +427,74 @@ describe('KodaXAnthropicCompatProvider.applyCacheControlToMessages', () => {
     expect(cc(oneShotBody.messages[0]!)).toBeUndefined();
     vi.unstubAllEnvs();
   });
+
+  it('wire-level: keeps cache_control on the persistent prefix across consecutive turns with changing ephemeralSuffix', async () => {
+    vi.stubEnv('TEST_CACHE_KEY', 'sk-test');
+    const capturedBodies: Array<{
+      system: Array<{ cache_control?: unknown }>;
+      messages: Anthropic.Messages.MessageParam[];
+    }> = [];
+    const fetchStub = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      capturedBodies.push(JSON.parse(String(init?.body)) as {
+        system: Array<{ cache_control?: unknown }>;
+        messages: Anthropic.Messages.MessageParam[];
+      });
+      return Response.json({
+        content: [{ type: 'text', text: 'ok' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 10, output_tokens: 5 },
+      });
+    });
+
+    await provider.complete(
+      [{ role: 'user', content: 'Turn 1 question' }],
+      [],
+      'STATIC SYSTEM',
+      false,
+      {
+        fetch: fetchStub,
+        ephemeralSuffix: { content: '## Ephemeral reference: screen\nV1_SNAPSHOT' },
+      },
+    );
+
+    await provider.complete(
+      [
+        { role: 'user', content: 'Turn 1 question' },
+        { role: 'assistant', content: [{ type: 'text', text: 'Turn 1 answer' }] },
+        { role: 'user', content: 'Turn 2 question' },
+      ],
+      [],
+      'STATIC SYSTEM',
+      false,
+      {
+        fetch: fetchStub,
+        ephemeralSuffix: { content: '## Ephemeral reference: screen\nV2_SNAPSHOT' },
+      },
+    );
+
+    const turn1 = capturedBodies[0]!;
+    const turn2 = capturedBodies[1]!;
+
+    // On both turns, ephemeralSuffix is appended without cache_control; cache_control stays on the persistent user turn.
+    const findMarkedBlocks = (messages: Anthropic.Messages.MessageParam[]) =>
+      messages.flatMap((msg) =>
+        Array.isArray(msg.content)
+          ? msg.content.filter((block) => (block as { cache_control?: unknown }).cache_control !== undefined)
+          : [],
+      );
+
+    const turn1Marked = findMarkedBlocks(turn1.messages);
+    expect(turn1Marked).toHaveLength(1);
+    expect(JSON.stringify(turn1Marked)).toContain('Turn 1 question');
+    expect(JSON.stringify(turn1Marked)).not.toContain('V1_SNAPSHOT');
+    expect(JSON.stringify(turn1.messages)).toContain('V1_SNAPSHOT');
+
+    const turn2Marked = findMarkedBlocks(turn2.messages);
+    expect(turn2Marked).toHaveLength(1);
+    expect(JSON.stringify(turn2Marked)).toContain('Turn 2 question');
+    expect(JSON.stringify(turn2Marked)).not.toContain('V2_SNAPSHOT');
+    expect(JSON.stringify(turn2.messages)).toContain('V2_SNAPSHOT');
+    expect(JSON.stringify(turn2.messages)).not.toContain('V1_SNAPSHOT');
+    vi.unstubAllEnvs();
+  });
 });

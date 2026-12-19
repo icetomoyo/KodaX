@@ -16520,6 +16520,29 @@
                 ],
                 "additionalProperties": false
               }
+            },
+            "ephemeral": {
+              "maxItems": 16,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                  },
+                  "text": {
+                    "type": "string",
+                    "maxLength": 16000,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [
+                  "key",
+                  "text"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "additionalProperties": false

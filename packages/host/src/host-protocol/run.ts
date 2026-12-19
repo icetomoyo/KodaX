@@ -5,6 +5,7 @@
  * the result is read from the Session view or from the Run.
  */
 import { z } from 'zod/v4';
+import { EPHEMERAL_CONTEXT_MAX_ENTRIES, EPHEMERAL_CONTEXT_TEXT_LIMIT } from '@kodax-ai/coding';
 
 import {
   HostPath, hostCommandParams, hostList, hostParams, hostResult, type HostMethodRegistry,
@@ -17,6 +18,51 @@ import { PromptSpec, RunBudget, RunEndStatus, SessionRef } from './session.js';
 /** Names a Run or an input that already exists. Looser than a new id, for the reason `SessionRef` is. */
 const RunRef = z.string().min(1).max(256);
 const InputRef = z.string().min(1).max(256);
+
+const ENVELOPE_MARKER = /=+\s*(End\s+)?Managed\s+Run\s+Context\s*=+/i;
+
+/** Untrusted per-turn reference data attached to one Run only; never persisted on a Session. */
+export const EphemeralContextEntry = z.strictObject({
+  key: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
+  text: z.string().regex(/\S/).max(EPHEMERAL_CONTEXT_TEXT_LIMIT),
+});
+
+/** Per-Run application prompt customization (`kodax/2` revision 10 adds `ephemeral`). */
+export const RunPromptSpec = z.strictObject({
+  ...PromptSpec.shape,
+  /** Per-turn untrusted reference snapshots for this Run only (<= 16 entries, <= 16,000 chars total). */
+  ephemeral: z.array(EphemeralContextEntry).max(EPHEMERAL_CONTEXT_MAX_ENTRIES).optional(),
+}).superRefine((spec, ctx) => {
+  if (!spec.ephemeral) return;
+  const keys = new Set<string>();
+  let total = 0;
+  for (let i = 0; i < spec.ephemeral.length; i += 1) {
+    const entry = spec.ephemeral[i]!;
+    if (keys.has(entry.key)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ephemeral', i, 'key'],
+        message: `duplicate ephemeral key ${entry.key}`,
+      });
+    }
+    keys.add(entry.key);
+    if (ENVELOPE_MARKER.test(entry.text)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ephemeral', i, 'text'],
+        message: 'ephemeral text contains a Managed Run Context marker',
+      });
+    }
+    total += entry.text.length;
+  }
+  if (total > EPHEMERAL_CONTEXT_TEXT_LIMIT) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['ephemeral'],
+      message: `ephemeral text totals ${total} characters; the limit is ${EPHEMERAL_CONTEXT_TEXT_LIMIT}`,
+    });
+  }
+});
 
 /**
  * Where an input stands.
@@ -217,10 +263,12 @@ export const RUN_METHODS = {
       budget: RunBudget.optional(),
       /**
        * Read by the model after the entries of the Session. An entry may not
-       * reuse a key of the Session. They hold for this Run: the next Run of the
-       * Session tells the model that they are no longer available.
+       * reuse a key of the Session. `context` entries hold for this Run and the
+       * next Run tells the model they are no longer available; `ephemeral`
+       * entries (`kodax/2` revision 10) are attached only to this Run's
+       * `ephemeralSuffix` and are never persisted in history.
        */
-      prompt: PromptSpec.optional(),
+      prompt: RunPromptSpec.optional(),
       leases: RunLeases.optional(),
       /** Exact Skill invocation bound to short-lived `skill.resolve` evidence (`kodax/2` revision 9). */
       skill: SubmitSkill.optional(),

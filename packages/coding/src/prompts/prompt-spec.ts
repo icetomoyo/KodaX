@@ -2,19 +2,34 @@
  * Admission and rendering for `context.prompt`, the application prompt
  * customization of a managed Run. Rules and references render as Managed Run
  * Context sections, one per entry, so retention can diff them by key.
+ * Ephemeral entries render into the per-turn `ephemeralSuffix` only.
  */
-import type { KodaXPromptContextEntry, KodaXPromptSpec } from '../execution-profile-contract.js';
+import type { KodaXEphemeralSuffix } from '@kodax-ai/llm';
+import type {
+  KodaXEphemeralContextEntry,
+  KodaXPromptContextEntry,
+  KodaXPromptSpec,
+} from '../execution-profile-contract.js';
 import { staticText } from './static-text.js';
 
 /** Total entry text a spec may carry, independently of the surrounding Managed Run Context. */
 export const PROMPT_SPEC_TEXT_LIMIT = 32_000;
+/** Total ephemeral reference text a Run may carry, independently of `context`. */
+export const EPHEMERAL_CONTEXT_TEXT_LIMIT = 16_000;
+/** Maximum number of ephemeral reference entries per Run. */
+export const EPHEMERAL_CONTEXT_MAX_ENTRIES = 16;
 const KEY_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 // Envelope trust is positional, but a forged marker inside an entry would still read as a boundary.
 // Spacing and '=' count vary because models read near-miss markers as the real one.
 const ENVELOPE_MARKER = /=+\s*(End\s+)?Managed\s+Run\s+Context\s*=+/i;
-const SPEC_FIELDS = new Set(['kodaxGuidance', 'context']);
+const SPEC_FIELDS = new Set(['kodaxGuidance', 'context', 'ephemeral']);
 const ENTRY_FIELDS = new Set(['key', 'kind', 'text']);
+const EPHEMERAL_ENTRY_FIELDS = new Set(['key', 'text']);
 const SECTION_PREFIX = { rule: 'app-rule:', reference: 'app-reference:' } as const;
+
+export interface AssertKodaXPromptSpecOptions {
+  readonly allowEphemeral?: boolean;
+}
 
 function invalid(message: string): Error {
   return Object.assign(new Error(`Invalid context.prompt: ${message}`), { code: 'invalid_params' as const });
@@ -43,19 +58,50 @@ function assertEntry(value: unknown, index: number, keys: Set<string>): KodaXPro
   return { key, kind, text };
 }
 
+function assertEphemeralEntry(value: unknown, index: number, keys: Set<string>): KodaXEphemeralContextEntry {
+  const where = `ephemeral[${index}]`;
+  if (!isRecord(value)) throw invalid(`${where} must be an object`);
+  assertKnownFields(value, EPHEMERAL_ENTRY_FIELDS, `${where}.`);
+  const { key, text } = value;
+  if (typeof key !== 'string' || !KEY_PATTERN.test(key)) throw invalid(`${where}.key must match ${KEY_PATTERN.source}`);
+  if (keys.has(key)) throw invalid(`duplicate ephemeral key ${key}`);
+  keys.add(key);
+  if (typeof text !== 'string' || text.trim().length === 0) throw invalid(`${where}.text must be a nonempty string`);
+  if (ENVELOPE_MARKER.test(text)) throw invalid(`${where}.text contains a Managed Run Context marker`);
+  return { key, text };
+}
+
 /** Reject malformed specs at admission, so errors surface as request errors rather than at prompt build. */
-export function assertKodaXPromptSpec(value: unknown): asserts value is KodaXPromptSpec {
+export function assertKodaXPromptSpec(
+  value: unknown,
+  options?: AssertKodaXPromptSpecOptions,
+): asserts value is KodaXPromptSpec {
   if (!isRecord(value)) throw invalid('must be an object');
   assertKnownFields(value, SPEC_FIELDS, '');
-  const { kodaxGuidance, context } = value;
+  const { kodaxGuidance, context, ephemeral } = value;
   if (kodaxGuidance !== undefined && kodaxGuidance !== 'keep' && kodaxGuidance !== 'omit') {
     throw invalid('kodaxGuidance must be keep or omit');
   }
-  if (context === undefined) return;
-  if (!Array.isArray(context)) throw invalid('context must be an array');
-  const keys = new Set<string>();
-  const total = context.reduce<number>((sum, entry, index) => sum + assertEntry(entry, index, keys).text.length, 0);
-  if (total > PROMPT_SPEC_TEXT_LIMIT) throw invalid(`entry text totals ${total} characters; the limit is ${PROMPT_SPEC_TEXT_LIMIT}`);
+  if (context !== undefined) {
+    if (!Array.isArray(context)) throw invalid('context must be an array');
+    const keys = new Set<string>();
+    const total = context.reduce<number>((sum, entry, index) => sum + assertEntry(entry, index, keys).text.length, 0);
+    if (total > PROMPT_SPEC_TEXT_LIMIT) throw invalid(`entry text totals ${total} characters; the limit is ${PROMPT_SPEC_TEXT_LIMIT}`);
+  }
+  if (ephemeral !== undefined) {
+    if (options?.allowEphemeral === false) {
+      throw invalid('ephemeral is allowed on per-Run prompts only, not on SessionPolicy');
+    }
+    if (!Array.isArray(ephemeral)) throw invalid('ephemeral must be an array');
+    if (ephemeral.length > EPHEMERAL_CONTEXT_MAX_ENTRIES) {
+      throw invalid(`ephemeral has ${ephemeral.length} entries; the limit is ${EPHEMERAL_CONTEXT_MAX_ENTRIES}`);
+    }
+    const keys = new Set<string>();
+    const total = ephemeral.reduce<number>((sum, entry, index) => sum + assertEphemeralEntry(entry, index, keys).text.length, 0);
+    if (total > EPHEMERAL_CONTEXT_TEXT_LIMIT) {
+      throw invalid(`ephemeral text totals ${total} characters; the limit is ${EPHEMERAL_CONTEXT_TEXT_LIMIT}`);
+    }
+  }
 }
 
 /** The leaf executor has no Managed Run Context or tagged Worker sections to apply a spec to. */
@@ -95,6 +141,17 @@ export function renderApplicationContextSections(spec: KodaXPromptSpec | undefin
 export function renderApplicationRules(spec: KodaXPromptSpec | undefined): string | undefined {
   const rules = renderApplicationContextSections(spec).filter(section => section.kind === 'rule');
   return rules.length > 0 ? rules.map(section => section.content).join('\n\n') : undefined;
+}
+
+/** Untrusted per-turn reference entries rendered for `ephemeralSuffix`; never persisted. */
+export function renderEphemeralContextSuffix(spec: KodaXPromptSpec | undefined): KodaXEphemeralSuffix | undefined {
+  const entries = spec?.ephemeral;
+  if (!entries || entries.length === 0) return undefined;
+  return {
+    content: entries
+      .map(({ key, text }) => `## Ephemeral reference: ${key}\n${staticText('application-context.ephemeral-reference')}\n${text.trim()}`)
+      .join('\n\n'),
+  };
 }
 
 /** Retirement label for a retained application section id; undefined for other ids. */
