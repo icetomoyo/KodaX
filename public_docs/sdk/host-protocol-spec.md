@@ -1,6 +1,6 @@
 # Implementing a KodaX Host protocol v2 client
 
-These rules apply to `kodax/2` revision 9. For integration choices see the
+These rules apply to `kodax/2` revision 10. For integration choices see the
 [SDK overview](overview.md). For a TypeScript implementation see the
 [Host client guide](host-client.md). The generated
 [method reference](host-protocol-reference.md) lists the request and reply fields.
@@ -13,8 +13,8 @@ Verify each download with its `.sha256` file or the release `SHA256SUMS`.
 
 | npm export | Release asset |
 |---|---|
-| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev9.contract.json` |
-| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev9.conformance.json` |
+| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev10.contract.json` |
+| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev10.conformance.json` |
 
 Read the contract as a directory of JSON Schema 2020-12 fragments.
 `contractFormat` versions this directory independently of the wire revision.
@@ -32,8 +32,9 @@ in the four fixture arrays independently and compare with `expected`.
   parameters strictly and decode Host outputs tolerantly. `reject` means
   Host Zod validation failed, including retention checks absent from the
   generated schema. After validation check for `answer_required`,
-  `host_tool_blocks_unsupported` (revisions below 8), and rejection of
-  `input.submit` with `skill` on revisions below 9. Use the row's
+  `host_tool_blocks_unsupported` (revisions below 8), rejection of
+  `input.submit` with `skill` on revisions below 9, and rejection of
+  `input.submit` with `prompt.ephemeral` on revisions below 10. Use the row's
   `revision` when supplied. `accept` covers only these fixture checks.
   No live Session, blob store, credential or access check is implied.
 
@@ -288,3 +289,44 @@ Re-registering a lease under the same ID creates a new registration. An
 targeting the Run that uses the old registration fails with `conflict`.
 
 This queue fix has no separate handshake flag.
+
+## Per-Run ephemeral reference context (revision 10)
+
+Before sending `prompt.ephemeral` on `input.submit`, check
+`handshake.protocol === 'kodax/2'` and `handshake.revision >= 10`. Older Hosts
+(revision 9 and below) reject `input.submit` carrying `prompt.ephemeral` with
+`invalid_params` and start no Run.
+
+- **Schema & limits (`RunPromptSpec.ephemeral`)**: optional array of up to 16
+  untrusted reference entries `{ key, text }` on `input.submit.prompt`
+  (`restricted.prompt = 'trusted'`, so only `owner` and `service` may send it).
+  Each `key` matches `/^[a-z0-9][a-z0-9._-]{0,63}$/` and must be unique within
+  the array. Each `text` must contain non-whitespace text and must not contain a
+  Managed Run Context boundary marker (`=== Managed Run Context ===` /
+  `=== End Managed Run Context ===`). Combined `ephemeral` text is capped at
+  16,000 characters independently of `prompt.context`'s 32,000-character limit.
+  `ephemeral` is reference-only: `kind` and `rule` entries are rejected
+  (`invalid_params`).
+- **Forbidden on `SessionPolicy`**: `SessionPolicy.prompt` remains `PromptSpec`
+  (only `kodaxGuidance` and `context`). Passing `policy.prompt.ephemeral` to
+  `session.create` or `session.policy.update` fails with `invalid_params`.
+- **Admission & idempotency**: inputs carrying `prompt.ephemeral` follow the
+  per-Run `prompt` admission rules — each starts its own Run, is never batched
+  with queued inputs, and rejects `delivery: 'steer'`. The normalized
+  `ephemeral` list is included in the input intent digest, so reusing a
+  `requestId` with different ephemeral snapshots returns `conflict`
+  (`request_id_reused`), while `input.get` receipt recovery does not depend on
+  the ephemeral payload.
+- **Delivery, non-persistence & isolation**: entries are rendered as untrusted
+  reference snapshots and attached via the provider's native `ephemeralSuffix`
+  on every model iteration of that Run (ordered before `wrapUpOnLastIter`
+  synthesis guidance on the final turn). They are never written to canonical
+  history, `history.read`, `managedContextRetention` (producing zero refresh or
+  `"No longer available"` retirement lines), `session.fork`, `session.rewind`,
+  or compaction, are never forwarded to spawned child Agents or Workflows, and
+  are stripped from durable recovery checkpoints so `run.recover` never replays
+  stale snapshots.
+- **Provider compatibility (fail-fast)**: if the selected provider does not
+  natively support `ephemeralSuffix` (`!provider.supportsEphemeralSuffix()`),
+  the Run fails explicitly before streaming rather than silently dropping the
+  snapshot or injecting it into persistent history.

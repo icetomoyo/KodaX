@@ -101,6 +101,10 @@ function verifyInputSubmitSample(params: unknown, { revision, expected }: (typeo
     expect(expected).toBe('reject');
     return;
   }
+  if (result.data.prompt?.ephemeral !== undefined && (revision ?? fixtures.revision) < 10) {
+    expect(expected).toBe('reject');
+    return;
+  }
   expect(expected).toBe('accept');
 }
 

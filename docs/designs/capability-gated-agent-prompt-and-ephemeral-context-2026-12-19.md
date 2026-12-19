@@ -220,7 +220,7 @@ const { session } = await client.call('session.create', {
 await client.call('session.settings.update', {
   requestId: 'settings-1',
   sessionId: session.id,
-  settings: { workMode: 'agent', toolMode: 'direct' },
+  patch: { workMode: 'agent', toolMode: 'direct' },
 });
 
 // 3. 第 1 轮：携带瞬态参考快照（不写入持久历史）

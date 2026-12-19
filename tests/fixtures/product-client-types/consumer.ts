@@ -88,6 +88,87 @@ if (remoteHost.handshake.revision >= 9 && remoteHost.handshake.methods.includes(
     }
   }
 }
+// Design doc §5 headless capability-gated agent + per-Run prompt.ephemeral (kodax/2 rev 10)
+const supportsEphemeral: boolean = host.handshake.revision >= 10;
+const { session: ephemeralSession } = await host.call('session.create', {
+  requestId: createRequestId(),
+  projectRoot: '/tmp/empty-agent-root',
+  policy: {
+    tools: ['lookup_active_tab', 'notify_user'],
+    mcpServers: [],
+    skills: [],
+    prompt: { kodaxGuidance: 'omit' },
+    agentProfile: {
+      name: 'Assistant',
+      instructions: 'You are a concise real-time voice assistant.',
+    },
+  },
+});
+await host.call('session.settings.update', {
+  requestId: createRequestId(),
+  sessionId: ephemeralSession.id,
+  patch: { workMode: 'agent', toolMode: 'direct' },
+});
+const { input: ephemeralTurn1 } = await host.call('input.submit', {
+  requestId: createRequestId(),
+  sessionId: ephemeralSession.id,
+  text: 'What does the primary button on this page do?',
+  ...(supportsEphemeral ? {
+    prompt: {
+      ephemeral: [
+        { key: 'viewport', text: '[Initial observation for this turn]\nPage: Billing\nPrimary CTA: Upgrade Plan' },
+      ],
+    },
+  } : {}),
+});
+if (ephemeralTurn1.runId !== undefined) {
+  await host.call('run.wait', { runId: ephemeralTurn1.runId, timeoutMs: 60_000 });
+}
+const { input: ephemeralTurn2 } = await host.call('input.submit', {
+  requestId: createRequestId(),
+  sessionId: ephemeralSession.id,
+  text: 'And what about this page?',
+  ...(supportsEphemeral ? {
+    prompt: {
+      ephemeral: [
+        { key: 'viewport', text: '[Initial observation for this turn]\nPage: Invoices\nTable rows: 3' },
+      ],
+    },
+  } : {}),
+});
+if (ephemeralTurn2.runId !== undefined) {
+  await host.call('run.wait', { runId: ephemeralTurn2.runId, timeoutMs: 60_000 });
+}
+await host.call('session.create', {
+  requestId: createRequestId(),
+  policy: {
+    prompt: {
+      // @ts-expect-error SessionPolicy.prompt forbids per-Run ephemeral entries.
+      ephemeral: [{ key: 'viewport', text: 'forbidden' }],
+    },
+  },
+});
+await host.call('session.policy.update', {
+  requestId: createRequestId(),
+  sessionId: ephemeralSession.id,
+  policy: {
+    prompt: {
+      // @ts-expect-error session.policy.update forbids per-Run ephemeral entries.
+      ephemeral: [{ key: 'viewport', text: 'forbidden' }],
+    },
+  },
+});
+await host.call('input.submit', {
+  requestId: createRequestId(),
+  sessionId: ephemeralSession.id,
+  text: 'Invalid kind',
+  prompt: {
+    ephemeral: [
+      // @ts-expect-error prompt.ephemeral is reference-only and rejects kind/rule.
+      { key: 'viewport', kind: 'rule', text: 'forbidden' },
+    ],
+  },
+});
 const { session: hostSession } = await host.call('session.create', { requestId: createRequestId(), title: 'v2 consumer' });
 const settings = await host.call('session.settings.update', {
   requestId: createRequestId(),

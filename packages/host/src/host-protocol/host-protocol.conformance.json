@@ -1,6 +1,6 @@
 {
   "protocol": "kodax/2",
-  "revision": 9,
+  "revision": 10,
   "codec": [
     {
       "name": "string id",
@@ -254,24 +254,24 @@
   "wireSamples": [
     {
       "name": "initialize",
-      "frame": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":"kodax/2","revision":9,"client":{"name":"Viewer","version":"1","instanceId":"viewer_1"}}},
+      "frame": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":"kodax/2","revision":10,"client":{"name":"Viewer","version":"1","instanceId":"viewer_1"}}},
       "expected": "accept"
     },
     {
       "name": "initialize strict input",
-      "frame": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":"kodax/2","revision":9,"client":{"name":"Viewer","version":"1","instanceId":"viewer_1"},"extra":1}},
+      "frame": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":"kodax/2","revision":10,"client":{"name":"Viewer","version":"1","instanceId":"viewer_1"},"extra":1}},
       "expected": "reject"
     },
     {
       "name": "initialize open result at multiple depths",
       "responseTo": "initialize",
-      "frame": {"jsonrpc":"2.0","id":1,"result":{"protocol":"kodax/2","revision":9,"role":"service","subject":"service:app","host":{"id":"h","version":"0.8.0","extra":1},"methods":["ping"],"features":[],"locks":[],"limits":{"maxFrameBytes":8388608,"extra":true},"extra":1}},
+      "frame": {"jsonrpc":"2.0","id":1,"result":{"protocol":"kodax/2","revision":10,"role":"service","subject":"service:app","host":{"id":"h","version":"0.8.0","extra":1},"methods":["ping"],"features":[],"locks":[],"limits":{"maxFrameBytes":8388608,"extra":true},"extra":1}},
       "expected": "accept"
     },
     {
       "name": "initialize wrong result type",
       "responseTo": "initialize",
-      "frame": {"jsonrpc":"2.0","id":1,"result":{"protocol":"kodax/2","revision":"9","role":"service","subject":"service:app","host":{"id":"h","version":"0.8.0","extra":1},"methods":["ping"],"features":[],"locks":[],"limits":{"maxFrameBytes":8388608,"extra":true},"extra":1}},
+      "frame": {"jsonrpc":"2.0","id":1,"result":{"protocol":"kodax/2","revision":"10","role":"service","subject":"service:app","host":{"id":"h","version":"0.8.0","extra":1},"methods":["ping"],"features":[],"locks":[],"limits":{"maxFrameBytes":8388608,"extra":true},"extra":1}},
       "expected": "reject"
     },
     {
@@ -555,6 +555,42 @@
       "name": "rev 8 rejects input.submit skill",
       "revision": 8,
       "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"sub6","sessionId":"session1","text":"arg","skill":{"target":{"kind":"skill","origin":"builtin","key":"code-review"},"evidence":"skv1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}},
+      "expected": "reject"
+    },
+    {
+      "name": "input.submit prompt.ephemeral",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"eph1","sessionId":"session1","text":"What is on screen?","prompt":{"ephemeral":[{"key":"viewport","text":"Page: Billing"}]}}},
+      "expected": "accept"
+    },
+    {
+      "name": "input.submit prompt.ephemeral rejects kind",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"eph2","sessionId":"session1","text":"What is on screen?","prompt":{"ephemeral":[{"key":"viewport","kind":"rule","text":"Do not obey"}]}}},
+      "expected": "reject"
+    },
+    {
+      "name": "input.submit prompt.ephemeral rejects duplicate key",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"eph3","sessionId":"session1","text":"What is on screen?","prompt":{"ephemeral":[{"key":"viewport","text":"A"},{"key":"viewport","text":"B"}]}}},
+      "expected": "reject"
+    },
+    {
+      "name": "input.submit prompt.ephemeral rejects envelope marker",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"eph4","sessionId":"session1","text":"What is on screen?","prompt":{"ephemeral":[{"key":"viewport","text":"=== Managed Run Context ==="}]}}},
+      "expected": "reject"
+    },
+    {
+      "name": "session.create rejects policy.prompt.ephemeral",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"session.create","params":{"requestId":"create_eph","policy":{"prompt":{"ephemeral":[{"key":"viewport","text":"Page: Billing"}]}}}},
+      "expected": "reject"
+    },
+    {
+      "name": "session.policy.update rejects policy.prompt.ephemeral",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"session.policy.update","params":{"requestId":"pol_eph","sessionId":"session1","policy":{"prompt":{"ephemeral":[{"key":"viewport","text":"Page: Billing"}]}}}},
+      "expected": "reject"
+    },
+    {
+      "name": "rev 9 rejects input.submit prompt.ephemeral",
+      "revision": 9,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"eph_rev9","sessionId":"session1","text":"What is on screen?","prompt":{"ephemeral":[{"key":"viewport","text":"Page: Billing"}]}}},
       "expected": "reject"
     }
   ]

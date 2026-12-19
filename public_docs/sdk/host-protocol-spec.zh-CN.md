@@ -1,6 +1,6 @@
 # 实现 KodaX Host 协议 v2 客户端
 
-本文适用于 `kodax/2` 修订版 9。选择接入方式见 [SDK 概览](overview.zh-CN.md)，
+本文适用于 `kodax/2` 修订版 10。选择接入方式见 [SDK 概览](overview.zh-CN.md)，
 TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的参数与结果见
 [自动生成的方法参考](host-protocol-reference.md)。
 
@@ -11,8 +11,8 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
 
 | npm 导出 | Release 文件 |
 |---|---|
-| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev9.contract.json` |
-| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev9.conformance.json` |
+| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev10.contract.json` |
+| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev10.conformance.json` |
 
 契约按用途组织 JSON Schema 2020-12 片段。`contractFormat` 表示文件结构版本，
 与线协议修订号独立。确认两份文件的 `protocol` 和 `revision` 相同。
@@ -26,8 +26,9 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
 - `wireSamples` 提供已解码的帧。先检查信封，再按方法名或成功帧的 `responseTo`
   选择 Schema。严格校验请求参数，宽容读取 Host 输出。`reject` 表示 Host 的
   Zod 校验失败，包括生成的 Schema 中缺失的保留策略检查。校验通过后按下文检查
-  `answer_required`、`host_tool_blocks_unsupported`（低于修订版 8）以及
-  低于修订版 9 时拒绝含 `skill` 的 `input.submit`。
+  `answer_required`、`host_tool_blocks_unsupported`（低于修订版 8）、
+  低于修订版 9 时拒绝含 `skill` 的 `input.submit`，以及
+  低于修订版 10 时拒绝含 `prompt.ephemeral` 的 `input.submit`。
   样例指定 `revision` 时以它为准。`accept` 只涉及这些夹具检查，
   不依赖实际会话、blob 存储、凭据或授权。
 
@@ -236,3 +237,35 @@ Host 在交付前逐条核对普通 `after_turn` 输入的 Session 策略和私�
 使用新租约向仍绑定旧租约的 Run 提交 `steer` 会返回 `conflict`。
 
 此队列修复没有独立的握手标志。
+
+## 请求级瞬态参考上下文（修订版 10）
+
+在 `input.submit` 中携带 `prompt.ephemeral` 前，先检查
+`handshake.protocol === 'kodax/2'` 与 `handshake.revision >= 10`。旧版 Host
+（修订版 9 及以下）收到含 `prompt.ephemeral` 的 `input.submit` 会直接返回
+`invalid_params` 且启动 0 个 Run。
+
+- **数据结构与限额（`RunPromptSpec.ephemeral`）**：`input.submit.prompt` 上的可选
+  瞬态参考数组（沿用 `restricted.prompt = 'trusted'`，仅 `owner` 与 `service`
+  可发），最多 16 条 `{ key, text }`。`key` 须匹配
+  `/^[a-z0-9][a-z0-9._-]{0,63}$/` 且在数组内唯一；`text` 须含非空白字符且禁止
+  包含 Managed Run Context 边界标记（`=== Managed Run Context ===` /
+  `=== End Managed Run Context ===`）。所有条目总长度独立上限为 16,000 字符
+  （与 `prompt.context` 的 32,000 字符互不挤占）。仅支持不可信参考数据，禁止传
+  `kind` 或 `rule`（否则返回 `invalid_params`）。
+- **禁止写入 `SessionPolicy`**：`SessionPolicy.prompt` 保持原 `PromptSpec`（仅含
+  `kodaxGuidance` 与 `context`）。向 `session.create` 或 `session.policy.update`
+  传入 `policy.prompt.ephemeral` 一律返回 `invalid_params`。
+- **准入与幂等**：携带 `prompt.ephemeral` 的输入沿用单次 `prompt` 准入规则——
+  独占一个 Run、不与排队输入合批、拒绝 `delivery: 'steer'`。归一化后的
+  `ephemeral` 内容计入输入意图摘要，同 `requestId` 换瞬态快照会返回 `conflict`
+  （`request_id_reused`）；已受理 Run 的 `input.get` 收据恢复不依赖原瞬态正文。
+- **投递、非持久化与隔离**：条目按不可信参考快照渲染，经底层 Provider 原生
+  `ephemeralSuffix` 附着在本 Run 每次模型迭代的请求末尾（触发 `wrapUpOnLastIter`
+  尾轮时排在收尾提示之前）。绝不写入 canonical history、`history.read`、
+  `managedContextRetention`（零刷新/零 `"No longer available"` 退休行）、
+  `session.fork`、`session.rewind` 或 compaction；不下发给子 Agent 或 Workflow；
+  持久化检查点显式剥离 `ephemeral`，`run.recover` 不会重放过期快照。
+- **Provider 兼容性（fail-fast）**：若目标 Provider 不原生支持 `ephemeralSuffix`
+  （`!provider.supportsEphemeralSuffix()`），Run 在发送模型请求前显式报错失败，
+  绝不静默丢弃或偷偷拼入持久历史消息。

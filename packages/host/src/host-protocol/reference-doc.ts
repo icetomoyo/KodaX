@@ -310,6 +310,12 @@ function shapeDocs(expression: ts.Expression, consts: ReadonlyMap<string, ts.Exp
   const shape = shapeOf(expression, consts);
   if (!shape) return docs;
   for (const member of shape.literal.properties) {
+    if (ts.isSpreadAssignment(member) && ts.isPropertyAccessExpression(member.expression) && member.expression.name.text === 'shape') {
+      for (const [key, value] of shapeDocs(member.expression.expression, consts, prefix, depth)) {
+        if (!docs.has(key)) docs.set(key, value);
+      }
+      continue;
+    }
     if (!ts.isPropertyAssignment(member)) continue;
     const name = propertyName(member.name);
     if (name === undefined) continue;
