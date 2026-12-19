@@ -6,6 +6,7 @@ export const MANAGED_RUNTIME_CONTEXT_SOURCE = 'managed-runtime-context';
 const MANAGED_RUNTIME_CONTEXT_MAX_CHARS = 4_000;
 // Application entries have their own admission budget. Preserve the ordinary context budget alongside them.
 export const MANAGED_RUN_CONTEXT_MAX_CHARS = 32_000;
+const START_MARKER = '=== Managed Run Context ===';
 const END_MARKER = '=== End Managed Run Context ===';
 
 function boundManagedContext(
@@ -31,10 +32,11 @@ export function createManagedRunContextMessage(
   const bounded = boundManagedContext(content, MANAGED_RUN_CONTEXT_MAX_CHARS, 'Managed run context truncated');
   // Insert admitted entries inside the envelope after bounding potentially large repository evidence.
   const body = bounded.endsWith(END_MARKER) ? bounded.slice(0, -END_MARKER.length).trimEnd() : bounded;
+  const header = body.length > 0 ? body : START_MARKER;
   return {
     role: 'user',
     content: applicationSections.length
-      ? [body, ...applicationSections.map(section => section.content), END_MARKER].join('\n\n')
+      ? [header, ...applicationSections.map(section => section.content), END_MARKER].join('\n\n')
       : bounded,
     _synthetic: true,
     _source: MANAGED_RUN_CONTEXT_SOURCE,

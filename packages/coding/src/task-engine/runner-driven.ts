@@ -2010,13 +2010,24 @@ async function runManagedTaskViaRunnerInner(
       managedContextPrefix = [...retainedContext.messages, ...(runtimeRefresh ? [runtimeRefresh] : []), update];
     }
   }
+  const buildCanonicalContext = (
+    full: string | undefined,
+    metadata: Pick<KodaXMessage, 'turnId' | 'timestamp'>,
+  ): { readonly canonical?: KodaXMessage; readonly seenSections: readonly RetainedContextSection[] } => {
+    const content = withInterruptedRunRecovery(full);
+    if (content === undefined && applicationSections.length === 0) {
+      return { canonical: undefined, seenSections: [] };
+    }
+    const canonical = createManagedRunContextMessage(content ?? '', metadata, applicationSections);
+    const seenSections = chainPromptContext
+      ? (content !== undefined ? fullySeenSections(content) : applicationSections)
+      : [];
+    return { canonical, seenSections };
+  };
   if (managedContextPrefix === undefined) {
     managedRuntimeContextBaseline = initialManagedContext.runtimeFingerprint;
-    const content = withInterruptedRunRecovery(initialManagedContext.full);
-    const canonical = content === undefined ? undefined : createManagedRunContextMessage(content, contextMetadata, applicationSections);
-    effectiveSessionSections = canonical && content && chainPromptContext
-      ? fullySeenSections(content)
-      : [];
+    const { canonical, seenSections } = buildCanonicalContext(initialManagedContext.full, contextMetadata);
+    effectiveSessionSections = seenSections;
     managedContextPrefix = [...initialMessages.slice(0, currentUserIndex), ...(canonical ? [canonical] : [])];
   }
   const runnerInput = [...managedContextPrefix, ...initialMessages.slice(currentUserIndex)];
@@ -2107,16 +2118,11 @@ async function runManagedTaskViaRunnerInner(
     canonicalManagedContext: () => {
       const snapshot = captureManagedRunContext();
       pendingCompactedRuntimeContext = snapshot.runtimeFingerprint;
-      const content = withInterruptedRunRecovery(snapshot.full);
-      const canonical = content
-        ? createManagedRunContextMessage(content, {
-            turnId: liveTurnController.currentTurnId(),
-            timestamp: new Date().toISOString(),
-          }, applicationSections)
-        : undefined;
-      pendingCompactedSessionSections = canonical && content && chainPromptContext
-        ? fullySeenSections(content)
-        : [];
+      const { canonical, seenSections } = buildCanonicalContext(snapshot.full, {
+        turnId: liveTurnController.currentTurnId(),
+        timestamp: new Date().toISOString(),
+      });
+      pendingCompactedSessionSections = seenSections;
       return canonical;
     },
     // FEATURE_177 v0.7.42 — clear the read-file-state cache after a

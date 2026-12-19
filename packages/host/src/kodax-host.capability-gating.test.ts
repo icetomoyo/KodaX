@@ -307,4 +307,105 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
     expect(system).not.toContain('Shell runs on the host without a sandbox.');
     expect(system).not.toContain('Effective permissions (host authority)');
   }, 60_000);
+
+  it('preserves input.submit prompt.context on temporary tool-less sessions without git/project probes or scratchDir', async () => {
+    const providerName = 'feature-345-temp-toolless-context-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName);
+    const { client } = await openConnectedHost(home, providerName, 'feature-345-temp-toolless');
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      temporary: true,
+      policy: { tools: [], mcpServers: [], skills: [], prompt: { kodaxGuidance: 'omit' } },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { provider: providerName, model: providerName, workMode: 'agent', toolMode: 'direct' },
+    });
+
+    const runInput = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Summarize the discussion.',
+      prompt: {
+        context: [
+          { key: 'app.charter', kind: 'rule', text: 'CHARTER_SENTINEL_V1' },
+          { key: 'app.memory', kind: 'reference', text: 'MEMORY_SENTINEL_V1' },
+        ],
+      },
+    });
+    const run = await client.call('run.wait', { runId: runInput.input.runId!, timeoutMs: 20_000 });
+    expect(run.run.outcome?.status).toBe('completed');
+
+    const joinedUsers = provider.observedUserTexts.join('\n');
+    expect(joinedUsers).toContain('=== Managed Run Context ===');
+    expect(joinedUsers).toContain('CHARTER_SENTINEL_V1');
+    expect(joinedUsers).toContain('MEMORY_SENTINEL_V1');
+    expect(joinedUsers).toContain('=== End Managed Run Context ===');
+    expect(joinedUsers).not.toContain('Session Scratch Directory:');
+  }, 60_000);
+
+  it('omits Session Scratch Directory on persistent custom-tool sessions and retains unchanged prompt.context across turns', async () => {
+    const providerName = 'feature-345-persistent-custom-context-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName);
+    const { client } = await openConnectedHost(home, providerName, 'feature-345-persistent-custom');
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(),
+      kind: 'host_tool',
+      tools: [{
+        name: 'lookup_active_tab',
+        description: 'Read the active tab title.',
+        inputSchema: { type: 'object', properties: {} },
+        sideEffect: 'none',
+      }],
+    });
+    client.answerToolCalls(async () => ({ content: 'tab:overview' }));
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: {
+        tools: ['lookup_active_tab'],
+        mcpServers: [],
+        skills: [],
+        prompt: {
+          kodaxGuidance: 'omit',
+          context: [{ key: 'app.charter', kind: 'rule', text: 'PERSISTENT_CHARTER_SENTINEL' }],
+        },
+      },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { provider: providerName, model: providerName, workMode: 'agent', toolMode: 'direct' },
+    });
+
+    const turn1 = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'First turn question.',
+      leases: { hostTools: lease.id },
+    });
+    expect((await client.call('run.wait', { runId: turn1.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+
+    const turn1Users = provider.observedUserTexts.join('\n');
+    expect(turn1Users).toContain('PERSISTENT_CHARTER_SENTINEL');
+    expect(turn1Users).not.toContain('Session Scratch Directory:');
+
+    provider.observedUserTexts.length = 0;
+    const turn2 = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Second turn question.',
+      leases: { hostTools: lease.id },
+    });
+    expect((await client.call('run.wait', { runId: turn2.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+
+    const turn2Users = provider.observedUserTexts.join('\n');
+    // Retained from turn 1 exactly once; not re-injected on turn 2.
+    expect(turn2Users.split('PERSISTENT_CHARTER_SENTINEL').length - 1).toBe(1);
+    expect(turn2Users).not.toContain('Session Scratch Directory:');
+  }, 60_000);
 });

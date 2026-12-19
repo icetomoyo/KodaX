@@ -5,7 +5,10 @@ import {
   createManagedRuntimeContextMessage,
   installCanonicalManagedRunContext,
 } from './managed-run-context.js';
-import { resolveRoleRuntimeStateFingerprint } from './role-prompts.js';
+import {
+  resolveRoleRuntimeStateContext,
+  resolveRoleRuntimeStateFingerprint,
+} from './role-prompts.js';
 
 describe('managed run context layout', () => {
   it('bounds runtime-state deltas', () => {
@@ -51,6 +54,38 @@ describe('managed run context layout', () => {
     expect(at(3)).not.toBe(at(2));
     expect(at(4)).toBe(at(3));
     expect(at(2, ['read'])).toBe(at(0, ['read']));
+  });
+
+  it('builds a valid Managed Run Context envelope for applicationSections when base content is empty', () => {
+    const message = createManagedRunContextMessage('', {}, [
+      { content: '## Application rule: kbot.charter\nFollow the group charter.' },
+      { content: '## Application reference: kbot.memory\nPinned context.' },
+    ]);
+
+    expect(message._synthetic).toBe(true);
+    expect(message.content).toBe([
+      '=== Managed Run Context ===',
+      '## Application rule: kbot.charter\nFollow the group charter.',
+      '## Application reference: kbot.memory\nPinned context.',
+      '=== End Managed Run Context ===',
+    ].join('\n\n'));
+  });
+
+  it('gates Session Scratch Directory in runtime state context and fingerprint on write/shell tools', () => {
+    const withoutScratch = {
+      originalTask: 'task',
+      availableToolNames: ['lookup_active_tab'],
+      workspace: { executionCwd: '/workspace', platform: 'linux' as const, scratchDir: '/workspace/.agent/tmp/sessions/s1' },
+    };
+    const withWrite = {
+      ...withoutScratch,
+      availableToolNames: ['write'],
+    };
+
+    expect(resolveRoleRuntimeStateContext(withoutScratch)).toBeUndefined();
+    expect(resolveRoleRuntimeStateFingerprint(withoutScratch)).toBeUndefined();
+    expect(resolveRoleRuntimeStateContext(withWrite)).toContain('Session Scratch Directory: /workspace/.agent/tmp/sessions/s1');
+    expect(resolveRoleRuntimeStateFingerprint(withWrite)).toContain('/workspace/.agent/tmp/sessions/s1');
   });
 
   it('keeps the latest real user instruction after canonical context', () => {

@@ -25,6 +25,11 @@ import {
 } from '../../../agents/worker-role-prompt.js';
 import { createRolePrompt } from './role-prompt.js';
 import { EXECUTION_GUIDANCE } from '../../../prompts/execution-guidance.js';
+import {
+  FS_WRITE_TOOL_NAMES,
+  hasAnyToolName,
+  SHELL_TOOL_NAMES,
+} from '../../../prompts/tool-capabilities.js';
 import { formatVerificationContract } from './formatting.js';
 import type { ManagedRolePromptContext } from './role-prompt-types.js';
 import type { RunnerChainPromptContext } from './types.js';
@@ -204,14 +209,24 @@ export function resolveRoleRunContextUpdate(
   ].filter((part): part is string => Boolean(part)).join('\n\n');
 }
 
+const SCRATCH_TOOL_NAMES: readonly string[] = [...SHELL_TOOL_NAMES, ...FS_WRITE_TOOL_NAMES];
+
+function visibleScratchDir(context: ManagedRolePromptContext | undefined): string | undefined {
+  if (!context?.workspace?.scratchDir) return undefined;
+  return hasAnyToolName(context.availableToolNames, SCRATCH_TOOL_NAMES)
+    ? context.workspace.scratchDir
+    : undefined;
+}
+
 /** Render the small runtime-state surface used for changed-only deltas. */
 export function resolveRoleRuntimeStateContext(
   context: ManagedRolePromptContext | undefined,
 ): string | undefined {
-  const scratchDirectory = context?.workspace?.scratchDir
+  const scratchDir = visibleScratchDir(context);
+  const scratchDirectory = scratchDir
     ? [
       '## Session Environment',
-      `Session Scratch Directory: ${context.workspace.scratchDir}`,
+      `Session Scratch Directory: ${scratchDir}`,
     ].join('\n')
     : undefined;
   const actorCapacity = buildWorkerActorCapacityContract(context?.actorCapacity, context?.availableToolNames);
@@ -230,7 +245,7 @@ export function resolveRoleRuntimeStateFingerprint(
 ): string | undefined {
   if (!context) return undefined;
   const snapshot = {
-    scratchDir: context.workspace?.scratchDir,
+    scratchDir: visibleScratchDir(context),
     // Keyed on the rendered text: count changes the model cannot act on, such as
     // in a run without `spawn_agent`, render nothing and emit no refresh.
     actorCapacity: buildWorkerActorCapacityContract(context.actorCapacity, context.availableToolNames),
