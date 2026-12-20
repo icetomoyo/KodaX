@@ -272,7 +272,16 @@ jobs:
             archive_file="${archive_base}.zip"
             # Windows 10+ ships with bsdtar; powershell Compress-Archive also works.
             # Zip archives are Windows-only targets, so vendor/ is always present.
-            powershell -Command "Compress-Archive -Path kodax.exe,builtin,provider-capabilities.json,manual-topics.json,static-text.json,windows-native-scripts.json,windows-effect-job-programs.json,generated-config-templates.json,semantic-worker.js,constructed-handler-worker.js,script-cell.js,script-worker.cjs,search-worker.cjs,image-codec,vendor -DestinationPath '$archive_file' -Force"
+            # Compress-Archive reports a file it cannot read without failing, and a
+            # scanner can still hold the freshly built kodax.exe after its first
+            # start (candidate run 50648169405): stop on the error and wait.
+            for attempt in 1 2 3 4 5 6 7 8 9 10; do
+              if powershell -Command "try { Compress-Archive -Path kodax.exe,builtin,provider-capabilities.json,manual-topics.json,static-text.json,windows-native-scripts.json,windows-effect-job-programs.json,generated-config-templates.json,semantic-worker.js,constructed-handler-worker.js,script-cell.js,script-worker.cjs,search-worker.cjs,image-codec,vendor -DestinationPath '$archive_file' -Force -ErrorAction Stop } catch { [Console]::Error.WriteLine(\$_.Exception.Message); exit 1 }"; then
+                break
+              fi
+              [ "$attempt" -lt 10 ] || { echo "Compress-Archive could not read every file after $attempt attempts" >&2; exit 1; }
+              sleep 3
+            done
           else
             archive_file="${archive_base}.tar.gz"
             tar -czf "$archive_file" kodax "${sidecars[@]}"

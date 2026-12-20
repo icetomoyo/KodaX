@@ -312,6 +312,26 @@ describe('GitHub release workflow', () => {
     }
   });
 
+  it('stops the Windows archive step on a Compress-Archive error and waits for a held kodax.exe', () => {
+    // Candidate dispatch 50648169405: Compress-Archive reported the freshly
+    // built kodax.exe as in use without failing, the step exited 0, and the
+    // archive gate met a zip without the binary.
+    const workflow = parse(readFileSync(resolve('.github/workflows/release.yml'), 'utf8')) as ReleaseWorkflow;
+    const packageScript = workflow.jobs?.build?.steps
+      ?.find((step) => step.name === 'Package archive')
+      ?.run ?? '';
+    const zipBranch = packageScript.slice(
+      packageScript.indexOf('if [ "${{ matrix.archive }}" = "zip" ]'),
+      packageScript.indexOf('tar -czf'),
+    );
+
+    expect(zipBranch).toContain('-ErrorAction Stop');
+    expect(zipBranch).toContain('exit 1');
+    const command = zipBranch.indexOf('Compress-Archive -Path');
+    expect(command).toBeGreaterThan(zipBranch.indexOf('for attempt in'));
+    expect(zipBranch.indexOf('sleep')).toBeGreaterThan(command);
+  });
+
   it('builds once before binary packaging', () => {
     const source = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
     const workflow = parse(source) as ReleaseWorkflow;
