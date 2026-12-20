@@ -516,6 +516,10 @@ describe('resolved shell execution', () => {
           profile: 'none',
         },
         cache: { ttlMs: 0 },
+        // The case is about the output, not the probe speed. Git Bash starts
+        // slowly on a cold Windows runner, where the default 10 s budget timed
+        // out (Release run 50642561321).
+        probeTimeoutMs: 30_000,
       }),
     );
     expect(result).toContain('hello');
