@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getSkillRegistry, resetSkillRegistry } from '@kodax-ai/agent';
+import { runWithScopedConfig } from '@kodax-ai/llm';
 
 // Mock runKodaX before importing child-executor
 vi.mock('./agent.js', () => ({
@@ -3719,6 +3720,28 @@ describe('executeChildAgents — FEATURE_102 P1-auto model_hint routing', () => 
     expect(childOptions.provider).toBe('anthropic');
     expect(childOptions.model).toBe('claude-sonnet-5-5');
     expect(result.results[0]?.routeFacts).toMatchObject({
+      providerSource: 'parent',
+      modelSource: 'tier',
+    });
+  });
+
+  it('reports a provider-level tier on the parent provider as a parent provider with a tier model', async () => {
+    vi.stubEnv('KODAX_DEEP_PROVIDER', '');
+    vi.stubEnv('KODAX_DEEP_MODEL', '');
+    mockRunKodaX.mockResolvedValue(okResult());
+
+    const bundles = [createBundle({ id: 'cb-deep-provider-tier', readOnly: true, modelHint: 'deep' })];
+    const result = await runWithScopedConfig({
+      modelTiers: { providers: { anthropic: { deep: 'claude-sonnet-5-5' } } },
+    }, () => executeChildAgents(bundles, createCtx(), createOptions({
+      parentOptions: { provider: 'anthropic', model: 'claude-opus-4-8' },
+    })));
+
+    const childOptions = mockRunKodaX.mock.calls[0]![0] as { provider?: string; model?: string };
+    expect(childOptions.provider).toBe('anthropic');
+    expect(childOptions.model).toBe('claude-sonnet-5-5');
+    expect(result.results[0]?.routeFacts).toMatchObject({
+      tierOutcome: 'applied',
       providerSource: 'parent',
       modelSource: 'tier',
     });

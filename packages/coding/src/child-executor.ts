@@ -1385,11 +1385,14 @@ function resolveChildRoute(
           : hintTier === undefined
             ? 'unconfigured'
             : 'applied';
+  // A tier that only changes the model keeps the parent provider. The provider
+  // came from the tier only when the tier switched to another one.
+  const parentProvider = parentOptions.provider ?? 'anthropic';
   const providerSource: KodaXChildRouteSource = bundle.provider !== undefined
     ? 'explicit'
     : providerOverride !== undefined
       ? 'specialist'
-      : hintTier?.provider !== undefined
+      : hintTier?.provider !== undefined && hintTier.provider !== parentProvider
         ? 'tier'
         : parentOptions.provider !== undefined
           ? 'parent'
