@@ -109,6 +109,12 @@ on one commit.
   bundled CLI about twenty times and take 120 s each, because the Intel macOS
   runner started the CLI in 1 to 3 s and ran threefold slower in one Release
   run than in another.
+- The Windows archive step stops on a `Compress-Archive` error and retries
+  for up to ten attempts, three seconds apart. The cmdlet reports a file it
+  cannot read without failing, and a scanner can still hold the freshly built
+  `kodax.exe` after its first start: candidate run `50648169405` packaged a
+  zip without the binary, the step exited 0, and the archive gate failed on
+  the missing `kodax.exe`.
 - `scripts/build-bundle.mjs` fails when `dist/kodax_cli.js` exceeds a
   regression tripwire: the largest release CLI build plus 64 KiB, rounded up
   to a whole KiB (5 MiB + 9 KiB from rc.4; ADR-086). When it fails, attribute
