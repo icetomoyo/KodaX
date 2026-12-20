@@ -8,7 +8,14 @@ import { withHostInvocation, type HostInvocation } from '../host-invocation.js';
 import { createExtensionRuntimeSessionController } from '../middleware/extension-queue.js';
 import { snapshotRuntimeSessionState, type RuntimeSessionState } from '../runtime-session-state.js';
 import { createScriptPilot } from './pilot.js';
-import { validateScriptCell, type ScriptBindings, type ScriptCellLimits, type ScriptCellResult, type ScriptCellScope } from './cell.js';
+import {
+  acquireSessionScriptWorkerSlot,
+  validateScriptCell,
+  type ScriptBindings,
+  type ScriptCellLimits,
+  type ScriptCellResult,
+  type ScriptCellScope,
+} from './cell.js';
 
 // The whole string must be the data URL; text that only starts like one is content.
 // Line breaks are allowed, for MIME-folded base64 and a trailing newline.
@@ -132,8 +139,9 @@ export async function withScriptCells<T>(
       guardrailContext: { agent: host.agent ?? createAgent({ name: 'Host Script invocation', instructions: 'Execute the explicitly requested Script cell.' }),
         messages, abortSignal: signal, permissionIntent: options.context?.permissionIntent },
     }, budget);
+    const workerSlot = scope.workerSlot ?? acquireSessionScriptWorkerSlot(host.sessionId);
     const scriptCell = await pilot.run(code, limits, {
-      bindings, storedValues: scope.storedValues,
+      bindings, storedValues: scope.storedValues, workerSlot,
       onStore: (key, value) => { if (value === undefined) scope.storedValues.delete(key); else scope.storedValues.set(key, value); },
       onOutput: async text => { await persist('cell.output', { text }); scope.onOutput?.(text); },
       onYield: async () => { await persist('cell.yielded', {}); scope.onYield?.(); },

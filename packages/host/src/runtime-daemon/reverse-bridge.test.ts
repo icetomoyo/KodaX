@@ -674,7 +674,11 @@ describe('runtime daemon reverse bridge', () => {
     });
     const definitions = runtime.listRunTools?.('mcp') ?? [];
     expect(definitions).toHaveLength(3);
-    expect(JSON.stringify(definitions)).not.toContain('Only disclosed on demand');
+    expect(definitions.find((definition) => definition.name === 'space_artifact_create')?.outputSchema).toEqual(outputSchema);
+    expect(definitions.find((definition) => definition.name === 'space_artifact_create')?.hasOutputSchema).toBe(true);
+    // Native direct-mode model definitions must still omit outputSchema (only disclosed via mcp_describe or script_exec).
+    const { toModelToolDefinition } = await import('@kodax-ai/coding');
+    expect(JSON.stringify(definitions.map(toModelToolDefinition))).not.toContain('Only disclosed on demand');
     await expect(runtime.searchCapabilities('mcp', '', { kind: 'tool' })).resolves.toEqual([]);
     await expect(runtime.getCapabilityPromptContext('mcp')).resolves.toBeUndefined();
     await expect(runtime.describeCapability('mcp', 'host:space-tools:space_artifact_create')).resolves.toMatchObject({ outputSchema });
@@ -703,6 +707,56 @@ describe('runtime daemon reverse bridge', () => {
     await expect(runtime.describeCapability('mcp', 'host:space-tools:space_artifact_create'))
       .resolves.toBeUndefined();
     bridge.close();  });
+
+  it('validates and projects serialScope and haltSerialScope on host tools', async () => {
+    const calls: Array<{ callId: string }> = [];
+    const bridge = createRuntimeDaemonReverseBridge((call) => {
+      if (call.method === 'lease.request' && call.params.kind === 'host_tool') {
+        calls.push({ callId: call.params.callId });
+      }
+    });
+    expect(() => bridge.registerHostTools({
+      leaseId: 'bad-scope',
+      tools: [{
+        name: 'ui_click',
+        description: 'Click',
+        inputSchema: { type: 'object' },
+        sideEffect: 'non_idempotent',
+        serialScope: 'invalid scope with spaces!',
+      }],
+    })).toThrow(/serialScope/i);
+
+    bridge.registerHostTools({
+      leaseId: 'scoped-tools',
+      tools: [{
+        name: 'ui_click',
+        description: 'Click',
+        inputSchema: { type: 'object' },
+        sideEffect: 'non_idempotent',
+        serialScope: 'desktop.main',
+      }],
+    });
+    const runtime = bridge.createHostToolRuntime({
+      leaseId: 'scoped-tools',
+      sessionId: 'sess-scoped',
+      runId: 'run-scoped',
+    });
+    const defs = runtime.listRunTools?.('mcp') ?? [];
+    expect(defs[0]?.serialScope).toBe('desktop.main');
+
+    const pending = runtime.executeCapability('mcp', 'host:scoped-tools:ui_click', {});
+    expect(calls).toHaveLength(1);
+    expect(() => bridge.completeHostTool({
+      invocationId: calls[0]!.callId,
+      result: { content: 'bad', isError: true, haltSerialScope: 'yes' as unknown as boolean },
+    })).toThrow(/haltSerialScope/i);
+    expect(bridge.completeHostTool({
+      invocationId: calls[0]!.callId,
+      result: { content: 'window gone', isError: true, haltSerialScope: true },
+    })).toBe(true);
+    await expect(pending).resolves.toMatchObject({ content: 'window gone', isError: true, haltSerialScope: true });
+    bridge.close();
+  });
 
   it('threads scriptCallable from a host tool descriptor onto its run-scoped definition', () => {
     const bridge = createRuntimeDaemonReverseBridge(() => {});

@@ -186,6 +186,8 @@ export interface RuntimeHostToolDescriptor {
   readonly deferLoading?: boolean;
   /** Optional per-tool call timeout in milliseconds (1_000..3_600_000). Absent uses the Host's default. */
   readonly timeoutMs?: number;
+  /** Optional stateful resource isolation key; tools sharing a scope execute serially in direct and script modes. */
+  readonly serialScope?: string;
 }
 
 export interface RuntimeHostToolInvocation {
@@ -202,6 +204,8 @@ export interface RuntimeHostToolResult {
   readonly structuredContent?: unknown;
   /** The tool ran and failed: the model reads `content` as the error. */
   readonly isError?: boolean;
+  /** When `true` alongside `isError: true` on a scoped tool, halts remaining same-scope calls in the current cell/batch. */
+  readonly haltSerialScope?: boolean;
   /** Ends the Run once its tool batch settles, as `StructuredToolResult.endRun` does. */
   readonly endRun?: { readonly reason?: string };
   /** Hands the Run to a person once its tool batch settles, as `StructuredToolResult.handoff` does. */

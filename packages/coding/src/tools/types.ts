@@ -47,6 +47,12 @@ export interface StructuredToolResult {
    * Run; a leaf a Script cell calls does, like a native call.
    */
   readonly endRun?: { readonly reason?: string };
+  /**
+   * When `true` alongside `isError: true` on a tool declaring `serialScope`,
+   * halts remaining calls in the same `serialScope` for the current Script cell
+   * or direct tool batch without invoking their handlers.
+   */
+  readonly haltSerialScope?: boolean;
 }
 
 /** Return value accepted from local/extension tool handlers. */
@@ -157,10 +163,14 @@ export interface LocalToolDefinition extends KodaXToolDefinition {
   handler: ToolHandler;
   /** Pure per-input execution predicate, shared with RunnableTool; not a model schema field. */
   requiresSerialExecution?: (input: Record<string, unknown>) => boolean;
+  /** Optional stateful resource isolation key; tools sharing a scope execute serially in direct and script modes. */
+  readonly serialScope?: string;
 
   /** Builtin specialist entry omitted from the opt-in general Agent work surface. Not an authorization rule. */
   workSurface?: 'coding';
 
+  /** Optional JSON Schema describing structured JSON outputs for `script_exec` Leaf<T> typing; omitted from native direct-mode schemas. */
+  readonly outputSchema?: Readonly<Record<string, unknown>>;
   /**
    * Whether a Script cell may call this tool; never a model schema field.
    * Builtins are admitted only when they set `true`. Any other tool is admitted

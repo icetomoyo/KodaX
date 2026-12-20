@@ -240,6 +240,14 @@ function buildManagedToolCallBridge(
         ? override.requiresSerialExecution?.(target.input) === true
         : toolRequiresSerialExecution(target.name, target.input));
     },
+    resolveSerialScope: input => {
+      const target = parseManagedBridgeCallInput(input);
+      if (!target.ok || !active.has(target.name)) return undefined;
+      const override = overrides.get(target.name);
+      if (override?.resolveSerialScope) return override.resolveSerialScope(target.input);
+      return getRegisteredToolDefinition(target.name)?.serialScope
+        ?? lookupRunScopedTool(ctx.extensionRuntime, target.name)?.serialScope;
+    },
     execute: async (
       input: Record<string, unknown>,
       runnerCtx?: RunnerToolContext,
@@ -349,6 +357,7 @@ function bridgedTargetResult(result: RunnerToolResult): RunnerToolResult {
     isError: result.isError === true,
     metadata: result.metadata,
     ...(result.endRun ? { endRun: result.endRun } : {}),
+    ...(result.haltSerialScope ? { haltSerialScope: true } : {}),
   };
 }
 
@@ -458,6 +467,10 @@ function buildAgentToolsFromRegistry(
         def.name === 'tool_search' ? discoveryCtx : ctx,
         budget,
         events,
+        {
+          ...(registration.requiresSerialExecution ? { requiresSerialExecution: registration.requiresSerialExecution } : {}),
+          ...(registration.serialScope !== undefined ? { resolveSerialScope: () => registration.serialScope } : {}),
+        },
       ),
     );
   }
@@ -473,6 +486,7 @@ function buildAgentToolsFromRegistry(
         ctx,
         budget,
         events,
+        definition.serialScope !== undefined ? { resolveSerialScope: () => definition.serialScope } : undefined,
       ),
     );
   }

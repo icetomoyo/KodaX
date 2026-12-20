@@ -42,8 +42,10 @@ import {
   buildAssistantMessageFromLlmResult,
   buildToolResultMessage,
   executeRunnerToolCall,
+  formatRunnerSerialScopeHaltedMessage,
   isRunnerLlmResult,
   requiresSerialToolExecution,
+  resolveToolSerialScope,
   type RunnerLlmResult,
   type RunnerLlmReturn,
   type RunnerToolCall,
@@ -1431,7 +1433,10 @@ async function genericRun<TData>(
       const parallelPrepareIndices: number[] = [];
       const serialPrepareIndices: number[] = [];
       for (let index = 0; index < toolCalls.length; index += 1) {
-        if (requiresSerialToolExecution(currentAgent, toolCalls[index]!)) {
+        if (
+          requiresSerialToolExecution(currentAgent, toolCalls[index]!)
+          || resolveToolSerialScope(currentAgent, toolCalls[index]!) !== undefined
+        ) {
           serialPrepareIndices.push(index);
         } else {
           parallelPrepareIndices.push(index);
@@ -1462,6 +1467,7 @@ async function genericRun<TData>(
     // single turn should run concurrently, not 3x serial latency).
     // Bash stays serial because shell side-effects can interfere
     // (git checkout followed by git diff, etc.).
+    const callHaltReasons = new Map<number, 'outcome_unknown' | 'scope_invalidated'>();
     const executeOneCall = async (index: number): Promise<void> => {
       throwIfAborted();
       const call = finalCalls[index]!;
@@ -1552,6 +1558,13 @@ async function genericRun<TData>(
         opts.toolObserver?.onToolExecutionEnd?.(call);
       }
       throwIfAborted();
+      // Lock scope-invalidating signals BEFORE afterTool guardrails can replace
+      // or redact the result object shown to the model.
+      if (result.metadata?.outcomeUnknown === true) {
+        callHaltReasons.set(index, 'outcome_unknown');
+      } else if (result.haltSerialScope === true) {
+        callHaltReasons.set(index, 'scope_invalidated');
+      }
       if (guardrailSlots.tool.length > 0) {
         // Per-invocation: pass the CURRENT agent (may differ from
         // startAgent after handoff). Same reasoning as the beforeTool
@@ -1579,22 +1592,82 @@ async function genericRun<TData>(
     };
 
     const parallelIndices: number[] = [];
+    const scopedQueues = new Map<string, number[]>();
     const serialIndices: number[] = [];
+    const callScopes = new Map<number, string>();
+    const isGlobalSerial: boolean[] = [];
+    const serialAffectedScopes = new Set<string>();
     for (let i = 0; i < toolCalls.length; i += 1) {
+      const scope = resolveToolSerialScope(currentAgent, finalCalls[i]!)
+        ?? resolveToolSerialScope(currentAgent, toolCalls[i]!);
+      if (scope !== undefined) {
+        callScopes.set(i, scope);
+      }
       // Preserve original bash serialization and also serialize calls a
       // guardrail rewrote into bash. Rewriting must not weaken shell
       // side-effect ordering.
-      if (requiresSerialToolExecution(currentAgent, toolCalls[i]!) || requiresSerialToolExecution(currentAgent, finalCalls[i]!)) {
+      const globalSerial = requiresSerialToolExecution(currentAgent, toolCalls[i]!)
+        || requiresSerialToolExecution(currentAgent, finalCalls[i]!);
+      isGlobalSerial.push(globalSerial);
+      if (globalSerial && scope !== undefined) {
+        serialAffectedScopes.add(scope);
+      }
+    }
+    for (let i = 0; i < toolCalls.length; i += 1) {
+      const scope = callScopes.get(i);
+      if (isGlobalSerial[i] || (scope !== undefined && serialAffectedScopes.has(scope))) {
         serialIndices.push(i);
+      } else if (scope !== undefined) {
+        const queue = scopedQueues.get(scope);
+        if (queue) queue.push(i);
+        else scopedQueues.set(scope, [i]);
       } else {
         parallelIndices.push(i);
       }
     }
-    if (parallelIndices.length > 0) {
-      await Promise.all(parallelIndices.map((i) => executeOneCall(i)));
+    const haltedScopes = new Map<string, { readonly tool: string; readonly reason: 'outcome_unknown' | 'scope_invalidated' }>();
+    const executeWithScopeCheck = async (index: number): Promise<void> => {
+      throwIfAborted();
+      const scope = callScopes.get(index);
+      const halted = scope !== undefined ? haltedScopes.get(scope) : undefined;
+      if (scope !== undefined && halted !== undefined) {
+        const call = finalCalls[index]!;
+        opts.toolObserver?.onToolCall?.(call);
+        results[index] = {
+          content: formatRunnerSerialScopeHaltedMessage(call.name, scope, halted.tool, halted.reason),
+          isError: true,
+          metadata: {
+            serialScopeHalted: true,
+            serialScope: scope,
+            haltedReason: halted.reason,
+          },
+        };
+        return;
+      }
+      await executeOneCall(index);
+      if (scope !== undefined && !haltedScopes.has(scope)) {
+        const lockedReason = callHaltReasons.get(index);
+        if (lockedReason !== undefined) {
+          haltedScopes.set(scope, {
+            tool: finalCalls[index]!.name,
+            reason: lockedReason,
+          });
+        }
+      }
+    };
+    const concurrentTasks: Promise<void>[] = parallelIndices.map((i) => executeOneCall(i));
+    for (const queue of scopedQueues.values()) {
+      concurrentTasks.push((async () => {
+        for (const i of queue) {
+          await executeWithScopeCheck(i);
+        }
+      })());
+    }
+    if (concurrentTasks.length > 0) {
+      await Promise.all(concurrentTasks);
     }
     for (const i of serialIndices) {
-      await executeOneCall(i);
+      await executeWithScopeCheck(i);
     }
     if (opts.toolResultBatchTransform) {
       let transformed: readonly RunnerToolResult[];

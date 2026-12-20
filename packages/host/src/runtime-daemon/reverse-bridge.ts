@@ -21,6 +21,7 @@ import type {
   RuntimeSubscription,
 } from '../runtime/types.js';
 import {
+  HOST_TOOL_SERIAL_SCOPE_PATTERN,
   MAX_HOST_TOOL_REVIEW_FACTS_LENGTH,
   MAX_HOST_TOOL_TIMEOUT_MS,
   MIN_HOST_TOOL_TIMEOUT_MS,
@@ -1309,6 +1310,12 @@ function validateHostToolDescriptor(tool: RuntimeHostToolDescriptor): void {
     throw bridgeError('invalid_params', `Host tool deferLoading must be a boolean: ${tool.name}.`);
   }
   if (
+    tool.serialScope !== undefined
+    && (typeof tool.serialScope !== 'string' || !HOST_TOOL_SERIAL_SCOPE_PATTERN.test(tool.serialScope))
+  ) {
+    throw bridgeError('invalid_params', `Host tool serialScope is invalid: ${tool.name}.`);
+  }
+  if (
     tool.timeoutMs !== undefined
     && (
       typeof tool.timeoutMs !== 'number'
@@ -1375,7 +1382,14 @@ function assertHostToolRunControl(result: RuntimeHostToolResult): void {
   const isRecord = (value: unknown): value is Record<string, unknown> => (
     typeof value === 'object' && value !== null && !Array.isArray(value)
   );
-  const { endRun, handoff } = result as { readonly endRun?: unknown; readonly handoff?: unknown };
+  const { endRun, handoff, haltSerialScope } = result as {
+    readonly endRun?: unknown;
+    readonly handoff?: unknown;
+    readonly haltSerialScope?: unknown;
+  };
+  if (haltSerialScope !== undefined && typeof haltSerialScope !== 'boolean') {
+    throw bridgeError('invalid_params', 'Host tool result haltSerialScope must be a boolean.');
+  }
   if (endRun !== undefined && !(isRecord(endRun) && optionalString(endRun.reason))) {
     throw bridgeError('invalid_params', 'Host tool result endRun must be an object with an optional string reason.');
   }
@@ -1402,7 +1416,8 @@ function hostToolToRunScopedDefinition(
     ...(tool.scriptCallable !== undefined ? { scriptCallable: tool.scriptCallable } : {}),
     ...(tool.reviewFacts === true ? { reviewFacts: true } : {}),
     ...(tool.deferLoading === true ? { deferLoading: true } : {}),
-    ...(tool.outputSchema !== undefined ? { hasOutputSchema: true } : {}),
+    ...(tool.outputSchema !== undefined ? { hasOutputSchema: true, outputSchema: tool.outputSchema } : {}),
+    ...(tool.serialScope !== undefined ? { serialScope: tool.serialScope } : {}),
   };
 }
 

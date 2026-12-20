@@ -1,19 +1,57 @@
-import { parentPort, workerData } from 'node:worker_threads';
-import { newQuickJSWASMModuleFromVariant, type QuickJSDeferredPromise, type QuickJSHandle } from 'quickjs-emscripten-core';
+import { parentPort, workerData, type MessagePort } from 'node:worker_threads';
+import {
+  newQuickJSWASMModuleFromVariant,
+  type QuickJSDeferredPromise,
+  type QuickJSHandle,
+  type QuickJSWASMModule,
+} from 'quickjs-emscripten-core';
 import variantImport from '@jitl/quickjs-singlefile-cjs-release-sync';
 import { createScriptControlBudget } from './control.js';
 
-/** Trusted Worker entry. Guest source is only evaluated by QuickJS, never by Node. */
-export async function scriptWorkerMain(): Promise<void> {
-  const port = parentPort!;
-  const data = workerData as {
-    code: string; toolNames: string[];
-    storedValues?: [string, string][];
-    bindings?: string;
-    memoryBytes: number; timeoutMs: number; maxTransferBytes: number; maxCalls: number;
+export interface ScriptWorkerCellPayload {
+  readonly code: string;
+  readonly toolNames: string[];
+  readonly storedValues?: [string, string][];
+  readonly bindings?: string;
+  readonly memoryBytes: number;
+  readonly timeoutMs: number;
+  readonly maxTransferBytes: number;
+  readonly maxCalls: number;
+}
+
+interface HostToolResultMessage {
+  readonly kind?: 'tool_result';
+  readonly runSeq?: number;
+  readonly id: number;
+  readonly result: string;
+}
+
+interface HostRunCellMessage {
+  readonly kind: 'run_cell';
+  readonly runSeq: number;
+  readonly data: ScriptWorkerCellPayload;
+}
+
+interface ActiveCellHandle {
+  readonly runSeq: number;
+  readonly onToolResult: (id: number, result: string) => void;
+}
+
+function isMemoryError(error: string): boolean {
+  return /out of memory/i.test(error);
+}
+
+function startCellExecution(
+  module: QuickJSWASMModule,
+  port: MessagePort,
+  data: ScriptWorkerCellPayload,
+  runSeq: number | undefined,
+  reusable: boolean,
+  onDone: (clean: boolean) => void,
+): ActiveCellHandle | undefined {
+  const post = (message: Record<string, unknown>): void => {
+    port.postMessage(runSeq === undefined ? message : { ...message, runSeq });
   };
-  // The library's PromisedDefault contract handles both Node CJS wrapping and bundled imports.
-  const module = await newQuickJSWASMModuleFromVariant(Promise.resolve(variantImport));
   const runtime = module.newRuntime();
   runtime.setMemoryLimit(data.memoryBytes);
   runtime.setMaxStackSize(Math.min(data.memoryBytes / 4, 512 * 1024));
@@ -41,15 +79,28 @@ export async function scriptWorkerMain(): Promise<void> {
   let readSequence = 0;
   let closed = false;
   let evaluation: QuickJSHandle | undefined;
+
   function finish(value: { kind: 'done'; value: unknown } | { kind: 'failed'; error: string }): void {
     if (closed) return;
     closed = true;
-    port.postMessage(value);
-    for (const promise of pending.values()) promise.dispose();
-    pending.clear();
-    evaluation?.dispose();
-    vm.dispose(); runtime.dispose(); port.close();
+    let clean = value.kind === 'done' || !isMemoryError(value.error);
+    try {
+      for (const promise of pending.values()) promise.dispose();
+      pending.clear();
+      evaluation?.dispose();
+      evaluation = undefined;
+      vm.dispose();
+      runtime.dispose();
+    } catch {
+      clean = false;
+    }
+    post(reusable ? { ...value, clean } : value);
+    onDone(clean);
+    if (!reusable || !clean) {
+      port.close();
+    }
   }
+
   function describeGuestError(handle: QuickJSHandle): string | undefined {
     const value: unknown = vm.dump(handle);
     handle.dispose();
@@ -62,6 +113,7 @@ export async function scriptWorkerMain(): Promise<void> {
     // Keep the original error ahead of optional context, within the existing transfer budget.
     return Buffer.byteLength(`Error: ${original}${diagnostic}`) <= data.maxTransferBytes ? original + diagnostic : original;
   }
+
   function drain(): void {
     if (closed || !evaluation) return;
     try {
@@ -78,6 +130,22 @@ export async function scriptWorkerMain(): Promise<void> {
       finish({ kind: 'done', value: (JSON.parse(text) as { value?: unknown }).value });
     } catch (error) { finish({ kind: 'failed', error: String(error).slice(0, data.maxTransferBytes) }); }
   }
+
+  const handle: ActiveCellHandle = {
+    runSeq: runSeq ?? 0,
+    onToolResult(id: number, result: string): void {
+      const promise = pending.get(id);
+      if (closed || !promise) return;
+      pending.delete(id);
+      try {
+        runGuest(() => {
+          const value = vm.unwrapResult(vm.evalCode(`JSON.parse(${JSON.stringify(result)})`));
+          promise.resolve(value); value.dispose(); promise.dispose(); drain();
+        });
+      } catch (error) { promise.dispose(); finish({ kind: 'failed', error: String(error) }); }
+    },
+  };
+
   try {
     const store = vm.newFunction('__store', (key, value) => {
       const name = vm.getString(key);
@@ -88,7 +156,7 @@ export async function scriptWorkerMain(): Promise<void> {
       if (next.size > 128 || bytes > data.maxTransferBytes) throw new Error('Script Run store exceeds 128 entries or the transfer-byte limit.');
       chargeControl(Buffer.byteLength(name) + Buffer.byteLength(encoded));
       if (encoded) stored.set(name, encoded); else stored.delete(name);
-      port.postMessage({ kind: 'store', name, value: encoded || undefined });
+      post({ kind: 'store', name, value: encoded || undefined });
     });
     vm.setProp(vm.global, '__store', store); store.dispose();
     const load = vm.newFunction('__load', key => vm.newString(stored.get(vm.getString(key)) ?? ''));
@@ -96,12 +164,12 @@ export async function scriptWorkerMain(): Promise<void> {
     const emit = vm.newFunction('__emit', text => {
       const value = vm.getString(text);
       chargeControl(Buffer.byteLength(value));
-      port.postMessage({ kind: 'output', value });
+      post({ kind: 'output', value });
     });
     vm.setProp(vm.global, '__emit', emit); emit.dispose();
     const yieldControl = vm.newFunction('yield_control', () => {
       if (yielded) return;
-      chargeControl(0); yielded = true; port.postMessage({ kind: 'yield' });
+      chargeControl(0); yielded = true; post({ kind: 'yield' });
     });
     vm.setProp(vm.global, 'yield_control', yieldControl); yieldControl.dispose();
     const readResult = vm.newFunction('read_result', (id, offset) => {
@@ -113,7 +181,7 @@ export async function scriptWorkerMain(): Promise<void> {
       const promise = vm.newPromise();
       const requestId = --readSequence;
       pending.set(requestId, promise);
-      port.postMessage({ kind: 'result_read', id: requestId, callId, offset: position });
+      post({ kind: 'result_read', id: requestId, callId, offset: position });
       return promise.handle;
     });
     vm.setProp(vm.global, 'read_result', readResult); readResult.dispose();
@@ -147,7 +215,7 @@ export async function scriptWorkerMain(): Promise<void> {
       if (Buffer.byteLength(nameText) + Buffer.byteLength(inputText) > data.maxTransferBytes) throw new Error('Script tool input exceeds the transfer limit.');
       const promise = vm.newPromise();
       pending.set(sequence, promise);
-      port.postMessage({ kind: 'call', id: sequence, name: nameText, input: inputText });
+      post({ kind: 'call', id: sequence, name: nameText, input: inputText });
       return promise.handle;
     });
     vm.setProp(vm.global, '__hostCall', call); call.dispose();
@@ -186,22 +254,53 @@ export async function scriptWorkerMain(): Promise<void> {
         globalThis[name] = tools[name];
       }
     })();`)).dispose();
-    port.on('message', (message: { id: number; result: string }) => {
-      const promise = pending.get(message.id);
-      if (closed || !promise) return;
-      pending.delete(message.id);
-      try {
-        runGuest(() => {
-          const value = vm.unwrapResult(vm.evalCode(`JSON.parse(${JSON.stringify(message.result)})`));
-          promise.resolve(value); value.dispose(); promise.dispose(); drain();
-        });
-      } catch (error) { promise.dispose(); finish({ kind: 'failed', error: String(error) }); }
-    });
-    // Notify host that worker bootstrap & QuickJS initialization finished before guest execution starts.
-    port.postMessage({ kind: 'ready' });
+
+    // Notify host that worker bootstrap & QuickJS context setup finished before guest execution starts.
+    post({ kind: 'ready' });
     runGuest(() => {
       evaluation = vm.unwrapResult(vm.evalCode(`(async () => JSON.stringify({value: await (async () => {\n${data.code}\n})()}))()`));
       drain();
     });
   } catch (error) { finish({ kind: 'failed', error: String(error) }); }
+
+  // If guest code completed synchronously (no pending host calls), do not hand
+  // back a dead handle that would block the next reused cell on this worker.
+  return closed ? undefined : handle;
+}
+
+/** Trusted Worker entry. Guest source is only evaluated by QuickJS, never by Node. */
+export async function scriptWorkerMain(): Promise<void> {
+  const port = parentPort!;
+  const initData = workerData as ({ readonly reusable?: boolean } & Partial<ScriptWorkerCellPayload>);
+  // The library's PromisedDefault contract handles both Node CJS wrapping and bundled imports.
+  const module = await newQuickJSWASMModuleFromVariant(Promise.resolve(variantImport));
+
+  if (initData.reusable === true) {
+    let active: ActiveCellHandle | undefined;
+    port.on('message', (message: HostRunCellMessage | HostToolResultMessage) => {
+      if (message.kind === 'run_cell') {
+        if (active) {
+          port.postMessage({ kind: 'failed', runSeq: message.runSeq, error: 'Script worker received overlapping cell.', clean: false });
+          port.close();
+          return;
+        }
+        active = startCellExecution(module, port, message.data, message.runSeq, true, () => {
+          active = undefined;
+        });
+        return;
+      }
+      if (active && (message.runSeq === undefined || message.runSeq === active.runSeq)) {
+        active.onToolResult(message.id, message.result);
+      }
+    });
+    return;
+  }
+
+  let active: ActiveCellHandle | undefined;
+  port.on('message', (message: HostToolResultMessage) => {
+    active?.onToolResult(message.id, message.result);
+  });
+  active = startCellExecution(module, port, initData as ScriptWorkerCellPayload, undefined, false, () => {
+    active = undefined;
+  });
 }

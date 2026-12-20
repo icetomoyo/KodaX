@@ -203,7 +203,7 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     const { home, workspace, provider } = await setupHostWorkspace(providerName, { supportsEphemeralSuffix: true });
     const { client } = await openConnectedHost(home, providerName, 'feature-345-ephemeral-e2e');
 
-    expect(client.handshake.revision).toBe(10);
+    expect(client.handshake.revision).toBe(11);
 
     // 1. Session policy MUST reject prompt.ephemeral on session.create.
     await expect(client.call('session.create', {

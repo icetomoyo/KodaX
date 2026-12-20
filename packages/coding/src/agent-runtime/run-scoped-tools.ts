@@ -131,12 +131,21 @@ export async function executeRunScopedTool(
     const admitted = await admitRunToolImages(ctx, definition.name, result);
     return {
       content: renderRunScopedContent(ctx, definition, admitted),
+      ...(result.isError === true ? { isError: true } : {}),
       ...(result.endRun ? { endRun: result.endRun } : {}),
       ...(result.handoff ? { handoff: result.handoff } : {}),
+      ...(result.haltSerialScope === true ? { haltSerialScope: true } : {}),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { content: `[Tool Error] ${definition.name}: ${message}` };
+    const code = error && typeof error === 'object' && 'code' in error
+      ? (error as { readonly code?: unknown }).code
+      : undefined;
+    return {
+      content: `[Tool Error] ${definition.name}: ${message}`,
+      isError: true,
+      ...(code === 'host_tool_unknown' ? { metadata: { outcomeUnknown: true } } : {}),
+    };
   }
 }
 

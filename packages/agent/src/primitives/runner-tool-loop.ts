@@ -191,6 +191,11 @@ export interface RunnerToolResult {
    * batch settles, keeping gathered evidence instead of discarding the turn.
    */
   readonly wrapUpRun?: RunnerWrapUpSignal;
+  /**
+   * When `true` alongside `isError: true` on a tool with `resolveSerialScope`,
+   * halts remaining calls in the same serial scope for this tool batch.
+   */
+  readonly haltSerialScope?: boolean;
 }
 
 /** Complete settled batch presented once before the tool_result message. */
@@ -213,6 +218,8 @@ export type RunnerToolResultBatchTransform = (
 export interface RunnableTool extends AgentTool {
   /** Dynamic bridges retain the concrete target's serial execution requirement. */
   readonly requiresSerialExecution?: (input: Record<string, unknown>) => boolean;
+  /** Optional stateful resource isolation key resolver (kept as a function so it is never serialized on the wire). */
+  readonly resolveSerialScope?: (input: Record<string, unknown>) => string | undefined;
   readonly execute: (
     input: Record<string, unknown>,
     ctx: RunnerToolContext,
@@ -232,6 +239,21 @@ export function requiresSerialToolExecution(agent: Agent, call: RunnerToolCall):
   if (call.name === 'bash') return true;
   const tool = agent.tools?.find(candidate => candidate.name === call.name);
   return tool !== undefined && isRunnableTool(tool) && tool.requiresSerialExecution?.(call.input) === true;
+}
+
+export function resolveToolSerialScope(agent: Agent, call: RunnerToolCall): string | undefined {
+  const tool = agent.tools?.find(candidate => candidate.name === call.name);
+  return tool !== undefined && isRunnableTool(tool) ? tool.resolveSerialScope?.(call.input) : undefined;
+}
+
+export function formatRunnerSerialScopeHaltedMessage(
+  name: string,
+  serialScope: string,
+  causeTool: string,
+  reason: 'outcome_unknown' | 'scope_invalidated',
+): string {
+  const detail = reason === 'outcome_unknown' ? 'unknown side-effect outcome' : 'scope-invalidating error';
+  return `[Tool Error] SERIAL_SCOPE_HALTED: tool "${name}" in serial scope "${serialScope}" was not run because earlier call "${causeTool}" ended with ${detail}. Inspect settled calls and re-observe state before retrying.`;
 }
 
 /**

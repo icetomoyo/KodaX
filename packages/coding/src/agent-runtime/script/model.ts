@@ -1,4 +1,10 @@
 import { staticText } from '../../prompts/static-text.js';
+import {
+  hasAnyToolName,
+  LOCAL_WORKSPACE_TOOL_NAMES,
+  SCRIPT_RETRIEVAL_TOOL_NAMES,
+  SHELL_TOOL_NAMES,
+} from '../../prompts/tool-capabilities.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isRunnableTool, type Agent, type RunnableTool } from '@kodax-ai/agent';
 import { resolveToolBridgeTarget, TOOL_CALL_NAME } from '../../tools/tool-bridge.js';
@@ -7,6 +13,9 @@ import type { KodaXToolExecutionContext } from '../../types.js';
 import { markRegistryManagedAgent } from '../../tools/model-tool-definition.js';
 import { validateScriptCell, type ScriptCellResult } from './cell.js';
 import { createScriptModelSession, type ScriptModelRun, type ScriptObservation } from './model-session.js';
+import { renderScriptToolSignatures, type ScriptSignatureLeaf } from './ts-schema.js';
+
+export type ScriptModelLeafDefinition = ScriptSignatureLeaf;
 
 export const SCRIPT_TOOL_NAME = 'script_exec';
 /** The Script entry and its companions; their leaf calls carry the tool gates, not the entries. */
@@ -16,67 +25,14 @@ export const SCRIPT_MODEL_LIMITS = { timeoutMs: 60_000, memoryBytes: 32 * 1024 *
   maxCalls: 64, maxTransferBytes: 1024 * 1024 };
 interface ScriptModelContracts {
   readonly entry: KodaXToolDefinition;
-  readonly leaves: readonly KodaXToolDefinition[];
+  readonly leaves: readonly ScriptModelLeafDefinition[];
   readonly foldBash?: boolean;
 }
 const scriptContracts = new WeakMap<Agent, ScriptModelContracts>();
 const scriptSessions = new WeakMap<Agent, ReturnType<typeof createScriptModelSession>>();
 
-interface JsonSchemaNode {
-  readonly type?: string | readonly string[];
-  readonly properties?: Readonly<Record<string, JsonSchemaNode>>;
-  readonly required?: readonly string[];
-  readonly items?: JsonSchemaNode;
-  readonly enum?: readonly unknown[];
-  readonly const?: unknown;
-  readonly anyOf?: readonly JsonSchemaNode[];
-  readonly oneOf?: readonly JsonSchemaNode[];
-  readonly description?: string;
-  readonly minimum?: number;
-  readonly maximum?: number;
-  readonly minItems?: number;
-  readonly maxItems?: number;
-  readonly default?: unknown;
-}
-
-const TS_IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
-const SCRIPT_LEAF_TYPE = 'type Leaf = { isError: boolean; text(): string; json(): unknown; content: string; sourceContent?: string | unknown[]; data?: { kind: "json"; value: unknown } | { kind: "text"; text: string; lineCount: number; complete: boolean; next?: object }; metadata?: object }\n'
+const SCRIPT_LEAF_TYPE = 'type Leaf<T = unknown> = { isError: boolean; text(): string; json(): T; content: string; sourceContent?: string | unknown[]; data?: { kind: "json"; value: T } | { kind: "text"; text: string; lineCount: number; complete: boolean; next?: object }; metadata?: object }\n'
   + '  | { result_ref: { callId: number }; isError: boolean };';
-
-function schemaDoc(schema: JsonSchemaNode): string {
-  const bounds = [
-    schema.minimum !== undefined ? `min ${schema.minimum}` : '',
-    schema.maximum !== undefined ? `max ${schema.maximum}` : '',
-    schema.minItems !== undefined ? `${schema.minItems}+ items` : '',
-    schema.maxItems !== undefined ? `at most ${schema.maxItems} items` : '',
-    schema.default !== undefined ? `default ${JSON.stringify(schema.default)}` : '',
-  ].filter(Boolean).join(', ');
-  const text = [schema.description, bounds && `(${bounds})`].filter(Boolean).join(' ');
-  return text ? `/** ${text.replace(/\*\//g, '* /')} */ ` : '';
-}
-
-function schemaToTsType(schema: JsonSchemaNode | undefined): string {
-  if (!schema || typeof schema !== 'object') return 'unknown';
-  if (schema.const !== undefined) return JSON.stringify(schema.const);
-  if (schema.enum) return schema.enum.map(value => JSON.stringify(value)).join(' | ');
-  const union = schema.anyOf ?? schema.oneOf;
-  if (union) return union.map(schemaToTsType).join(' | ');
-  const types = Array.isArray(schema.type) ? schema.type : [schema.type ?? (schema.properties ? 'object' : undefined)];
-  return types.map(type => {
-    switch (type) {
-      case 'string': case 'boolean': case 'null': return type;
-      case 'number': case 'integer': return 'number';
-      case 'array': return `Array<${schemaToTsType(schema.items)}>`;
-      case 'object': {
-        const required = new Set(schema.required ?? []);
-        const fields = Object.entries(schema.properties ?? {}).map(([key, value]) =>
-          `${schemaDoc(value)}${TS_IDENTIFIER.test(key) ? key : JSON.stringify(key)}${required.has(key) ? '' : '?'}: ${schemaToTsType(value)}`);
-        return fields.length ? `{ ${fields.join('; ')} }` : 'Record<string, unknown>';
-      }
-      default: return 'unknown';
-    }
-  }).join(' | ');
-}
 
 export async function closeScriptModelSession(agent: Agent): Promise<void> {
   const session = scriptSessions.get(agent);
@@ -85,19 +41,48 @@ export async function closeScriptModelSession(agent: Agent): Promise<void> {
   finally { scriptSessions.delete(agent); }
 }
 
+function isParallelReadonlyLeaf(tool: ScriptModelLeafDefinition): boolean {
+  return (tool.sideEffect === undefined || tool.sideEffect === 'readonly')
+    && !tool.serialScope
+    && !tool.requiresSerialExecution;
+}
+
+function buildScriptDescriptionProse(leaves: readonly ScriptModelLeafDefinition[]): string {
+  const leafNames = leaves.map((tool) => tool.name);
+  const hasParallelReadonly = leaves.some(isParallelReadonlyLeaf);
+  const distinctScopes = new Set(leaves.flatMap((tool) => (tool.serialScope ? [tool.serialScope] : [])));
+  const concurrencyKey = distinctScopes.size >= 2
+    ? (hasParallelReadonly ? 'script.description.concurrency.mixed' : 'script.description.concurrency.scoped')
+    : (hasParallelReadonly ? 'script.description.concurrency.parallel' : 'script.description.concurrency.serial');
+  const hasRetrievalTools = hasAnyToolName(leafNames, SCRIPT_RETRIEVAL_TOOL_NAMES);
+  const hasBash = hasAnyToolName(leafNames, SHELL_TOOL_NAMES);
+  const hasWorkspaceTools = hasAnyToolName(leafNames, LOCAL_WORKSPACE_TOOL_NAMES);
+  const nativeSuffix = hasBash && hasWorkspaceTools
+    ? ' Foreground shell only; agent control tools and undo run natively.'
+    : hasBash
+      ? ' Foreground shell only.'
+      : hasWorkspaceTools
+        ? ' Agent control tools and undo run natively.'
+        : '';
+  return [
+    staticText('script.description.intro'),
+    staticText('script.description.reading'),
+    staticText(concurrencyKey),
+    staticText(hasRetrievalTools ? 'script.description.store.retrieval' : 'script.description.store.compact'),
+    `${staticText('script.description.safety.base')}${nativeSuffix}`,
+  ].join('\n');
+}
+
 /**
  * Structured contracts are serialized once as concise TypeScript signatures,
  * never recovered by parsing generated teaching.
  */
-export function buildScriptModelDescription(leaves: readonly KodaXToolDefinition[]): string {
-  const head = `${staticText('script.description')}\n`
+export function buildScriptModelDescription(leaves: readonly ScriptModelLeafDefinition[]): string {
+  const head = `${buildScriptDescriptionProse(leaves)}\n`
     + `Limits: ${SCRIPT_MODEL_LIMITS.timeoutMs / 1000}s guest deadline (admitted host calls run under their own timeout), ${SCRIPT_MODEL_LIMITS.maxCalls} attempted calls, ${SCRIPT_MODEL_LIMITS.memoryBytes / 1024 / 1024}MiB VM memory, ${SCRIPT_MODEL_LIMITS.maxTransferBytes / 1024 / 1024}MiB per transfer.\n`;
-  const contracts = leaves.map(tool => {
-    const effect = (tool as { sideEffect?: string }).sideEffect;
-    const note = [tool.description, effect && effect !== 'readonly' ? `Side effect: ${effect}.` : ''].filter(Boolean).join(' ');
-    return `/** ${note.replace(/\*\//g, '* /')} */\ntools[${JSON.stringify(tool.name)}](input: ${schemaToTsType(tool.input_schema as JsonSchemaNode)}): Promise<Leaf>`;
-  }).join('\n');
-  return `${head}Callable tools (TypeScript signatures; each call resolves to a Leaf):\n${SCRIPT_LEAF_TYPE}\n${contracts}`;
+  const { typeDecls, signatures } = renderScriptToolSignatures(leaves);
+  const body = [SCRIPT_LEAF_TYPE, ...typeDecls, ...signatures].join('\n');
+  return `${head}Callable tools (TypeScript signatures; each call resolves to a Leaf):\n${body}`;
 }
 
 /** Read-only callable leaf definitions bound to a Script-wrapped Agent. */
@@ -159,10 +144,14 @@ function presentCell(cell: ScriptCellResult | ScriptObservation, wrapUpReason?: 
 
 /** Only changes the model presentation. Native execution and AMA capability teaching remain intact. */
 export function withScriptModelTool(agent: Agent, context: KodaXToolExecutionContext,
-  leaves: readonly KodaXToolDefinition[], run: ScriptModelRun,
+  leaves: readonly ScriptModelLeafDefinition[], run: ScriptModelRun,
   readReceipt: (cellId: string, callId: number, offset?: number) => unknown): Agent {
   if (agent.tools?.some(tool => SCRIPT_MODEL_TOOL_NAMES.includes(tool.name))) throw new Error('Script entry conflicts with a host tool.');
-  const contracts = Object.freeze(leaves.map(tool => ({ ...tool, input_schema: structuredClone(tool.input_schema) })));
+  const contracts = Object.freeze(leaves.map(tool => ({
+    ...tool,
+    input_schema: structuredClone(tool.input_schema),
+    ...(tool.outputSchema !== undefined ? { outputSchema: structuredClone(tool.outputSchema) } : {}),
+  })));
   let closed = false;
   const described = Object.freeze(contracts.map(tool => tool.name));
   const session = createScriptModelSession((code, caller, scope) => run(code, caller, { ...scope, callableToolNames: described }));
@@ -264,7 +253,11 @@ export function projectScriptModelTools<T extends KodaXToolDefinition>(agent: Ag
 export function withScriptModeGuidance(agent: Agent, tools: readonly KodaXToolDefinition[], system: string): string {
   const bound = getScriptModelContracts(agent, tools);
   if (!bound) return system;
-  const section = ['SCRIPT MODE', staticText('script.mode-guidance.cells')].join('\n');
+  const leafNames = bound.leaves.map((tool) => tool.name);
+  const hasRetrievalOrWorkspace = hasAnyToolName(leafNames, SCRIPT_RETRIEVAL_TOOL_NAMES)
+    || hasAnyToolName(leafNames, LOCAL_WORKSPACE_TOOL_NAMES);
+  const guidance = staticText(hasRetrievalOrWorkspace ? 'script.mode-guidance.cells' : 'script.mode-guidance.cells.compact');
+  const section = ['SCRIPT MODE', guidance].join('\n');
   return `${system}\n\n${section}`;
 }
 

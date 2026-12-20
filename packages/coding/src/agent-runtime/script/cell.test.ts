@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolveScriptWorkerUrl, runScriptCell } from './cell.js';
+import { createScriptWorkerSlot, resolveScriptWorkerUrl, runScriptCell } from './cell.js';
 
 const limits = { timeoutMs: 3_000, memoryBytes: 16 * 1024 * 1024, maxCalls: 8, maxTransferBytes: 128 * 1024 };
 
@@ -612,4 +612,202 @@ it('bounds cancellation even when an admitted leaf ignores abort', async () => {
   expect(result.pendingCalls).toHaveLength(1);
   release();
   expect(result.receipts).toHaveLength(0);
+});
+
+it('reuses a warm ScriptWorkerSlot across cells while preserving strict per-cell VM isolation and fail-closed teardown', async () => {
+  const slot = createScriptWorkerSlot();
+  const acquiredWorkers = new Set<object>();
+  const instrumentedSlot = {
+    acquire() {
+      const lease = slot.acquire();
+      acquiredWorkers.add(lease.worker);
+      return lease;
+    },
+    release: (worker: Parameters<typeof slot.release>[0], reusable: boolean) => slot.release(worker, reusable),
+    close: () => slot.close(),
+  };
+
+  try {
+    const storedValues = new Map<string, string>();
+    // Cell 1: mutates globalThis and Object.prototype, uses store().
+    const c1 = await runScriptCell({
+      limits,
+      workerSlot: instrumentedSlot,
+      toolNames: ['ping'],
+      storedValues,
+      onStore: (k, v) => { if (v === undefined) storedValues.delete(k); else storedValues.set(k, v); },
+      bindings: { secret: 'cell1-only' },
+      code: `globalThis.__leaked = 123; Object.prototype.__polluted = true; store('k', { n: 1 }); return (await tools.ping({})).content;`,
+      invoke: async () => ({ content: 'pong1' }),
+    });
+    expect(c1.status, c1.error).toBe('completed');
+    expect(c1.value).toBe('pong1');
+
+    // Cell 2: reuses the SAME worker thread, but sees a completely fresh QuickJS runtime/context.
+    const c2 = await runScriptCell({
+      limits,
+      workerSlot: instrumentedSlot,
+      toolNames: ['other'],
+      storedValues,
+      code: `return {
+        leaked: typeof globalThis.__leaked,
+        polluted: ({}).__polluted ?? null,
+        bindings: typeof globalThis.bindings,
+        hasPing: 'ping' in tools,
+        loaded: load('k'),
+        other: (await tools.other({})).content,
+      };`,
+      invoke: async () => ({ content: 'ok2' }),
+    });
+    expect(c2.status, c2.error).toBe('completed');
+    expect(c2.value).toEqual({
+      leaked: 'undefined',
+      polluted: null,
+      bindings: 'undefined',
+      hasPing: false,
+      loaded: { n: 1 },
+      other: 'ok2',
+    });
+    expect(acquiredWorkers.size).toBe(1);
+
+    // Cell 3: infinite loop times out -> Worker must be hard-terminated and NOT reused.
+    const c3 = await runScriptCell({
+      limits: { ...limits, timeoutMs: 200 },
+      workerSlot: instrumentedSlot,
+      toolNames: [],
+      code: 'while (true) {}',
+      invoke: vi.fn(),
+    });
+    expect(c3.status).toBe('timed_out');
+
+    // Cell 4: acquires a brand-new Worker after timeout and succeeds cleanly.
+    const c4 = await runScriptCell({
+      limits,
+      workerSlot: instrumentedSlot,
+      toolNames: ['ping'],
+      code: 'return (await tools.ping({})).content;',
+      invoke: async () => ({ content: 'fresh-after-timeout' }),
+    });
+    expect(c4.status, c4.error).toBe('completed');
+    expect(c4.value).toBe('fresh-after-timeout');
+    expect(acquiredWorkers.size).toBe(2);
+  } finally {
+    await slot.close();
+  }
+});
+
+it('reuses a warm ScriptWorkerSlot across synchronous pure-compute, store/load, and async tool cells', async () => {
+  const slot = createScriptWorkerSlot();
+  const acquiredWorkers = new Set<object>();
+  const instrumentedSlot = {
+    acquire() {
+      const lease = slot.acquire();
+      acquiredWorkers.add(lease.worker);
+      return lease;
+    },
+    release: (worker: Parameters<typeof slot.release>[0], reusable: boolean) => slot.release(worker, reusable),
+    close: () => slot.close(),
+  };
+  try {
+    const storedValues = new Map<string, string>();
+    const onStore = (k: string, v: string | undefined) => {
+      if (v === undefined) storedValues.delete(k);
+      else storedValues.set(k, v);
+    };
+    const c1 = await runScriptCell({
+      limits,
+      workerSlot: instrumentedSlot,
+      toolNames: ['ping'],
+      storedValues,
+      onStore,
+      code: 'return 1;',
+      invoke: async () => ({ content: 'unused' }),
+    });
+    expect(c1.status, c1.error).toBe('completed');
+    expect(c1.value).toBe(1);
+
+    const c2 = await runScriptCell({
+      limits,
+      workerSlot: instrumentedSlot,
+      toolNames: ['ping'],
+      storedValues,
+      onStore,
+      code: 'store("sum", 41 + 1); return load("sum");',
+      invoke: async () => ({ content: 'unused' }),
+    });
+    expect(c2.status, c2.error).toBe('completed');
+    expect(c2.value).toBe(42);
+
+    const c3 = await runScriptCell({
+      limits,
+      workerSlot: instrumentedSlot,
+      toolNames: ['ping'],
+      storedValues,
+      onStore,
+      code: 'return `${load("sum")}:${(await tools.ping({})).content}`;',
+      invoke: async () => ({ content: 'pong' }),
+    });
+    expect(c3.status, c3.error).toBe('completed');
+    expect(c3.value).toBe('42:pong');
+
+    const c4 = await runScriptCell({
+      limits,
+      workerSlot: instrumentedSlot,
+      toolNames: ['ping'],
+      storedValues,
+      onStore,
+      code: 'return load("sum") * 2;',
+      invoke: async () => ({ content: 'unused' }),
+    });
+    expect(c4.status, c4.error).toBe('completed');
+    expect(c4.value).toBe(84);
+    expect(acquiredWorkers.size).toBe(1);
+  } finally {
+    await slot.close();
+  }
+});
+
+it('achieves <= 50ms P50 warm per-cell overhead across 20 single-leaf and multi-leaf calls', async () => {
+  const slot = createScriptWorkerSlot();
+  try {
+    const invoke = async (_name: string, input: Record<string, unknown>) => {
+      const delayMs = Number(input.delayMs ?? 0);
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return { content: JSON.stringify({ ok: true, delayMs }) };
+    };
+    // Warm up slot (cell 0 pays one-time Worker + WASM init).
+    const warmup = await runScriptCell({
+      limits,
+      workerSlot: slot,
+      toolNames: ['mock'],
+      code: 'return (await tools.mock({ delayMs: 0 })).json().ok;',
+      invoke,
+    });
+    expect(warmup.status, warmup.error).toBe('completed');
+
+    const overheads: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      let leafMs = 0;
+      const timedInvoke = async (name: string, input: Record<string, unknown>) => {
+        const tLeaf = performance.now();
+        const res = await invoke(name, input);
+        leafMs += performance.now() - tLeaf;
+        return res;
+      };
+      const code = i % 2 === 0
+        ? 'return (await tools.mock({ delayMs: 0 })).json().ok;'
+        : 'const a = await tools.mock({ delayMs: 5 }); const b = await tools.mock({ delayMs: 0 }); return a.json().ok && b.json().ok;';
+      const tStart = performance.now();
+      const cell = await runScriptCell({ limits, workerSlot: slot, toolNames: ['mock'], code, invoke: timedInvoke });
+      const elapsed = performance.now() - tStart;
+      expect(cell.status, cell.error).toBe('completed');
+      expect(cell.value).toBe(true);
+      overheads.push(Math.max(0, elapsed - leafMs));
+    }
+    overheads.sort((a, b) => a - b);
+    const p50 = overheads[Math.floor(overheads.length / 2)]!;
+    expect(p50).toBeLessThanOrEqual(50);
+  } finally {
+    await slot.close();
+  }
 });

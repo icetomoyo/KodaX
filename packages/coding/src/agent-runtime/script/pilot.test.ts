@@ -431,3 +431,230 @@ it('omits background-only bash monitor in script pilot and rejects monitor: true
   expect(result.receipts[0]?.result.isError).toBe(true);
   expect(String(result.receipts[0]?.result.content)).toContain('Script pilot supports foreground shell commands only.');
 });
+
+it('validates nested host tool inputs with exact field paths before dispatch and fails open on $ref', async () => {
+  const executeCapability = vi.fn(async () => ({
+    kind: 'tool' as const,
+    content: 'ok',
+    structuredContent: { accepted: true },
+  }));
+  const definitions = [
+    {
+      name: 'ui_batch',
+      description: 'Run UI steps.',
+      capabilityId: 'host:lease-1:ui_batch',
+      sideEffect: 'mutates-network' as const,
+      planModeAllowed: false,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          steps: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: { selector: { type: 'string' } },
+              required: ['selector'],
+            },
+          },
+        },
+        required: ['steps'],
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { accepted: { type: 'boolean' } },
+        required: ['accepted'],
+      },
+    },
+    {
+      name: 'advanced_ref_tool',
+      description: 'Uses $ref.',
+      capabilityId: 'host:lease-1:advanced_ref_tool',
+      sideEffect: 'readonly' as const,
+      planModeAllowed: true,
+      inputSchema: {
+        type: 'object',
+        properties: { payload: { $ref: '#/$defs/Any' } },
+        required: ['payload'],
+      },
+    },
+  ];
+  const budget = { totalBudget: 6, spentBudget: 0, currentHarness: 'H0_DIRECT' as const };
+  const ctx = {
+    backups: new Map(),
+    extensionRuntime: { listRunTools: () => definitions, executeCapability },
+  } as unknown as KodaXToolExecutionContext;
+  const activeToolNames = definitions.map((d) => d.name);
+  const pilot = createScriptPilot({
+    ctx,
+    activeToolNames,
+    events: { beforeToolExecute: async () => true },
+    runtimeSessionState: buildRuntimeSessionState({ activeTools: activeToolNames, modelSelection: {} }),
+  }, budget);
+
+  // Confirm pilot.tools carries outputSchema and sideEffect for buildScriptModelDescription.
+  expect(pilot.tools.find((t) => t.name === 'ui_batch')?.outputSchema).toEqual(definitions[0]!.outputSchema);
+  expect(pilot.tools.find((t) => t.name === 'ui_batch')?.sideEffect).toBe('mutates-network');
+
+  const cell = await pilot.run(
+    `const bad = await tools.ui_batch({ steps: [{ selector: 42 }] });
+     const ok = await tools.advanced_ref_tool({ payload: { custom: true } });
+     return { badErr: bad.isError, badText: bad.text(), okJson: ok.json() };`,
+    { timeoutMs: 5000, memoryBytes: 32 * 1024 * 1024, maxCalls: 4, maxTransferBytes: 64 * 1024 },
+  );
+  expect(cell.status, cell.error).toBe('completed');
+  expect(cell.value).toMatchObject({
+    badErr: true,
+    badText: expect.stringContaining('steps[0].selector: expected string, got number'),
+    okJson: { accepted: true },
+  });
+  expect(executeCapability).toHaveBeenCalledTimes(1);
+  expect(budget.spentBudget).toBe(1);
+});
+
+it('serializes same-serialScope tools in Promise.all (including readonly) while allowing distinct scopes concurrently', async () => {
+  const timeline: Array<{ name: string; start: number; end: number }> = [];
+  const t0 = performance.now();
+  const executeCapability = vi.fn(async (_provider: string, capabilityId: string) => {
+    const toolName = capabilityId.split(':').at(-1)!;
+    const start = performance.now() - t0;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const end = performance.now() - t0;
+    timeline.push({ name: toolName, start, end });
+    return { kind: 'tool' as const, content: `${toolName}:ok`, structuredContent: { tool: toolName } };
+  });
+  const definitions = [
+    { name: 'desktop_read', description: 'Read desktop.', capabilityId: 'host:l1:desktop_read', sideEffect: 'readonly' as const, planModeAllowed: true, serialScope: 'desktop', inputSchema: { type: 'object', properties: {} } },
+    { name: 'desktop_click', description: 'Click desktop.', capabilityId: 'host:l1:desktop_click', sideEffect: 'mutates-network' as const, planModeAllowed: false, serialScope: 'desktop', inputSchema: { type: 'object', properties: {} } },
+    { name: 'desktop_verify', description: 'Verify desktop.', capabilityId: 'host:l1:desktop_verify', sideEffect: 'readonly' as const, planModeAllowed: true, serialScope: 'desktop', inputSchema: { type: 'object', properties: {} } },
+    { name: 'db_query', description: 'Query DB.', capabilityId: 'host:l1:db_query', sideEffect: 'readonly' as const, planModeAllowed: true, serialScope: 'db', inputSchema: { type: 'object', properties: {} } },
+  ];
+  const ctx = {
+    backups: new Map(),
+    extensionRuntime: { listRunTools: () => definitions, executeCapability },
+  } as unknown as KodaXToolExecutionContext;
+  const activeToolNames = definitions.map((d) => d.name);
+  const pilot = createScriptPilot({
+    ctx,
+    activeToolNames,
+    events: { beforeToolExecute: async () => true },
+    runtimeSessionState: buildRuntimeSessionState({ activeTools: activeToolNames, modelSelection: {} }),
+  }, { totalBudget: 8, spentBudget: 0, currentHarness: 'H0_DIRECT' as const });
+
+  const cell = await pilot.run(
+    `const results = await Promise.all([
+       tools.desktop_read({}),
+       tools.desktop_click({}),
+       tools.desktop_verify({}),
+       tools.db_query({}),
+     ]);
+     return results.map(r => r.json().tool);`,
+    { timeoutMs: 5000, memoryBytes: 32 * 1024 * 1024, maxCalls: 8, maxTransferBytes: 64 * 1024 },
+  );
+  expect(cell.status, cell.error).toBe('completed');
+  expect(cell.value).toEqual(['desktop_read', 'desktop_click', 'desktop_verify', 'db_query']);
+
+  const desktopEvents = timeline.filter((e) => e.name.startsWith('desktop_'));
+  expect(desktopEvents.map((e) => e.name)).toEqual(['desktop_read', 'desktop_click', 'desktop_verify']);
+  // Strict non-overlapping intervals within 'desktop' scope:
+  expect(desktopEvents[1]!.start).toBeGreaterThanOrEqual(desktopEvents[0]!.end - 1);
+  expect(desktopEvents[2]!.start).toBeGreaterThanOrEqual(desktopEvents[1]!.end - 1);
+
+  // 'db_query' ran concurrently with 'desktop_read' (started before desktop_verify finished).
+  const dbEvent = timeline.find((e) => e.name === 'db_query')!;
+  expect(dbEvent.start).toBeLessThan(desktopEvents[2]!.start);
+});
+
+it('halts remaining same-serialScope calls on haltSerialScope or host_tool_unknown while preserving normal isError fallback', async () => {
+  const mode = { kind: 'halt' as 'halt' | 'unknown' | 'ordinary' };
+  const executeCapability = vi.fn(async (_provider: string, capabilityId: string) => {
+    const toolName = capabilityId.split(':').at(-1)!;
+    if (toolName === 'step1') {
+      if (mode.kind === 'unknown') {
+        throw Object.assign(new Error('Client disconnected; side-effect outcome is unknown.'), { code: 'host_tool_unknown' });
+      }
+      if (mode.kind === 'halt') {
+        return { kind: 'tool' as const, content: 'Target window closed unexpectedly.', isError: true, haltSerialScope: true };
+      }
+      return { kind: 'tool' as const, content: 'Primary selector not found.', isError: true };
+    }
+    return { kind: 'tool' as const, content: `${toolName}:ok`, structuredContent: { ok: toolName } };
+  });
+  const definitions = [
+    { name: 'step1', description: 'Step 1.', capabilityId: 'host:l1:step1', sideEffect: 'mutates-network' as const, planModeAllowed: false, serialScope: 'desktop', inputSchema: { type: 'object', properties: {} } },
+    { name: 'step2', description: 'Step 2.', capabilityId: 'host:l1:step2', sideEffect: 'mutates-network' as const, planModeAllowed: false, serialScope: 'desktop', inputSchema: { type: 'object', properties: {} } },
+    { name: 'step3', description: 'Step 3.', capabilityId: 'host:l1:step3', sideEffect: 'readonly' as const, planModeAllowed: true, serialScope: 'desktop', inputSchema: { type: 'object', properties: {} } },
+    { name: 'other_scope', description: 'Other.', capabilityId: 'host:l1:other_scope', sideEffect: 'mutates-network' as const, planModeAllowed: false, serialScope: 'crm', inputSchema: { type: 'object', properties: {} } },
+  ];
+  const makePilot = () => {
+    const budget = { totalBudget: 8, spentBudget: 0, currentHarness: 'H0_DIRECT' as const };
+    const ctx = {
+      backups: new Map(),
+      extensionRuntime: { listRunTools: () => definitions, executeCapability },
+    } as unknown as KodaXToolExecutionContext;
+    const activeToolNames = definitions.map((d) => d.name);
+    return {
+      budget,
+      pilot: createScriptPilot({
+        ctx,
+        activeToolNames,
+        events: { beforeToolExecute: async () => true },
+        runtimeSessionState: buildRuntimeSessionState({ activeTools: activeToolNames, modelSelection: {} }),
+      }, budget),
+    };
+  };
+
+  // Case 1: haltSerialScope: true halts step2 & step3 without invoking handler, while other_scope still runs.
+  mode.kind = 'halt';
+  executeCapability.mockClear();
+  const c1 = makePilot();
+  const res1 = await c1.pilot.run(
+    `const [a, b, c, d] = await Promise.all([tools.step1({}), tools.step2({}), tools.step3({}), tools.other_scope({})]);
+     return { aErr: a.isError, bText: b.text(), cText: c.text(), dOk: d.json().ok };`,
+    { timeoutMs: 5000, memoryBytes: 32 * 1024 * 1024, maxCalls: 8, maxTransferBytes: 64 * 1024 },
+  );
+  expect(res1.status, res1.error).toBe('completed');
+  expect(res1.value).toMatchObject({
+    aErr: true,
+    bText: expect.stringContaining('SERIAL_SCOPE_HALTED'),
+    cText: expect.stringContaining('SERIAL_SCOPE_HALTED'),
+    dOk: 'other_scope',
+  });
+  expect(executeCapability).toHaveBeenCalledTimes(2); // step1 + other_scope only
+  expect(c1.budget.spentBudget).toBe(2);
+
+  // Case 2: host_tool_unknown automatically triggers outcomeUnknown and halts step2 & step3.
+  mode.kind = 'unknown';
+  executeCapability.mockClear();
+  const c2 = makePilot();
+  const res2 = await c2.pilot.run(
+    `const a = await tools.step1({});
+     const b = await tools.step2({});
+     return { aErr: a.isError, aUnknown: a.metadata?.outcomeUnknown, bText: b.text() };`,
+    { timeoutMs: 5000, memoryBytes: 32 * 1024 * 1024, maxCalls: 8, maxTransferBytes: 64 * 1024 },
+  );
+  expect(res2.status, res2.error).toBe('completed');
+  expect(res2.value).toMatchObject({
+    aErr: true,
+    aUnknown: true,
+    bText: expect.stringContaining('SERIAL_SCOPE_HALTED'),
+  });
+  expect(res2.value).toMatchObject({ bText: expect.stringContaining('unknown side-effect outcome') });
+  expect(executeCapability).toHaveBeenCalledTimes(1);
+
+  // Case 3: ordinary isError (without haltSerialScope) does NOT poison the scope, so fallback succeeds.
+  mode.kind = 'ordinary';
+  executeCapability.mockClear();
+  const c3 = makePilot();
+  const res3 = await c3.pilot.run(
+    `const first = await tools.step1({});
+     if (first.isError) {
+       const fallback = await tools.step2({});
+       return { recovered: fallback.json().ok };
+     }
+     return { recovered: null };`,
+    { timeoutMs: 5000, memoryBytes: 32 * 1024 * 1024, maxCalls: 8, maxTransferBytes: 64 * 1024 },
+  );
+  expect(res3.status, res3.error).toBe('completed');
+  expect(res3.value).toEqual({ recovered: 'step2' });
+  expect(executeCapability).toHaveBeenCalledTimes(2);
+});

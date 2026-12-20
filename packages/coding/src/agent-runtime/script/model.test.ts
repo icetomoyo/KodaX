@@ -167,7 +167,7 @@ it('pairs each leaf TypeScript signature with its exact executable namespace pat
   const original = structuredClone(leaves);
   const description = buildScriptModelDescription(leaves);
   expect(description).toContain('Callable tools (TypeScript signatures; each call resolves to a Leaf):');
-  expect(description).toContain('text(): string; json(): unknown;');
+  expect(description).toContain('type Leaf<T = unknown> = { isError: boolean; text(): string; json(): T;');
   for (const leaf of leaves) {
     expect(description).toContain(`tools[${JSON.stringify(leaf.name)}](input: { key: string; /** (min 1) */ limit?: number }): Promise<Leaf>`);
   }
@@ -355,4 +355,94 @@ it('keeps script_wait running across guest timeoutMs for an admitted host tool a
     expect(aborted).toBe(true);
     expect(cleanedUp).toBe(true);
   } finally { await closeScriptModelSession(agent); }
+});
+
+it('renders outputSchema into Promise<Leaf<T>> with byte-stable aliases and capability-gates default script prompts', () => {
+  const statefulLeaves = [
+    {
+      name: 'desktop_click',
+      description: 'Click a desktop element.',
+      sideEffect: 'mutates-network',
+      input_schema: {
+        type: 'object' as const,
+        properties: {
+          selector: { type: 'string', description: 'Target selector' },
+          button: { enum: ['left', 'right'] },
+          modifiers: { type: 'array', items: { type: 'string' } },
+          timeoutMs: { type: 'integer', minimum: 0 },
+        },
+        required: ['selector'],
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          clicked: { type: 'boolean' },
+          focusedWindow: { type: 'string' },
+          coordinates: {
+            type: 'object',
+            properties: { x: { type: 'number' }, y: { type: 'number' } },
+            required: ['x', 'y'],
+          },
+        },
+        required: ['clicked'],
+      },
+    },
+    {
+      name: 'desktop_type',
+      description: 'Type text.',
+      sideEffect: 'mutates-network',
+      input_schema: {
+        type: 'object' as const,
+        properties: { text: { type: 'string' } },
+        required: ['text'],
+      },
+    },
+  ];
+
+  const desc1 = buildScriptModelDescription(statefulLeaves);
+  const desc2 = buildScriptModelDescription(statefulLeaves);
+  expect(desc1).toBe(desc2);
+  expect(desc1).toContain('type DesktopClickInput = {\n');
+  expect(desc1).toContain('tools["desktop_click"](input: DesktopClickInput): Promise<Leaf<');
+  expect(desc1).toContain('tools["desktop_type"](input: { text: string }): Promise<Leaf>');
+  expect(desc1).toContain('Side effect: mutates-network.');
+  // Stateful-only toolset must not encourage Promise.all, multi-page sample scraping, or mention shell/undo.
+  expect(desc1).not.toContain('Promise.all(');
+  expect(desc1).not.toContain('Unknown multi-page formats');
+  expect(desc1).not.toContain('one short sample');
+  expect(desc1).not.toContain('Foreground shell only');
+  expect(desc1).not.toContain('undo run natively');
+
+  const agent = withScriptModelTool({ name: 'worker', instructions: '', tools: statefulLeaves }, { backups: new Map() }, statefulLeaves,
+    async () => ({ status: 'completed', receipts: [], hadToolErrors: false }), noReader);
+  const menu = projectScriptModelTools(agent, agent.tools!);
+  const compactGuidance = withScriptModeGuidance(agent, menu, 'BASE');
+  expect(compactGuidance).toContain('SCRIPT MODE');
+  expect(compactGuidance).not.toContain('web_fetch');
+  expect(compactGuidance).not.toContain('one short sample');
+
+  // Full coding/retrieval toolset retains concurrency, multi-page store guidance, and shell/undo framing.
+  const codingLeaves = ['read', 'bash'].map((name) => getToolDefinition(name)!);
+  const codingDesc = buildScriptModelDescription(codingLeaves);
+  expect(codingDesc).toContain('Promise.all(');
+  expect(codingDesc).toContain('Unknown multi-page formats');
+  expect(codingDesc).toContain('Foreground shell only; agent control tools and undo run natively.');
+
+  // Multi-scope toolset with no unscoped parallel readonly tools states per-scope serialization + cross-scope concurrency accurately.
+  const multiScopeLeaves = [
+    { name: 'desktop_click', description: 'Desktop click.', sideEffect: 'mutates-network', serialScope: 'desktop', input_schema: { type: 'object' as const, properties: {} } },
+    { name: 'browser_open', description: 'Browser open.', sideEffect: 'mutates-network', serialScope: 'browser', input_schema: { type: 'object' as const, properties: {} } },
+  ];
+  const multiScopeDesc = buildScriptModelDescription(multiScopeLeaves);
+  expect(multiScopeDesc).toContain('tools sharing the same `serialScope` run sequentially in call order; independent scopes may run concurrently via `Promise.all(...)`');
+  expect(multiScopeDesc).not.toContain('tools in this session run sequentially in call order');
+
+  // Mixed toolset (ordinary readonly + >=2 distinct scopes) accurately describes both readonly and cross-scope concurrency.
+  const mixedScopeLeaves = [
+    ...multiScopeLeaves,
+    { name: 'lookup_status', description: 'Read status.', sideEffect: 'readonly', input_schema: { type: 'object' as const, properties: {} } },
+  ];
+  const mixedScopeDesc = buildScriptModelDescription(mixedScopeLeaves);
+  expect(mixedScopeDesc).toContain('use `Promise.all(...)` for independent readonly calls and independent `serialScope`s; calls sharing a `serialScope` (and unscoped mutations) run sequentially in call order');
+  expect(mixedScopeDesc).not.toContain('; mutations run in order.');
 });

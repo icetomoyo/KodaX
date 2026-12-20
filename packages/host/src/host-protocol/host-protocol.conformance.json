@@ -1,6 +1,6 @@
 {
   "protocol": "kodax/2",
-  "revision": 10,
+  "revision": 11,
   "codec": [
     {
       "name": "string id",
@@ -276,8 +276,25 @@
     },
     {
       "name": "lease.register",
-      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.register","params":{"requestId":"lease1","kind":"host_tool","tools":[{"name":"render","description":"Render a view","inputSchema":{"type":"object"},"sideEffect":"none","timeoutMs":5000}]}},
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.register","params":{"requestId":"lease1","kind":"host_tool","tools":[{"name":"render","description":"Render a view","inputSchema":{"type":"object"},"sideEffect":"none","timeoutMs":5000,"serialScope":"desktop"}]}},
       "expected": "accept"
+    },
+    {
+      "name": "lease.register serialScope rejected on rev 10",
+      "revision": 10,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.register","params":{"requestId":"lease1","kind":"host_tool","tools":[{"name":"render","description":"Render a view","inputSchema":{"type":"object"},"sideEffect":"none","serialScope":"desktop"}]}},
+      "expected": "host_tool_serial_scope_unsupported"
+    },
+    {
+      "name": "lease.complete haltSerialScope accepted on rev 11",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish_halt1","kind":"host_tool","callId":"call1","result":{"content":"window closed","isError":true,"haltSerialScope":true}}},
+      "expected": "accept"
+    },
+    {
+      "name": "lease.complete haltSerialScope rejected on rev 10",
+      "revision": 10,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"lease.complete","params":{"requestId":"finish_halt2","kind":"host_tool","callId":"call1","result":{"content":"window closed","isError":true,"haltSerialScope":true}}},
+      "expected": "host_tool_serial_scope_unsupported"
     },
     {
       "name": "lease.register strict tool",

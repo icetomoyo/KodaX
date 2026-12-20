@@ -118,7 +118,8 @@ function extractRequiredParams(
 /** The model-facing face of a tool: every registry-only field is dropped here and nowhere else. */
 function toToolDefinition(definition: LocalToolDefinition & Partial<RegisteredToolDefinition>): KodaXToolDefinition {
   const { handler: _handler, registrationId: _registrationId, requiredParams: _requiredParams, source: _source,
-    workSurface: _workSurface, scriptCallable: _scriptCallable, deferLoading: _deferLoading, ...tool } = definition;
+    workSurface: _workSurface, scriptCallable: _scriptCallable, deferLoading: _deferLoading,
+    outputSchema: _outputSchema, serialScope: _serialScope, ...tool } = definition;
   return tool;
 }
 
@@ -660,6 +661,7 @@ async function executeScopedToolStructured(
         ...(rawOutput.metadata !== undefined ? { metadata: rawOutput.metadata } : {}),
         ...(rawOutput.handoff !== undefined ? { handoff: rawOutput.handoff } : {}),
         ...(rawOutput.endRun !== undefined ? { endRun: rawOutput.endRun } : {}),
+        ...(rawOutput.haltSerialScope !== undefined ? { haltSerialScope: rawOutput.haltSerialScope } : {}),
       };
     }
     const admitted = await admitSlottedToolResultImages(rawOutput, ctx);

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 
 import { HOST_CLOSE_CODES, hostLinkEnd } from './close.js';
-import { HOST_PROTOCOL, HOST_PROTOCOL_REVISION, hostProtocolErrorFrom, parseHostRpcFrame, requireHostToolBlocks } from './codec.js';
+import { HOST_PROTOCOL, HOST_PROTOCOL_REVISION, hostProtocolErrorFrom, parseHostRpcFrame, requireHostToolBlocks, requireHostToolSerialScope } from './codec.js';
 import { SERVER_NOTIFICATIONS } from './contract.js';
 import { requireLeaseAnswer } from './lease-answer.js';
 import { HOST_METHODS, type HostMethodRegistry } from './methods.js';
@@ -22,7 +22,7 @@ const fixtures: {
     frame: object;
     responseTo?: string;
     revision?: number;
-    expected: 'accept' | 'reject' | 'answer_required' | 'host_tool_blocks_unsupported';
+    expected: 'accept' | 'reject' | 'answer_required' | 'host_tool_blocks_unsupported' | 'host_tool_serial_scope_unsupported';
   }[];
 } = JSON.parse(readFileSync(new URL('./host-protocol.conformance.json', import.meta.url), 'utf8'));
 
@@ -82,8 +82,30 @@ function verifyLeaseCompleteSample(params: unknown, { revision, expected }: (typ
     if (result.data.kind === 'host_tool' && Array.isArray(result.data.result?.content)) {
       requireHostToolBlocks(revision ?? fixtures.revision);
     }
+    if (result.data.kind === 'host_tool' && result.data.result?.haltSerialScope !== undefined) {
+      requireHostToolSerialScope(revision ?? fixtures.revision);
+    }
   };
-  if (expected === 'answer_required' || expected === 'host_tool_blocks_unsupported') {
+  if (expected === 'answer_required' || expected === 'host_tool_blocks_unsupported' || expected === 'host_tool_serial_scope_unsupported') {
+    expect(check).toThrow(expect.objectContaining({ kodaxCode: 'invalid_params', reason: expected }));
+    return;
+  }
+  check();
+  expect(expected).toBe('accept');
+}
+
+function verifyLeaseRegisterSample(params: unknown, { revision, expected }: (typeof fixtures.wireSamples)[number]) {
+  const result = HOST_METHODS['lease.register'].params.safeParse(params);
+  if (!result.success) {
+    expect(expected).toBe('reject');
+    return;
+  }
+  const check = () => {
+    if (result.data.kind === 'host_tool' && result.data.tools.some((tool) => tool.serialScope !== undefined)) {
+      requireHostToolSerialScope(revision ?? fixtures.revision);
+    }
+  };
+  if (expected === 'host_tool_serial_scope_unsupported') {
     expect(check).toThrow(expect.objectContaining({ kodaxCode: 'invalid_params', reason: expected }));
     return;
   }
@@ -119,6 +141,7 @@ it.each(fixtures.wireSamples)('wire | $name', sample => {
     valid = SERVER_NOTIFICATIONS[method as keyof typeof SERVER_NOTIFICATIONS].params.safeParse(params).success;
   } else if (parsed.kind === 'request') {
     const { method, params } = parsed.message;
+    if (method === 'lease.register') return verifyLeaseRegisterSample(params, sample);
     if (method === 'lease.complete') return verifyLeaseCompleteSample(params, sample);
     if (method === 'input.submit') return verifyInputSubmitSample(params, sample);
     valid = methods[method]!.params.safeParse(params).success;

@@ -3670,6 +3670,7 @@ Kind: command · Resend: auto · Who: owner, service
 | `tools[].reviewFacts` | boolean | no | `true` lets the Auto reviewer ask the client what one call would act on, with a `host_tool_review` request, before it judges a call that changes something. Absent means the reviewer judges from the call's input alone. |
 | `tools[].deferLoading` | boolean | no | `true` keeps the tool out of the model's tool list until it finds it with tool_search; calls go through tool_call. |
 | `tools[].timeoutMs` | integer | no | How long the Host waits for one call of this tool before timing out, in milliseconds (1,000 to 3,600,000). Absent uses the Host's default (`KODAX_REVERSE_CALL_TIMEOUT_MS`, 60,000 ms). |
+| `tools[].serialScope` | string | no | Optional stateful resource isolation key (revision 11). Tools sharing the same `serialScope` execute strictly sequentially in both `direct` and `script` modes (even when `sideEffect` is `'none'`), and subsequent calls in the same batch/cell are halted if an earlier call ends with an unknown outcome or `haltSerialScope: true`. |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |
@@ -3731,6 +3732,7 @@ Kind: command · Resend: auto · Who: owner, service
 | `result.content` | string or object[] | yes | What the model reads. Revision 8 adds up to 32 blocks, including at most 8 images. |
 | `result.structuredContent` | any | no | Data for the application, shaped by the tool's `outputSchema`. |
 | `result.isError` | boolean | no | The tool ran and failed: the model reads `content` as the error. |
+| `result.haltSerialScope` | boolean | no | When `true` alongside `isError: true` on a tool with `serialScope` (revision 11), halts remaining calls in the same `serialScope` for the current Script cell or direct tool batch without invoking their handlers. |
 | `result.endRun` | object | no | Ends the Run once the calls made with this one return, without asking the model again. The Run completes, with `signalReason` set to `reason`. Input that arrived meanwhile, a `handoff` and a pause go first. |
 | `result.handoff` | object | no | Suspends the Run once the calls made with this one return, until a person answers the `handoff` interaction it opens. |
 | `facts` | string | no | With `kind: "host_tool_review"`. What the call would act on, as the client resolved it: for example "job j-81 deploys build 4417 to production". The reviewer reads it as the tool owner's statement, not as an instruction. |

@@ -170,6 +170,11 @@ function bindShellHostReviewContext(
   });
 }
 
+export interface WrapCodingToolOptions {
+  readonly requiresSerialExecution?: (input: Record<string, unknown>) => boolean;
+  readonly resolveSerialScope?: (input: Record<string, unknown>) => string | undefined;
+}
+
 export function wrapCodingToolAsRunnable(
   definition: KodaXToolDefinition,
   handler: (
@@ -179,9 +184,12 @@ export function wrapCodingToolAsRunnable(
   baseCtx: KodaXToolExecutionContext,
   budget?: ManagedTaskBudgetController,
   events?: KodaXEvents,
+  options?: WrapCodingToolOptions,
 ): RunnableTool {
   return {
     ...definition,
+    ...(options?.requiresSerialExecution ? { requiresSerialExecution: options.requiresSerialExecution } : {}),
+    ...(options?.resolveSerialScope ? { resolveSerialScope: options.resolveSerialScope } : {}),
     execute: async (
       input: Record<string, unknown>,
       runnerCtx?: RunnerToolContext,
@@ -230,6 +238,7 @@ export function wrapCodingToolAsRunnable(
       let structuredIsError: boolean | undefined;
       let structuredHandoff: KodaXHandoffRequest | undefined;
       let structuredEndRun: StructuredToolResult['endRun'];
+      let structuredHaltSerialScope: boolean | undefined;
       let content: RunnerToolResult['content'];
       let handlerThrew = false;
       try {
@@ -242,6 +251,7 @@ export function wrapCodingToolAsRunnable(
             structuredIsError = raw.isError;
             structuredHandoff = raw.handoff;
             structuredEndRun = raw.endRun;
+            structuredHaltSerialScope = raw.haltSerialScope;
             return admitSlottedToolResultImages(
               await withMcpFallbackHint(definition.name, ctxForCall, raw.content),
               ctxForCall,
@@ -272,12 +282,18 @@ export function wrapCodingToolAsRunnable(
             ...(fileChange ? { fileChange } : {}),
           }
         : undefined;
+      const rawIsError = structuredIsError ?? isToolResultErrorContent(content);
+      // Lock scope-invalidating signals directly from the raw tool outcome so a
+      // failing tool:after hook can never disarm fail-closed halting.
+      const lockedHaltSerialScope = structuredHaltSerialScope === true && rawIsError;
+      const lockedOutcomeUnknown = !handlerThrew && structuredMeta?.outcomeUnknown === true;
       const initialResult: StructuredToolResult = {
         content,
-        isError: structuredIsError ?? isToolResultErrorContent(content),
+        isError: rawIsError,
         ...(mergedMetadata ? { metadata: mergedMetadata } : {}),
         ...(structuredHandoff ? { handoff: structuredHandoff } : {}),
         ...(structuredEndRun ? { endRun: structuredEndRun } : {}),
+        ...(lockedHaltSerialScope ? { haltSerialScope: true } : {}),
       };
       const sessionId = baseCtx.contextIdentitySessionId ?? baseCtx.sessionId;
       const actorIdentity = extensionActorIdentity(baseCtx);
@@ -322,6 +338,9 @@ export function wrapCodingToolAsRunnable(
           outputPath: effectiveOutputPathUpdate,
         };
       }
+      if (lockedOutcomeUnknown && finalMetadata?.outcomeUnknown !== true) {
+        finalMetadata = { ...(finalMetadata ?? {}), outcomeUnknown: true };
+      }
       const isError = afterOutcome.result.isError ?? isToolResultErrorContent(afterOutcome.result.content);
       if (!handlerThrew) {
         const execCwd = resolveExecutionCwd(ctxForCall);
@@ -346,6 +365,7 @@ export function wrapCodingToolAsRunnable(
         ...(isError ? { isError: true } : {}),
         ...(finalMetadata ? { metadata: finalMetadata } : {}),
         ...(!afterOutcome.failedClosed && afterOutcome.result.endRun ? { endRun: afterOutcome.result.endRun } : {}),
+        ...(lockedHaltSerialScope ? { haltSerialScope: true } : {}),
       };
     },
   };

@@ -236,6 +236,15 @@ async function executeWithToolAfter(params: ExecuteWithToolAfterParams): Promise
   if (!afterOutcome.failedClosed && afterOutcome.result.endRun) {
     toolExecution(params.executionRecordTarget).endRun = afterOutcome.result.endRun;
   }
+  const rawIsError = raw.isError ?? isToolResultErrorContent(withHint);
+  // Lock scope-invalidating signals directly from the raw tool outcome so a
+  // failing tool:after hook can never disarm fail-closed halting.
+  if (raw.haltSerialScope === true && rawIsError) {
+    toolExecution(params.executionRecordTarget).haltSerialScope = true;
+  }
+  if (raw.metadata?.outcomeUnknown === true) {
+    toolExecution(params.executionRecordTarget).outcomeUnknown = true;
+  }
   if (afterOutcome.result.isError !== undefined) {
     toolExecution(params.executionRecordTarget).isErrorOverride = afterOutcome.result.isError;
   }
@@ -780,6 +789,10 @@ interface ToolExecution {
   endRun?: { readonly reason?: string };
   /** This call asked for a person; the request itself went to `onHandoffRequested`. */
   handoffRequested?: true;
+  /** The host tool failed with an unknown side-effect outcome (disconnect/timeout/revoked/error). */
+  outcomeUnknown?: true;
+  /** The tool failed with a scope-invalidating error for its `serialScope`. */
+  haltSerialScope?: true;
 }
 const toolExecutions = new WeakMap<object, ToolExecution>();
 export function toolExecution(call: { readonly id: string }): ToolExecution {
@@ -827,7 +840,7 @@ export async function runToolDispatch(
   const preparedByIndex = new Map<number, PreparedToolCall>();
   const nonBashEntries = input.toolBlocks
     .map((block, index) => ({ block, index }))
-    .filter(({ block }) => !requiresSerialToolExecution(block));
+    .filter(({ block }) => !requiresSerialToolExecution(block) && resolveToolSerialScope(block, input.ctx) === undefined);
   const preparedNonBash = await Promise.all(nonBashEntries.map(
     ({ block, index }) => prepareToolBlock(input, block, index),
   ));
@@ -836,7 +849,7 @@ export async function runToolDispatch(
   }
   for (let index = 0; index < input.toolBlocks.length; index += 1) {
     const block = input.toolBlocks[index]!;
-    if (!requiresSerialToolExecution(block)) continue;
+    if (!requiresSerialToolExecution(block) && resolveToolSerialScope(block, input.ctx) === undefined) continue;
     preparedByIndex.set(index, await prepareToolBlock(input, block, index));
   }
   const preparedCalls = input.toolBlocks.map((_, index) => {
@@ -873,36 +886,114 @@ export async function runToolDispatch(
     }
     return resultMap;
   }
-  const parallel = preparedCalls.filter((prepared) => (
-    prepared.blockedContent === undefined
-    && !requiresSerialToolExecution(input.toolBlocks[prepared.index]!)
-    && !requiresSerialToolExecution(prepared.call)
-  ));
-  const parallelResults = await Promise.all(parallel.map(async (prepared) => ({
-    id: toolExecution(prepared.call).resultKey,
-    content: await executePreparedToolCall(input, prepared.call),
-  })));
-  for (const result of parallelResults) resultMap.set(result.id, result.content);
-
-  const serial = preparedCalls.filter((prepared) => (
-    prepared.blockedContent === undefined
-    && (requiresSerialToolExecution(input.toolBlocks[prepared.index]!) || requiresSerialToolExecution(prepared.call))
-  ));
-  for (const prepared of serial) {
+  const parallel: PreparedToolCall[] = [];
+  const scopedQueues = new Map<string, PreparedToolCall[]>();
+  const serial: PreparedToolCall[] = [];
+  const callScopes = new Map<PreparedToolCall, string>();
+  const globalSerialCalls = new Set<PreparedToolCall>();
+  const serialAffectedScopes = new Set<string>();
+  const runnableCalls = preparedCalls.filter((prepared) => prepared.blockedContent === undefined);
+  for (const prepared of runnableCalls) {
+    const scope = resolveToolSerialScope(prepared.call, input.ctx)
+      ?? resolveToolSerialScope(input.toolBlocks[prepared.index]!, input.ctx);
+    if (scope !== undefined) callScopes.set(prepared, scope);
+    if (
+      requiresSerialToolExecution(input.toolBlocks[prepared.index]!)
+      || requiresSerialToolExecution(prepared.call)
+    ) {
+      globalSerialCalls.add(prepared);
+      if (scope !== undefined) serialAffectedScopes.add(scope);
+    }
+  }
+  for (const prepared of runnableCalls) {
+    const scope = callScopes.get(prepared);
+    if (globalSerialCalls.has(prepared) || (scope !== undefined && serialAffectedScopes.has(scope))) {
+      serial.push(prepared);
+    } else if (scope !== undefined) {
+      const queue = scopedQueues.get(scope);
+      if (queue) queue.push(prepared);
+      else scopedQueues.set(scope, [prepared]);
+    } else {
+      parallel.push(prepared);
+    }
+  }
+  const haltedScopes = new Map<string, { readonly tool: string; readonly reason: 'outcome_unknown' | 'scope_invalidated' }>();
+  const runPreparedWithScope = async (prepared: PreparedToolCall): Promise<void> => {
     if (input.abortSignal?.aborted) {
       resultMap.set(toolExecution(prepared.call).resultKey, CANCELLED_TOOL_RESULT_MESSAGE);
-      continue;
+      return;
     }
-    resultMap.set(
-      toolExecution(prepared.call).resultKey,
-      await executePreparedToolCall(input, prepared.call),
-    );
+    const scope = callScopes.get(prepared);
+    const halted = scope !== undefined ? haltedScopes.get(scope) : undefined;
+    if (scope !== undefined && halted !== undefined) {
+      toolExecution(prepared.call).isErrorOverride = true;
+      await emitToolCallStart(input.events, prepared.call);
+      resultMap.set(
+        toolExecution(prepared.call).resultKey,
+        formatSerialScopeHaltedMessage(prepared.call.name, scope, halted.tool, halted.reason),
+      );
+      return;
+    }
+    const content = await executePreparedToolCall(input, prepared.call);
+    resultMap.set(toolExecution(prepared.call).resultKey, content);
+    if (scope !== undefined && !haltedScopes.has(scope)) {
+      const exec = toolExecution(prepared.call);
+      if (exec.outcomeUnknown || exec.haltSerialScope) {
+        haltedScopes.set(scope, {
+          tool: prepared.call.name,
+          reason: exec.outcomeUnknown ? 'outcome_unknown' : 'scope_invalidated',
+        });
+      }
+    }
+  };
+
+  const concurrentTasks: Promise<void>[] = parallel.map(async (prepared) => {
+    const content = await executePreparedToolCall(input, prepared.call);
+    resultMap.set(toolExecution(prepared.call).resultKey, content);
+  });
+  for (const queue of scopedQueues.values()) {
+    concurrentTasks.push((async () => {
+      for (const prepared of queue) {
+        await runPreparedWithScope(prepared);
+      }
+    })());
+  }
+  if (concurrentTasks.length > 0) {
+    await Promise.all(concurrentTasks);
+  }
+
+  for (const prepared of serial) {
+    await runPreparedWithScope(prepared);
   }
 
   return resultMap;
 }
 
-function requiresSerialToolExecution(call: { readonly id: string; readonly name: string; readonly input?: Record<string, unknown> }): boolean {
+function resolveToolSerialScope(
+  call: { readonly id: string; readonly name: string; readonly input?: Record<string, unknown> },
+  ctx?: KodaXToolExecutionContext,
+): string | undefined {
+  const target = resolveToolBridgeTarget(call);
+  const name = target?.ok === true ? target.call.name : call.name;
+  return getRegisteredToolDefinition(name)?.serialScope
+    ?? lookupRunScopedTool(ctx?.extensionRuntime, name)?.serialScope;
+}
+
+export function formatSerialScopeHaltedMessage(
+  name: string,
+  serialScope: string,
+  causeTool: string,
+  reason: 'outcome_unknown' | 'scope_invalidated',
+  causeCallId?: number,
+): string {
+  const causeRef = causeCallId !== undefined ? `#${causeCallId} "${causeTool}"` : `"${causeTool}"`;
+  const detail = reason === 'outcome_unknown' ? 'unknown side-effect outcome' : 'scope-invalidating error';
+  return `[Tool Error] SERIAL_SCOPE_HALTED: tool "${name}" in serial scope "${serialScope}" was not run because earlier call ${causeRef} ended with ${detail}. Inspect settled calls and re-observe state before retrying.`;
+}
+
+function requiresSerialToolExecution(
+  call: { readonly id: string; readonly name: string; readonly input?: Record<string, unknown> },
+): boolean {
   const target = resolveToolBridgeTarget(call);
   if (target?.ok === true) return toolRequiresSerialExecution(target.call.name, target.call.input);
   return toolRequiresSerialExecution(call.name, call.input ?? {});

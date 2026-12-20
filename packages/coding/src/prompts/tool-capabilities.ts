@@ -16,6 +16,20 @@ export const FS_WRITE_TOOL_NAMES = ['write', 'edit', 'multi_edit', 'insert_after
 
 export const DIFF_TOOL_NAMES = ['changed_diff', 'changed_diff_bundle'] as const;
 
+/** Tools that fetch/read multi-page files, web pages, or remote retrieval payloads. */
+export const SCRIPT_RETRIEVAL_TOOL_NAMES = [
+  ...FS_READ_TOOL_NAMES,
+  'web_fetch',
+  'web_search',
+  'code_search',
+  'semantic_lookup',
+  'mcp_call',
+  'mcp_read_resource',
+  'mcp_search',
+  'mcp_describe',
+  'mcp_get_prompt',
+] as const;
+
 // Tools the REPO INTELLIGENCE lines teach; without one of them the block may not claim that heading.
 export const REPO_GUIDED_TOOLS = [
   'relationship_scan',

@@ -161,15 +161,20 @@ export interface RunScopedToolDefinition {
   readonly deferLoading?: boolean;
   /** True when the underlying Host tool declares an outputSchema inspectable via `mcp_describe`. */
   readonly hasOutputSchema?: boolean;
+  /** Optional JSON Schema describing `structuredContent` for `script_exec` Leaf<T> signatures; omitted from native direct-mode definitions. */
+  readonly outputSchema?: Readonly<Record<string, unknown>>;
+  /** Optional stateful resource isolation key; tools sharing a scope run serially and support scope-level failure halting. */
+  readonly serialScope?: string;
 }
 
 /**
  * Run control a run-scoped tool's result may carry, with the meaning of
- * `StructuredToolResult.endRun` and `.handoff`. The shapes are repeated here
+ * `StructuredToolResult.endRun`, `.handoff`, and `.haltSerialScope`. The shapes are repeated here
  * for the header's import invariant.
  */
 export interface RunScopedToolControl {
   readonly endRun?: { readonly reason?: string };
+  readonly haltSerialScope?: boolean;
   readonly handoff?: {
     readonly reason: string;
     readonly instructions?: string;

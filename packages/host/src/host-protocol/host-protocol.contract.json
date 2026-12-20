@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "contractFormat": 1,
   "protocol": "kodax/2",
-  "revision": 10,
+  "revision": 11,
   "envelope": {
     "jsonrpc": "2.0",
     "batches": false,
@@ -32124,6 +32124,10 @@
                       "type": "integer",
                       "minimum": 1000,
                       "maximum": 3600000
+                    },
+                    "serialScope": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.-]{1,64}$"
                     }
                   },
                   "required": [
@@ -32246,6 +32250,10 @@
                           "type": "integer",
                           "minimum": 1000,
                           "maximum": 3600000
+                        },
+                        "serialScope": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_.-]{1,64}$"
                         }
                       },
                       "required": [
@@ -32409,6 +32417,10 @@
                           "type": "integer",
                           "minimum": 1000,
                           "maximum": 3600000
+                        },
+                        "serialScope": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_.-]{1,64}$"
                         }
                       },
                       "required": [
@@ -32658,6 +32670,9 @@
                   },
                   "structuredContent": {},
                   "isError": {
+                    "type": "boolean"
+                  },
+                  "haltSerialScope": {
                     "type": "boolean"
                   },
                   "endRun": {

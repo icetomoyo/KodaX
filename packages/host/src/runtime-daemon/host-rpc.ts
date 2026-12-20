@@ -12,7 +12,7 @@ import type { HostCloseReason } from '../host-protocol/close.js';
 import type { HostIncident } from '../host-protocol/codec.js';
 import {
   HOST_TOOL_IMAGE_TYPES, HostProtocolError, hostRpcNotification, MAX_HOST_TOOL_IMAGE_BLOCKS, MAX_HOST_TOOL_IMAGE_BYTES, newHostIncident,
-  requireHostToolBlocks,
+  requireHostToolBlocks, requireHostToolSerialScope,
 } from '../host-protocol/codec.js';
 import { requireLeaseAnswer } from '../host-protocol/lease-answer.js';
 import type { HostLeaseCancel, HostLeaseRequest } from '../host-protocol/lease.js';
@@ -153,11 +153,16 @@ type HostHandler<Method extends ForwardedMethod> = (
  * the credential it admitted.
  */
 const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method> } = {
-  'lease.register': async (params, { engine }) => ({
-    lease: params.kind === 'credential'
-      ? await engine('credential.register', (_host, { reverseBridge }) => registerCredential(params, reverseBridge))
-      : await engine('host_tool.register', (_host, { reverseBridge }) => registerHostTools(params, reverseBridge)),
-  }),
+  'lease.register': async (params, { engine, revision }) => {
+    if (params.kind === 'host_tool' && params.tools.some((tool) => tool.serialScope !== undefined)) {
+      requireHostToolSerialScope(revision);
+    }
+    return {
+      lease: params.kind === 'credential'
+        ? await engine('credential.register', (_host, { reverseBridge }) => registerCredential(params, reverseBridge))
+        : await engine('host_tool.register', (_host, { reverseBridge }) => registerHostTools(params, reverseBridge)),
+    };
+  },
   'lease.resume': async ({ kind, leaseId }, { engine }) => {
     const lease = kind === 'credential'
       ? await engine('credential.get', (_host, { reverseBridge }) => mapDefined(heldLease(reverseBridge, leaseId), toLease))
@@ -2180,6 +2185,9 @@ async function completeHostTool(
   const pending = bridge.peekPendingHostTool(invocationId);
   if (!pending) return false;
   if (!result) return bridge.completeHostTool(defined({ invocationId, error }));
+  if (result.haltSerialScope !== undefined) {
+    requireHostToolSerialScope(caller.revision);
+  }
   if (typeof result.content === 'string') {
     return bridge.completeHostTool({ invocationId, result: { ...result, content: result.content } });
   }

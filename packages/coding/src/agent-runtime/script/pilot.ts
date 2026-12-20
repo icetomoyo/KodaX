@@ -19,6 +19,7 @@ import { applyPostToolProcessing, inheritToolExecution, runToolDispatch, toolExe
   type AdmittedToolResult, type RunToolDispatchInput } from '../tool-dispatch.js';
 import { readOnlyWithoutApproval } from '../permission-gate.js';
 import { runScriptCell, type ScriptCellLimits, type ScriptCellInput, type ScriptToolResult } from './cell.js';
+import { validateJsonSchemaInput, type JsonSchemaNode, type ScriptSignatureLeaf } from './ts-schema.js';
 import { listRunScopedTools, lookupRunScopedTool, runScopedToolMap, toModelToolDefinition } from '../run-scoped-tools.js';
 import type { ReadFileStateCache } from '../../multi-instance/read-file-state-cache.js';
 
@@ -47,9 +48,14 @@ function faithfulProjection(projection: ToolResultProjection | undefined, dispat
  * The leaf's own execution record. A call its handler made through
  * `invokeCheckedTool` has a record of its own, so it never controls the Run.
  */
-function leafRunControl(block: KodaXToolUseBlock): Pick<ScriptToolResult, 'endRun' | 'handoffRequested'> {
-  const { endRun, handoffRequested } = toolExecution(block);
-  return { ...(endRun ? { endRun } : {}), ...(handoffRequested ? { handoffRequested } : {}) };
+function leafRunControl(block: KodaXToolUseBlock): Pick<ScriptToolResult, 'endRun' | 'handoffRequested' | 'outcomeUnknown' | 'haltSerialScope'> {
+  const { endRun, handoffRequested, outcomeUnknown, haltSerialScope } = toolExecution(block);
+  return {
+    ...(endRun ? { endRun } : {}),
+    ...(handoffRequested ? { handoffRequested } : {}),
+    ...(outcomeUnknown ? { outcomeUnknown } : {}),
+    ...(haltSerialScope ? { haltSerialScope } : {}),
+  };
 }
 
 type PilotDispatch = Omit<RunToolDispatchInput, 'toolBlocks' | 'abortSignal'> & {
@@ -89,19 +95,31 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
   const scoped = runScopedToolMap(listRunScopedTools(dispatch.ctx.extensionRuntime).filter(tool => tool.scriptCallable !== false
     && !(deferredLoadingActive && isToolDeferredLoading(tool.name, tool))
     && !getRegisteredToolDefinition(tool.name) && activeToolNames.includes(tool.name) && isToolDiscoverable(tool.name, dispatch.ctx)));
-  const tools = [...registrations].map(([name, registration]) => {
-    const tool = withManualToolBranding(
+  const tools: ScriptSignatureLeaf[] = [...registrations].map(([name, registration]): ScriptSignatureLeaf => {
+    const projected = withManualToolBranding(
       projectModelToolDefinition(getToolDefinition(name)!, registration.source),
       dispatch.ctx.selfManual?.productName,
     );
-    if (name !== 'bash') return tool;
+    const base: ScriptSignatureLeaf = {
+      ...projected,
+      sideEffect: registration.sideEffect,
+      ...(registration.outputSchema !== undefined ? { outputSchema: registration.outputSchema } : {}),
+      ...(registration.serialScope !== undefined ? { serialScope: registration.serialScope } : {}),
+      ...(registration.requiresSerialExecution ? { requiresSerialExecution: registration.requiresSerialExecution } : {}),
+    };
+    if (name !== 'bash') return base;
     const shellMode = dispatch.ctx.allowBackgroundShell === false ? 'foreground-only' : 'foreground';
-    const { monitor: _monitor, ...shellProps } = tool.input_schema.properties;
-    return { ...tool, description: tool.description === shellToolDescription('native') ? shellToolDescription(shellMode)
-      : `${tool.description} This Script pilot supports foreground commands only.`,
-      input_schema: { ...tool.input_schema, properties: { ...shellProps,
+    const { monitor: _monitor, ...shellProps } = base.input_schema.properties;
+    return { ...base, description: base.description === shellToolDescription('native') ? shellToolDescription(shellMode)
+      : `${base.description} This Script pilot supports foreground commands only.`,
+      input_schema: { ...base.input_schema, properties: { ...shellProps,
         run_in_background: { type: 'boolean', const: false, description: 'Must be false in this Script pilot.' } } } };
-  }).concat([...scoped.values()].map(toModelToolDefinition));
+  }).concat([...scoped.values()].map((definition): ScriptSignatureLeaf => ({
+    ...toModelToolDefinition(definition),
+    sideEffect: definition.sideEffect,
+    ...(definition.outputSchema !== undefined ? { outputSchema: definition.outputSchema } : {}),
+    ...(definition.serialScope !== undefined ? { serialScope: definition.serialScope } : {}),
+  })));
   const signals = [dispatch.abortSignal, dispatch.ctx.abortSignal].filter((signal): signal is AbortSignal => signal !== undefined);
   const signal = signals.length ? AbortSignal.any(signals) : undefined;
   function assertActive(name: string): void {
@@ -115,7 +133,7 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
   }
   return {
     tools,
-    run: (code: string, limits: ScriptCellLimits, durability: Pick<ScriptCellInput, 'bindings' | 'onCall' | 'onPrepared' | 'onReceipt' | 'storedValues' | 'onStore' | 'onOutput' | 'onYield'> = {}) => runScriptCell({
+    run: (code: string, limits: ScriptCellLimits, durability: Pick<ScriptCellInput, 'bindings' | 'onCall' | 'onPrepared' | 'onReceipt' | 'storedValues' | 'onStore' | 'onOutput' | 'onYield' | 'workerSlot'> = {}) => runScriptCell({
       code, limits, toolNames: tools.map(tool => tool.name), signal, ...durability, concurrentPreparation: true,
       invoke: async (name, input, signal, sequence, admit, prepare, awaitPerson) => {
         assertActive(name);
@@ -128,9 +146,13 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
         let observerEndRun: { readonly reason?: string } | undefined;
         let observerWrapUpRun: RunnerWrapUpSignal | undefined;
         let admittedParallel = false;
+        const resolveSerialScope = (toolName: string): string | undefined => (
+          scoped.get(toolName)?.serialScope ?? registrations.get(toolName)?.serialScope
+        );
         const canParallel = (call: { name: string; input: Record<string, unknown> }): boolean => {
           const rootTool = (ordinaryRoot ?? dispatch.guardrailContext?.agent)?.tools?.find(tool => tool.name === call.name);
-          return !isToolMutation(call.name, scoped)
+          return resolveSerialScope(call.name) === undefined
+            && !isToolMutation(call.name, scoped)
             && !(rootTool && isRunnableTool(rootTool) && rootTool.requiresSerialExecution?.(call.input) === true);
         };
         const ctx = { ...dispatch.ctx, abortSignal: signal, readFileStateCache: guestReadCache,
@@ -211,11 +233,20 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
               if (prepared.name === 'bash' && (prepared.input?.run_in_background || prepared.input?.monitor)) {
                 throw new Error('Script pilot supports foreground shell commands only.');
               }
+              const rawSchema = (scoped.get(prepared.name)?.inputSchema ?? registrations.get(prepared.name)?.input_schema) as JsonSchemaNode | undefined;
+              const validationError = validateJsonSchemaInput(rawSchema, prepared.input);
+              if (validationError) {
+                throw new Error(`${prepared.name}: invalid input (${validationError})`);
+              }
             }
             await dispatch.onToolCallsPrepared?.(blocks);
             const canonical = blocks[0]!;
             admittedParallel = canParallel(canonical);
-            await admit(admittedParallel, { id: sequence, name: canonical.name, input: canonical.input });
+            await admit(
+              admittedParallel,
+              { id: sequence, name: canonical.name, input: canonical.input },
+              resolveSerialScope(canonical.name),
+            );
           },
         });
         const canonical = finalToolBlocks.get(block.id) ?? block;
@@ -250,6 +281,10 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
         const control = leafRunControl(block);
         return {
           ...settled,
+          metadata: {
+            ...settled.metadata,
+            ...(control.outcomeUnknown ? { outcomeUnknown: true } : {}),
+          },
           ...control,
           ...(observerEndRun !== undefined && control.endRun === undefined ? { endRun: observerEndRun } : {}),
           ...(observerWrapUpRun !== undefined && control.endRun === undefined && observerEndRun === undefined

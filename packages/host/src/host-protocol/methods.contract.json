@@ -31689,6 +31689,10 @@
                     "type": "integer",
                     "minimum": 1000,
                     "maximum": 3600000
+                  },
+                  "serialScope": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]{1,64}$"
                   }
                 },
                 "required": [
@@ -31811,6 +31815,10 @@
                         "type": "integer",
                         "minimum": 1000,
                         "maximum": 3600000
+                      },
+                      "serialScope": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_.-]{1,64}$"
                       }
                     },
                     "required": [
@@ -31973,6 +31981,10 @@
                         "type": "integer",
                         "minimum": 1000,
                         "maximum": 3600000
+                      },
+                      "serialScope": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_.-]{1,64}$"
                       }
                     },
                     "required": [
@@ -32220,6 +32232,9 @@
                 },
                 "structuredContent": {},
                 "isError": {
+                  "type": "boolean"
+                },
+                "haltSerialScope": {
                   "type": "boolean"
                 },
                 "endRun": {

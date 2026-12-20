@@ -34,6 +34,7 @@ import { z } from 'zod/v4';
 
 import {
   HOST_TOOL_IMAGE_TYPES,
+  HOST_TOOL_SERIAL_SCOPE_PATTERN,
   MAX_HOST_TOOL_CONTENT_BLOCKS,
   MAX_HOST_TOOL_REVIEW_FACTS_LENGTH,
   MAX_HOST_TOOL_TIMEOUT_MS,
@@ -82,6 +83,14 @@ const HostTool = z.strictObject({
    * (`KODAX_REVERSE_CALL_TIMEOUT_MS`, 60,000 ms).
    */
   timeoutMs: z.int().min(MIN_HOST_TOOL_TIMEOUT_MS).max(MAX_HOST_TOOL_TIMEOUT_MS).optional(),
+  /**
+   * Optional stateful resource isolation key (revision 11). Tools sharing the
+   * same `serialScope` execute strictly sequentially in both `direct` and
+   * `script` modes (even when `sideEffect` is `'none'`), and subsequent calls
+   * in the same batch/cell are halted if an earlier call ends with an unknown
+   * outcome or `haltSerialScope: true`.
+   */
+  serialScope: z.string().regex(HOST_TOOL_SERIAL_SCOPE_PATTERN).optional(),
 });
 
 const HostToolImageRetention = z.strictObject({
@@ -115,6 +124,12 @@ const HostToolResult = z.strictObject({
   structuredContent: z.unknown().optional(),
   /** The tool ran and failed: the model reads `content` as the error. */
   isError: z.boolean().optional(),
+  /**
+   * When `true` alongside `isError: true` on a tool with `serialScope`
+   * (revision 11), halts remaining calls in the same `serialScope` for the
+   * current Script cell or direct tool batch without invoking their handlers.
+   */
+  haltSerialScope: z.boolean().optional(),
   /**
    * Ends the Run once the calls made with this one return, without asking the
    * model again. The Run completes, with `signalReason` set to `reason`. Input

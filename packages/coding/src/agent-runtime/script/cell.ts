@@ -1,3 +1,4 @@
+import { AsyncResource } from 'node:async_hooks';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join } from 'node:path';
@@ -6,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { RunnerToolResult, RunnerWrapUpSignal } from '@kodax-ai/agent';
 import type { KodaXJsonValue, ToolResultData, ToolResultProjection } from '../../types.js';
 import { createScriptControlBudget } from './control.js';
+import { formatSerialScopeHaltedMessage } from '../tool-dispatch.js';
 
 export interface ScriptCellLimits {
   readonly timeoutMs: number;
@@ -18,6 +20,10 @@ export interface ScriptToolResult extends RunnerToolResult {
   readonly data?: ToolResultData;
   /** The leaf itself asked for a person; with `endRun`, it closes the cell to later calls. */
   readonly handoffRequested?: true;
+  /** The leaf failed with an unknown side-effect outcome (triggers serialScope halt when scoped). */
+  readonly outcomeUnknown?: true;
+  /** The leaf failed with a scope-invalidating error (triggers serialScope halt when scoped). */
+  readonly haltSerialScope?: true;
 }
 export interface ScriptReceipt {
   readonly id: number;
@@ -39,12 +45,20 @@ export interface ScriptCellResult {
   /** A leaf/observer triggered a circuit-breaker wrap-up turn; closes the cell to later calls. */
   readonly wrapUpRun?: RunnerWrapUpSignal;
 }
+export interface ScriptWorkerSlot {
+  acquire(): { readonly worker: Worker; readonly runSeq: number; readonly reused: boolean };
+  release(worker: Worker, reusable: boolean): Promise<void>;
+  close(): Promise<void>;
+}
+
 /** Ephemeral Run-owned data; never serialized as a recovery checkpoint. */
 export interface ScriptCellScope {
   readonly cellId?: string;
   /** The leaves the issuing request already described. Omitted means the live inventory. */
   readonly callableToolNames?: readonly string[];
   readonly storedValues: Map<string, string>;
+  /** Optional reusable per-Session Worker slot holding a precompiled QuickJS WASM module. */
+  readonly workerSlot?: ScriptWorkerSlot;
   readonly onReceipt?: (receipt: ScriptReceipt) => void;
   readonly onCall?: (call: Omit<ScriptReceipt, 'result'>) => void;
   readonly onOutput?: (text: string) => void;
@@ -63,7 +77,7 @@ export interface ScriptCellInput {
    * `awaitPerson` runs a wait for a person's permission decision with the cell deadline paused.
    */
   readonly invoke: (name: string, input: Record<string, unknown>, signal: AbortSignal, id: number,
-    admit: (parallel: boolean, canonical?: Omit<ScriptReceipt, 'result'>) => Promise<void>,
+    admit: (parallel: boolean, canonical?: Omit<ScriptReceipt, 'result'>, serialScope?: string) => Promise<void>,
     prepare: (canonical: Omit<ScriptReceipt, 'result'>) => Promise<void>,
     awaitPerson: <T>(wait: () => Promise<T>) => Promise<T>) => Promise<ScriptToolResult>;
   /** The checked dispatcher must await admit after canonical argument preparation and before execution. */
@@ -73,6 +87,8 @@ export interface ScriptCellInput {
   readonly onOutput?: (text: string) => Promise<void>;
   readonly onYield?: () => void | Promise<void>;
   /** Required host boundaries, awaited before effects and before the guest can continue. */
+  /** Optional reusable Worker slot for warm QuickJS WASM execution within one Session. */
+  readonly workerSlot?: ScriptWorkerSlot;
   readonly onCall?: (call: Omit<ScriptReceipt, 'result'>) => Promise<void>;
   readonly onPrepared?: (call: Omit<ScriptReceipt, 'result'>) => Promise<void>;
   readonly onReceipt?: (receipt: ScriptReceipt) => Promise<void>;
@@ -92,18 +108,11 @@ export function validateScriptCell(code: string, limits: ScriptCellLimits, bindi
   }
 }
 
-/** Internal VM primitive; the host owns Session persistence and Run activation. */
-export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellResult> {
-  validateScriptCell(input.code, input.limits, input.bindings);
-  const receipts: ScriptReceipt[] = [];
-  const outputs: string[] = [];
-  const started: Omit<ScriptReceipt, 'result'>[] = [];
-  const largeResults = new Map<number, string>();
-  if (input.signal?.aborted) return { status: 'cancelled', receipts, hadToolErrors: false };
+function spawnScriptWorker(payload: Record<string, unknown>): Worker {
   const require = createRequire(import.meta.url);
   const sourceMode = import.meta.url.endsWith('.ts');
   // Load a real module: transpilers may add closure helpers, making function.toString unsafe to relocate.
-  const worker = new Worker(`
+  return new Worker(`
     const { workerData } = require('node:worker_threads');
     (async () => {
       const entry = workerData.loaderUrl
@@ -112,16 +121,140 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
       await entry.scriptWorkerMain();
     })().catch(error => { throw error; });`, {
     eval: true, env: { TSX_DISABLE_CACHE: '1' }, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 64 },
-    workerData: { ...input.limits, code: input.code, toolNames: input.toolNames, storedValues: [...input.storedValues ?? []],
-      bindings: input.bindings === undefined ? undefined : JSON.stringify(input.bindings),
+    workerData: {
+      ...payload,
       workerUrl: resolveScriptWorkerUrl().href,
-      loaderUrl: sourceMode ? pathToFileURL(require.resolve('tsx/esm/api')).href : undefined },
+      loaderUrl: sourceMode ? pathToFileURL(require.resolve('tsx/esm/api')).href : undefined,
+    },
   });
+}
+
+const DEFAULT_IDLE_WORKER_TTL_MS = 60_000;
+const MAX_IDLE_SESSION_SLOTS = 4;
+const sessionWorkerSlots = new Map<string, ScriptWorkerSlot>();
+
+/**
+ * Holds at most one idle warm Script Worker (precompiled QuickJS WASM module).
+ * Every cell still creates and disposes a fresh QuickJSRuntime and QuickJSContext;
+ * abnormal cells always terminate the Worker fail-closed.
+ */
+export function createScriptWorkerSlot(idleTtlMs = DEFAULT_IDLE_WORKER_TTL_MS): ScriptWorkerSlot {
+  let idleWorker: Worker | undefined;
+  let idleExitCleanup: (() => void) | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  let nextRunSeq = 0;
+
+  const clearIdleState = (): Worker | undefined => {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+    idleExitCleanup?.();
+    idleExitCleanup = undefined;
+    const current = idleWorker;
+    idleWorker = undefined;
+    return current;
+  };
+
+  return {
+    acquire() {
+      const runSeq = ++nextRunSeq;
+      const existing = clearIdleState();
+      if (existing) {
+        existing.ref();
+        return { worker: existing, runSeq, reused: true };
+      }
+      return { worker: spawnScriptWorker({ reusable: true }), runSeq, reused: false };
+    },
+    async release(worker: Worker, reusable: boolean): Promise<void> {
+      if (!reusable || closed || idleWorker !== undefined) {
+        await worker.terminate();
+        return;
+      }
+      idleWorker = worker;
+      const onIdleDeath = (): void => {
+        if (idleWorker === worker) {
+          clearIdleState();
+        }
+      };
+      worker.once('exit', onIdleDeath);
+      worker.once('error', onIdleDeath);
+      idleExitCleanup = () => {
+        worker.off('exit', onIdleDeath);
+        worker.off('error', onIdleDeath);
+      };
+      worker.unref();
+      idleTimer = setTimeout(() => {
+        const stale = clearIdleState();
+        if (stale) void stale.terminate();
+      }, idleTtlMs);
+      idleTimer.unref();
+    },
+    async close(): Promise<void> {
+      closed = true;
+      const stale = clearIdleState();
+      if (stale) await stale.terminate();
+    },
+  };
+}
+
+/** Per-Session warm Worker slot (never shared across different sessions). */
+export function acquireSessionScriptWorkerSlot(sessionId: string): ScriptWorkerSlot {
+  const existing = sessionWorkerSlots.get(sessionId);
+  if (existing) {
+    sessionWorkerSlots.delete(sessionId);
+    sessionWorkerSlots.set(sessionId, existing);
+    return existing;
+  }
+  const slot = createScriptWorkerSlot();
+  sessionWorkerSlots.set(sessionId, slot);
+  while (sessionWorkerSlots.size > MAX_IDLE_SESSION_SLOTS) {
+    const oldestKey = sessionWorkerSlots.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evicted = sessionWorkerSlots.get(oldestKey);
+    sessionWorkerSlots.delete(oldestKey);
+    if (evicted) void evicted.close();
+  }
+  return slot;
+}
+
+/** Terminates and forgets any idle warm Script Worker held for `sessionId`. */
+export async function disposeSessionScriptWorker(sessionId: string): Promise<void> {
+  const slot = sessionWorkerSlots.get(sessionId);
+  if (!slot) return;
+  sessionWorkerSlots.delete(sessionId);
+  await slot.close();
+}
+
+/** Internal VM primitive; the host owns Session persistence and Run activation. */
+export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellResult> {
+  validateScriptCell(input.code, input.limits, input.bindings);
+  const receipts: ScriptReceipt[] = [];
+  const outputs: string[] = [];
+  const started: Omit<ScriptReceipt, 'result'>[] = [];
+  const largeResults = new Map<number, string>();
+  if (input.signal?.aborted) return { status: 'cancelled', receipts, hadToolErrors: false };
+  const cellPayload = {
+    ...input.limits,
+    code: input.code,
+    toolNames: input.toolNames,
+    storedValues: [...input.storedValues ?? []],
+    bindings: input.bindings === undefined ? undefined : JSON.stringify(input.bindings),
+  };
+  const slotLease = input.workerSlot ? input.workerSlot.acquire() : undefined;
+  const worker = slotLease ? slotLease.worker : spawnScriptWorker(cellPayload);
+  const runSeq = slotLease?.runSeq;
+  const postToolResult = (id: number, result: string): void => {
+    worker.postMessage(runSeq === undefined ? { id, result } : { kind: 'tool_result', runSeq, id, result });
+  };
   const controller = new AbortController();
   const allowed = new Set(input.toolNames);
   let tail = Promise.resolve();
   let admissionTail = Promise.resolve();
   let barrier = Promise.resolve();
+  const scopeTails = new Map<string, Promise<void>>();
+  const haltedScopes = new Map<string, SerialScopeHaltCause>();
   let durabilityTail = Promise.resolve();
   let persistenceFailure: unknown;
   const persist = (write: () => Promise<void> | undefined): Promise<void> => {
@@ -134,12 +267,17 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
   let yielded = false;
   let stopped = false;
   let detached = false;
+  let workerClean = false;
+  let workerBroken = false;
   // Set once a leaf ends, suspends, or requests wrap-up of the Run: admitted calls drain, later ones are refused.
   let runControlled = false;
   let endRun: ScriptCellResult['endRun'];
   let wrapUpRun: ScriptCellResult['wrapUpRun'];
   let deadline!: ReturnType<typeof createCellDeadline>;
   let finish!: (result: Omit<ScriptCellResult, 'receipts' | 'hadToolErrors'>) => void;
+  let onWorkerError!: (error: Error) => void;
+  let onWorkerExit!: (code: number) => void;
+  let onWorkerMessage!: (message: { kind: string; runSeq?: number; clean?: boolean; id: number; name: string; input: string; value?: unknown; error?: string; callId?: number; offset?: number }) => void;
   const onAbort = (): void => finish({ status: 'cancelled', error: `Script cancelled (${String(input.signal?.reason ?? 'requested')}); inspect the settled calls before retrying.` });
   const outcome = new Promise<Omit<ScriptCellResult, 'receipts' | 'hadToolErrors'>>(resolve => {
     finish = result => {
@@ -169,10 +307,11 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
     };
     input.signal?.addEventListener('abort', onAbort, { once: true });
     if (input.signal?.aborted) onAbort();
-    worker.on('error', error => finish({ status: 'failed', error: error.message }));
-    worker.on('exit', code => finish({ status: 'failed', error: `Script worker exited before completion (${code}).` }));
-    worker.on('message', (message: { kind: string; id: number; name: string; input: string; value?: unknown; error?: string; callId?: number; offset?: number }) => {
+    onWorkerError = AsyncResource.bind(error => { workerBroken = true; finish({ status: 'failed', error: error.message }); });
+    onWorkerExit = AsyncResource.bind(code => { workerBroken = true; finish({ status: 'failed', error: `Script worker exited before completion (${code}).` }); });
+    onWorkerMessage = AsyncResource.bind(message => {
       if (stopped) return;
+      if (runSeq !== undefined && message.runSeq !== runSeq) return;
       if (message.kind === 'ready') {
         clearBootPause();
         return;
@@ -180,7 +319,7 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
       if (message.kind === 'store' || message.kind === 'output' || message.kind === 'yield') {
         if (message.kind === 'yield' && yielded) return;
         try { chargeControl(Buffer.byteLength(message.name ?? '') + Buffer.byteLength(typeof message.value === 'string' ? message.value : '')); }
-        catch (error) { finish({ status: 'failed', error: String(error) }); return; }
+        catch (error) { workerBroken = true; finish({ status: 'failed', error: String(error) }); return; }
         if (message.kind === 'yield') yielded = true;
       }
       if (message.kind === 'result_read') {
@@ -192,14 +331,14 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
           const size = Math.min(16_384, Math.max(1, Math.floor((input.limits.maxTransferBytes - 256) / 6)));
           const text = encoded.slice(message.offset, message.offset! + size);
           const nextOffset = message.offset! + text.length;
-          worker.postMessage({ id: message.id, result: JSON.stringify({ text, totalLength: encoded.length, status: 'settled',
-            ...(nextOffset < encoded.length ? { nextOffset } : {}) }) });
-        } catch (error) { finish({ status: 'failed', error: String(error) }); }
+          postToolResult(message.id, JSON.stringify({ text, totalLength: encoded.length, status: 'settled',
+            ...(nextOffset < encoded.length ? { nextOffset } : {}) }));
+        } catch (error) { workerBroken = true; finish({ status: 'failed', error: String(error) }); }
         return;
       }
       if (message.kind === 'store') {
         try { input.onStore?.(message.name, typeof message.value === 'string' ? message.value : undefined); }
-        catch (error) { finish({ status: 'failed', error: String(error) }); }
+        catch (error) { workerBroken = true; finish({ status: 'failed', error: String(error) }); }
         return;
       }
       if (message.kind === 'output' || message.kind === 'yield') {
@@ -208,14 +347,14 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
           const text = String(message.value);
           outputs.push(text);
           await input.onOutput?.(text);
-        }).catch(error => finish({ status: 'failed', error: String(error) }));
+        }).catch(error => { workerBroken = true; finish({ status: 'failed', error: String(error) }); });
         tail = Promise.all([tail, pending]).then(() => undefined);
         return;
       }
-      if (message.kind === 'done') { finish({ status: 'completed', value: message.value }); return; }
-      if (message.kind === 'failed') { finish({ status: 'failed', error: message.error }); return; }
-      if (message.kind !== 'call') { finish({ status: 'failed', error: 'Invalid Script worker message.' }); return; }
-      if (++calls > input.limits.maxCalls) { finish({ status: 'failed', error: `Script tool-call limit (${input.limits.maxCalls}) exceeded. Calls before the limit kept their effects; continue the remaining calls in a new cell.` }); return; }
+      if (message.kind === 'done') { workerClean = message.clean === true; finish({ status: 'completed', value: message.value }); return; }
+      if (message.kind === 'failed') { workerClean = message.clean === true; finish({ status: 'failed', error: message.error }); return; }
+      if (message.kind !== 'call') { workerBroken = true; finish({ status: 'failed', error: 'Invalid Script worker message.' }); return; }
+      if (++calls > input.limits.maxCalls) { workerBroken = true; finish({ status: 'failed', error: `Script tool-call limit (${input.limits.maxCalls}) exceeded. Calls before the limit kept their effects; continue the remaining calls in a new cell.` }); return; }
       const earlier = tail;
       const earlierAdmission = admissionTail;
       let releaseAdmission!: () => void;
@@ -223,6 +362,7 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
       let releaseCall!: () => void;
       const completed = new Promise<void>(resolve => { releaseCall = resolve; });
       let admitted = false;
+      let callSerialScope: string | undefined;
       let paused = false;
       let invokeSettled = false;
       const enterPause = (): void => {
@@ -243,19 +383,34 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
           started[started.indexOf(previous)] = snapshot;
         }
       };
-      const admit = async (parallel: boolean, canonical?: Omit<ScriptReceipt, 'result'>): Promise<void> => {
+      const admit = async (parallel: boolean, canonical?: Omit<ScriptReceipt, 'result'>, serialScope?: string): Promise<void> => {
         if (admitted) throw new Error('Script call admission may only happen once.');
         admitted = true;
         await earlierAdmission;
         if (canonical) await prepare(canonical);
-        const waiting = parallel ? barrier : earlier;
-        if (!parallel) barrier = completed;
+        callSerialScope = serialScope;
+        const waiting = serialScope
+          ? Promise.all([barrier, scopeTails.get(serialScope) ?? Promise.resolve()]).then(() => undefined)
+          : parallel
+            ? barrier
+            : earlier;
+        if (serialScope) {
+          scopeTails.set(serialScope, completed);
+        } else if (!parallel) {
+          barrier = completed;
+        }
         releaseAdmission();
         await waiting;
         controller.signal.throwIfAborted();
         // Without concurrent preparation, admission precedes the request check below.
         if (runControlled && input.concurrentPreparation) {
           throw new Error(refusedAfterRunControl(canonical?.name ?? message.name, wrapUpRun?.reason));
+        }
+        if (serialScope) {
+          const halted = haltedScopes.get(serialScope);
+          if (halted) {
+            throw new SerialScopeHaltedError(canonical?.name ?? message.name, serialScope, halted);
+          }
         }
         if (input.concurrentPreparation) enterPause();
       };
@@ -291,22 +446,49 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
             if (!input.concurrentPreparation) enterPause();
             result = await input.invoke(message.name, parameters, controller.signal, message.id, admit, prepare, deadline.awaitPerson);
           } catch (error) {
-            const errorText = String(error);
-            result = {
-              content: runControlled && errorText.includes('admits no further tool calls')
-                ? refusedAfterRunControl(message.name, wrapUpRun?.reason)
-                : `[Tool Error] ${errorText}`,
-              isError: true,
-              ...(runControlled
-                ? { metadata: { refusedAfterRunControl: true, ...(wrapUpRun ? { closedForWrapUp: true } : {}) } }
-                : {}),
-            };
+            if (error instanceof SerialScopeHaltedError) {
+              result = {
+                content: error.message,
+                isError: true,
+                metadata: {
+                  serialScopeHalted: true,
+                  serialScope: error.serialScope,
+                  haltedByCallId: error.halted.callId,
+                  haltedReason: error.halted.reason,
+                },
+              };
+            } else {
+              const errorText = String(error);
+              result = {
+                content: runControlled && errorText.includes('admits no further tool calls')
+                  ? refusedAfterRunControl(message.name, wrapUpRun?.reason)
+                  : `[Tool Error] ${errorText}`,
+                isError: true,
+                ...(runControlled
+                  ? { metadata: { refusedAfterRunControl: true, ...(wrapUpRun ? { closedForWrapUp: true } : {}) } }
+                  : {}),
+              };
+            }
           }
           finally { invokeSettled = true; releasePause(); }
         }
         if (detached) return;
         const control = takeRunControl(result);
         result = control.result;
+        if (callSerialScope && !haltedScopes.has(callSerialScope)) {
+          const isUnknown = control.outcomeUnknown || result.metadata?.outcomeUnknown === true;
+          // `control.haltSerialScope` is already locked on the raw error outcome
+          // before post-hooks/guardrails run, so a display rewrite to `isError: false`
+          // cannot disarm fail-closed scope halting.
+          const isScopeInvalidated = control.haltSerialScope;
+          if (isUnknown || isScopeInvalidated) {
+            haltedScopes.set(callSerialScope, {
+              callId: message.id,
+              tool: message.name,
+              reason: isUnknown ? 'outcome_unknown' : 'scope_invalidated',
+            });
+          }
+        }
         runControlled ||= control.closesCell;
         endRun ??= control.endRun;
         wrapUpRun ??= control.wrapUpRun;
@@ -319,13 +501,14 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
             status: 'settled', isError: result.isError === true, output: 'referenced',
             warnings: 'unclassified; inspect read_result', truncation: 'unknown; inspect original', pendingEffects: 'unknown; inspect original' });
           if (Buffer.byteLength(reference) > input.limits.maxTransferBytes) {
+            workerBroken = true;
             finish({ status: 'failed', error: 'Large-result reference exceeds the Script transfer limit; full result retained in host receipts.' });
           } else if (!stopped) {
             largeResults.set(message.id, encoded);
-            worker.postMessage({ id: message.id, result: reference });
+            postToolResult(message.id, reference);
           }
-        } else if (!stopped) worker.postMessage({ id: message.id, result: encoded });
-      })().catch(error => finish({ status: 'failed', error: String(error) })).finally(async () => {
+        } else if (!stopped) postToolResult(message.id, encoded);
+      })().catch(error => { workerBroken = true; finish({ status: 'failed', error: String(error) }); }).finally(async () => {
         // Failed preparation must release its position without admitting effects.
         await earlierAdmission;
         releaseAdmission();
@@ -333,10 +516,38 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
       });
       tail = Promise.all([earlier, pending]).then(() => undefined);
     });
+    worker.on('error', onWorkerError);
+    worker.on('exit', onWorkerExit);
+    worker.on('message', onWorkerMessage);
+    if (slotLease) {
+      worker.postMessage({ kind: 'run_cell', runSeq, data: cellPayload });
+    }
   });
+  let workerReleased = false;
+  const releaseWorker = async (reusable: boolean): Promise<void> => {
+    if (workerReleased) return;
+    workerReleased = true;
+    worker.off('error', onWorkerError);
+    worker.off('exit', onWorkerExit);
+    worker.off('message', onWorkerMessage);
+    if (input.workerSlot) {
+      await input.workerSlot.release(worker, reusable);
+    } else {
+      await worker.terminate();
+    }
+  };
   try {
     const result = await outcome;
-    await worker.terminate();
+    const canReuse = Boolean(input.workerSlot)
+      && workerClean
+      && !workerBroken
+      && !controller.signal.aborted
+      && result.status !== 'timed_out'
+      && result.status !== 'cancelled'
+      && persistenceFailure === undefined;
+    if (!canReuse) {
+      await releaseWorker(false);
+    }
     // Allow cooperative cleanup, then retain unresolved effects as unknown.
     // A late completion must not publish receipts after cell.settled.
     if (controller.signal.aborted) {
@@ -345,12 +556,14 @@ export async function runScriptCell(input: ScriptCellInput): Promise<ScriptCellR
         await Promise.race([tail, new Promise<void>(resolve => { grace = setTimeout(resolve, 600); })]);
       } finally { clearTimeout(grace); detached = true; }
     } else await tail;
+    await releaseWorker(canReuse && persistenceFailure === undefined);
     receipts.sort((left, right) => left.id - right.id);
     const pendingCalls = started.filter(call => !receipts.some(receipt => receipt.id === call.id)).map(call => ({ ...call, status: 'unknown' as const }));
     return { ...(persistenceFailure === undefined ? result : { status: 'failed' as const, error: String(persistenceFailure) }),
       receipts, hadToolErrors: receipts.some(receipt => receipt.result.isError === true), ...(outputs.length ? { outputs } : {}),
       ...(pendingCalls.length ? { pendingCalls } : {}), ...(endRun ? { endRun } : {}), ...(wrapUpRun ? { wrapUpRun } : {}) };
   } finally {
+    await releaseWorker(false);
     deadline.clear(); input.signal?.removeEventListener('abort', onAbort);
   }
 }
@@ -396,21 +609,56 @@ function createCellDeadline(timeoutMs: number, expire: () => void) {
  * A leaf's Run control applies as for a native call. It leaves the result here,
  * so the guest and the receipts see what a native transcript shows.
  */
+interface SerialScopeHaltCause {
+  readonly callId: number;
+  readonly tool: string;
+  readonly reason: 'outcome_unknown' | 'scope_invalidated';
+}
+
+class SerialScopeHaltedError extends Error {
+  readonly serialScope: string;
+  readonly halted: SerialScopeHaltCause;
+
+  constructor(name: string, serialScope: string, halted: SerialScopeHaltCause) {
+    super(formatSerialScopeHaltedMessage(name, serialScope, halted.tool, halted.reason, halted.callId));
+    this.name = 'SerialScopeHaltedError';
+    this.serialScope = serialScope;
+    this.halted = halted;
+  }
+}
+
 function takeRunControl(result: ScriptToolResult): {
   result: ScriptToolResult;
   endRun?: ScriptCellResult['endRun'];
   wrapUpRun?: ScriptCellResult['wrapUpRun'];
   closesCell: boolean;
+  outcomeUnknown: boolean;
+  haltSerialScope: boolean;
 } {
-  if (result.endRun === undefined && result.wrapUpRun === undefined && result.handoffRequested === undefined) {
-    return { result, closesCell: false };
+  if (
+    result.endRun === undefined
+    && result.wrapUpRun === undefined
+    && result.handoffRequested === undefined
+    && result.outcomeUnknown === undefined
+    && result.haltSerialScope === undefined
+  ) {
+    return { result, closesCell: false, outcomeUnknown: false, haltSerialScope: false };
   }
-  const { endRun, wrapUpRun, handoffRequested: _handoff, ...rest } = result;
+  const {
+    endRun,
+    wrapUpRun,
+    handoffRequested: _handoff,
+    outcomeUnknown,
+    haltSerialScope,
+    ...rest
+  } = result;
   return {
     result: rest,
     ...(endRun ? { endRun } : {}),
     ...(wrapUpRun ? { wrapUpRun } : {}),
-    closesCell: true,
+    closesCell: endRun !== undefined || wrapUpRun !== undefined || _handoff !== undefined,
+    outcomeUnknown: outcomeUnknown === true,
+    haltSerialScope: haltSerialScope === true,
   };
 }
 
