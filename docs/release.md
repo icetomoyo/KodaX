@@ -123,6 +123,132 @@ on one commit.
   refused. All CI and Release `npm ci` steps run with `--ignore-scripts` and
   root `package.json#allowScripts` explicitly denies `esbuild` and `fsevents`.
 
+## v0.8.0-alpha.3 release preparation
+
+Release state: `0.8.0-alpha.3` is the third pre-release of the `v0.8.0` line on
+`main`, prepared on 2026-12-20. All seven workspace manifests plus
+`package-lock.json` are aligned on `0.8.0-alpha.3`, and the feature-design
+submodule `docs/features` moves to the commit that labels the `v0.8.0` features
+as `0.8.0-alpha.3`. Host protocol v2 moves from `kodax/2` revision 9 to revision
+10 with `FEATURE_345`; no other feature ID was added.
+
+Changes over `v0.8.0-alpha.2`:
+
+- **Capability-gated Agent prompts and workspace probes (`FEATURE_345`)**: the
+  system prompt follows the Session's tool set. A Session without a local file,
+  Shell or Repo tool gets no write, Shell, relative-path, scratch-directory or
+  sub-Agent termination guidance, and a new Session of that kind runs no `git`
+  probe and takes no directory snapshot. `AGENTS.md` still loads by
+  `projectRoot`.
+- **Per-Run ephemeral reference context (`kodax/2` revision 10)**:
+  `input.submit` takes `prompt.ephemeral`, up to 16 untrusted `{ key, text }`
+  entries and 16,000 characters, for state that changes from turn to turn. The
+  entries reach the model through the provider's `ephemeralSuffix` on every
+  iteration of that Run and are never written to canonical history,
+  `managedContextRetention`, fork, rewind or compaction, never forwarded to
+  child Agents and stripped from recovery checkpoints. Only `owner` and
+  `service` callers may send them; a provider without
+  `supportsEphemeralSuffix()` fails the Run before streaming; a Host at
+  revision 9 or below rejects them with `invalid_params`
+  ([client contract](CLIENT_CONTRACT.md)).
+- **Provider-level model tiers**: `providerModelTiers` in `config.json` and a
+  custom provider's `fastModel` / `deepModel` name the models of a provider's
+  `fast` and `deep` tiers. A tier resolves in this order: the caller's explicit
+  model, the provider's own tier, the global `fastProvider` / `fastModel` and
+  `deepProvider` / `deepModel` settings, the active model, then the provider
+  default. A tier that only names a model keeps the parent provider and reports
+  `providerSource: 'parent'` with `modelSource: 'tier'`.
+- **`sideQuery()` tiers**: `sideQuery()` takes `tier`, `currentModel`,
+  `modelTiers`, `sameProviderOnly` and `singleAttempt`, returns the `provider`
+  and `model` it used, and runs in its own `RunScopedConfig`.
+- **Extension hook aborts**: `tool:before` and `tool:after` hooks receive
+  `ctx.abortSignal`, which aborts on the hook's own timeout (10 s and 30 s) or
+  when the enclosing Run stops.
+- **TUI**: the input history of the resumed or switched-to Session is restored,
+  and question, Plan and free-text cards wrap and trim their options so the
+  bottom options and hints stay visible.
+- **Fixed**: `prompt.context` entries were lost when the built-in managed
+  context had no content of its own, as on a temporary tool-less Session.
+
+Pre-release verification for `v0.8.0-alpha.3`:
+
+- Twenty-one commits after the last green candidate run (`50128602623` on
+  `d711c9525`) had not met CI. Their audit against the tiers found two groups
+  that would have failed the Full CI `test` rows:
+  - `npm run typecheck` failed on three test files that vitest does not
+    type-check, which stops all three rows before their tiers.
+    `side-query.test.ts` declared a provider name narrower than its stub and
+    passed an argument the stub does not take, and the `sideQuery` isolation
+    case of `sdk-contract-regressions.test.ts` read a `messages` field that
+    `ClientSession` does not have, which left its check on an empty transcript
+    (`4415dcc39`).
+  - The contract case `still applies a model-only tier override on the inherited
+    parent provider` went stale with `ab58e6eed`, and the product regressed with
+    it: a tier that only names a model (`KODAX_DEEP_MODEL` without a provider,
+    `providerModelTiers`, or a custom provider's `fastModel` / `deepModel`)
+    reported `providerSource: 'tier'` for a child that ran on the parent's
+    provider. `resolveChildRoute` reports `'parent'` again, and a provider-level
+    tier on the parent provider is covered by a new case (`f1cd108df`).
+- At `1ef408768`, before those fixes, on the release workstation (a separate
+  worktree, `TEMP` inside the profile but outside `AppData`): build and the
+  workspace cycle and supply-chain gates passed; the fast tier passed 4,517
+  tests (64 skipped); the unit tier passed 16,947 (9 skipped) with the local
+  `EBUSY` of `note-reflection-job.test.ts`, which does not fail on a disposable
+  runner; the contract tier passed 1,206 of 1,207. macOS and arm64 Linux showed
+  the same `typecheck` and contract failures, and otherwise only the
+  environment gaps listed below.
+- At `48fec228c`, the release tree, on the release workstation: build,
+  typecheck and the gates passed, with the fast tier (4,517 passed, 64
+  skipped), the unit tier (16,949 passed, 9 skipped), the contract tier
+  (1,208), both shards of the Windows portable tier (2,015 passed, 32 skipped,
+  and 1,505 passed, 8 skipped) and of the Windows system tier (312 passed,
+  2 skipped, and 572 passed, 31 skipped), `test:bundle`, `test:host-cutover`,
+  the rc.10 in-place upgrade gate (`tar.exe` first on `PATH`), `test:native`,
+  the trusted text integration, both shell contract gates (323 passed,
+  2 skipped, and the runtime Session case), the startup ownership and
+  cancellation contracts (116 passed), the multi-session stress case, the
+  attach pressure case, the concurrent startup cases, the WFP probe case and
+  the PTY streaming gate. With Node 24.22.2 on the same workstation the fast
+  tier (4,517 passed, 64 skipped) and `test:bundle` passed as well. The v2
+  sandbox policy gate, the note memory gate and the Electron packaging are left
+  to the disposable runners.
+- `test:bundle` failed one case in its first run beside four parallel groups:
+  `bundled-lazy-cli.test.mjs` found no A2A listener when the Host had reported
+  ready. The file passed 3 of 3 alone under the same load, and the suite passed
+  (106 passed, 1 skipped) when it was rerun.
+- darwin-arm64 on `icetomoyo@192.168.1.249` (Apple Silicon, portable Node
+  22.23.1, `TMPDIR` on a canonical path): build, typecheck, native build, type
+  declarations, `test:native`, the trusted text integration, the POSIX sandbox
+  gate, `test:bundle`, the contract tier (1,208) and the Unix socket gate
+  passed; the fast tier passed 4,475 and the unit tier 16,732. The system tier,
+  which CI runs on Linux only, passed 1,647 tests (133 skipped), and the stress
+  case counted thirty of thirty trials. The remaining failures are
+  machine-specific: `127.0.0.2` is not available on a Mac, the git call count
+  of one `workspace-runtime` case, one case whose Unix socket path exceeds
+  macOS's 104 bytes, and one fixture-owner case whose one-second process-birth
+  resolution loses to process startup on that machine.
+- arm64 Linux in the Colima VM (Ubuntu 24.04, as the `ubuntu-24.04-arm` runner):
+  build, typecheck, the glibc 2.17 native build and ABI check
+  (`KODAX_NATIVE_PREBUILT=1`), `test:native`, the trusted text integration, the
+  POSIX sandbox gate, type declarations, `test:bundle`, the unit tier (16,735
+  passed, 222 skipped), the contract tier (1,208), the system tier (1,647
+  passed, 133 skipped), the ownership recovery cases, `test:host-cutover`, the
+  Unix socket gate and the cycle gates passed, and the stress case counted
+  thirty of thirty trials. The fast tier
+  passed 4,477 with one failure, the known environment gap of that VM: no
+  browser for the `feature-335` fixtures.
+- No local x64 Linux run was made; the x64 tiers run on the Release runners.
+- `kodax_manual` (`packages/coding/src/self-knowledge/manual-topics.json`) and
+  its registry test cover the `0.8.0-alpha.3` version, revision 10, the
+  ephemeral context, the capability-gated prompts, the tier models, the hook
+  `abortSignal` and the restored input history. The READMEs, the public docs
+  index, the deployment guides and the SDK overview said the Host speaks
+  protocol revision 9; it speaks revision 10 since `FEATURE_345`.
+- Release gates (`release-workflow`, `tracker-consistency`, `docs-drift`, the
+  manual registry, `supply-chain-security`, `workspace-cycles`,
+  `sdk-entrypoints` and `windows-test-files`) passed on the edited tree, with
+  the submodule at its new pointer.
+
 ## v0.8.0-alpha.2 release preparation
 
 Release state: `0.8.0-alpha.2` is the second pre-release of the `v0.8.0` line
