@@ -913,7 +913,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(customProviders).toContain('multimodalSupport');
   });
 
-  it('documents v0.8.0-alpha.2 Host workspace, video input, MCP progress, ACP, wake, compaction seed, and supply-chain contracts', () => {
+  it('documents v0.8.0-alpha.3 Host workspace, video input, MCP progress, ACP, wake, compaction seed, and supply-chain contracts', () => {
     const install = resolveKodaXManual({ topic: 'install' }).content;
     const customProviders = resolveKodaXManual({ topic: 'custom-providers' }).content;
     const commands = resolveKodaXManual({ topic: 'commands' }).content;
@@ -946,7 +946,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(sessions).toContain('includeTemporary: true');
     expect(compaction).toContain('boundCompactMemorySeed');
     expect(sdk).toContain('@kodax-ai/host');
-    expect(sdk).toContain('v0.8.0-alpha.2');
+    expect(sdk).toContain('v0.8.0-alpha.3');
     expect(sdk).toContain('revision 8');
     expect(sdk).toContain('protocol/contract.json');
     expect(sdk).toContain('protocol/conformance.json');
@@ -969,5 +969,28 @@ describe('FEATURE_218 manual registry', () => {
     expect(sdk).toContain("`status: 'interrupted'` with `code: 'output_limit'`");
     expect(sdk).toContain('`RunResult.outputLimitReached`');
     expect(sdk).not.toContain('notice.code` (`output_limit`');
+  });
+
+  it('documents the v0.8.0-alpha.3 ephemeral context, capability-gated prompts, model tiers and hook aborts', () => {
+    const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
+
+    // kodax/2 revision 10: the manual must not present revision 9 as the current one.
+    expect(topic('sdk')).toContain('(`kodax/2`, revision 10):');
+    expect(topic('sdk')).toContain('Revision 10 additions (`FEATURE_345`)');
+    expect(topic('sdk')).toContain('per-Run `prompt.ephemeral` reference context on `input.submit`');
+    expect(topic('sdk')).toContain('`SessionPolicy.prompt` and a Host at revision 9 or below reject `ephemeral` with `invalid_params`');
+    expect(topic('sdk')).toContain('Prompts and workspace probes follow the tool set');
+    expect(topic('sdk')).toContain('`AGENTS.md` still loads by `projectRoot`');
+    expect(topic('sdk')).toContain('`sideQuery()` takes `tier`');
+    expect(topic('sdk')).toContain('`sameProviderOnly` never switches providers');
+    expect(topic('sdk')).not.toContain('revision 9: `ensureKodaXHostClient`');
+    // Provider-level model tiers
+    expect(topic('providers')).toContain('A provider\'s own tier');
+    expect(topic('custom-providers')).toContain('optional `fastModel` and `deepModel` on a custom provider entry');
+    expect(topic('config')).toContain('`providerModelTiers` maps a provider name to its `{ fast, deep }` models');
+    // Extension hooks
+    expect(topic('extensions')).toContain('`tool:before` and `tool:after` hooks also receive `ctx.abortSignal`');
+    // TUI
+    expect(topic('commands')).toContain('Resuming or switching a Session restores that Session\'s input history');
   });
 });
