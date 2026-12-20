@@ -303,8 +303,10 @@ it('keeps main-session model, system prompt, tools, history, and promptCacheKey 
     expect(mainCalls[1]!.promptCacheKey).toBe(mainCalls[0]!.promptCacheKey);
 
     // Main session transcript must not contain the sideQuery prompt or reply
-    const loaded = await runtime.sessions.load(session.id);
-    const transcript = JSON.stringify(loaded?.messages ?? []);
+    const history = await runtime.sessions.conversation(session.id);
+    if (history === null) throw new Error('conversation history missing');
+    const transcript = JSON.stringify(history.entries.map(entry => entry.message));
+    expect(transcript).toContain('main-reply-');
     expect(transcript).not.toContain('SIDE_SYSTEM_PROMPT');
     expect(transcript).not.toContain('Classify sentiment');
     expect(transcript).not.toContain('side-answer');

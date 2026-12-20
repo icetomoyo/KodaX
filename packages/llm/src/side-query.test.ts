@@ -35,7 +35,7 @@ type StreamArgs = {
 type StreamImpl = (args: StreamArgs) => Promise<KodaXStreamResult>;
 
 class StubProvider extends KodaXBaseProvider {
-  readonly name = 'stub';
+  readonly name: string = 'stub';
   readonly supportsThinking = true;
   protected readonly config: KodaXProviderConfig = {
     apiKeyEnv: 'STUB_API_KEY',
@@ -911,7 +911,7 @@ describe('sideQuery — tiers, singleAttempt, and request isolation', () => {
 
     override getReasoningProfile(modelOverride?: string): KodaXReasoningProfile | undefined {
       const target = modelOverride ?? this.getModel();
-      return this.profileByModel[target] ?? super.getReasoningProfile(modelOverride);
+      return this.profileByModel[target] ?? super.getReasoningProfile();
     }
   }
 
