@@ -22,7 +22,11 @@
  * Priority in `child-executor` is: explicit bundle.provider/model (FEATURE_102
  * P2) > specialist's declared model (FEATURE_191) > this hint tier > parent.
  */
-import { getRunScopedConfig } from '@kodax-ai/llm';
+import {
+  getCustomProviderTierModels,
+  getRunScopedConfig,
+  resolveModelTier,
+} from '@kodax-ai/llm';
 
 import type { KodaXChildModelHint } from './types.js';
 
@@ -31,37 +35,45 @@ export interface ResolvedHintTier {
   readonly model?: string;
 }
 
-/**
- * Resolve one tier: run-scoped config (concurrency-safe, from KodaXOptions.
- * modelTiers) first, then the global env fallback (CLI / config.json bridge).
- */
-function resolveTier(
-  scoped: { readonly provider?: string; readonly model?: string } | undefined,
-  providerEnv: string,
-  modelEnv: string,
-): ResolvedHintTier | undefined {
-  const provider = scoped?.provider?.trim() || process.env[providerEnv]?.trim() || undefined;
-  const model = scoped?.model?.trim() || process.env[modelEnv]?.trim() || undefined;
-  if (!provider && !model) return undefined;
-  return { provider, model };
-}
+const UNSPECIFIED_CURRENT_PROVIDER = '__kodax_unspecified_provider__';
 
 /**
  * Resolve the operator-configured tier for a child's `model_hint`. Returns
  * `undefined` when no concrete tier is configured; the caller records that
  * outcome and safely inherits the parent provider/model.
+ *
+ * When `currentProvider` is supplied, provider-level tiers
+ * (`modelTiers.providers[currentProvider]` and custom-provider `fastModel` /
+ * `deepModel`) take precedence over global `fastProvider`/`fastModel` and
+ * `deepProvider`/`deepModel`.
  */
 export function resolveModelHintTier(
   hint: KodaXChildModelHint | undefined,
   readOnly: boolean,
+  currentProvider?: string,
 ): ResolvedHintTier | undefined {
+  if (hint !== 'fast' && hint !== 'deep') return undefined;
+  // Cheap tier is read-only-gated per the F102 gating eval caveat.
+  if (hint === 'fast' && !readOnly) return undefined;
+
+  const trimmedProvider = currentProvider?.trim() || undefined;
   const tiers = getRunScopedConfig()?.modelTiers;
-  if (hint === 'fast') {
-    // Cheap tier is read-only-gated per the F102 gating eval caveat.
-    return readOnly ? resolveTier(tiers?.fast, 'KODAX_FAST_PROVIDER', 'KODAX_FAST_MODEL') : undefined;
+  const resolved = resolveModelTier({
+    currentProvider: trimmedProvider ?? UNSPECIFIED_CURRENT_PROVIDER,
+    tier: hint,
+    ...(trimmedProvider !== undefined
+      ? { providerDeclaredTiers: getCustomProviderTierModels(trimmedProvider) }
+      : {}),
+    modelTiers: tiers,
+    env: process.env,
+  });
+
+  if (resolved.source === 'current' || resolved.source === 'provider-default') {
+    return undefined;
   }
-  if (hint === 'deep') {
-    return resolveTier(tiers?.deep, 'KODAX_DEEP_PROVIDER', 'KODAX_DEEP_MODEL');
-  }
-  return undefined;
+
+  return {
+    provider: resolved.provider === UNSPECIFIED_CURRENT_PROVIDER ? undefined : resolved.provider,
+    model: resolved.model,
+  };
 }

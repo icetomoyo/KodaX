@@ -887,6 +887,10 @@ export interface KodaXCustomProviderConfig {
   /** Explicit non-default native authentication. Secrets remain outside config. */
   authentication?: 'bearer' | 'cloudflare-gateway';
   model: string;
+  /** Optional provider-level fast-tier model id (used when resolving tier="fast"). */
+  fastModel?: string;
+  /** Optional provider-level deep-tier model id (used when resolving tier="deep"). */
+  deepModel?: string;
   /** @deprecated Internal preset name; auto-migrated on load. Prefer `reasoning`. */
   reasoningPreset?: KodaXReasoningPresetName;
   /**
@@ -1001,6 +1005,10 @@ export interface KodaXProviderConfig {
   oauth?: KodaXCustomProviderConfig['oauth'];
   baseUrl?: string;
   model: string;
+  /** Optional provider-level fast-tier model id. */
+  fastModel?: string;
+  /** Optional provider-level deep-tier model id. */
+  deepModel?: string;
   /** Additional available models beyond the default */
   models?: readonly KodaXModelDescriptor[];
   /** Compatibility providers may override the SDK User-Agent when needed. */

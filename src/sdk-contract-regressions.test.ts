@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders, getRunScopedConfig,
+import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders, getRunScopedConfig, sideQuery,
   type KodaXStreamResult, type KodaXProviderConfig } from '@kodax-ai/llm';
 import { awaitNoteWork } from '@kodax-ai/coding';
 import { createKodaXRuntime } from '../tests/runtime-fixture.js';
@@ -142,10 +142,20 @@ it('applies saved execution defaults only to subsequent Runs without changing am
   try {
     await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', reasoningMode: 'off' });
     for (const maxOutputTokens of [1234, 2345]) {
-      await runtime.config.patch({ maxOutputTokens, disablePromptCache: true, cacheWarming: 'run', lsp: false, fastModel: 'fast-fixture' });
+      await runtime.config.patch({
+        maxOutputTokens,
+        disablePromptCache: true,
+        cacheWarming: 'run',
+        lsp: false,
+        fastModel: 'fast-fixture',
+        providerModelTiers: { 'audit-defaults': { fast: 'provider-fast-fixture', deep: 'provider-deep-fixture' } },
+      });
       await runtime.config.reload();
       expect(await reply(`config-${maxOutputTokens}`)).toMatchObject({ max: maxOutputTokens, scoped: { maxOutputTokens,
-        disablePromptCache: true, cacheWarming: 'run', lsp: false, modelTiers: { fast: { model: 'fast-fixture' } } } });
+        disablePromptCache: true, cacheWarming: 'run', lsp: false, modelTiers: {
+          providers: { 'audit-defaults': { fast: 'provider-fast-fixture', deep: 'provider-deep-fixture' } },
+          fast: { model: 'fast-fixture' },
+        } } });
       const config = await effective();
       expect(Number(config.entries.maxOutputTokens?.value)).toBe(maxOutputTokens);
       expect(config.entries.maxOutputTokens).toMatchObject({ applied: true });
@@ -154,7 +164,7 @@ it('applies saved execution defaults only to subsequent Runs without changing am
     }
     expect(process.env.KODAX_MAX_OUTPUT_TOKENS).toBeUndefined();
     applyConfigEnvironment({ maxOutputTokens: 2345, disablePromptCache: true, lsp: false, fastModel: 'fast-fixture' });
-    await runtime.config.patch({ maxOutputTokens: null, disablePromptCache: null, cacheWarming: null, lsp: null, fastModel: null });
+    await runtime.config.patch({ maxOutputTokens: null, disablePromptCache: null, cacheWarming: null, lsp: null, fastModel: null, providerModelTiers: null });
     await runtime.config.reload();
     expect(await reply('cleared')).toMatchObject({ max: 7777 });
     expect((await effective()).entries.maxOutputTokens?.value).toBeUndefined();
@@ -198,4 +208,107 @@ it('audit: effective tool scope should match the active extension tool ceiling',
     expect(configs[0]!.modelToolScope).toEqual(schemas[0]);
     expect(configs[0]!.toolScope).not.toContain('run_skill_script');
   } finally { await runtime.dispose(); }
+});
+
+it('keeps main-session model, system prompt, tools, history, and promptCacheKey stable across interleaved sideQuery calls', async () => {
+  const homeDir = await mkdtemp(join(tmpdir(), 'kodax-sdk-kv-cache-')); directories.push(homeDir);
+  vi.stubEnv('KODAX_KV_KEY', 'fixture');
+
+  interface CapturedRequest {
+    readonly model: string;
+    readonly system: string;
+    readonly toolNames: string[];
+    readonly promptCacheKey: string | undefined;
+    readonly scopedSessionId: string | undefined;
+    readonly isSide: boolean;
+  }
+
+  const captured: CapturedRequest[] = [];
+  class AffinityProvider extends KodaXBaseProvider {
+    readonly name = 'kv-affinity'; readonly supportsThinking = false;
+    protected readonly config: KodaXProviderConfig = {
+      apiKeyEnv: 'KODAX_KV_KEY',
+      model: 'main-pro',
+      fastModel: 'main-flash',
+      promptCacheAffinity: true,
+      supportsThinking: false,
+    };
+    async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+      const [messages, tools, system, , options] = args;
+      const toolNames = tools.map(tool => tool.name);
+      if (!isNoteReflectionRequest(toolNames)) {
+        const isSide = system === 'SIDE_SYSTEM_PROMPT';
+        captured.push({
+          model: options?.modelOverride ?? this.getModel(),
+          system,
+          toolNames,
+          promptCacheKey: options?.promptCacheKey,
+          scopedSessionId: getRunScopedConfig()?.sessionId,
+          isSide,
+        });
+        if (isSide) {
+          return { textBlocks: [{ type: 'text', text: 'side-answer' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+        }
+        return { textBlocks: [{ type: 'text', text: `main-reply-${messages.length}` }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+      }
+      return { textBlocks: [{ type: 'text', text: 'Done' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+    }
+  }
+
+  const providerInstance = new AffinityProvider();
+  registerModelProvider('kv-affinity', () => providerInstance);
+  const runtime = await createKodaXRuntime({ homeDir, sharedDaemonHost: true, defaultProvider: 'kv-affinity' });
+  try {
+    const session = await runtime.sessions.create({ projectPath: homeDir });
+    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access', reasoningMode: 'off' });
+
+    const run1 = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'turn-1', text: 'Hello turn 1' });
+    await runtime.runs.await(run1.runId!);
+
+    const sideResult = await sideQuery({
+      provider: providerInstance,
+      tier: 'fast',
+      sameProviderOnly: true,
+      singleAttempt: true,
+      cacheRetention: 'short',
+      system: 'SIDE_SYSTEM_PROMPT',
+      messages: [{ role: 'user', content: 'Classify sentiment' }],
+      querySource: 'utility',
+    });
+    expect(sideResult.stopReason).toBe('end_turn');
+    expect(sideResult.model).toBe('main-flash');
+    expect(sideResult.text).toBe('side-answer');
+
+    const run2 = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'turn-2', text: 'Hello turn 2' });
+    await runtime.runs.await(run2.runId!);
+
+    const mainCalls = captured.filter(entry => !entry.isSide);
+    const sideCalls = captured.filter(entry => entry.isSide);
+    expect(mainCalls).toHaveLength(2);
+    expect(sideCalls).toHaveLength(1);
+
+    // Side call must be completely isolated from the main session
+    expect(sideCalls[0]).toMatchObject({
+      model: 'main-flash',
+      toolNames: [],
+      promptCacheKey: undefined,
+      scopedSessionId: undefined,
+    });
+
+    // Main session must keep identical model, system prompt, tool definitions, and cache affinity key
+    expect(mainCalls[0]!.promptCacheKey).toBeTruthy();
+    expect(mainCalls[1]!.model).toBe(mainCalls[0]!.model);
+    expect(mainCalls[1]!.system).toBe(mainCalls[0]!.system);
+    expect(mainCalls[1]!.toolNames).toEqual(mainCalls[0]!.toolNames);
+    expect(mainCalls[1]!.promptCacheKey).toBe(mainCalls[0]!.promptCacheKey);
+
+    // Main session transcript must not contain the sideQuery prompt or reply
+    const loaded = await runtime.sessions.load(session.id);
+    const transcript = JSON.stringify(loaded?.messages ?? []);
+    expect(transcript).not.toContain('SIDE_SYSTEM_PROMPT');
+    expect(transcript).not.toContain('Classify sentiment');
+    expect(transcript).not.toContain('side-answer');
+  } finally {
+    await runtime.close();
+  }
 });

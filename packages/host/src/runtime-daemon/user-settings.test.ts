@@ -43,6 +43,7 @@ describe('userSettingsRefusal', () => {
 
   it('refuses the locked fields of a configuration change and keeps the rest open', () => {
     expect(refusal('config.update', { patch: { model: 'gpt' } }, ['providers'])).toEqual({ code: 'forbidden', reason: 'locked' });
+    expect(refusal('config.update', { patch: { providerModelTiers: { deepseek: { fast: 'deepseek-flash' } } } }, ['providers'])).toEqual({ code: 'forbidden', reason: 'locked' });
     expect(refusal('config.update', { patch: { permissionMode: 'plan' } }, ['permissions'])).toEqual({ code: 'forbidden', reason: 'locked' });
     expect(refusal('config.update', { patch: { permissionMode: 'full-access' } }, ['fullAccess'])).toEqual({ code: 'forbidden', reason: 'locked' });
     expect(refusal('config.update', { patch: { permissionMode: 'auto' } }, ['fullAccess'])).toBeUndefined();

@@ -34,6 +34,11 @@ const ConfigPatch = z.strictObject({
   locale: Name.nullable(),
   /** The models offered for each provider, by provider name. */
   providerModels: z.record(Name, z.array(Name)).nullable(),
+  /** Fast and deep model ids per provider, by provider name. */
+  providerModelTiers: z.record(Name, z.strictObject({
+    fast: Name.optional(),
+    deep: Name.optional(),
+  })).nullable(),
   /** Extension modules the Host loads, as paths or package names on the Host. */
   extensions: z.array(z.string().min(1).max(4096)).nullable(),
   repoIntelligenceMode: z.enum(['auto', 'off', 'light', 'full']).nullable(),

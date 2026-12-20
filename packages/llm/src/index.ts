@@ -220,6 +220,7 @@ export {
   getCustomProvider,
   getCustomProviderCapabilityProfile,
   getCustomProviderVideoCapabilities,
+  getCustomProviderTierModels,
   isCustomProviderName,
   getCustomProviderNames,
   getCustomProviderList,
@@ -319,6 +320,21 @@ export type {
   CostTracker,
   CostBasis,
 } from './cost-tracker.js';
+
+// ============== Model Tiers ==============
+export {
+  normalizeProviderModelTiers,
+  resolveModelTier,
+} from './model-tiers.js';
+export type {
+  KodaXModelTier,
+  KodaXProviderModelTierConfig,
+  KodaXModelTierTarget,
+  KodaXModelTiersConfig,
+  KodaXModelTierResolutionSource,
+  ResolveModelTierInput,
+  ResolvedModelTier,
+} from './model-tiers.js';
 
 // ============== Side Query (independent one-shot LLM invocation) ==============
 export { sideQuery, resolveDefaultSideQueryReasoning, resolveSideQueryMaxOutputTokens } from './side-query.js';

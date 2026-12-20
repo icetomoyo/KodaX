@@ -1439,6 +1439,7 @@ export interface ClientConfig {
   readonly agentMode?: ClientSessionSettings['agentMode'];
   readonly locale?: string;
   readonly providerModels?: Record<string, string[]>;
+  readonly providerModelTiers?: Record<string, { readonly fast?: string; readonly deep?: string }>;
   readonly extensions?: string[];
   readonly fallbackProviders?: string[];
   readonly repoIntelligenceMode?: 'auto' | 'off' | 'light' | 'full';

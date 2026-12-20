@@ -9,7 +9,7 @@
 
 // FEATURE_221: SDK consumers inject their own product manual topics.
 import type { KodaXManualTopicId, KodaXManualTopicInput } from './self-knowledge/types.js';
-import type { CacheWarmingMode, KodaXReasoningResolution, ProviderCredentialLeaseAccess } from '@kodax-ai/llm';
+import type { CacheWarmingMode, KodaXModelTiersConfig, KodaXReasoningResolution, ProviderCredentialLeaseAccess } from '@kodax-ai/llm';
 import type { KodaXTimeoutConfig } from './timeouts.js';
 import type { ExtensionExecutionScope, ExtensionToolResult } from './extensions/execution-contract.js';
 import type { RuntimeContextBudgetSnapshot } from './agent-runtime/context-budget.js';
@@ -2416,10 +2416,7 @@ export interface KodaXOptions {
    * clobber each other; KODAX_FAST/DEEP_PROVIDER/MODEL is the env fallback used
    * by the CLI / config.json path.
    */
-  modelTiers?: {
-    readonly fast?: { readonly provider?: string; readonly model?: string };
-    readonly deep?: { readonly provider?: string; readonly model?: string };
-  };
+  modelTiers?: KodaXModelTiersConfig;
   /**
    * Config-surface SDK peers for settings the llm layer otherwise reads via env.
    * Carried run-scoped (AsyncLocalStorage) by runManagedTask so concurrent SDK

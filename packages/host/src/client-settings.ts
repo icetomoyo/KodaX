@@ -20,7 +20,7 @@ export function toClientSessionSettings(settings: ClientSessionSettings): Client
 
 export const CLIENT_CONFIG_KEYS = [
   'provider', 'model', 'effort', 'planModeEffort', 'thinking', 'reasoningMode',
-  'permissionMode', 'agentMode', 'locale', 'providerModels', 'extensions',
+  'permissionMode', 'agentMode', 'locale', 'providerModels', 'providerModelTiers', 'extensions',
   'fallbackProviders', 'repoIntelligenceMode', 'repoIntelligenceTrace',
   'stallLog', 'fastProvider', 'fastModel', 'deepProvider', 'deepModel',
   'maxOutputTokens', 'disablePromptCache', 'cacheWarming', 'nextStepSuggestion', 'autoTitle', 'lsp', 'lspAutoDownload', 'acpLogLevel',

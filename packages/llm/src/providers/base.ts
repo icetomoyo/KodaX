@@ -535,6 +535,22 @@ export abstract class KodaXBaseProvider {
     return this.config.model;
   }
 
+  getTierModel(tier: 'fast' | 'deep'): string | undefined {
+    const raw = tier === 'fast' ? this.config.fastModel : this.config.deepModel;
+    const trimmed = raw?.trim();
+    return trimmed && trimmed.length > 0 ? trimmed : undefined;
+  }
+
+  getTierModels(): import('../model-tiers.js').KodaXProviderModelTierConfig | undefined {
+    const fast = this.getTierModel('fast');
+    const deep = this.getTierModel('deep');
+    if (fast === undefined && deep === undefined) return undefined;
+    return {
+      ...(fast !== undefined ? { fast } : {}),
+      ...(deep !== undefined ? { deep } : {}),
+    };
+  }
+
   getAvailableModels(): string[] {
     if (!this.config.models?.length) return [this.config.model];
     return [...new Set([this.config.model, ...this.config.models.map(m => m.id)])];

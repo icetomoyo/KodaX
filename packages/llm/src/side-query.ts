@@ -25,7 +25,14 @@ import type {
   KodaXTokenUsage,
 } from './types.js';
 import { KodaXBaseProvider } from './providers/base.js';
+import { resolveProvider } from './providers/resolver.js';
 import { type CostTracker, recordRetry, recordUsage } from './cost-tracker.js';
+import {
+  resolveModelTier,
+  type KodaXModelTier,
+  type KodaXModelTiersConfig,
+} from './model-tiers.js';
+import { runWithScopedConfig } from './run-scoped-config.js';
 import { classifyStopReason } from './stop-reason.js';
 import {
   withProviderRequestCredential,
@@ -41,13 +48,29 @@ export type SideQueryStopReason =
 
 export interface SideQueryRequest {
   readonly provider: KodaXBaseProvider;
-  readonly model: string;
+  /**
+   * Explicit model override (highest priority). Optional when `tier` or
+   * `currentModel` is provided; falls back to the resolved provider's default model.
+   */
+  readonly model?: string;
+  /** Optional model tier to resolve (`'fast' | 'default' | 'deep'`). */
+  readonly tier?: KodaXModelTier;
+  /** Active model override on `provider` to preserve when `tier` is `'default'` or unconfigured. */
+  readonly currentModel?: string;
+  /** Explicit per-request tier configuration; when supplied without `env`, global env tiers are ignored. */
+  readonly modelTiers?: KodaXModelTiersConfig;
+  /** Restrict model resolution to `provider` (never switch to another provider). */
+  readonly sameProviderOnly?: boolean;
+  /** Optional env source for global tier fallback; pass `null` to disable env lookup. */
+  readonly env?: Readonly<Record<string, string | undefined>> | null;
   readonly system: string;
   readonly messages: readonly KodaXMessage[];
   readonly reasoning?: KodaXReasoningRequest;
   /** Optional per-request cap for small structured sidecar responses. */
   readonly maxOutputTokens?: number;
   readonly cacheRetention?: 'none' | 'short' | 'long';
+  /** Disable automatic retries on the underlying provider request. */
+  readonly singleAttempt?: boolean;
   readonly timeoutMs?: number;
   readonly abortSignal?: AbortSignal;
   readonly querySource: string;
@@ -57,6 +80,10 @@ export interface SideQueryRequest {
 }
 
 export interface SideQueryResult {
+  /** Resolved provider name actually used for this invocation. */
+  readonly provider?: string;
+  /** Resolved model id actually used for this invocation. */
+  readonly model?: string;
   readonly text: string;
   readonly usage: KodaXTokenUsage;
   readonly costTracker?: CostTracker;
@@ -191,6 +218,9 @@ export async function sideQuery(req: SideQueryRequest): Promise<SideQueryResult>
   let retryCount = 0;
   let retryWaitMs = 0;
 
+  let resolvedProviderName = req.provider.name;
+  let resolvedModelName = req.model?.trim() || req.currentModel?.trim() || req.provider.getModel();
+
   const diagnostics = (
     terminalPhase: SideQueryTerminalPhase,
     completion?: {
@@ -201,8 +231,8 @@ export async function sideQuery(req: SideQueryRequest): Promise<SideQueryResult>
   ): SideQueryDiagnostics => {
     const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
     return {
-      provider: req.provider.name,
-      model: req.model,
+      provider: resolvedProviderName,
+      model: resolvedModelName,
       timeoutMs,
       elapsedMs,
       systemBytes,
@@ -268,60 +298,86 @@ export async function sideQuery(req: SideQueryRequest): Promise<SideQueryResult>
   });
 
   try {
-    const reasoningProfile = req.provider.getReasoningProfile(req.model);
-    const reasoning = req.reasoning ?? resolveDefaultSideQueryReasoning(reasoningProfile);
-    const maxOutputTokens = resolveSideQueryMaxOutputTokens(
-      req.maxOutputTokens,
-      reasoningProfile,
-      reasoning,
-      req.reasoning === undefined,
-    );
-    const providerResult = withProviderRequestCredential(
-      req.provider,
-      req.credentialPurpose ?? 'utility',
-      controller.signal,
-      (credentialSignal) => req.provider.stream(
-        [...req.messages],
-        [],
-        req.system,
+    const tierEnv = req.env !== undefined ? req.env : (req.modelTiers !== undefined ? null : undefined);
+    const resolved = resolveModelTier({
+      currentProvider: req.provider.name,
+      currentModel: req.currentModel,
+      providerDefaultModel: req.provider.getModel(),
+      tier: req.tier,
+      explicitModel: req.model,
+      providerDeclaredTiers: req.provider.getTierModels(),
+      modelTiers: req.modelTiers,
+      env: tierEnv,
+      sameProviderOnly: req.sameProviderOnly,
+    });
+    const targetProvider = resolved.provider === req.provider.name
+      ? req.provider
+      : resolveProvider(resolved.provider);
+    const targetModel = resolved.model ?? targetProvider.getModel();
+    resolvedProviderName = targetProvider.name;
+    resolvedModelName = targetModel;
+
+    // Isolate the one-shot call from any enclosing Run's AsyncLocalStorage
+    // (`sessionId`, `disablePromptCache`, `maxOutputTokens`, `modelTiers`) so it
+    // neither inherits nor perturbs the main session's cache routing or settings,
+    // while keeping any explicit outer credential scope (`providerCredentialStorage`) intact.
+    const result = await runWithScopedConfig({}, async () => {
+      const reasoningProfile = targetProvider.getReasoningProfile(targetModel);
+      const reasoning = req.reasoning ?? resolveDefaultSideQueryReasoning(reasoningProfile);
+      const maxOutputTokens = resolveSideQueryMaxOutputTokens(
+        req.maxOutputTokens,
+        reasoningProfile,
         reasoning,
-        {
-          modelOverride: req.model,
-          messageCacheBreakpoint: 'none',
-          ...(req.cacheRetention !== undefined ? { cacheRetention: req.cacheRetention } : {}),
-          ...(isPositiveInteger(maxOutputTokens)
-            ? { maxOutputTokensOverride: maxOutputTokens }
-            : {}),
-          onTextDelta: (text) => {
-            recordUpstreamEvent();
-            if (text.length > 0 && firstOutputMs === undefined) {
-              firstOutputMs = elapsed();
-            }
+        req.reasoning === undefined,
+      );
+      const providerResult = withProviderRequestCredential(
+        targetProvider,
+        req.credentialPurpose ?? 'utility',
+        controller.signal,
+        (credentialSignal) => targetProvider.stream(
+          [...req.messages],
+          [],
+          req.system,
+          reasoning,
+          {
+            modelOverride: targetModel,
+            messageCacheBreakpoint: 'none',
+            ...(req.cacheRetention !== undefined ? { cacheRetention: req.cacheRetention } : {}),
+            ...(req.singleAttempt !== undefined ? { singleAttempt: req.singleAttempt } : {}),
+            ...(isPositiveInteger(maxOutputTokens)
+              ? { maxOutputTokensOverride: maxOutputTokens }
+              : {}),
+            onTextDelta: (text) => {
+              recordUpstreamEvent();
+              if (text.length > 0 && firstOutputMs === undefined) {
+                firstOutputMs = elapsed();
+              }
+            },
+            onThinkingDelta: (text) => {
+              recordUpstreamEvent();
+              if (text.length > 0 && firstThinkingDeltaMs === undefined) {
+                firstThinkingDeltaMs = elapsed();
+              }
+            },
+            onHeartbeat: () => recordUpstreamEvent(),
+            onRetryAfter: (event) => {
+              recordUpstreamEvent();
+              retryCount += 1;
+              retryWaitMs += Math.max(0, event.waitMs);
+              if (!costTracker) return;
+              costTracker = recordRetry(costTracker, {
+                provider: event.provider,
+                waitMs: event.waitMs,
+                reason: event.reason,
+                source: event.source,
+              });
+            },
           },
-          onThinkingDelta: (text) => {
-            recordUpstreamEvent();
-            if (text.length > 0 && firstThinkingDeltaMs === undefined) {
-              firstThinkingDeltaMs = elapsed();
-            }
-          },
-          onHeartbeat: () => recordUpstreamEvent(),
-          onRetryAfter: (event) => {
-            recordUpstreamEvent();
-            retryCount += 1;
-            retryWaitMs += Math.max(0, event.waitMs);
-            if (!costTracker) return;
-            costTracker = recordRetry(costTracker, {
-              provider: event.provider,
-              waitMs: event.waitMs,
-              reason: event.reason,
-              source: event.source,
-            });
-          },
-        },
-        credentialSignal,
-      ),
-    );
-    const result = await Promise.race([providerResult, interruption]);
+          credentialSignal,
+        ),
+      );
+      return Promise.race([providerResult, interruption]);
+    });
 
     const usage = result.usage ?? EMPTY_USAGE;
     const textBlocks = result.textBlocks ?? [];
@@ -334,6 +390,8 @@ export async function sideQuery(req: SideQueryRequest): Promise<SideQueryResult>
 
     if (toolBlocks.length > 0) {
       return {
+        provider: targetProvider.name,
+        model: targetModel,
         text,
         usage,
         costTracker,
@@ -350,8 +408,8 @@ export async function sideQuery(req: SideQueryRequest): Promise<SideQueryResult>
 
     if (costTracker) {
       costTracker = recordUsage(costTracker, {
-        provider: req.provider.name,
-        model: req.model,
+        provider: targetProvider.name,
+        model: targetModel,
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
         cacheReadTokens: usage.cachedReadTokens,
@@ -362,6 +420,8 @@ export async function sideQuery(req: SideQueryRequest): Promise<SideQueryResult>
 
     const stopReason = mapStopReason(result.stopReason);
     return {
+      provider: targetProvider.name,
+      model: targetModel,
       text,
       usage,
       costTracker,
@@ -377,6 +437,8 @@ export async function sideQuery(req: SideQueryRequest): Promise<SideQueryResult>
     }
 
     return {
+      provider: resolvedProviderName,
+      model: resolvedModelName,
       text: '',
       usage: EMPTY_USAGE,
       costTracker,

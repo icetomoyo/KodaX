@@ -959,6 +959,7 @@ export function loadConfig(): {
   autoMode?: AutoModeSettings;
   locale?: string;
   providerModels?: Record<string, string[]>;
+  providerModelTiers?: Record<string, { fast?: string; deep?: string }>;
   customProviders?: KodaXCustomProviderConfig[];
   extensions?: string[];
   mcpServers?: KodaXMcpServersConfig;
@@ -1041,6 +1042,7 @@ export function loadConfig(): {
         autoMode?: AutoModeSettings;
         locale?: string;
         providerModels?: Record<string, string[]>;
+        providerModelTiers?: Record<string, { fast?: string; deep?: string }>;
         customProviders?: KodaXCustomProviderConfig[];
         extensions?: unknown;
         mcpServers?: KodaXMcpServersConfig;
@@ -1325,6 +1327,7 @@ export function saveConfig(config: {
   permissionMode?: string;
   locale?: string;
   providerModels?: Record<string, string[]>;
+  providerModelTiers?: Record<string, { fast?: string; deep?: string }>;
   customProviders?: KodaXCustomProviderConfig[];
   extensions?: string[];
   mcpServers?: KodaXMcpServersConfig;

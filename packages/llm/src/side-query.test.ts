@@ -4,8 +4,13 @@ import { KodaXBaseProvider } from './providers/base.js';
 import { createCostTracker } from './cost-tracker.js';
 import {
   createProviderCredentialLeaseScope,
+  getScopedProviderCredential,
+  runWithProviderCredential,
   runWithProviderCredentialLeaseScope,
 } from './provider-credential-context.js';
+import { getRunScopedConfig, runWithScopedConfig } from './run-scoped-config.js';
+import { requestHeaders } from './providers/request-extensions.js';
+import { registerModelProvider, clearRuntimeModelProviders } from './providers/runtime-registry.js';
 import type {
   KodaXMessage,
   KodaXProviderConfig,
@@ -873,5 +878,348 @@ describe('sideQuery — message isolation', () => {
     const passed = provider.capturedCalls[0]!.messages;
     expect(passed).toEqual(messages);
     expect(passed).not.toBe(messages); // different array reference
+  });
+});
+
+describe('sideQuery — tiers, singleAttempt, and request isolation', () => {
+  class TierAwareProvider extends StubProvider {
+    override readonly name: string;
+    private readonly profileByModel: Readonly<Record<string, KodaXReasoningProfile>>;
+
+    constructor(
+      name: string,
+      streamImpl: StreamImpl,
+      opts?: {
+        readonly defaultModel?: string;
+        readonly fastModel?: string;
+        readonly deepModel?: string;
+        readonly profileByModel?: Readonly<Record<string, KodaXReasoningProfile>>;
+      },
+    ) {
+      super(streamImpl);
+      this.name = name;
+      this.profileByModel = opts?.profileByModel ?? {};
+      (this as unknown as { config: KodaXProviderConfig }).config = {
+        apiKeyEnv: 'STUB_API_KEY',
+        model: opts?.defaultModel ?? `${name}-default`,
+        ...(opts?.fastModel ? { fastModel: opts.fastModel } : {}),
+        ...(opts?.deepModel ? { deepModel: opts.deepModel } : {}),
+        supportsThinking: true,
+        reasoningCapability: 'none',
+      };
+    }
+
+    override getReasoningProfile(modelOverride?: string): KodaXReasoningProfile | undefined {
+      const target = modelOverride ?? this.getModel();
+      return this.profileByModel[target] ?? super.getReasoningProfile(modelOverride);
+    }
+  }
+
+  it('forwards singleAttempt: true to provider.stream and returns resolved provider/model + cache usage', async () => {
+    const provider = new TierAwareProvider('deepseek', async () => okResult({
+      usage: {
+        inputTokens: 50,
+        outputTokens: 12,
+        totalTokens: 62,
+        cachedReadTokens: 40,
+        cachedWriteTokens: 10,
+      },
+    }), { defaultModel: 'deepseek-v4-pro', fastModel: 'deepseek-flash' });
+
+    const result = await sideQuery({
+      provider,
+      tier: 'fast',
+      sameProviderOnly: true,
+      singleAttempt: true,
+      cacheRetention: 'short',
+      system: 'sys',
+      messages: baseMessages,
+      querySource: 'utility',
+    });
+
+    expect(result.stopReason).toBe('end_turn');
+    expect(result.provider).toBe('deepseek');
+    expect(result.model).toBe('deepseek-flash');
+    expect(result.diagnostics?.provider).toBe('deepseek');
+    expect(result.diagnostics?.model).toBe('deepseek-flash');
+    expect(result.usage.cachedReadTokens).toBe(40);
+    expect(result.usage.cachedWriteTokens).toBe(10);
+    expect(provider.capturedCalls[0]?.streamOptions?.modelOverride).toBe('deepseek-flash');
+    expect(provider.capturedCalls[0]?.streamOptions?.singleAttempt).toBe(true);
+    expect(provider.capturedCalls[0]?.streamOptions?.cacheRetention).toBe('short');
+    expect(provider.capturedCalls[0]?.streamOptions?.promptCacheKey).toBeUndefined();
+  });
+
+  it('re-resolves reasoning profile and maxOutputTokens for the selected tier model', async () => {
+    const alwaysThinkProfile: KodaXReasoningProfile = {
+      effortStrategy: 'openai-chat-effort',
+      supportsDisabledThinking: false,
+      localRejectEfforts: ['none'],
+      supportedEfforts: [{ value: 'low' }, { value: 'high', isDefault: true }],
+    };
+    const noThinkProfile: KodaXReasoningProfile = {
+      effortStrategy: 'none',
+      supportsDisabledThinking: true,
+      supportedEfforts: [{ value: 'none', isDefault: true }],
+    };
+    const provider = new TierAwareProvider('deepseek', async () => okResult(), {
+      defaultModel: 'deepseek-v4-pro',
+      fastModel: 'deepseek-flash',
+      profileByModel: {
+        'deepseek-v4-pro': alwaysThinkProfile,
+        'deepseek-flash': noThinkProfile,
+      },
+    });
+
+    await sideQuery({
+      provider,
+      tier: 'fast',
+      sameProviderOnly: true,
+      maxOutputTokens: 256,
+      system: 'sys',
+      messages: baseMessages,
+      querySource: 'utility',
+    });
+
+    expect(provider.capturedCalls[0]?.streamOptions?.modelOverride).toBe('deepseek-flash');
+    expect(provider.capturedCalls[0]?.reasoning).toEqual({ effort: 'none' });
+    expect(provider.capturedCalls[0]?.streamOptions?.maxOutputTokensOverride).toBe(256);
+
+    await sideQuery({
+      provider,
+      tier: 'default',
+      currentModel: 'deepseek-v4-pro',
+      maxOutputTokens: 256,
+      system: 'sys',
+      messages: baseMessages,
+      querySource: 'utility',
+    });
+
+    expect(provider.capturedCalls[1]?.streamOptions?.modelOverride).toBe('deepseek-v4-pro');
+    expect(provider.capturedCalls[1]?.reasoning).toEqual({ effort: 'low' });
+    expect(provider.capturedCalls[1]?.streamOptions?.maxOutputTokensOverride).toBe(1280);
+  });
+
+  it('respects explicit model > provider tier > declared tier > global tier > currentModel > provider default', async () => {
+    const provider = new TierAwareProvider('deepseek', async () => okResult(), {
+      defaultModel: 'deepseek-default',
+      fastModel: 'deepseek-declared-fast',
+    });
+
+    const r1 = await sideQuery({
+      provider,
+      model: 'explicit-m',
+      tier: 'fast',
+      currentModel: 'deepseek-active',
+      modelTiers: { providers: { deepseek: { fast: 'deepseek-cfg-fast' } } },
+      system: 'sys',
+      messages: baseMessages,
+      querySource: 'utility',
+    });
+    expect(r1.model).toBe('explicit-m');
+
+    const r2 = await sideQuery({
+      provider,
+      tier: 'fast',
+      currentModel: 'deepseek-active',
+      modelTiers: { providers: { deepseek: { fast: 'deepseek-cfg-fast' } } },
+      system: 'sys',
+      messages: baseMessages,
+      querySource: 'utility',
+    });
+    expect(r2.model).toBe('deepseek-cfg-fast');
+
+    const r3 = await sideQuery({
+      provider,
+      tier: 'default',
+      currentModel: 'deepseek-active',
+      modelTiers: { providers: { deepseek: { fast: 'deepseek-cfg-fast' } } },
+      system: 'sys',
+      messages: baseMessages,
+      querySource: 'utility',
+    });
+    expect(r3.model).toBe('deepseek-active');
+
+    const r4 = await sideQuery({
+      provider,
+      tier: 'deep',
+      currentModel: 'deepseek-active',
+      modelTiers: { deep: { provider: 'other-provider', model: 'other-deep' } },
+      sameProviderOnly: true,
+      system: 'sys',
+      messages: baseMessages,
+      querySource: 'utility',
+    });
+    expect(r4.provider).toBe('deepseek');
+    expect(r4.model).toBe('deepseek-active');
+
+    // Global tier with only provider must not borrow an unrelated model from env
+    const localProvider = new TierAwareProvider('local', async () => okResult(), {
+      defaultModel: 'local-default',
+    });
+    const r5 = await sideQuery({
+      provider: localProvider,
+      tier: 'fast',
+      currentModel: 'local-active',
+      modelTiers: { fast: { provider: 'local' } },
+      env: { KODAX_FAST_PROVIDER: 'deepseek', KODAX_FAST_MODEL: 'deepseek-flash' },
+      system: 'sys',
+      messages: baseMessages,
+      querySource: 'utility',
+    });
+    expect(r5.provider).toBe('local');
+    expect(r5.model).toBe('local-active');
+
+    // Bare global fastModel without provider is ignored when sameProviderOnly is true
+    const r6 = await sideQuery({
+      provider: localProvider,
+      tier: 'fast',
+      currentModel: 'local-active',
+      modelTiers: { fast: { model: 'deepseek-flash' } },
+      sameProviderOnly: true,
+      system: 'sys',
+      messages: baseMessages,
+      querySource: 'utility',
+    });
+    expect(r6.provider).toBe('local');
+    expect(r6.model).toBe('local-active');
+  });
+
+  it('can resolve across providers when sameProviderOnly is false and global tier names another registered provider', async () => {
+    const primary = new TierAwareProvider('primary-p', async () => okResult(), { defaultModel: 'primary-default' });
+    const fastPeer = new TierAwareProvider('fast-peer', async () => okResult(), { defaultModel: 'fast-peer-default' });
+    registerModelProvider('fast-peer', () => fastPeer);
+    try {
+      const result = await sideQuery({
+        provider: primary,
+        tier: 'fast',
+        modelTiers: { fast: { provider: 'fast-peer', model: 'fast-peer-mini' } },
+        system: 'sys',
+        messages: baseMessages,
+        querySource: 'utility',
+      });
+      expect(result.stopReason).toBe('end_turn');
+      expect(result.provider).toBe('fast-peer');
+      expect(result.model).toBe('fast-peer-mini');
+      expect(primary.capturedCalls).toHaveLength(0);
+      expect(fastPeer.capturedCalls).toHaveLength(1);
+    } finally {
+      clearRuntimeModelProviders();
+    }
+  });
+
+  it('isolates outer run-scoped config (sessionId / disablePromptCache / maxOutputTokens / modelTiers) while preserving explicit credential scope', async () => {
+    let observedScoped: ReturnType<typeof getRunScopedConfig> | undefined;
+    let observedSessionHeader: string | null = null;
+    let observedCredential: string | undefined;
+
+    const provider = new TierAwareProvider('deepseek', async () => {
+      observedScoped = getRunScopedConfig();
+      observedSessionHeader = requestHeaders().get('x-session-id');
+      observedCredential = getScopedProviderCredential('deepseek');
+      return okResult();
+    }, { defaultModel: 'deepseek-default' });
+
+    const outerConfig = {
+      sessionId: 'main-session-123',
+      disablePromptCache: true,
+      maxOutputTokens: 9999,
+      modelTiers: {
+        fast: { provider: 'deepseek', model: 'leaked-outer-fast' },
+      },
+    };
+
+    const result = await runWithScopedConfig(outerConfig, async () => {
+      const sideResult = await runWithProviderCredential('deepseek', 'explicit-req-secret', () =>
+        sideQuery({
+          provider,
+          tier: 'fast',
+          currentModel: 'deepseek-v4-pro',
+          env: null,
+          system: 'sys',
+          messages: baseMessages,
+          querySource: 'utility',
+        }),
+      );
+      // Outer main-session scoped config must remain completely untouched
+      expect(getRunScopedConfig()).toEqual(outerConfig);
+      return sideResult;
+    });
+
+    expect(result.stopReason).toBe('end_turn');
+    expect(result.model).toBe('deepseek-v4-pro');
+    expect(observedScoped).toEqual({});
+    expect(observedSessionHeader).toBeNull();
+    expect(observedCredential).toBe('explicit-req-secret');
+  });
+
+  it('keeps concurrent sideQuery calls isolated across credentials, tiers, and cache retention', async () => {
+    const observed: Array<{
+      readonly tag: string;
+      readonly model: string | undefined;
+      readonly cred: string | undefined;
+      readonly cacheRetention: string | undefined;
+      readonly sessionId: string | undefined;
+    }> = [];
+
+    const provider = new TierAwareProvider('deepseek', async (args) => {
+      const tag = typeof args.messages[0]?.content === 'string' ? args.messages[0].content : '';
+      await new Promise((resolve) => setTimeout(resolve, tag === 'req-a' ? 25 : 5));
+      observed.push({
+        tag,
+        model: args.streamOptions?.modelOverride,
+        cred: getScopedProviderCredential('deepseek'),
+        cacheRetention: args.streamOptions?.cacheRetention,
+        sessionId: getRunScopedConfig()?.sessionId,
+      });
+      return okResult({ textBlocks: [text(`reply:${tag}`)] });
+    }, { defaultModel: 'deepseek-default' });
+
+    const [resA, resB] = await runWithScopedConfig({ sessionId: 'main-concurrent-session' }, () =>
+      Promise.all([
+        runWithProviderCredential('deepseek', 'cred-a', () => sideQuery({
+          provider,
+          tier: 'fast',
+          sameProviderOnly: true,
+          cacheRetention: 'short',
+          modelTiers: { providers: { deepseek: { fast: 'fast-a' } } },
+          system: 'sys-a',
+          messages: [{ role: 'user', content: 'req-a' }],
+          querySource: 'utility',
+        })),
+        runWithProviderCredential('deepseek', 'cred-b', () => sideQuery({
+          provider,
+          tier: 'deep',
+          sameProviderOnly: true,
+          cacheRetention: 'none',
+          modelTiers: { providers: { deepseek: { deep: 'deep-b' } } },
+          system: 'sys-b',
+          messages: [{ role: 'user', content: 'req-b' }],
+          querySource: 'utility',
+        })),
+      ]),
+    );
+
+    expect(resA.text).toBe('reply:req-a');
+    expect(resA.model).toBe('fast-a');
+    expect(resB.text).toBe('reply:req-b');
+    expect(resB.model).toBe('deep-b');
+
+    const obsA = observed.find((entry) => entry.tag === 'req-a');
+    const obsB = observed.find((entry) => entry.tag === 'req-b');
+    expect(obsA).toEqual({
+      tag: 'req-a',
+      model: 'fast-a',
+      cred: 'cred-a',
+      cacheRetention: 'short',
+      sessionId: undefined,
+    });
+    expect(obsB).toEqual({
+      tag: 'req-b',
+      model: 'deep-b',
+      cred: 'cred-b',
+      cacheRetention: 'none',
+      sessionId: undefined,
+    });
   });
 });

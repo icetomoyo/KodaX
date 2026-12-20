@@ -28420,6 +28420,37 @@
                   }
                 ]
               },
+              "providerModelTiers": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "additionalProperties": {
+                      "type": "object",
+                      "properties": {
+                        "fast": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        "deep": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "extensions": {
                 "anyOf": [
                   {

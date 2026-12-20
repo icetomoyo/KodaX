@@ -46,6 +46,7 @@ export const RUNTIME_CONFIG_PATCH_KEYS = [
   "permissionMode",
   "locale",
   "providerModels",
+  "providerModelTiers",
   "extensions",
   "repoIntelligenceMode",
   "repoIntelligenceTrace",

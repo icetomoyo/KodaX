@@ -235,6 +235,24 @@ export function getCustomProviderVideoCapabilities(
 }
 
 /**
+ * Declared provider-level fast/deep model overrides for a registered custom
+ * provider, read without instantiation (keyless).
+ */
+export function getCustomProviderTierModels(
+  name: string,
+): import('../model-tiers.js').KodaXProviderModelTierConfig | undefined {
+  const config = customProviders.get(name);
+  if (!config) return undefined;
+  const fast = config.fastModel?.trim() || undefined;
+  const deep = config.deepModel?.trim() || undefined;
+  if (fast === undefined && deep === undefined) return undefined;
+  return {
+    ...(fast !== undefined ? { fast } : {}),
+    ...(deep !== undefined ? { deep } : {}),
+  };
+}
+
+/**
  * Check if a name refers to a custom provider.
  */
 export function isCustomProviderName(name: string): boolean {

@@ -3221,6 +3221,7 @@ Kind: command · Resend: auto · Who: owner, user
 | `patch.permissionMode` | "plan" or "accept-edits" or "auto" or "full-access" or null | no |  |
 | `patch.locale` | string or null | no |  |
 | `patch.providerModels` | object or null | no |  |
+| `patch.providerModelTiers` | object or null | no |  |
 | `patch.extensions` | string[] or null | no |  |
 | `patch.repoIntelligenceMode` | "auto" or "off" or "light" or "full" or null | no |  |
 | `patch.repoIntelligenceTrace` | boolean or null | no |  |

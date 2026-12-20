@@ -14,12 +14,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type { CacheWarmingMode } from './cache-warming.js';
 import type { CostRate } from './cost-rates.js';
+import type { KodaXModelTiersConfig } from './model-tiers.js';
 
 export interface KodaXRunScopedConfig {
-  readonly modelTiers?: {
-    readonly fast?: { readonly provider?: string; readonly model?: string };
-    readonly deep?: { readonly provider?: string; readonly model?: string };
-  };
+  readonly modelTiers?: KodaXModelTiersConfig;
   readonly maxOutputTokens?: number;
   readonly disablePromptCache?: boolean;
   readonly cacheWarming?: CacheWarmingMode;

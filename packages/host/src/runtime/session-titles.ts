@@ -6,12 +6,11 @@ import { normalizeError } from './errors.js';
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 import { KODAX_DEFAULT_PROVIDER, type KodaXSessionData, SESSION_TITLE_SYSTEM_PROMPT } from '@kodax-ai/coding';
 import {
-  resolveDefaultSideQueryReasoning,
+  getCustomProviderTierModels,
   resolveProvider,
-  resolveSideQueryMaxOutputTokens,
   runWithProviderRequestAbortSignal,
   runWithProviderRequestObserver,
-  withProviderRequestCredential,
+  sideQuery,
 } from '@kodax-ai/llm';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -65,45 +64,34 @@ export function createSessionTitles(deps: Pick<RuntimeSessionServiceDeps,
     const selection = resolveTitleModelSelection({
       currentProvider,
       currentModel,
+      providerDeclaredTiers: getCustomProviderTierModels(currentProvider),
+      configProviderModelTiers: clientConfig.providerModelTiers,
       configFastProvider: typeof clientConfig.fastProvider === 'string' ? clientConfig.fastProvider : undefined,
       configFastModel: typeof clientConfig.fastModel === 'string' ? clientConfig.fastModel : undefined,
     });
     const provider = resolveProvider(selection.provider);
     const titleModel = selection.model ?? provider.getModel();
-    const reasoningProfile = provider.getReasoningProfile?.(titleModel);
-    const titleReasoning = resolveDefaultSideQueryReasoning(reasoningProfile) ?? false;
-    const titleMaxOutputTokens = resolveSideQueryMaxOutputTokens(
-      128,
-      reasoningProfile,
-      typeof titleReasoning === 'boolean' ? undefined : titleReasoning,
-      true,
-    ) ?? 128;
     const operationId = `${operation}_${randomUUID()}`;
     const result = await runWithProviderRequestObserver(
       (fact) => executionFacts.provider(sessionId, { kind: 'operation', operation, operationId }, fact),
-      () => runWithProviderRequestAbortSignal(signal, () => withProviderRequestCredential(
+      () => runWithProviderRequestAbortSignal(signal, () => sideQuery({
         provider,
-        'utility',
-        signal,
-        (activeSignal) => provider.stream(
-          [{ role: 'user', content: promptText }],
-          [],
-          SESSION_TITLE_SYSTEM_PROMPT,
-          titleReasoning,
-          {
-            ...(selection.model !== undefined ? { modelOverride: selection.model } : {}),
-            maxOutputTokensOverride: titleMaxOutputTokens,
-            cacheRetention: 'none',
-            messageCacheBreakpoint: 'none',
-            singleAttempt: true,
-            ...(activeSignal !== undefined ? { signal: activeSignal } : {}),
-          },
-          activeSignal,
-        ),
-      )),
+        model: titleModel,
+        system: SESSION_TITLE_SYSTEM_PROMPT,
+        messages: [{ role: 'user', content: promptText }],
+        maxOutputTokens: 128,
+        cacheRetention: 'none',
+        singleAttempt: true,
+        timeoutMs: TITLE_TIMEOUT_MS,
+        abortSignal: signal,
+        querySource: operation,
+        credentialPurpose: 'utility',
+      })),
     );
-    const rawText = result.textBlocks.map(block => block.text).join('\n');
-    return sanitizeSessionTitle(rawText);
+    if (result.stopReason !== 'end_turn' && result.stopReason !== 'max_tokens') {
+      throw result.error ?? new Error(`Session title generation failed (${result.stopReason}).`);
+    }
+    return sanitizeSessionTitle(result.text);
   };
 
   const scheduleAutoTitle = (sessionId: string, userText: string): void => {

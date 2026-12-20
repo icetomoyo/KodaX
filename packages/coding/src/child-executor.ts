@@ -1490,7 +1490,7 @@ async function runReadChildBody(
     bundle.model === undefined &&
     providerOverride === undefined &&
     modelOverride === undefined
-      ? resolveModelHintTier(bundle.modelHint, /* readOnly */ true)
+      ? resolveModelHintTier(bundle.modelHint, /* readOnly */ true, options.parentOptions.provider ?? 'anthropic')
       : undefined;
 
   const route = resolveChildRoute(
@@ -1817,7 +1817,7 @@ async function runWriteChildBody(
     bundle.model === undefined &&
     providerOverride === undefined &&
     modelOverride === undefined
-      ? resolveModelHintTier(bundle.modelHint, /* readOnly */ false)
+      ? resolveModelHintTier(bundle.modelHint, /* readOnly */ false, options.parentOptions.provider ?? 'anthropic')
       : undefined;
 
   const route = resolveChildRoute(

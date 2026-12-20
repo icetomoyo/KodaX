@@ -34,6 +34,7 @@ export {
   getCustomProvider,
   getCustomProviderCapabilityProfile,
   getCustomProviderVideoCapabilities,
+  getCustomProviderTierModels,
   isCustomProviderName,
   getCustomProviderNames,
   getCustomProviderList,

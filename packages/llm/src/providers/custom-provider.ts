@@ -392,6 +392,16 @@ export function validateCustomProviderConfig(
       `Custom provider "${custom.name}": apiKeyEnv, when provided, must be a non-empty string.`,
     );
   }
+  if (custom.fastModel !== undefined && (typeof custom.fastModel !== 'string' || custom.fastModel.trim().length === 0)) {
+    throw new Error(
+      `Custom provider "${custom.name}": fastModel, when provided, must be a non-empty string.`,
+    );
+  }
+  if (custom.deepModel !== undefined && (typeof custom.deepModel !== 'string' || custom.deepModel.trim().length === 0)) {
+    throw new Error(
+      `Custom provider "${custom.name}": deepModel, when provided, must be a non-empty string.`,
+    );
+  }
 
   if (!['anthropic', 'openai', 'google', 'bedrock', 'mistral', 'pi-messages'].includes(custom.protocol)) {
     throw new Error(
@@ -593,6 +603,8 @@ function buildProviderConfig(custom: KodaXCustomProviderConfig): KodaXProviderCo
     oauth: custom.oauth,
     ...(custom.oauth ? { credentialSource: 'broker' as const } : {}),
     model: custom.model,
+    ...(custom.fastModel !== undefined ? { fastModel: custom.fastModel.trim() } : {}),
+    ...(custom.deepModel !== undefined ? { deepModel: custom.deepModel.trim() } : {}),
     baseUrl: custom.baseUrl,
     models,
     userAgentMode: custom.userAgentMode,

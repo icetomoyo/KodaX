@@ -97,4 +97,34 @@ describe('session-title', () => {
       env: {},
     })).toEqual({ provider: 'anthropic', model: 'claude-sonnet' });
   });
+
+  it('prefers providerModelTiers and provider-declared fastModel over global fastProvider/fastModel and honors sameProviderOnly', () => {
+    expect(resolveTitleModelSelection({
+      currentProvider: 'deepseek',
+      currentModel: 'deepseek-v4-pro',
+      providerDeclaredTiers: { fast: 'deepseek-declared-flash' },
+      configProviderModelTiers: { deepseek: { fast: 'deepseek-cfg-flash' } },
+      configFastProvider: 'openai',
+      configFastModel: 'gpt-5-mini',
+      env: {},
+    })).toEqual({ provider: 'deepseek', model: 'deepseek-cfg-flash' });
+
+    expect(resolveTitleModelSelection({
+      currentProvider: 'deepseek',
+      currentModel: 'deepseek-v4-pro',
+      providerDeclaredTiers: { fast: 'deepseek-declared-flash' },
+      configFastProvider: 'openai',
+      configFastModel: 'gpt-5-mini',
+      env: {},
+    })).toEqual({ provider: 'deepseek', model: 'deepseek-declared-flash' });
+
+    expect(resolveTitleModelSelection({
+      currentProvider: 'deepseek',
+      currentModel: 'deepseek-v4-pro',
+      configFastProvider: 'openai',
+      configFastModel: 'gpt-5-mini',
+      sameProviderOnly: true,
+      env: {},
+    })).toEqual({ provider: 'deepseek', model: 'deepseek-v4-pro' });
+  });
 });

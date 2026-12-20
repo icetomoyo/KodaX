@@ -5,7 +5,12 @@
  * generation and explicit `/rename` regeneration.
  */
 import { SESSION_TITLE_CONVERSATION_LEAD, SESSION_TITLE_FIRST_TURN_LEAD } from '@kodax-ai/coding';
-import type { KodaXMessage } from '@kodax-ai/llm';
+import {
+  normalizeProviderModelTiers,
+  resolveModelTier,
+  type KodaXMessage,
+  type KodaXProviderModelTierConfig,
+} from '@kodax-ai/llm';
 
 export type SessionTitleSource = 'first_input' | 'generated' | 'custom';
 
@@ -148,9 +153,12 @@ export function sanitizeSessionTitle(raw: string): string {
 export interface TitleModelSelectionInput {
   readonly currentProvider: string;
   readonly currentModel?: string;
+  readonly providerDeclaredTiers?: KodaXProviderModelTierConfig;
+  readonly configProviderModelTiers?: Readonly<Record<string, KodaXProviderModelTierConfig | undefined>>;
   readonly configFastProvider?: string;
   readonly configFastModel?: string;
-  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly sameProviderOnly?: boolean;
+  readonly env?: Readonly<Record<string, string | undefined>> | null;
 }
 
 export interface ResolvedTitleModelSelection {
@@ -159,17 +167,25 @@ export interface ResolvedTitleModelSelection {
 }
 
 export function resolveTitleModelSelection(input: TitleModelSelectionInput): ResolvedTitleModelSelection {
-  const env = input.env ?? process.env;
-  const fastProvider = trimNonEmpty(input.configFastProvider) ?? trimNonEmpty(env.KODAX_FAST_PROVIDER);
-  const fastModel = trimNonEmpty(input.configFastModel) ?? trimNonEmpty(env.KODAX_FAST_MODEL);
-  if (fastProvider !== undefined) {
-    return { provider: fastProvider, ...(fastModel !== undefined ? { model: fastModel } : {}) };
-  }
-  if (fastModel !== undefined) {
-    return { provider: input.currentProvider, model: fastModel };
-  }
+  const providers = normalizeProviderModelTiers(input.configProviderModelTiers);
+  const fastProvider = trimNonEmpty(input.configFastProvider);
+  const fastModel = trimNonEmpty(input.configFastModel);
+  const resolved = resolveModelTier({
+    currentProvider: input.currentProvider,
+    currentModel: input.currentModel,
+    tier: 'fast',
+    providerDeclaredTiers: input.providerDeclaredTiers,
+    modelTiers: {
+      ...(providers !== undefined ? { providers } : {}),
+      ...(fastProvider !== undefined || fastModel !== undefined
+        ? { fast: { ...(fastProvider !== undefined ? { provider: fastProvider } : {}), ...(fastModel !== undefined ? { model: fastModel } : {}) } }
+        : {}),
+    },
+    env: input.env,
+    sameProviderOnly: input.sameProviderOnly,
+  });
   return {
-    provider: input.currentProvider,
-    ...(trimNonEmpty(input.currentModel) !== undefined ? { model: trimNonEmpty(input.currentModel) } : {}),
+    provider: resolved.provider,
+    ...(resolved.model !== undefined ? { model: resolved.model } : {}),
   };
 }

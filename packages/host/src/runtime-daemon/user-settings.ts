@@ -29,7 +29,7 @@ const METHOD_LOCKS: Readonly<Record<string, HostUserLock>> = {
 
 /** Configuration fields that choose providers and models. */
 const PROVIDER_FIELDS = [
-  'provider', 'model', 'providerModels', 'fallbackProviders', 'fastProvider', 'fastModel', 'deepProvider', 'deepModel',
+  'provider', 'model', 'providerModels', 'providerModelTiers', 'fallbackProviders', 'fastProvider', 'fastModel', 'deepProvider', 'deepModel',
 ] as const;
 
 const REDACTED = '[redacted]';
