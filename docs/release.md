@@ -125,11 +125,14 @@ on one commit.
 
 ## v0.8.0-alpha.3 release preparation
 
-Release state: `0.8.0-alpha.3` is the third pre-release of the `v0.8.0` line on
-`main`, prepared on 2026-12-20. All seven workspace manifests plus
+Release state: `0.8.0-alpha.3` is the third pre-release of the `v0.8.0` line
+on `main`. Release run `50642561321` published tag `v0.8.0-alpha.3` at
+`28ae13a64`, the GitHub pre-release and `@kodax-ai/kodax@0.8.0-alpha.3` on npm
+with dist-tag `alpha` (after the re-run of one job, below); public npm `latest`
+remains `@kodax-ai/kodax@0.7.97`. All seven workspace manifests plus
 `package-lock.json` are aligned on `0.8.0-alpha.3`, and the feature-design
-submodule `docs/features` moves to the commit that labels the `v0.8.0` features
-as `0.8.0-alpha.3`. Host protocol v2 moves from `kodax/2` revision 9 to revision
+submodule `docs/features` moved to the commit that labels the `v0.8.0` features
+as `0.8.0-alpha.3`. Host protocol v2 moved from `kodax/2` revision 9 to revision
 10 with `FEATURE_345`; no other feature ID was added.
 
 Changes over `v0.8.0-alpha.2`:
@@ -248,6 +251,26 @@ Pre-release verification for `v0.8.0-alpha.3`:
   manual registry, `supply-chain-security`, `workspace-cycles`,
   `sdk-entrypoints` and `windows-test-files`) passed on the edited tree, with
   the submodule at its new pointer.
+- The release dispatch (`50642561321`, `28ae13a64`) passed every Full CI job but
+  one, all five builds and the universal npm package. `shell execution contract
+  (Windows)` failed one case, `does not append cmd-only hints to configured Git
+  Bash output`: the Git Bash environment probe of the case exceeded the default
+  10 s budget on a cold shared runner (`shell environment probe timed out`). The
+  code under the case did not change, and the same gate had passed on the
+  workstation.
+- The re-run of that job passed. The `release` job created tag
+  `v0.8.0-alpha.3` at `28ae13a64` and the GitHub pre-release with 17 assets:
+  the five archives with a checksum each, the npm tarball with its checksum,
+  both Host protocol v2 rev10 files with a checksum each, and `SHA256SUMS`.
+  `publish-npm` published with provenance at 15:51 UTC, and its verification
+  step passed at 16:03 UTC, when the registry served the version. All 22 jobs
+  ended `success`. The published tarball has the SHA-1 and SHA-512 of the
+  release asset, npm `alpha` is `0.8.0-alpha.3` and `latest` stays `0.7.97`.
+- Test-only hardening, no product change: the case asserts the output of a
+  heredoc, not the probe speed, and now gives its probe a 30 s budget through
+  the contract's `probeTimeoutMs` (`4243f5bcc`). On the workstation a Git Bash
+  environment that resolves in 12 s reproduces the runner's message under the
+  default budget and runs the command under the larger one.
 
 ## v0.8.0-alpha.2 release preparation
 

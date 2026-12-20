@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-20_
+_Last Updated: 2026-12-21_
 
 ---
 
@@ -3957,6 +3957,11 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-20: v0.8.0-alpha.3 published
+
+- Release run `50642561321` published tag `v0.8.0-alpha.3` at `28ae13a64`, the GitHub pre-release (17 assets) and `@kodax-ai/kodax@0.8.0-alpha.3` on npm (dist-tag `alpha`, with provenance). Its first attempt failed one case in `shell execution contract (Windows)`: the Git Bash environment probe of `does not append cmd-only hints to configured Git Bash output` exceeded the default 10 s budget on a cold shared runner. The code under the case did not change; the re-run of that job passed.
+- Test-only hardening, no product change: the case gives its probe a 30 s budget through the contract's `probeTimeoutMs`, because it asserts the output and not the probe speed (`4243f5bcc`). On the release workstation a Git Bash environment that resolves in 12 s reproduces the runner's message under the default budget.
 
 ### 2026-12-20: v0.8.0-alpha.3 release preparation (FEATURE_345 and model tiers)
 
