@@ -8,6 +8,87 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [0.8.0-alpha.3] - 2026-12-20
+
+Third pre-release of the `v0.8.0` line. Host protocol `kodax/2` moves to revision
+10 with per-Run `prompt.ephemeral` reference context, Agent prompts and workspace
+probes follow the Session's tool set (`FEATURE_345`), a provider can name its
+own `fast` and `deep` tier models, and `sideQuery` resolves a tier in an isolated
+request. Version bumped to `0.8.0-alpha.3` across the root and the workspace
+packages.
+
+### Added
+
+- **Per-Run ephemeral reference context (`kodax/2` revision 10)**: `input.submit`
+  takes `prompt.ephemeral`, up to 16 untrusted `{ key, text }` entries and 16,000
+  characters in all, for reference state that changes from turn to turn (a
+  screen or page snapshot, the editor viewport, the clock). The entries reach
+  the model through the provider's native `ephemeralSuffix` on every iteration of
+  that Run. They are never written to canonical history,
+  `managedContextRetention`, fork, rewind or compaction, never forwarded to child
+  Agents, and stripped from recovery checkpoints, so `run.recover` never replays
+  a stale snapshot. Only `owner` and `service` callers may send them, each such
+  input starts its own Run and rejects `delivery: 'steer'`, and a provider
+  without `supportsEphemeralSuffix()` fails the Run before streaming instead of
+  dropping the snapshot. `SessionPolicy.prompt` stays a `PromptSpec`, and a Host
+  at revision 9 or below rejects `ephemeral` with `invalid_params`.
+  [Host protocol spec](public_docs/sdk/host-protocol-spec.md#per-run-ephemeral-reference-context-revision-10)
+- **Provider-level model tiers**: `providerModelTiers` in `config.json` (also
+  accepted by `config.update`) maps a provider to its `fast` and `deep` models,
+  and a custom provider can declare `fastModel` / `deepModel`. A tier resolves in
+  this order: the caller's explicit model, the provider's own tier, the global
+  `fastProvider` / `fastModel` and `deepProvider` / `deepModel` settings, the
+  active model, then the provider default. Built-in providers ship no tier
+  defaults, so an unconfigured tier keeps the active model. Child `model_hint`
+  routing, Session title generation and `sideQuery` share the resolver. A tier
+  that only names a model keeps the parent provider, and the child's route facts
+  report `providerSource: 'parent'` with `modelSource: 'tier'`; they report
+  `'tier'` only when the tier switches to another provider.
+  [Custom providers](public_docs/configuration/custom-providers.md#fast-and-deep-tier-models)
+- `sideQuery()` takes `tier`, `currentModel`, `modelTiers`, `sameProviderOnly`
+  and `singleAttempt`, resolves the reasoning profile and output cap for the
+  model it selected, returns the `provider` and `model` it used, and runs in its
+  own `RunScopedConfig`, so an enclosing Run's `modelTiers` and `maxOutputTokens`
+  do not reach it while its explicit credential scope is kept.
+  [In-process guide](public_docs/sdk/in-process.md#routing-and-cost)
+- Extension `tool:before` and `tool:after` hooks receive `ctx.abortSignal`, which
+  aborts when the hook's own timeout (10 s and 30 s) fires or the enclosing Run
+  stops. A hook invoked after an abort returns the cancelled result at once.
+
+### Changed
+
+- Agent prompts and workspace probes follow the tool set. A Session whose tools
+  include no local file, Shell or Repo tool gets no write, Shell, relative-path,
+  scratch-directory or sub-Agent termination guidance, and a new Session runs no
+  `git` probe or directory snapshot. `AGENTS.md` still loads by `projectRoot`.
+- The TUI restores the input history of the Session it resumes or switches to,
+  and question, Plan and free-text cards wrap to the pane width and trim their
+  options to the terminal height, so the bottom options and hints stay visible.
+
+### Fixed
+
+- `input.submit` with `prompt.context` lost its entries when the built-in
+  managed context had no content of its own, as on a temporary tool-less
+  Session. The managed Run context message is now kept, with its start marker as
+  the header, and the entries persist across turns.
+- `npm run typecheck` failed on three test files that `vitest` does not
+  type-check: `side-query.test.ts` declared a provider name narrower than its
+  stub and passed an argument the stub does not take, and the `sideQuery`
+  isolation case of `sdk-contract-regressions.test.ts` read a `messages` field
+  that `ClientSession` does not have, so its check read an empty transcript. It
+  now reads the Session's conversation history.
+
+### Documentation
+
+- `kodax_manual` covers revision 10, the ephemeral context, the capability-gated
+  prompts, model tiers, the hook `abortSignal` and the restored input history,
+  and names `v0.8.0-alpha.3` as the current package version. The READMEs, the
+  public docs index, the deployment guides and the SDK overview said protocol
+  revision 9 where the Host speaks revision 10; the custom provider and
+  in-process guides document the tier models.
+
+---
+
 ## [0.8.0-alpha.2] - 2026-12-18
 
 Second pre-release of the `v0.8.0` line. A provider answer cut off at its

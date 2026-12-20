@@ -2,8 +2,8 @@
 
 Documentation for KodaX users, product-client integrators and trusted Host developers.
 
-This pre-release tree (`v0.8.0-alpha.2` on `main`) runs Host protocol
-v2 exclusively (`kodax/2`, revision `9`; v1 removed in `FEATURE_314`) across
+This pre-release tree (`v0.8.0-alpha.3` on `main`) runs Host protocol
+v2 exclusively (`kodax/2`, revision `10`; v1 removed in `FEATURE_314`) across
 five core workspace packages (`@kodax-ai/host` extracted in `FEATURE_322`,
 Node `>= 22.4.0`), with shared local Host stdio bridging (`kodax host connect --stdio`,
 `FEATURE_341`), cross-process multimodal `host_tool` image results (`FEATURE_342`),
@@ -25,6 +25,12 @@ video input (ADR-108), guest-only Script cell deadlines with session-scoped
 `session.goal.update`, and npm 12 supply-chain security with OIDC Trusted
 Publishing (`FEATURE_262`). It includes all `v0.7.97` stable fixes (`v0.7.97`
 remains public npm `latest`).
+
+`v0.8.0-alpha.3` adds capability-gated Agent prompts and workspace probes and
+per-Run `prompt.ephemeral` reference context (`FEATURE_345`, protocol revision
+10), provider-level model tiers (`providerModelTiers`, custom-provider `fastModel`
+/ `deepModel`) for `sideQuery` and child `model_hint` routing, and `abortSignal` on
+extension `tool:before` / `tool:after` hooks.
 
 `v0.7.97` stable (beyond rc.11) hardens the Windows shell (`powershell` and
 `pwsh` commands run as a UTF-16LE Base64 `-EncodedCommand`; `cmd.exe` fails

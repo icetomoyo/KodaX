@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-18_
+_Last Updated: 2026-12-20_
 
 ---
 
@@ -3957,6 +3957,12 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-20: v0.8.0-alpha.3 release preparation (FEATURE_345 and model tiers)
+
+- No issue ID. `0.8.0-alpha.3` ships `FEATURE_345` (`kodax/2` revision 10: capability-gated Agent prompts and workspace probes, per-Run `prompt.ephemeral` reference context), provider-level model tiers (`providerModelTiers`, custom-provider `fastModel` / `deepModel`) with a tier-aware and request-isolated `sideQuery`, the `abortSignal` on extension `tool:before` / `tool:after` hooks, the `prompt.context` fix for tool-less Sessions, and the TUI input-history and interaction-card fixes.
+- Fixed a regression of `ab58e6eed` that the contract tier met before the dispatch: a tier that only names a model (`KODAX_DEEP_MODEL` without a provider, `providerModelTiers`, or a custom provider's `fastModel` / `deepModel` on the parent provider) reported `providerSource: 'tier'` for a child that ran on the parent's provider. The route fact is `'parent'` again and a provider-level tier on the parent provider is covered (`f1cd108df`).
+- Test-only fix, no product change: `npm run typecheck` failed on three test files that vitest does not type-check, so every Full CI `test` row would have stopped before its tiers. `side-query.test.ts` narrowed a stub's name to a literal and passed an argument the stub does not take, and the `sideQuery` isolation case of `sdk-contract-regressions.test.ts` read a `messages` field that `ClientSession` does not have, which left its check on an empty transcript (`4415dcc39`).
 
 ### 2026-12-18: v0.8.0-alpha.2 published
 

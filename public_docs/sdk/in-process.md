@@ -464,6 +464,14 @@ asked for. `tierOutcome` is `applied`, `balanced-parent`,
 `fast-write-ineligible`, `unconfigured`, `shadowed-by-selector` or
 `inherited`. Treat a missing field as unknown.
 
+A child Agent that asks for a `fast` or `deep` model through `model_hint`, and
+`sideQuery()` with a `tier`, resolve the tier in this order: the provider's own
+tier (`modelTiers.providers[provider]`, or the `fastModel` / `deepModel` a custom
+provider declares), the global tier, then the parent's model. `sideQuery()` also
+takes `sameProviderOnly`, to stay on one provider, and `singleAttempt`, to skip
+retries, and reports the `provider` and `model` it used. Session title
+generation picks its model the same way.
+
 Each finished run writes `run.json` in its run directory. Its
 `efficiencyReport` holds token totals and child counts. Trust
 `totalModelTokens` only when `tokenCoverage.ok` is `true`.

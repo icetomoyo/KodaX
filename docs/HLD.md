@@ -14,12 +14,13 @@ before printing and never dispatches management operations. See the
 > daemons are retired. Internal Runtime and independent libraries remain. See
 > [migration and ownership limits](SDK_MIGRATION.md#统一-host-sdk-收口随-v0797-alpha12-发布).
 
-Last updated: 2026-12-18. Current development / pre-release tree: `0.8.0-alpha.2`
-(Host protocol v2 `kodax/2` revision 9, v1 removed in `FEATURE_314`, five core
+Last updated: 2026-12-20. Current development / pre-release tree: `0.8.0-alpha.3`
+(Host protocol v2 `kodax/2` revision 10, v1 removed in `FEATURE_314`, five core
 packages with `@kodax-ai/host` extracted in `FEATURE_322`, notes-only memory in
 `FEATURE_309`, first-class ACP in `FEATURE_340`, shared stdio bridge /
 multimodal `host_tool` / language-neutral protocol contract / exact Skill
-resolution in `FEATURE_341`–`344`, and npm 12 / OIDC publishing in `FEATURE_262`;
+resolution in `FEATURE_341`–`344`, capability-gated Agent prompts and per-Run
+`prompt.ephemeral` reference context in `FEATURE_345`, and npm 12 / OIDC publishing in `FEATURE_262`;
 public npm `latest` remains `0.7.97`).
 
 Product integrations use `KodaXHostClient` over `kodax/2` through `/client`

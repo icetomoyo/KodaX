@@ -302,7 +302,7 @@ try {
 }
 ```
 
-Host 使用 `kodax/2` 协议（revision 9）负责执行、设置和持久化；UI 提交输入并跟随 Session 视图。会话默认在 `toolMode: 'script'`（隔离的 QuickJS `script_exec` 单元）下运行，空闲时可通过 `--script` / `--no-script`、`/script [on|off]` 或 `session.settings.update` 切换为 `direct`。详见 [SDK 概览](public_docs/sdk/overview.zh-CN.md)、[Host 客户端指南](public_docs/sdk/host-client.zh-CN.md)、[Host 协议规范](public_docs/sdk/host-protocol-spec.zh-CN.md)和 [Client 契约](docs/CLIENT_CONTRACT.md)。
+Host 使用 `kodax/2` 协议（revision 10）负责执行、设置和持久化；UI 提交输入并跟随 Session 视图。会话默认在 `toolMode: 'script'`（隔离的 QuickJS `script_exec` 单元）下运行，空闲时可通过 `--script` / `--no-script`、`/script [on|off]` 或 `session.settings.update` 切换为 `direct`。详见 [SDK 概览](public_docs/sdk/overview.zh-CN.md)、[Host 客户端指南](public_docs/sdk/host-client.zh-CN.md)、[Host 协议规范](public_docs/sdk/host-protocol-spec.zh-CN.md)和 [Client 契约](docs/CLIENT_CONTRACT.md)。
 
 ### SDK 子路径
 

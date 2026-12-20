@@ -353,6 +353,29 @@ sent unexpected video blocks.
 
 - **Usage and safeguards**: attach local videos in the REPL with `@demo.mp4` (supports `.mp4`, `.mpeg`, `.mpg`, `.mov`, `.avi`, `.flv`, `.webm`, `.wmv`, `.3gp`, `.3gpp`; `.ts`/`.mts`/`.cts` source files are never treated as video) or let the model call `read("demo.mp4")`. KodaX checks file size before reading and sniffs container magic bytes before encoding, folds older videos out of multi-turn requests under a rolling budget (`> 30 MiB` or `> 2` videos folds to `<= 20 MiB` and `<= 1` video), automatically retries with an omission placeholder if a gateway rejects an unaccepted video with HTTP 400/413/422, and keeps canonical session transcripts path-referenced without storing Base64 blobs. For oversized recordings or non-video models, use `artifact_open` + `artifact_capture` (FFmpeg frame sampling).
 
+## Fast and deep tier models
+
+A custom provider can name the models that `fast` and `deep` requests use while
+it is the active provider: set `fastModel` and `deepModel` on the entry.
+
+```json
+{
+  "name": "my-openai-compatible",
+  "protocol": "openai",
+  "baseUrl": "https://example.com/v1",
+  "apiKeyEnv": "MY_LLM_API_KEY",
+  "model": "my-model",
+  "fastModel": "my-flash-model",
+  "deepModel": "my-strong-model"
+}
+```
+
+They answer a child Agent's `model_hint`, a `sideQuery()` `tier` and Session title
+generation before the global `fastProvider` / `fastModel` and `deepProvider` /
+`deepModel` settings do, and stay on this provider. To map tiers for a built-in
+provider, set `providerModelTiers` in `config.json` instead, for example
+`{ "openai": { "fast": "gpt-5-mini", "deep": "gpt-6.2-sol" } }`.
+
 ## See also
 
 - [Providers](./providers.md) — Built-in provider aliases

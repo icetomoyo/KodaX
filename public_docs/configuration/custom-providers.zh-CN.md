@@ -232,6 +232,24 @@ DeepSeek Chat Completions 使用 `max_tokens`；OpenAI 默认使用 `max_complet
 
 - **使用方式与保护机制**：在 REPL 中直接用 `@demo.mp4` 附加本地视频（支持 `.mp4`、`.mpeg`、`.mpg`、`.mov`、`.avi`、`.flv`、`.webm`、`.wmv`、`.3gp`、`.3gpp`；严格排除 `.ts`/`.mts`/`.cts` 源码），或由模型调用 `read("demo.mp4")`。KodaX 会在全量读盘前先校验体积与容器魔数，在多轮请求中按滞回预算自动淘汰旧视频（超过 `30 MiB` 或 `2` 个视频时折叠至 `<= 20 MiB` 且 `<= 1` 个），上游对未确认视频返回 HTTP 400/413/422 时自动省略并重试一次，且会话记录仅保存路径引用而不写入 Base64。超大录屏或非视频模型请改用 `artifact_open` + `artifact_capture`（FFmpeg 抽帧）。
 
+## fast 与 deep 档位模型
+
+自定义 provider 可以指定它是当前 provider 时 `fast` 和 `deep` 请求使用的模型：在条目上设置 `fastModel` 和 `deepModel`。
+
+```json
+{
+  "name": "my-openai-compatible",
+  "protocol": "openai",
+  "baseUrl": "https://example.com/v1",
+  "apiKeyEnv": "MY_LLM_API_KEY",
+  "model": "my-model",
+  "fastModel": "my-flash-model",
+  "deepModel": "my-strong-model"
+}
+```
+
+子 Agent 的 `model_hint`、`sideQuery()` 的 `tier` 和会话标题生成会先使用它们，再考虑全局的 `fastProvider` / `fastModel` 与 `deepProvider` / `deepModel`，并且不离开这个 provider。要为内置 provider 映射档位，改为在 `config.json` 中设置 `providerModelTiers`，例如 `{ "openai": { "fast": "gpt-5-mini", "deep": "gpt-6.2-sol" } }`。
+
 ## 另见
 
 - [提供商](./providers.zh-CN.md) — 内置提供商别名

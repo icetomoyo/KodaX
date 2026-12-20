@@ -5,11 +5,12 @@
 > daemons are retired. Internal Runtime and independent libraries remain. See
 > [migration and ownership limits](SDK_MIGRATION.md#统一-host-sdk-收口随-v0797-alpha12-发布).
 
-Last updated: 2026-12-18. Current development / pre-release tree: `0.8.0-alpha.2`
-(`kodax/2` revision 9, v1 removed in `FEATURE_314`, `@kodax-ai/host` workspace
+Last updated: 2026-12-20. Current development / pre-release tree: `0.8.0-alpha.3`
+(`kodax/2` revision 10, v1 removed in `FEATURE_314`, `@kodax-ai/host` workspace
 in `FEATURE_322`, notes-only memory in `FEATURE_309`, ACP in `FEATURE_340`,
 shared stdio bridge / multimodal `host_tool` / protocol contract & fixtures /
-exact Skill resolution in `FEATURE_341`–`344`, Node `>= 22.4.0`; public npm
+exact Skill resolution in `FEATURE_341`–`344`, capability-gated Agent prompts and
+per-Run `prompt.ephemeral` reference context in `FEATURE_345`, Node `>= 22.4.0`; public npm
 `latest` remains `0.7.97`).
 
 The [Host protocol reference](../public_docs/sdk/host-protocol-reference.md),

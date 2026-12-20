@@ -429,6 +429,12 @@ workflow 子 agent 可以请求 `fast`、`balanced` 或 `deep` 模型。用
 `tierOutcome` 为 `applied`、`balanced-parent`、`fast-write-ineligible`、
 `unconfigured`、`shadowed-by-selector` 或 `inherited`。缺失的字段视为未知。
 
+子 Agent 通过 `model_hint` 请求 `fast` 或 `deep` 模型时，以及带 `tier` 的
+`sideQuery()`，按这个顺序解析档位：provider 自己的档位（`modelTiers.providers[provider]`，
+或自定义 provider 声明的 `fastModel` / `deepModel`）、全局档位、然后是父级模型。
+`sideQuery()` 还接受 `sameProviderOnly`（不切换 provider）和 `singleAttempt`
+（不重试），并返回实际使用的 `provider` 和 `model`。会话标题生成按同样方式选模型。
+
 每次运行结束都会在运行目录写入 `run.json`。其中的 `efficiencyReport` 记录
 token 总量和子 agent 数量。只有 `tokenCoverage.ok` 为 `true` 时，
 `totalModelTokens` 才可信。
