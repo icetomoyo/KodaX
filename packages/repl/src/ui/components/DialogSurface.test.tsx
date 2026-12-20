@@ -8,7 +8,10 @@ import {
   buildConfirmCardModel,
   buildMultiQuestionCardModel,
   buildSingleQuestionCardModel,
+  computeInteractionCardVisibleOptions,
   createInteractionCardState,
+  measureInputCardRows,
+  measureInteractionCardRows,
   reduceInteractionCardKey,
 } from "./interaction-card-model.js";
 import { setLocale } from "../../common/i18n.js";
@@ -215,5 +218,53 @@ describe("DialogSurface", () => {
   it("renders nothing when no dialog state is active", () => {
     const { lastFrame } = render(<DialogSurface />);
     expect(lastFrame()).toBe("");
+  });
+
+  it("measures wrapped CJK + long-path question prompts accurately so bottom options and hints never clip", () => {
+    const longPrompt =
+      "固定点已钉住：v0.8.0-alpha.2 (862d3e92) → HEAD (ab58e6eed)，17 个提交、106 个文件、工作区干净。Spec 定位结果：FEATURE_345 系列提交有明确 spec (docs/features/v0.8.0.md#L4018-4167 + docs/designs/capability-gated-agent-prompt-and-ephemeral-context-2026-12-19.md)。但最新提交 ab58e6eed「provider-level model tiers + request-isolated sideQuery」以及 41f74ac9e 找不到对应 feature/spec。这部分改动的 Spec 轴怎么处理？";
+    const model = buildSingleQuestionCardModel({
+      question: longPrompt,
+      options: [
+        { label: "用 commit message 当 spec", value: "commit", description: "对无 feature 引用的提交，以 commit message 正文的声明作为需求来源做忠实度比对" },
+        { label: "没有 spec，只评 FEATURE_345", value: "f345", description: "Spec 轴只比对 FEATURE_345 的 diff" },
+        { label: "我来指定 spec 路径", value: "custom", description: "选此项并在自定义输入里给出 spec 文件路径或 feature ID" },
+      ],
+    });
+    const state = createInteractionCardState(model);
+
+    // Default ink-testing-library stdout width is 100 columns
+    const { lastFrame } = render(<DialogSurface card={{ model, state }} containerWidth={100} />);
+    const renderedRows = (lastFrame() ?? "").split("\n").length;
+    const measuredRows = measureInteractionCardRows(model, state, 9, 100);
+
+    expect(measuredRows).toBeGreaterThanOrEqual(renderedRows);
+    expect(measuredRows - renderedRows).toBeLessThanOrEqual(1);
+    // Regression guard: naive newline-only measurement (1 prompt row) used to undercount by 3+ rows
+    expect(measuredRows).toBeGreaterThan(measureInteractionCardRows(model, state, 9));
+  });
+
+  it("clamps visibleOptions on short viewports and measures wrapped free-text input cards accurately", () => {
+    const model = buildSingleQuestionCardModel({
+      question: "请选择一个方案并确认接下来的执行步骤：".repeat(6),
+      options: Array.from({ length: 8 }, (_, idx) => ({
+        label: `Option ${idx + 1}`,
+        value: `opt-${idx + 1}`,
+      })),
+    });
+    const state = createInteractionCardState(model);
+    const visible = computeInteractionCardVisibleOptions(model, state, 12, 80);
+    expect(visible).toBeLessThan(8);
+    expect(visible).toBeGreaterThanOrEqual(2);
+    expect(measureInteractionCardRows(model, state, visible, 80)).toBeLessThanOrEqual(14);
+
+    const longInput = {
+      prompt: "Please enter a detailed deployment note explaining the rollout window and rollback plan for this release:",
+      defaultValue: "default-value",
+      buffer: "",
+    };
+    const { lastFrame } = render(<DialogSurface input={longInput} />);
+    const renderedInputRows = (lastFrame() ?? "").split("\n").length;
+    expect(measureInputCardRows(longInput, 100)).toBeGreaterThanOrEqual(renderedInputRows);
   });
 });

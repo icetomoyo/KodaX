@@ -83,6 +83,8 @@ export interface DialogSurfaceProps {
   confirm?: DialogSurfaceConfirmState | null;
   /** Legacy convenience prop; mapped onto the same interaction card. */
   request?: DialogSurfaceUIRequestState | null;
+  /** Width of the hosting pane in columns (defaults to full terminal width). */
+  containerWidth?: number;
   /** A click on an option of the card picks it, as its number key does. */
   onPickOption?: (optionIndex: number) => void;
 }
@@ -110,11 +112,12 @@ const InteractionCardView: React.FC<{
   model: InteractionCardModel;
   state: InteractionCardState;
   visibleOptions?: number;
+  containerWidth?: number;
   onPickOption?: (optionIndex: number) => void;
-}> = ({ model, state, visibleOptions, onPickOption }) => {
+}> = ({ model, state, visibleOptions, containerWidth, onPickOption }) => {
   const theme = useTheme();
   const { columns } = useTerminalSize();
-  const terminalWidth = columns || 80;
+  const terminalWidth = containerWidth ?? (columns || 80);
   const isSubmitTab = model.showSubmitTab && state.activeTab === model.questions.length;
   const question = isSubmitTab ? undefined : model.questions[state.activeTab];
   const tabState = isSubmitTab ? undefined : state.tabs[state.activeTab];
@@ -359,6 +362,7 @@ export const DialogSurface: React.FC<DialogSurfaceProps> = ({
   input,
   confirm,
   request,
+  containerWidth,
   onPickOption,
 }) => {
   const legacyCard = useMemo<DialogSurfaceCardState | null>(() => {
@@ -408,6 +412,7 @@ export const DialogSurface: React.FC<DialogSurfaceProps> = ({
         model={activeCard.model}
         state={activeCard.state}
         visibleOptions={activeCard.visibleOptions}
+        containerWidth={containerWidth}
         onPickOption={card ? onPickOption : undefined}
       />
     );
@@ -470,7 +475,7 @@ const PlanScrollPanel: React.FC<{ content: string }> = ({ content }) => {
         <Text color={theme.colors.dim}>… {hiddenAbove} more line{hiddenAbove === 1 ? "" : "s"} above</Text>
       ) : null}
       {visible.map((line, idx) => (
-        <Text key={`plan-line-${scrollOffset + idx}`} color={theme.colors.text}>{line}</Text>
+        <Text key={`plan-line-${scrollOffset + idx}`} color={theme.colors.text} wrap="truncate">{line}</Text>
       ))}
       {overflows && hiddenBelow > 0 ? (
         <Text color={theme.colors.dim}>… {hiddenBelow} more line{hiddenBelow === 1 ? "" : "s"} below</Text>

@@ -52,8 +52,10 @@ import {
   buildConfirmCardModel,
   buildMultiQuestionCardModel,
   buildSingleQuestionCardModel,
+  computeInteractionCardVisibleOptions,
   createInteractionCardState,
   interactionCardHints,
+  measureInputCardRows,
   measureInteractionCardRows,
   reduceInteractionCardKey,
   reduceInteractionCardPick,
@@ -155,6 +157,7 @@ import {
   KeypressHandlerPriority,
 } from "./types.js";
 import { getActivePasteStore, type PastedContent } from "./utils/paste-store.js";
+import { extractUserInputHistoryTexts, hydrateSessionInputHistory } from "./hooks/useInputHistory.js";
 import { hashPastedText, storePastedText, retrievePastedText, cleanupOldPastes } from "./utils/paste-cache.js";
 import { prepareRootCompactionLineage, withSessionHistoryReadBarrier } from "./utils/compaction-commit.js";
 import { stripAnsi } from "./utils/strip-ansi.js";
@@ -688,6 +691,19 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     let pending: Promise<void> | undefined;
     let observedRunId: string | undefined;
     let stopBinding: ReturnType<typeof bindClientPlaneSessionStop> | undefined;
+    let seededInputHistory = false;
+    hydrateSessionInputHistory(observedSessionId, []);
+    if (plane.readHistory) {
+      void plane.readHistory(observedSessionId, { limit: 200 }).then((page) => {
+        if (closed || context.sessionId !== observedSessionId) return;
+        const texts = extractUserInputHistoryTexts(page.items);
+        if (texts.length > 0) {
+          hydrateSessionInputHistory(observedSessionId, texts, { prepend: true });
+        }
+      }).catch(() => {
+        // Best-effort backfill; initial observed view still seeds visible user prompts.
+      });
+    }
     const observe = (): Promise<void> => {
       if (pending) return pending;
       if (retry !== undefined) clearTimeout(retry);
@@ -696,6 +712,13 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         ready = true;
         clientViewRef.current = view;
         setClientView(view);
+        if (!seededInputHistory) {
+          seededInputHistory = true;
+          const viewUserTexts = extractUserInputHistoryTexts(view.items);
+          if (viewUserTexts.length > 0) {
+            hydrateSessionInputHistory(observedSessionId, viewUserTexts);
+          }
+        }
         const activeRunId = viewRunsActive(view);
         if (observedRunId !== activeRunId) {
           const previous = view.runs.find(run => run.runId === observedRunId);
@@ -3845,6 +3868,36 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const childActivityFooterRows = shouldRenderChildActivitySurface
     ? measureChildActivitySurfaceRows(childActivityViewModel)
     : 0;
+  const interactionCardVisibleOptions = useMemo(() => {
+    if (isTranscriptMode || !interactionCard) return undefined;
+    const nonCardRows =
+      (showTopBar ? 1 : 0) +
+      shellStatusRows +
+      (promptActivityBarVisible ? 1 + (activityOutput.length > 0 ? 1 + activityOutput.length : 0) : 0) +
+      workflowFooterRows +
+      childActivityFooterRows +
+      todoFooterRows +
+      1;
+    const maxCardRows = Math.max(6, budgetedTerminalRows - nonCardRows);
+    return computeInteractionCardVisibleOptions(
+      interactionCard.model,
+      interactionCard.state,
+      maxCardRows,
+      mainPaneWidth,
+    );
+  }, [
+    isTranscriptMode,
+    interactionCard,
+    showTopBar,
+    shellStatusRows,
+    promptActivityBarVisible,
+    activityOutput.length,
+    workflowFooterRows,
+    childActivityFooterRows,
+    todoFooterRows,
+    budgetedTerminalRows,
+    mainPaneWidth,
+  ]);
   const viewportBudget = useMemo(
     // Budget transcript, footer, overlay, status, and task slots together so
     // the viewport always receives a stable number of visible rows.
@@ -3878,9 +3931,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       interactionCardRows: isTranscriptMode
         ? 0
         : interactionCard
-          ? measureInteractionCardRows(interactionCard.model, interactionCard.state)
+          ? measureInteractionCardRows(
+              interactionCard.model,
+              interactionCard.state,
+              interactionCardVisibleOptions,
+              mainPaneWidth,
+            )
           : uiRequest
-            ? (6 + (uiRequest.defaultValue !== undefined && !uiRequest.secret ? 1 : 0) + (uiRequest.error ? 2 : 0))
+            ? measureInputCardRows(uiRequest, mainPaneWidth)
             : 0,
       dialogMode: "inline",
     }),
@@ -3905,6 +3963,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       useOverlaySurface,
       shellStatusRows,
       interactionCard,
+      interactionCardVisibleOptions,
       uiRequest,
     ]
   );
@@ -4756,12 +4815,19 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const dialogSurface = useMemo(
     () => (
       <DialogSurface
-        card={interactionCard ? { model: interactionCard.model, state: interactionCard.state } : null}
+        card={interactionCard
+          ? {
+              model: interactionCard.model,
+              state: interactionCard.state,
+              visibleOptions: interactionCardVisibleOptions,
+            }
+          : null}
         input={uiRequest}
+        containerWidth={mainPaneWidth}
         onPickOption={pickInteractionCardOption}
       />
     ),
-    [interactionCard, uiRequest, pickInteractionCardOption],
+    [interactionCard, interactionCardVisibleOptions, uiRequest, mainPaneWidth, pickInteractionCardOption],
   );
   const { cycle: cycleHostEffort, cancel: cancelEffortShortcut, notice: effortShortcutNotice } = useEffortShortcut(
     selectNextHostEffort, publishCommandFeedback, context.sessionId,
@@ -6659,15 +6725,19 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       // FEATURE_212 (v0.7.45) — bulk-add in ONE dispatch. The per-item loop
       // here triggered N dispatches → N re-renders, each re-resolving the
       // growing transcript: O(n²) resume lag on long `kodax -c` sessions.
-      addHistoryItems(restoreHistoryItemsFromSession({
+      const restored = restoreHistoryItemsFromSession({
         messages: context.messages,
         uiHistory: persistedHistory,
-      }));
+      });
+      hydrateSessionInputHistory(context.sessionId, extractUserInputHistoryTexts(restored));
+      addHistoryItems(restored);
       return;
     }
 
     if (context.messages.length > 0) {
-      addHistoryItems(restoreHistoryItemsFromSession({ messages: context.messages }));
+      const restored = restoreHistoryItemsFromSession({ messages: context.messages });
+      hydrateSessionInputHistory(context.sessionId, extractUserInputHistoryTexts(restored));
+      addHistoryItems(restored);
     }
   }, [context.messages, context.uiHistory, history.length, addHistoryItems]);
 

@@ -204,7 +204,7 @@ export function usePromptInputController({
     draftGeneration.current += 1;
   }
 
-  const { add: addHistory, navigateUp, navigateDown, reset: resetHistory, saveTempInput } = useInputHistory();
+  const { add: addHistory, navigateUp, navigateDown, reset: resetHistory, saveTempInput } = useInputHistory({ sessionId });
   const {
     buffer,
     text,

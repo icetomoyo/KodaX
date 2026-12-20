@@ -13,6 +13,7 @@ import {
   type AskUserQuestionOptions,
   type AskUserSelectionAnswer,
 } from "@kodax-ai/agent";
+import wrapAnsi from "wrap-ansi";
 import { t } from "../../common/i18n.js";
 import type { HintKey } from "../view-models/shell-chrome.js";
 import { EMPTY_LINE_FIELD, editLineField, lineFieldFrom, type LineField } from "../utils/line-field.js";
@@ -720,14 +721,35 @@ export function formatSubmittedAnswer(
  * Exact row height of an interaction card (including top/bottom borders) so
  * viewport budgeting reserves its height in place of the composer.
  */
+function measureWrappedTextRows(text: string, width: number | undefined): number {
+  if (width === undefined) {
+    return Math.max(1, text.split(/\r?\n/).length);
+  }
+  const safeWidth = Math.max(1, Math.floor(width));
+  // Matches Ink's wrap-text.js (`wrapAnsi(text, maxWidth, { trim: false, hard: true })`)
+  // so soft-wrapped CJK text and long unbreakable tokens match rendered height exactly.
+  return Math.max(
+    1,
+    wrapAnsi(text.replace(/\r\n/g, "\n"), safeWidth, { trim: false, hard: true }).split("\n").length,
+  );
+}
+
+/**
+ * Measure the terminal rows an active interaction card occupies when rendered
+ * inside `containerWidth` columns (including its 2-column round border and
+ * `paddingX={1}`). When `containerWidth` is omitted, falls back to explicit
+ * newline counting for backward compatibility.
+ */
 export function measureInteractionCardRows(
   model: InteractionCardModel,
   state: InteractionCardState,
   visibleOptions = 9,
+  containerWidth?: number,
 ): number {
+  const innerWidth = containerWidth !== undefined ? Math.max(1, Math.floor(containerWidth) - 4) : undefined;
   const borderRows = 2;
   const tabRows = model.showSubmitTab ? 2 : 0; // tab bar + marginBottom
-  const errorRows = state.error ? 2 : 0; // marginTop + error line
+  const errorRows = state.error ? 1 + measureWrappedTextRows(state.error, innerWidth) : 0; // marginTop + wrapped error
 
   if (model.showSubmitTab && state.activeTab === model.questions.length) {
     // title (1) + marginTop (1) + questions list + marginTop (1) + submit row (1)
@@ -737,7 +759,7 @@ export function measureInteractionCardRows(
   const question = model.questions[state.activeTab];
   if (!question) return borderRows;
 
-  const promptRows = Math.max(1, question.prompt.split(/\r?\n/).length);
+  const promptRows = measureWrappedTextRows(question.prompt, innerWidth);
   const detailRows = question.detailLines?.length ?? 0;
   const planLines = question.planContent ? question.planContent.split("\n").length : 0;
   const planRows = planLines === 0
@@ -745,10 +767,72 @@ export function measureInteractionCardRows(
     : planLines > 15
       ? 1 + 15 + 2 // marginTop + viewport + above/below
       : 1 + planLines;
-  const shownOptions = Math.min(visibleOptions, question.options.length);
+  const shownOptions = Math.min(Math.max(1, visibleOptions), question.options.length);
   const overflowRows = question.options.length > shownOptions ? 2 : 0;
-  const customEditRows = state.editingCustom ? 1 : 0;
+  const customEditRows = state.editingCustom
+    ? measureWrappedTextRows(
+        `❯ ${state.customField.text || "Type your answer…"}`,
+        innerWidth !== undefined ? Math.max(1, innerWidth - 5) : undefined,
+      )
+    : 0;
 
   return borderRows + tabRows + promptRows + detailRows + planRows + 1 + shownOptions + overflowRows + customEditRows + errorRows;
+}
+
+/**
+ * Clamp visible options on short viewports so the interaction card and footer
+ * hint line never overflow the terminal height while keeping at least 2 options
+ * visible whenever the question has 2+ options.
+ */
+export function computeInteractionCardVisibleOptions(
+  model: InteractionCardModel,
+  state: InteractionCardState,
+  maxCardRows: number,
+  containerWidth?: number,
+  maxVisibleOptions = 9,
+): number {
+  const question = model.showSubmitTab && state.activeTab === model.questions.length
+    ? undefined
+    : model.questions[state.activeTab];
+  if (!question || question.options.length === 0) return maxVisibleOptions;
+
+  const cap = Math.min(Math.max(1, maxVisibleOptions), question.options.length);
+  if (measureInteractionCardRows(model, state, cap, containerWidth) <= maxCardRows) {
+    return cap;
+  }
+
+  const minOptions = Math.min(2, question.options.length);
+  for (let candidate = cap - 1; candidate >= minOptions; candidate -= 1) {
+    if (measureInteractionCardRows(model, state, candidate, containerWidth) <= maxCardRows) {
+      return candidate;
+    }
+  }
+  return minOptions;
+}
+
+export interface MeasureInputCardRowsInput {
+  readonly prompt: string;
+  readonly defaultValue?: string;
+  readonly secret?: boolean;
+  readonly buffer: string;
+  readonly error?: string;
+}
+
+/** Measure the terminal rows an InputCardView occupies inside `containerWidth` columns. */
+export function measureInputCardRows(
+  input: MeasureInputCardRowsInput,
+  containerWidth?: number,
+): number {
+  const innerWidth = containerWidth !== undefined ? Math.max(1, Math.floor(containerWidth) - 4) : undefined;
+  const borderRows = 2;
+  const promptRows = measureWrappedTextRows(input.prompt, innerWidth);
+  const defaultRows = input.defaultValue !== undefined && !input.secret
+    ? measureWrappedTextRows(`Default: ${input.defaultValue}`, innerWidth)
+    : 0;
+  const displayedBuffer = input.secret ? "•".repeat(input.buffer.length) : input.buffer;
+  const inputFieldRows = 1 + measureWrappedTextRows(`❯ ${displayedBuffer || "Type your response…"}`, innerWidth);
+  const errorRows = input.error ? 1 + measureWrappedTextRows(input.error, innerWidth) : 0;
+  const hintRows = 2; // marginTop (1) + "Enter confirm · Esc cancel"
+  return borderRows + promptRows + defaultRows + inputFieldRows + errorRows + hintRows;
 }
 
