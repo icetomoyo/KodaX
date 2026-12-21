@@ -163,6 +163,128 @@ describe('renderScriptToolSignatures', () => {
     expect(rendered.typeDecls.join('\n')).toContain('headers?: Record<string, string>;');
     expect(rendered.signatures[0]).toContain('tools["submit_form"](input: SubmitFormInput): Promise<Leaf>');
   });
+
+  it('resolves local $defs/$ref and allOf intersections with cross-tool alias reuse', () => {
+    const pageStateDef: JsonSchemaNode = {
+      type: 'object',
+      properties: {
+        tabId: { type: 'string' },
+        url: { type: 'string' },
+        title: { type: 'string' },
+        focusedElement: { type: 'string' },
+      },
+      required: ['tabId', 'url', 'title'],
+    };
+    const rendered = renderScriptToolSignatures([
+      {
+        name: 'browser_snapshot',
+        description: 'Read current page state.',
+        input_schema: { type: 'object', properties: {} },
+        outputSchema: {
+          $defs: { PageState: pageStateDef },
+          $ref: '#/$defs/PageState',
+        },
+      },
+      {
+        name: 'browser_click',
+        description: 'Click an element and return page state.',
+        input_schema: {
+          definitions: {
+            Point: {
+              type: 'object',
+              properties: { x: { type: 'number' }, y: { type: 'number' } },
+              required: ['x', 'y'],
+            },
+          },
+          type: 'object',
+          properties: { at: { $ref: '#/definitions/Point' } },
+          required: ['at'],
+        },
+        outputSchema: {
+          $defs: { PageState: pageStateDef },
+          allOf: [
+            { $ref: '#/$defs/PageState' },
+            {
+              type: 'object',
+              properties: { ok: { type: 'boolean' } },
+              required: ['ok'],
+            },
+          ],
+        },
+      },
+      {
+        name: 'browser_wait',
+        description: 'Wait for condition and return page state.',
+        input_schema: { type: 'object', properties: { ms: { type: 'integer' } } },
+        outputSchema: {
+          $defs: { PageState: pageStateDef },
+          allOf: [
+            { $ref: '#/$defs/PageState' },
+            {
+              type: 'object',
+              properties: { ok: { type: 'boolean' }, waited: { type: 'boolean' } },
+              required: ['ok', 'waited'],
+            },
+          ],
+        },
+      },
+    ]);
+
+    // PageState should be declared exactly once and reused across all three tools.
+    expect(rendered.typeDecls.filter((decl) => decl.includes('tabId: string;'))).toHaveLength(1);
+    expect(rendered.typeDecls.some((decl) => decl.startsWith('type PageState = {\n'))).toBe(true);
+    expect(rendered.typeDecls.some((decl) => decl.startsWith('type Point = {\n'))).toBe(true);
+    expect(rendered.signatures[0]).toContain('tools["browser_snapshot"](input: Record<string, unknown>): Promise<Leaf<PageState>>');
+    expect(rendered.signatures[1]).toContain('tools["browser_click"](input: { at: Point }): Promise<Leaf<PageState & { ok: boolean }>>');
+    expect(rendered.signatures[2]).toContain('tools["browser_wait"](input: { ms?: number }): Promise<Leaf<PageState & { ok: boolean; waited: boolean }>>');
+    expect(rendered.typedLeafCount).toBe(3);
+  });
+
+  it('handles recursive or unresolvable $ref and parenthesized union-in-allOf safely', () => {
+    const rendered = renderScriptToolSignatures([
+      {
+        name: 'tree_read',
+        description: 'Read a recursive node.',
+        input_schema: { type: 'object', properties: {} },
+        outputSchema: {
+          $defs: {
+            Node: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                children: { type: 'array', items: { $ref: '#/$defs/Node' } },
+              },
+              required: ['id'],
+            },
+          },
+          $ref: '#/$defs/Node',
+        },
+      },
+      {
+        name: 'broken_ref',
+        description: 'Has unresolvable external ref.',
+        input_schema: { type: 'object', properties: {} },
+        outputSchema: { $ref: 'https://example.com/schema.json' },
+      },
+      {
+        name: 'union_allof',
+        description: 'Combines union with extra property.',
+        input_schema: { type: 'object', properties: {} },
+        outputSchema: {
+          allOf: [
+            { anyOf: [{ type: 'string' }, { type: 'number' }] },
+            { type: 'object', properties: { tag: { type: 'string' } }, required: ['tag'] },
+          ],
+        },
+      },
+    ]);
+
+    expect(rendered.typeDecls.some((decl) => decl.startsWith('type Node = {\n') && decl.includes('children?: Array<unknown>;'))).toBe(true);
+    expect(rendered.signatures[0]).toContain('Promise<Leaf<Node>>');
+    expect(rendered.signatures[1]).toContain('Promise<Leaf>');
+    expect(rendered.signatures[2]).toContain('Promise<Leaf<(string | number) & { tag: string }>>');
+    expect(rendered.typedLeafCount).toBe(2);
+  });
 });
 
 describe('validateJsonSchemaInput', () => {

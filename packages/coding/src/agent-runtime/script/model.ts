@@ -47,7 +47,10 @@ function isParallelReadonlyLeaf(tool: ScriptModelLeafDefinition): boolean {
     && !tool.requiresSerialExecution;
 }
 
-function buildScriptDescriptionProse(leaves: readonly ScriptModelLeafDefinition[]): string {
+function buildScriptDescriptionProse(
+  leaves: readonly ScriptModelLeafDefinition[],
+  typedLeafCount: number,
+): string {
   const leafNames = leaves.map((tool) => tool.name);
   const hasParallelReadonly = leaves.some(isParallelReadonlyLeaf);
   const distinctScopes = new Set(leaves.flatMap((tool) => (tool.serialScope ? [tool.serialScope] : [])));
@@ -55,6 +58,11 @@ function buildScriptDescriptionProse(leaves: readonly ScriptModelLeafDefinition[
     ? (hasParallelReadonly ? 'script.description.concurrency.mixed' : 'script.description.concurrency.scoped')
     : (hasParallelReadonly ? 'script.description.concurrency.parallel' : 'script.description.concurrency.serial');
   const hasRetrievalTools = hasAnyToolName(leafNames, SCRIPT_RETRIEVAL_TOOL_NAMES);
+  const readingKey = leaves.length > 0 && typedLeafCount === leaves.length
+    ? 'script.description.reading.typed'
+    : (!hasRetrievalTools && typedLeafCount > 0
+        ? 'script.description.reading.mixed'
+        : 'script.description.reading');
   const hasBash = hasAnyToolName(leafNames, SHELL_TOOL_NAMES);
   const hasWorkspaceTools = hasAnyToolName(leafNames, LOCAL_WORKSPACE_TOOL_NAMES);
   const nativeSuffix = hasBash && hasWorkspaceTools
@@ -66,7 +74,7 @@ function buildScriptDescriptionProse(leaves: readonly ScriptModelLeafDefinition[
         : '';
   return [
     staticText('script.description.intro'),
-    staticText('script.description.reading'),
+    staticText(readingKey),
     staticText(concurrencyKey),
     staticText(hasRetrievalTools ? 'script.description.store.retrieval' : 'script.description.store.compact'),
     `${staticText('script.description.safety.base')}${nativeSuffix}`,
@@ -78,9 +86,9 @@ function buildScriptDescriptionProse(leaves: readonly ScriptModelLeafDefinition[
  * never recovered by parsing generated teaching.
  */
 export function buildScriptModelDescription(leaves: readonly ScriptModelLeafDefinition[]): string {
-  const head = `${buildScriptDescriptionProse(leaves)}\n`
+  const { typeDecls, signatures, typedLeafCount } = renderScriptToolSignatures(leaves);
+  const head = `${buildScriptDescriptionProse(leaves, typedLeafCount)}\n`
     + `Limits: ${SCRIPT_MODEL_LIMITS.timeoutMs / 1000}s guest deadline (admitted host calls run under their own timeout), ${SCRIPT_MODEL_LIMITS.maxCalls} attempted calls, ${SCRIPT_MODEL_LIMITS.memoryBytes / 1024 / 1024}MiB VM memory, ${SCRIPT_MODEL_LIMITS.maxTransferBytes / 1024 / 1024}MiB per transfer.\n`;
-  const { typeDecls, signatures } = renderScriptToolSignatures(leaves);
   const body = [SCRIPT_LEAF_TYPE, ...typeDecls, ...signatures].join('\n');
   return `${head}Callable tools (TypeScript signatures; each call resolves to a Leaf):\n${body}`;
 }

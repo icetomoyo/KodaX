@@ -103,18 +103,32 @@ export async function withScriptCells<T>(
   async function executeCell(code: string, bindings?: ScriptBindings): Promise<ScriptCellResult> {
     const cellId = scope.cellId ?? randomUUID();
     let persistedRecordCount = state.extensionRecords.length;
-    const persist = async (type: string, data: KodaXJsonValue): Promise<void> => {
+    let cellYielded = false;
+    const canAppendScriptRecord = (type: string, isNormalSettled = false): boolean => {
+      if (options.session?.persistedByHost === true) return true;
+      if (options.session?.persistedByHost !== false || !options.session.storage?.appendSessionRecords || state.extensionStateDirty) {
+        return false;
+      }
+      if (type.startsWith('call.')) return true;
+      if (type === 'cell.started' || type === 'cell.output' || type === 'cell.yielded') {
+        return scope.preCellCanonicalSnapshot === true;
+      }
+      if (type === 'cell.settled') {
+        return scope.postCellCanonicalSnapshot === true && isNormalSettled && !cellYielded && scope.deferredObservation !== true;
+      }
+      return false;
+    };
+    const persist = async (type: string, data: KodaXJsonValue, isNormalSettled = false): Promise<void> => {
       const record = records.appendSessionRecord('kodax.script', type, { runId, cellId, data });
       try {
-        // Runtime-owned Sessions have a canonical snapshot at cell.started.
-        // A leaf only extends the journal (including any records appended by
-        // the leaf itself, such as pinned visual observations). Preserve
-        // standalone save contracts.
-        if (options.session?.persistedByHost === true || (options.session?.persistedByHost === false
-          && options.session.storage?.appendSessionRecords && type.startsWith('call.') && !state.extensionStateDirty)) {
+        // Runtime-owned Sessions already bracket synchronous cells with durable
+        // canonical snapshots (onMessageCommitted / runToolInvocation save).
+        // Append pure script records in place to avoid redundant full rewrites;
+        // abnormal, yielded, dirty, draft, or standalone cells keep full save().
+        if (canAppendScriptRecord(type, isNormalSettled)) {
           const pendingRecords = state.extensionRecords.slice(persistedRecordCount);
           const toAppend = pendingRecords.length > 0 ? pendingRecords : [record];
-          const found = await options.session.storage!.appendSessionRecords!(host.sessionId, toAppend);
+          const found = await options.session!.storage!.appendSessionRecords!(host.sessionId, toAppend);
           if (!found) throw new Error('Script owner Session no longer exists.');
           persistedRecordCount = state.extensionRecords.length;
         } else {
@@ -144,7 +158,7 @@ export async function withScriptCells<T>(
       bindings, storedValues: scope.storedValues, workerSlot,
       onStore: (key, value) => { if (value === undefined) scope.storedValues.delete(key); else scope.storedValues.set(key, value); },
       onOutput: async text => { await persist('cell.output', { text }); scope.onOutput?.(text); },
-      onYield: async () => { await persist('cell.yielded', {}); scope.onYield?.(); },
+      onYield: async () => { cellYielded = true; await persist('cell.yielded', {}); scope.onYield?.(); },
       onCall: async call => { await persist('call.started', await toCallRecord(call, ctx)); scope.onCall?.(call); },
       onPrepared: async call => { await persist('call.prepared', await toCallRecord(call, ctx)); scope.onCall?.(call); },
       // cell validates JSON DTOs before this boundary; records keep canonical calls except inline base64 bytes.
@@ -155,7 +169,8 @@ export async function withScriptCells<T>(
     });
     await persist('cell.settled', { status: scriptCell.status, hadToolErrors: scriptCell.hadToolErrors,
       ...(scriptCell.error ? { error: scriptCell.error } : {}),
-      ...(scriptCell.value !== undefined ? { value: scriptCell.value as KodaXJsonValue } : {}), spentBudget: budget.spentBudget });
+      ...(scriptCell.value !== undefined ? { value: scriptCell.value as KodaXJsonValue } : {}), spentBudget: budget.spentBudget },
+    scriptCell.status === 'completed');
     return { ...scriptCell, cellId };
   }
   let parentFailed = false;

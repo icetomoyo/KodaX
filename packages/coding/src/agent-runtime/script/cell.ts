@@ -59,6 +59,12 @@ export interface ScriptCellScope {
   readonly storedValues: Map<string, string>;
   /** Optional reusable per-Session Worker slot holding a precompiled QuickJS WASM module. */
   readonly workerSlot?: ScriptWorkerSlot;
+  /** Caller already committed a canonical Session snapshot right before this cell began. */
+  readonly preCellCanonicalSnapshot?: boolean;
+  /** Caller immediately commits a canonical Session snapshot after a synchronous cell settles. */
+  readonly postCellCanonicalSnapshot?: boolean;
+  /** Cell may settle asynchronously after the model tool call returned early (`yield_time_ms`). */
+  readonly deferredObservation?: boolean;
   readonly onReceipt?: (receipt: ScriptReceipt) => void;
   readonly onCall?: (call: Omit<ScriptReceipt, 'result'>) => void;
   readonly onOutput?: (text: string) => void;

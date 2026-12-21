@@ -11,6 +11,12 @@ Run an async JavaScript function body in an isolated QuickJS VM (no process/fs/n
 <!-- @key script.description.reading -->
 - Reading results: every call resolves to a Leaf. Use `r.text()` for clean raw text (strips retrieval headers and line numbers; use for HTML, prose, and plain-text write confirmations) or `r.json()` only for JSON responses (throws on `isError`; returns structured `data` when present). Check `r.isError` before dependent steps.
 
+<!-- @key script.description.reading.typed -->
+- Reading results: every call resolves to a typed `Leaf<T>`. Check `r.isError` first (use `r.text()` for error details), then call `r.json()` to read the structured fields and process them in JS (`r.json()` throws on `isError`).
+
+<!-- @key script.description.reading.mixed -->
+- Reading results: every call resolves to a Leaf. Check `r.isError` first (use `r.text()` for error details), then call `r.json()` for typed `Leaf<T>` / JSON responses (`r.json()` throws on `isError`) or `r.text()` for plain-text responses.
+
 <!-- @key script.description.concurrency.parallel -->
 - Concurrency & context: use `Promise.all(...)` for independent readonly calls; mutations run in order. Everything you `return` or emit with `text()` stays in conversation context; shape and filter leaf data in JS so you `return` only what the next step needs — full leaf outputs stay out of context (`script_read` inspects receipts later).
 

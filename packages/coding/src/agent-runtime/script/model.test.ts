@@ -446,3 +446,68 @@ it('renders outputSchema into Promise<Leaf<T>> with byte-stable aliases and capa
   expect(mixedScopeDesc).toContain('use `Promise.all(...)` for independent readonly calls and independent `serialScope`s; calls sharing a `serialScope` (and unscoped mutations) run sequentially in call order');
   expect(mixedScopeDesc).not.toContain('; mutations run in order.');
 });
+
+it('capability-gates script.description.reading based on typed Leaf<T> coverage without drifting untyped coding prompts', () => {
+  const typedSchema = {
+    type: 'object',
+    properties: { ok: { type: 'boolean' }, title: { type: 'string' } },
+    required: ['ok'],
+  };
+  const allTypedLeaves = [
+    {
+      name: 'ui_snapshot',
+      description: 'Capture UI state.',
+      sideEffect: 'readonly',
+      serialScope: 'ui',
+      input_schema: { type: 'object' as const, properties: {} },
+      outputSchema: typedSchema,
+    },
+    {
+      name: 'ui_click',
+      description: 'Click element.',
+      sideEffect: 'mutates-network',
+      serialScope: 'ui',
+      input_schema: { type: 'object' as const, properties: { id: { type: 'string' } }, required: ['id'] },
+      outputSchema: typedSchema,
+    },
+  ];
+  const allTypedDesc = buildScriptModelDescription(allTypedLeaves);
+  expect(allTypedDesc).toContain('every call resolves to a typed `Leaf<T>`. Check `r.isError` first');
+  expect(allTypedDesc).toContain('call `r.json()`');
+  expect(allTypedDesc).not.toContain('strips retrieval headers and line numbers');
+  expect(allTypedDesc).not.toContain('only for JSON responses');
+
+  // Mixed non-retrieval session (some typed Leaf<T>, some plain Leaf): drops retrieval/HTML noise while covering both json() and text().
+  const mixedStatefulDesc = buildScriptModelDescription([
+    allTypedLeaves[0]!,
+    {
+      name: 'ui_note',
+      description: 'Write plain note.',
+      sideEffect: 'mutates-network',
+      input_schema: { type: 'object' as const, properties: { text: { type: 'string' } }, required: ['text'] },
+    },
+  ]);
+  expect(mixedStatefulDesc).toContain('Check `r.isError` first');
+  expect(mixedStatefulDesc).toContain('`r.json()` for typed `Leaf<T>`');
+  expect(mixedStatefulDesc).toContain('`r.text()` for plain-text responses');
+  expect(mixedStatefulDesc).not.toContain('strips retrieval headers and line numbers');
+
+  // Coding/retrieval session retains exact existing retrieval/line-number reading wording.
+  const codingDesc = buildScriptModelDescription([getToolDefinition('read')!, getToolDefinition('bash')!]);
+  expect(codingDesc).toContain('strips retrieval headers and line numbers; use for HTML, prose, and plain-text write confirmations');
+
+  // An oversized outputSchema that degrades to untyped Leaf must not falsely claim every call resolves to Leaf<T>.
+  const hugeProps: Record<string, { type: string; description: string }> = {};
+  for (let i = 0; i < 200; i++) {
+    hugeProps[`field_${i}`] = { type: 'string', description: 'Long description '.repeat(4) };
+  }
+  const degradedDesc = buildScriptModelDescription([
+    {
+      name: 'huge_output_tool',
+      description: 'Tool whose outputSchema exceeds the char guardrail.',
+      input_schema: { type: 'object' as const, properties: {} },
+      outputSchema: { type: 'object', properties: hugeProps },
+    },
+  ]);
+  expect(degradedDesc).not.toContain('every call resolves to a typed `Leaf<T>`');
+});

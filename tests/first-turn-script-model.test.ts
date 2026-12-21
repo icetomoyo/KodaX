@@ -4,7 +4,7 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { KodaXBaseProvider, registerModelProvider, clearRuntimeModelProviders,
   type KodaXMessage, type KodaXToolDefinition, type KodaXStreamResult } from '@kodax-ai/llm';
-import { runManagedTask } from '@kodax-ai/coding';
+import { runManagedTask, runToolInvocation } from '@kodax-ai/coding';
 import { FileSessionStorage } from '../packages/repl/src/interactive/storage.js';
 import type { ScriptCellResult } from '../packages/coding/src/agent-runtime/script/cell.js';
 import type { ExtensionRuntimeContract } from '../packages/coding/src/extensions/runtime-contract.js';
@@ -301,6 +301,118 @@ it.each([false, true].flatMap(persistedByHost => ['success', 'projected', 'denie
   } finally {
     clearRuntimeModelProviders(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
     if (path.dirname(root) !== path.resolve(os.tmpdir()) || !path.basename(root).startsWith('kodax-script-model-')) throw new Error('Unsafe cleanup');
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+}, 60_000);
+
+it('appends cell.started and completed cell.settled without redundant full snapshots in bracketed Host-owned runs', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'kodax-script-fastpath-'));
+  const storage = new FileSessionStorage({ sessionsDir: path.join(root, 'sessions'), configHome: root, cwd: root });
+  vi.stubEnv('KODAX_SCRIPT_TEST_KEY', 'offline');
+  vi.stubEnv('KODAX_HOME', root);
+  await writeFile(path.join(root, 'note.txt'), 'hello world');
+  await storage.save('managed-fast', { messages: [], title: 'Managed fast', gitRoot: root });
+  await storage.save('explicit-fast', { messages: [], title: 'Explicit fast', gitRoot: root });
+
+  let requests = 0;
+  class FastPathFixture extends KodaXBaseProvider {
+    readonly name = 'script-fastpath-offline';
+    readonly supportsThinking = false;
+    protected readonly config = { apiKeyEnv: 'KODAX_SCRIPT_TEST_KEY', model: 'fixture', supportsThinking: false };
+    async stream(): Promise<KodaXStreamResult> {
+      const step = requests++;
+      if (step === 0) {
+        return {
+          textBlocks: [],
+          thinkingBlocks: [],
+          toolBlocks: [{
+            type: 'tool_use',
+            id: 'fast-cell',
+            name: 'script_exec',
+            input: { code: "return (await tools.read({ path: 'note.txt' })).text();" },
+          }],
+          stopReason: 'tool_use',
+        };
+      }
+      return { textBlocks: [{ type: 'text', text: 'Done.' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+    }
+  }
+  registerModelProvider('script-fastpath-offline', () => new FastPathFixture());
+
+  const saveSpy = vi.spyOn(storage, 'saveHostOwnedSnapshot');
+  const appendSpy = vi.spyOn(storage, 'appendSessionRecords');
+  try {
+    // 1. Normal LLM-driven Script Run (`persistedByHost: false`):
+    //    cell.started / call.started / call.settled / cell.settled all append without extra full snapshots.
+    const managed = await runManagedTask({
+      provider: 'script-fastpath-offline',
+      workMode: 'coding',
+      toolMode: 'script',
+      agentMode: 'ama',
+      reasoningMode: 'off',
+      lsp: false,
+      maxIter: 4,
+      session: { id: 'managed-fast', storage, persistedByHost: false },
+      context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off' },
+      events: { beforeToolExecute: async () => true },
+    }, 'Read note.txt.');
+    expect(managed.success).toBe(true);
+    const appendedTypes = appendSpy.mock.calls.flatMap(([, recs]) => recs.map(r => r.type));
+    expect(appendedTypes).toEqual(['cell.started', 'call.started', 'call.settled', 'cell.settled']);
+    const reloadedManaged = new FileSessionStorage({ sessionsDir: path.join(root, 'sessions'), configHome: root, cwd: root });
+    const savedManaged = await reloadedManaged.load('managed-fast');
+    expect(savedManaged?.extensionRecords?.filter(r => r.extensionId === 'kodax.script').map(r => r.type))
+      .toEqual(['cell.started', 'call.started', 'call.settled', 'cell.settled']);
+
+    // 2. Explicit `runToolInvocation('script_exec')` (`persistedByHost: false`):
+    //    cell.started saves the initial prompt (1), call.* + completed cell.settled append, final save() commits (2).
+    saveSpy.mockClear();
+    appendSpy.mockClear();
+    const explicit = await runToolInvocation({
+      provider: 'script-fastpath-offline',
+      workMode: 'coding',
+      toolMode: 'script',
+      agentMode: 'ama',
+      reasoningMode: 'off',
+      lsp: false,
+      session: { id: 'explicit-fast', storage, persistedByHost: false },
+      context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off' },
+      events: { beforeToolExecute: async () => true },
+    }, { name: 'script_exec', input: { code: "return (await tools.read({ path: 'note.txt' })).text();" } });
+    expect(explicit.success).toBe(true);
+    expect(saveSpy).toHaveBeenCalledTimes(2);
+    expect(appendSpy.mock.calls.flatMap(([, recs]) => recs.map(r => r.type)))
+      .toEqual(['call.started', 'call.settled', 'cell.settled']);
+    const reloadedExplicit = new FileSessionStorage({ sessionsDir: path.join(root, 'sessions'), configHome: root, cwd: root });
+    const savedExplicit = await reloadedExplicit.load('explicit-fast');
+    expect(savedExplicit?.extensionRecords?.filter(r => r.extensionId === 'kodax.script').map(r => r.type))
+      .toEqual(['cell.started', 'call.started', 'call.settled', 'cell.settled']);
+
+    // 3. Abnormal (failed) cell in `runToolInvocation` still triggers durable saveHostOwnedSnapshot on cell.settled.
+    saveSpy.mockClear();
+    appendSpy.mockClear();
+    const failedExplicit = await runToolInvocation({
+      provider: 'script-fastpath-offline',
+      workMode: 'coding',
+      toolMode: 'script',
+      agentMode: 'ama',
+      reasoningMode: 'off',
+      lsp: false,
+      session: { id: 'explicit-fast', storage, persistedByHost: false },
+      context: { executionCwd: root, gitRoot: root, repoIntelligenceMode: 'off' },
+      events: { beforeToolExecute: async () => true },
+    }, { name: 'script_exec', input: { code: "throw new Error('boom');" } });
+    expect(failedExplicit.success).toBe(false);
+    // cell.started (1) + failed cell.settled (2) + final save() (3)
+    expect(saveSpy).toHaveBeenCalledTimes(3);
+  } finally {
+    saveSpy.mockRestore();
+    appendSpy.mockRestore();
+    clearRuntimeModelProviders();
+    vi.unstubAllEnvs();
+    if (path.dirname(root) !== path.resolve(os.tmpdir()) || !path.basename(root).startsWith('kodax-script-fastpath-')) {
+      throw new Error('Unsafe fixture cleanup');
+    }
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   }
 }, 60_000);

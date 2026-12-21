@@ -59,7 +59,12 @@ export async function runToolInvocation(
 
 /** One cell under the Run's own lifetime; the result is the complete cell, unshortened. */
 async function runScriptCellInvocation(host: HostInvocation, script: ScriptInvocationInput): Promise<InvocationOutcome> {
-  const cell = await withScriptCells(host, SCRIPT_MODEL_LIMITS, runCell => runCell(script.code, script.bindings));
+  const cell = await withScriptCells(
+    host,
+    SCRIPT_MODEL_LIMITS,
+    runCell => runCell(script.code, script.bindings),
+    { storedValues: new Map(), postCellCanonicalSnapshot: true },
+  );
   return { content: JSON.stringify(cell), interrupted: cell.status === 'cancelled',
     success: cell.status === 'completed' && !cell.hadToolErrors };
 }

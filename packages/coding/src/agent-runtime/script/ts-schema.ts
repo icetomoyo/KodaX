@@ -47,6 +47,12 @@ interface AliasRegistry {
   readonly decls: string[];
 }
 
+interface RenderContext {
+  readonly registry: AliasRegistry;
+  readonly root: JsonSchemaNode | undefined;
+  readonly resolvingRefs: Set<string>;
+}
+
 function createAliasRegistry(): AliasRegistry {
   return { byBody: new Map(), usedNames: new Set(), decls: [] };
 }
@@ -57,6 +63,64 @@ function cloneAliasRegistry(source: AliasRegistry): AliasRegistry {
     usedNames: new Set(source.usedNames),
     decls: [...source.decls],
   };
+}
+
+function resolveLocalJsonPointer(
+  root: JsonSchemaNode | undefined,
+  ref: string,
+): { readonly target: JsonSchemaNode; readonly refName?: string } | undefined {
+  if (!root || typeof root !== 'object') return undefined;
+  if (ref === '#') return { target: root };
+  if (!ref.startsWith('#/')) return undefined;
+  const segments = ref
+    .slice(2)
+    .split('/')
+    .map((segment) => segment.replace(/~1/g, '/').replace(/~0/g, '~'));
+  let current: unknown = root;
+  for (const segment of segments) {
+    if (!current || typeof current !== 'object' || Array.isArray(current)) return undefined;
+    if (!Object.prototype.hasOwnProperty.call(current, segment)) return undefined;
+    current = (current as Record<string, unknown>)[segment];
+  }
+  if (!current || typeof current !== 'object' || Array.isArray(current)) return undefined;
+  return { target: current as JsonSchemaNode, refName: segments.at(-1) };
+}
+
+function hasTopLevelUnion(typeText: string): boolean {
+  let braceDepth = 0;
+  let angleDepth = 0;
+  let parenDepth = 0;
+  let inString: '"' | "'" | undefined;
+  let escaped = false;
+  for (let i = 0; i < typeText.length; i++) {
+    const ch = typeText[i]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === inString) inString = undefined;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { inString = ch; continue; }
+    if (ch === '{') braceDepth += 1;
+    else if (ch === '}') braceDepth -= 1;
+    else if (ch === '<') angleDepth += 1;
+    else if (ch === '>') angleDepth -= 1;
+    else if (ch === '(') parenDepth += 1;
+    else if (ch === ')') parenDepth -= 1;
+    else if (ch === '|' && braceDepth === 0 && angleDepth === 0 && parenDepth === 0) return true;
+  }
+  return false;
+}
+
+function intersectTypes(rawParts: readonly string[]): string {
+  const unique: string[] = [];
+  for (const part of rawParts) {
+    if (part === 'unknown') continue;
+    if (!unique.includes(part)) unique.push(part);
+  }
+  if (unique.length === 0) return 'unknown';
+  if (unique.length === 1) return unique[0]!;
+  return unique.map((part) => (hasTopLevelUnion(part) ? `(${part})` : part)).join(' & ');
 }
 
 function toPascalSegment(raw: string): string {
@@ -98,15 +162,16 @@ function registerAlias(registry: AliasRegistry, preferredName: string, body: str
 
 function renderObjectSchema(
   schema: JsonSchemaNode,
-  registry: AliasRegistry,
+  ctx: RenderContext,
   nameHint: string,
   depth: number,
   topLevelRole?: 'Input' | 'Result',
+  preferInline = false,
 ): string {
   const entries = Object.entries(schema.properties ?? {});
   if (entries.length === 0) {
     if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
-      const valType = renderType(schema.additionalProperties, registry, `${nameHint}Value`, depth + 1);
+      const valType = renderType(schema.additionalProperties, ctx, `${nameHint}Value`, depth + 1);
       return `Record<string, ${valType}>`;
     }
     return 'Record<string, unknown>';
@@ -116,7 +181,7 @@ function renderObjectSchema(
   const required = new Set(schema.required ?? []);
   const fieldParts = entries.map(([key, value]) => {
     const fieldHint = `${nameHint}${toPascalSegment(key)}`;
-    const renderedValue = renderType(value, registry, fieldHint, depth + 1);
+    const renderedValue = renderType(value, ctx, fieldHint, depth + 1);
     const propName = TS_IDENTIFIER.test(key) ? key : JSON.stringify(key);
     const opt = required.has(key) ? '' : '?';
     const doc = schemaDocText(value);
@@ -126,14 +191,12 @@ function renderObjectSchema(
   const inlineFields = fieldParts.map(({ doc, declaration }) => (doc ? `${doc} ${declaration}` : declaration));
   const inline = `{ ${inlineFields.join('; ')} }`;
   const hasInlineBraces = fieldParts.some(({ renderedValue }) => renderedValue.includes('{'));
-  const extractNested = !topLevelRole && (entries.length >= 2 || hasInlineBraces || inline.length > 80);
-  const extractTop = Boolean(topLevelRole) && (
-    entries.length > MAX_INLINE_OBJECT_FIELDS
-    || hasInlineBraces
-    || inline.length > MAX_INLINE_OBJECT_LENGTH
-  );
+  const relaxedInline = Boolean(topLevelRole) || preferInline;
+  const shouldExtract = relaxedInline
+    ? (entries.length > MAX_INLINE_OBJECT_FIELDS || hasInlineBraces || inline.length > MAX_INLINE_OBJECT_LENGTH)
+    : (entries.length >= 2 || hasInlineBraces || inline.length > 80);
 
-  if (!extractNested && !extractTop) {
+  if (!shouldExtract) {
     return inline;
   }
 
@@ -142,17 +205,63 @@ function renderObjectSchema(
   ));
   const body = `{\n${multilineLines.join('\n')}\n}`;
   const aliasName = topLevelRole ? `${nameHint}${topLevelRole}` : nameHint;
-  return registerAlias(registry, aliasName, body);
+  return registerAlias(ctx.registry, aliasName, body);
+}
+
+function renderRef(
+  ref: string,
+  ctx: RenderContext,
+  nameHint: string,
+  depth: number,
+): string {
+  if (depth >= MAX_SCHEMA_DEPTH || ctx.resolvingRefs.has(ref)) return 'unknown';
+  const resolved = resolveLocalJsonPointer(ctx.root, ref);
+  if (!resolved) return 'unknown';
+  ctx.resolvingRefs.add(ref);
+  try {
+    const refHint = resolved.refName ? toPascalSegment(resolved.refName) : nameHint;
+    return renderType(resolved.target, ctx, refHint, depth + 1);
+  } finally {
+    ctx.resolvingRefs.delete(ref);
+  }
 }
 
 function renderType(
   schema: JsonSchemaNode | undefined,
-  registry: AliasRegistry,
+  ctx: RenderContext,
   nameHint: string,
   depth: number,
   topLevelRole?: 'Input' | 'Result',
+  preferInline = false,
 ): string {
   if (!schema || typeof schema !== 'object') return 'unknown';
+
+  const intersectionParts: string[] = [];
+  if (schema.$ref !== undefined) {
+    intersectionParts.push(renderRef(schema.$ref, ctx, nameHint, depth));
+  }
+  if (schema.allOf && schema.allOf.length > 0) {
+    if (depth >= MAX_SCHEMA_DEPTH) return 'unknown';
+    for (const [index, branch] of schema.allOf.entries()) {
+      const branchHint = schema.allOf.length === 1 ? nameHint : `${nameHint}Part${index + 1}`;
+      intersectionParts.push(renderType(branch, ctx, branchHint, depth + 1, undefined, true));
+    }
+  }
+  if (intersectionParts.length > 0) {
+    const hasOwnStructure = schema.const !== undefined
+      || schema.enum !== undefined
+      || (schema.anyOf !== undefined && schema.anyOf.length > 0)
+      || (schema.oneOf !== undefined && schema.oneOf.length > 0)
+      || (schema.properties !== undefined && Object.keys(schema.properties).length > 0)
+      || (schema.additionalProperties !== undefined && typeof schema.additionalProperties === 'object')
+      || schema.items !== undefined;
+    if (hasOwnStructure) {
+      const { $ref: _ref, allOf: _allOf, ...rest } = schema;
+      intersectionParts.push(renderType(rest, ctx, nameHint, depth, topLevelRole, true));
+    }
+    return intersectTypes(intersectionParts);
+  }
+
   if (schema.const !== undefined) return JSON.stringify(schema.const);
   if (schema.enum) return schema.enum.map((value) => JSON.stringify(value)).join(' | ');
   const union = schema.anyOf ?? schema.oneOf;
@@ -160,7 +269,7 @@ function renderType(
     if (depth >= MAX_SCHEMA_DEPTH) return 'unknown';
     return union.map((branch, index) => renderType(
       branch,
-      registry,
+      ctx,
       union.length === 1 ? nameHint : `${nameHint}Option${index + 1}`,
       depth + 1,
     )).join(' | ');
@@ -179,11 +288,11 @@ function renderType(
         return 'number';
       case 'array': {
         if (depth >= MAX_SCHEMA_DEPTH) return 'Array<unknown>';
-        const itemType = renderType(schema.items, registry, `${nameHint}Item`, depth + 1);
+        const itemType = renderType(schema.items, ctx, `${nameHint}Item`, depth + 1);
         return `Array<${itemType}>`;
       }
       case 'object':
-        return renderObjectSchema(schema, registry, nameHint, depth, topLevelRole);
+        return renderObjectSchema(schema, ctx, nameHint, depth, topLevelRole, preferInline);
       default:
         return 'unknown';
     }
@@ -203,15 +312,17 @@ function formatLeafNote(tool: ScriptSignatureLeaf): string {
 
 export function renderScriptToolSignatures(
   leaves: readonly ScriptSignatureLeaf[],
-): { readonly typeDecls: readonly string[]; readonly signatures: readonly string[] } {
+): { readonly typeDecls: readonly string[]; readonly signatures: readonly string[]; readonly typedLeafCount: number } {
   let registry = createAliasRegistry();
   const signatures: string[] = [];
+  let typedLeafCount = 0;
 
   for (const tool of leaves) {
     const baseName = toPascalSegment(tool.name);
+    const inputSchema = tool.input_schema as JsonSchemaNode | undefined;
     const inputType = renderType(
-      tool.input_schema as JsonSchemaNode | undefined,
-      registry,
+      inputSchema,
+      { registry, root: inputSchema, resolvingRefs: new Set() },
       baseName,
       0,
       'Input',
@@ -221,9 +332,10 @@ export function renderScriptToolSignatures(
     if (tool.outputSchema && typeof tool.outputSchema === 'object') {
       const staged = cloneAliasRegistry(registry);
       const declsBefore = staged.decls.length;
+      const outputSchema = tool.outputSchema as JsonSchemaNode;
       const candidate = renderType(
-        tool.outputSchema as JsonSchemaNode,
-        staged,
+        outputSchema,
+        { registry: staged, root: outputSchema, resolvingRefs: new Set() },
         baseName,
         0,
         'Result',
@@ -235,11 +347,12 @@ export function renderScriptToolSignatures(
       }
     }
 
+    if (outputType) typedLeafCount += 1;
     const leafReturn = outputType ? `Promise<Leaf<${outputType}>>` : 'Promise<Leaf>';
     signatures.push(`/** ${formatLeafNote(tool)} */\ntools[${JSON.stringify(tool.name)}](input: ${inputType}): ${leafReturn}`);
   }
 
-  return { typeDecls: registry.decls, signatures };
+  return { typeDecls: registry.decls, signatures, typedLeafCount };
 }
 
 function hasUnsupportedKeywords(schema: JsonSchemaNode): boolean {

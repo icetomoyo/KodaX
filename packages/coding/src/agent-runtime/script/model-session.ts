@@ -87,6 +87,7 @@ export function createScriptModelSession(run: ScriptModelRun) {
       const liveContext: RunnerToolContext = { ...context, abortSignal: signal,
         get transcript() { return caller?.transcript ?? context.transcript; } };
       const promise = Promise.resolve().then(() => run(code, liveContext, { cellId: id, storedValues,
+        ...(waitMs !== undefined ? { deferredObservation: true } : {}),
         onCall: call => { events.push({ call }); },
         onReceipt: receipt => { events.push({ receipt }); }, onOutput: output => { events.push({ output }); },
         onYield: () => { yielded = true; releaseYield(); } }));
