@@ -34,7 +34,10 @@ export function createRuntimeStatusService(deps: {
 }): RuntimeStatusService {
   return {
     async snapshot() {
-      const runs = await deps.listRuns({ phase: UNSETTLED_RUN_PHASES });
+      // Snapshot returns recent terminal runs as well as unsettled ones (used by
+      // runtime.status.snapshot() and host.get counts.runs). Only preflight()
+      // narrows to UNSETTLED_RUN_PHASES.
+      const runs = await deps.listRuns();
       return {
         runtimeId: deps.identity.runtimeId,
         mode: deps.identity.mode,
