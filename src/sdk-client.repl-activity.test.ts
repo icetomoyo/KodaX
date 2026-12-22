@@ -164,8 +164,10 @@ it('renders current Host activity and accepts follow-ups when attaching Ink to a
   };
   let repl: Promise<void> | undefined;
   try {
+    events = undefined;
     const run = await runtime.runs.start({ sessionId: session.id, mode: 'managed_task', prompt: 'Work started from a different client',
       options: { agentMode: 'ama' } });
+    await expect.poll(() => events).toBeDefined();
     events!.onTodoUpdate?.([{ id: 'todo', subject: 'Verify the Host activity boundary', status: 'in_progress' }]);
     events!.onManagedTaskStatus?.({ agentMode: 'ama', harnessProfile: 'H1_EXECUTE_EVAL', phase: 'worker',
       activeWorkerTitle: 'Host reviewer', childFanoutClass: 'finding-validation', childFanoutCount: 3 });
@@ -333,7 +335,11 @@ it('renders current Host activity and accepts follow-ups when attaching Ink to a
     commandOutput = () => stripVTControlCharacters(logs.mock.calls.flat().join(' ') + writes.join('')).replace(/\s/g, '');
     const classicCommands = sessionCommands('classic');
     holdNextRun = true;
+    events = undefined;
     const classicRun = await runtime.runs.start({ sessionId: session.id, prompt: 'Classic reasoning feedback', options: {} });
+    // Previous runs on this session ended non-completed, so launchRecord runs
+    // collectInterruptedRunEvidence asynchronously before calling fixture.start.
+    await expect.poll(() => events).toBeDefined();
     if (events!.getCostReport) events!.getCostReport.current = () => 'Total cost: $0.012';
     events!.onIterationEnd?.({ iter: 1, maxIter: 10, tokenCount: 10, tokenSource: 'estimate', scope: 'parent' });
     fixture.ask.mockImplementationOnce(async (rl: readline.Interface) => {

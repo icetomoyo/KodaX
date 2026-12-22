@@ -1181,6 +1181,7 @@ describe("createKodaXRuntime", () => {
       "run-status-index.json",
     );
     const renameSync = mutableNodeFs.renameSync;
+    const renameAsync = nodeFsPromises.rename;
     let interruptions = 0;
     mutableNodeFs.renameSync = ((source, destination) => {
       if (String(destination) === runStatusIndexFile) {
@@ -1191,6 +1192,15 @@ describe("createKodaXRuntime", () => {
       }
       return renameSync(source, destination);
     }) as typeof nodeFs.renameSync;
+    nodeFsPromises.rename = (async (source, destination) => {
+      if (String(destination) === runStatusIndexFile) {
+        interruptions += 1;
+        throw Object.assign(new Error("synthetic index commit interruption"), {
+          code: "EIO",
+        });
+      }
+      return renameAsync(source, destination);
+    }) as typeof nodeFsPromises.rename;
     syncBuiltinESMExports();
     try {
       await expect(runtime.runs.start({
@@ -1199,6 +1209,7 @@ describe("createKodaXRuntime", () => {
       })).rejects.toThrow("synthetic index commit interruption");
     } finally {
       mutableNodeFs.renameSync = renameSync;
+      nodeFsPromises.rename = renameAsync;
       syncBuiltinESMExports();
       await runtime.close();
     }
@@ -1243,11 +1254,18 @@ describe("createKodaXRuntime", () => {
     const recovered = await createKodaXRuntime({ homeDir: tempRoot });
     let restarted: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
     try {
-      const dirtyIndex = JSON.parse(await fs.readFile(
+      const updatedIndex = JSON.parse(await fs.readFile(
         path.join(runtimeDir, "run-status-index.json"),
         "utf-8",
-      )) as { readonly requiresRescan?: unknown };
-      expect(dirtyIndex.requiresRescan).toBe(true);
+      )) as {
+        readonly requiresRescan?: unknown;
+        readonly activeRunIds?: readonly string[];
+        readonly recentRunIds?: readonly string[];
+      };
+      // Recovery updates run-status-index.json in place without self-dirtying a full rescan.
+      expect(updatedIndex.requiresRescan).toBe(false);
+      expect(updatedIndex.activeRunIds).not.toContain(runId);
+      expect(updatedIndex.recentRunIds).toContain(runId);
 
       restarted = await createKodaXRuntime({ homeDir: tempRoot });
       await expect(restarted.runs.get(runId)).resolves.toMatchObject({
@@ -1325,11 +1343,19 @@ describe("createKodaXRuntime", () => {
       }
       expect(lockedIndexIdentityChecks).toBeGreaterThan(0);
       expect(unlockedIndexIdentityChecks).toBe(0);
-      const dirtyIndex = JSON.parse(await fs.readFile(
+      const updatedIndex = JSON.parse(await fs.readFile(
         runStatusIndexFile,
         "utf-8",
-      )) as { readonly requiresRescan?: unknown };
-      expect(dirtyIndex.requiresRescan).toBe(true);
+      )) as {
+        readonly requiresRescan?: unknown;
+        readonly activeRunIds?: readonly string[];
+        readonly recentRunIds?: readonly string[];
+      };
+      // Terminal transition updates run-status-index.json in place under the index lock
+      // without self-dirtying a full rescan.
+      expect(updatedIndex.requiresRescan).toBe(false);
+      expect(updatedIndex.activeRunIds).not.toContain(handle.runId);
+      expect(updatedIndex.recentRunIds).toContain(handle.runId);
 
       restarted = await createKodaXRuntime({ homeDir: tempRoot });
       await expect(restarted.runs.get(handle.runId)).resolves.toMatchObject({
