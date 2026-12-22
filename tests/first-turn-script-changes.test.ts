@@ -154,7 +154,7 @@ it.each([2, 4])('charges exactly %i native-equivalent leaves across a dependent 
 });
 
 it.each([
-  { name: 'changed_scope', invalid: { scope: 'unknown' }, valid: { scope: 'all' } },
+  { name: 'changed_scope', invalid: { scope: 'compare', base_ref: 'nonexistent-ref-for-test' }, valid: { scope: 'all' } },
   { name: 'changed_diff', invalid: { paths: ['../outside.txt'] }, valid: { paths: ['src/value.ts'] } },
 ])('preserves $name errors and recovers with original parameters through the same execution chain', async ({ name, invalid, valid }) => {
   const { ctx, budget, dispatch } = await fixture(2);
@@ -171,6 +171,19 @@ it.each([
   expect(result.receipts[0]?.result.content).toBe(baseline.content);
   expect(result.receipts[1]?.input).toEqual(valid);
   expect(budget.spentBudget).toBe(2);
+});
+
+it('rejects schema-invalid changed_scope enum before dispatch without charging budget and recovers', async () => {
+  const { budget, dispatch } = await fixture(1);
+  const result = await createScriptPilot(dispatch, budget).run(`
+    const refused = await tools.changed_scope({ scope: 'unknown' });
+    if (!refused.isError) throw new Error('Expected schema validation error');
+    return await tools.changed_scope({ scope: 'all' });
+  `, limits);
+  expect(result.receipts.map(receipt => receipt.result.isError)).toEqual([true, false]);
+  expect(result.receipts[0]?.result.content).toContain('changed_scope: invalid input');
+  expect(result.receipts[1]?.input).toEqual({ scope: 'all' });
+  expect(budget.spentBudget).toBe(1);
 });
 
 it.each([

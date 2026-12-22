@@ -183,17 +183,32 @@ it.each(names)('preserves native permission denial and subsequent read-only reco
 
 it('preserves admitted argument errors and recovers within the same cell', async () => {
   const { ctx, budget, dispatch } = await fixture(2);
-  const baseline = await executeTool('semantic_lookup', {}, ctx);
+  const blankInput = { query: '' };
+  const baseline = await executeTool('semantic_lookup', blankInput, ctx);
   const result = await createScriptPilot(dispatch, budget).run(`
-    const invalid = await tools.semantic_lookup({});
-    if (!invalid.isError) throw new Error('Expected required-query refusal');
+    const invalid = await tools.semantic_lookup(${JSON.stringify(blankInput)});
+    if (!invalid.isError) throw new Error('Expected blank-query runtime refusal');
     return await tools.semantic_lookup({query:'NameService', kind:'symbol', limit:1});
   `, limits);
   expect(result.receipts.map(receipt => receipt.result.isError)).toEqual([true, false]);
   expect(result.receipts[0]?.result.content).toBe(baseline);
-  expect(result.receipts[0]?.input).toEqual({});
+  expect(result.receipts[0]?.input).toEqual(blankInput);
   expect(result.receipts[1]?.result.content).toContain('packages/shared/src/index.ts');
   expect(budget.spentBudget).toBe(2);
+}, 60_000);
+
+it('rejects missing required semantic_lookup query before dispatch without charging budget and recovers', async () => {
+  const { budget, dispatch } = await fixture(1);
+  const result = await createScriptPilot(dispatch, budget).run(`
+    const invalid = await tools.semantic_lookup({});
+    if (!invalid.isError) throw new Error('Expected missing-query schema refusal');
+    return await tools.semantic_lookup({query:'NameService', kind:'symbol', limit:1});
+  `, limits);
+  expect(result.receipts.map(receipt => receipt.result.isError)).toEqual([true, false]);
+  expect(result.receipts[0]?.result.content).toContain('semantic_lookup: invalid input');
+  expect(result.receipts[0]?.input).toEqual({});
+  expect(result.receipts[1]?.result.content).toContain('packages/shared/src/index.ts');
+  expect(budget.spentBudget).toBe(1);
 }, 60_000);
 
 it('preserves disabled-worker warnings instead of fabricating a successful empty analysis', async () => {

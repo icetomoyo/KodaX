@@ -26,8 +26,10 @@ function connectFixtureHost(homeDir: string, endpoint: string, name: string): Pr
 it('describes a leased Host output schema on demand through an independent Host without executing it', async () => {
   const homeDir = await mkdtemp(join(tmpdir(), 'kodax-host-output-schema-'));
   const marker = 'schema-disclosed-on-demand';
+  // Exceed ADR-113's 4,096-character inline outputSchema guardrail so script_exec degrades to
+  // Promise<Leaf> and leaves the oversized output schema for on-demand mcp_describe inspection.
   const outputSchema = { type: 'object', properties: { payload: { type: 'object',
-    description: marker.repeat(40), properties: { samples: { type: 'array', items: { type: 'number' } } } } } };
+    description: marker.repeat(200), properties: { samples: { type: 'array', items: { type: 'number' } } } } } };
   const description = `Read a measurement grid. ${'Contract detail. '.repeat(20)}Full contract tail.`;
   let capabilityId = '';
   let requests = 0;
@@ -80,7 +82,8 @@ it('describes a leased Host output schema on demand through an independent Host 
       text: 'Inspect the selected Host contract without executing it.', leases: { credential: credential.id, hostTools: lease.id } });
     expect((await client.call('run.wait', { runId: input.runId! })).run.outcome?.status).toBe('completed');
     expect(deliveredMenu).toContain('geometry.read-grid');
-    // The menu lists the Host tool with its full description; only the output schema waits for mcp_describe.
+    // The menu lists the Host tool with its full description; an oversized output schema degrades
+    // to Promise<Leaf> in script_exec and waits for on-demand mcp_describe.
     expect(deliveredMenu).toContain('Full contract tail.');
     expect(deliveredMenu).not.toContain(marker);
     expect(modelReceipt).toContain(marker);
