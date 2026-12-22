@@ -8,7 +8,15 @@ import { emitKodaXDiagnostic } from '../diagnostics.js';
 import { killChildProcessTree, resolveWindowsProcessHelper } from './process-tree.js';
 
 const PAYLOAD_ENV = 'KODAX_EFFECT_JOB_PAYLOAD';
-const STARTUP_TIMEOUT_MS = 15_000;
+/** The native helper compiles nothing, so its default budget is short. */
+const NATIVE_TIMEOUT_MS = 15_000;
+/**
+ * PowerShell compiles its C# program with Add-Type on every start, and a loaded
+ * machine needs many times longer for that: Release dispatch 50652003293 met
+ * more than 15 s on a shared runner, where the same supervisor starts in about
+ * one second unloaded.
+ */
+const POWERSHELL_TIMEOUT_MS = 60_000;
 const SUPERVISOR_OUTPUT_LIMIT = 8_192;
 // New Jobs are machine-global. Accept the exact pre-global name as a recovery-
 // only compatibility input so an interrupted older SDK can still converge.
@@ -326,14 +334,18 @@ interface WindowsEffectJobAction<Answer extends string> {
 /** Run an action and return its last stdout line, which must be one of its answers. */
 async function runWindowsEffectJobAction<Answer extends string>(
   action: WindowsEffectJobAction<Answer>,
-  timeoutMs: number,
+  timeoutMs: number | undefined,
   subject: string,
   launcher?: WindowsSandboxSidProbeLauncher,
 ): Promise<Answer> {
   const native = nativeEffectJobCommand(action.helperArgs, launcher);
   if (native !== undefined) {
     try {
-      return windowsEffectJobAnswer(await runWindowsEffectJobCommand(native, timeoutMs, subject), action.answers, subject);
+      return windowsEffectJobAnswer(
+        await runWindowsEffectJobCommand(native, timeoutMs ?? NATIVE_TIMEOUT_MS, subject),
+        action.answers,
+        subject,
+      );
     } catch (error: unknown) {
       // The host's own helper is hash-verified, so only a launch failure (for
       // example a quarantined image) justifies PowerShell; its other answers
@@ -343,7 +355,11 @@ async function runWindowsEffectJobAction<Answer extends string>(
     }
   }
   const command = powershellEffectJobCommand(action.payload, launcher);
-  return windowsEffectJobAnswer(await runWindowsEffectJobCommand(command, timeoutMs, subject), action.answers, subject);
+  return windowsEffectJobAnswer(
+    await runWindowsEffectJobCommand(command, timeoutMs ?? POWERSHELL_TIMEOUT_MS, subject),
+    action.answers,
+    subject,
+  );
 }
 
 function windowsEffectJobAnswer<Answer extends string>(
@@ -379,7 +395,7 @@ export async function containWindowsEffectProcess(
   ]);
   if (native !== undefined) {
     try {
-      return await startWindowsEffectJobSupervisor(native, jobName);
+      return await startWindowsEffectJobSupervisor(native, jobName, NATIVE_TIMEOUT_MS);
     } catch (error: unknown) {
       // Only a helper that could not launch at all falls back; a helper that
       // ran and refused the target has the authoritative answer.
@@ -390,12 +406,14 @@ export async function containWindowsEffectProcess(
   return await startWindowsEffectJobSupervisor(
     powershellEffectJobCommand({ targetPid: processPid, ownerPid, jobName }),
     jobName,
+    POWERSHELL_TIMEOUT_MS,
   );
 }
 
 async function startWindowsEffectJobSupervisor(
   command: WindowsEffectJobCommand,
   jobName: string,
+  startupTimeoutMs: number,
 ): Promise<WindowsEffectJob> {
   const supervisor = spawnWindowsEffectJobCommand(command);
   const drained = new Promise<void>((resolve, reject) => {
@@ -418,7 +436,7 @@ async function startWindowsEffectJobSupervisor(
     throw new Error('Windows effect Job supervisor did not expose a process ID.');
   }
   try {
-    await waitForEffectJobReady(supervisor);
+    await waitForEffectJobReady(supervisor, startupTimeoutMs);
   } catch (error) {
     supervisor.kill();
     await drained.catch(() => undefined);
@@ -443,7 +461,7 @@ async function startWindowsEffectJobSupervisor(
 
 export async function terminateWindowsEffectJob(
   jobName: string,
-  timeoutMs = 15_000,
+  timeoutMs?: number,
 ): Promise<'drained' | 'not_found'> {
   if (process.platform !== 'win32') {
     throw new Error('Windows effect Job recovery is available only on Windows.');
@@ -470,7 +488,7 @@ function assertWindowsSidProbeInput(sid: string): void {
 
 export async function windowsSandboxSidHasActiveProcesses(
   sid: string,
-  timeoutMs = 15_000,
+  timeoutMs?: number,
 ): Promise<boolean> {
   assertWindowsSidProbeInput(sid);
   const answer = await runWindowsEffectJobAction({
@@ -484,7 +502,7 @@ export async function windowsSandboxSidHasActiveProcesses(
 export async function windowsSandboxSidHasOtherProcesses(
   sid: string,
   launcher: WindowsSandboxSidProbeLauncher,
-  timeoutMs = 15_000,
+  timeoutMs?: number,
 ): Promise<boolean> {
   assertWindowsSidProbeInput(sid);
   const answer = await runWindowsEffectJobAction({
@@ -496,16 +514,21 @@ export async function windowsSandboxSidHasOtherProcesses(
 }
 
 /** PowerShell startup is mostly Add-Type compiling the supervisor; the native helper reports no compile time. */
-function reportSupervisorStartup(readyMs: number, compileMs: number | undefined, error?: Error): void {
+function reportSupervisorStartup(
+  readyMs: number,
+  compileMs: number | undefined,
+  timeoutMs: number,
+  error?: Error,
+): void {
   emitKodaXDiagnostic({
     source: 'runtime:windows',
     level: error ? 'warn' : 'debug',
     message: error ? 'Windows effect Job supervisor failed to start.' : 'Windows effect Job supervisor ready.',
-    detail: { readyMs, compileMs, timeoutMs: STARTUP_TIMEOUT_MS, ...(error ? { error: error.message } : {}) },
+    detail: { readyMs, compileMs, timeoutMs, ...(error ? { error: error.message } : {}) },
   });
 }
 
-function waitForEffectJobReady(supervisor: ChildProcess): Promise<void> {
+function waitForEffectJobReady(supervisor: ChildProcess, timeoutMs: number): Promise<void> {
   const stdout = supervisor.stdout;
   const stderr = supervisor.stderr;
   if (stdout === null) {
@@ -518,7 +541,7 @@ function waitForEffectJobReady(supervisor: ChildProcess): Promise<void> {
     let stderrBuffer = '';
     const timer = setTimeout(() => {
       settle(new Error('Windows effect Job supervisor did not become ready in time.'));
-    }, STARTUP_TIMEOUT_MS);
+    }, timeoutMs);
     const cleanup = (): void => {
       clearTimeout(timer);
       stdout.off('data', onStdout);
@@ -528,7 +551,7 @@ function waitForEffectJobReady(supervisor: ChildProcess): Promise<void> {
     };
     const settle = (error?: Error): void => {
       cleanup();
-      reportSupervisorStartup(Date.now() - startedAt, compileMs, error);
+      reportSupervisorStartup(Date.now() - startedAt, compileMs, timeoutMs, error);
       if (error) reject(error);
       else resolve();
     };

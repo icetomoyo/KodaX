@@ -168,7 +168,11 @@ describe.runIf(process.platform === 'win32').each([
     }
     const ready = diagnostics.find((item) => item.message === 'Windows effect Job supervisor ready.');
     expect(ready).toMatchObject({ source: 'runtime:windows', level: 'debug' });
-    const detail = ready?.detail as { readyMs: number; compileMs: number | undefined };
+    const detail = ready?.detail as { readyMs: number; compileMs: number | undefined; timeoutMs: number };
+    // A shared runner met more than 15 s for the Add-Type compile (Release
+    // dispatch 50652003293), so only the native helper, which compiles
+    // nothing, keeps the short budget.
+    expect(detail.timeoutMs).toBe(mode === 'native' ? 15_000 : 60_000);
     if (mode === 'native') {
       expect(detail.compileMs).toBeUndefined();
     } else {
