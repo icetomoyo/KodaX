@@ -913,7 +913,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(customProviders).toContain('multimodalSupport');
   });
 
-  it('documents v0.8.0-alpha.3 Host workspace, video input, MCP progress, ACP, wake, compaction seed, and supply-chain contracts', () => {
+  it('documents v0.8.0-alpha.4 Host workspace, video input, MCP progress, ACP, wake, compaction seed, and supply-chain contracts', () => {
     const install = resolveKodaXManual({ topic: 'install' }).content;
     const customProviders = resolveKodaXManual({ topic: 'custom-providers' }).content;
     const commands = resolveKodaXManual({ topic: 'commands' }).content;
@@ -946,7 +946,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(sessions).toContain('includeTemporary: true');
     expect(compaction).toContain('boundCompactMemorySeed');
     expect(sdk).toContain('@kodax-ai/host');
-    expect(sdk).toContain('v0.8.0-alpha.3');
+    expect(sdk).toContain('v0.8.0-alpha.4');
     expect(sdk).toContain('revision 8');
     expect(sdk).toContain('protocol/contract.json');
     expect(sdk).toContain('protocol/conformance.json');
@@ -974,8 +974,6 @@ describe('FEATURE_218 manual registry', () => {
   it('documents the v0.8.0-alpha.3 ephemeral context, capability-gated prompts, model tiers and hook aborts', () => {
     const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
 
-    // kodax/2 revision 10: the manual must not present revision 9 as the current one.
-    expect(topic('sdk')).toContain('(`kodax/2`, revision 10):');
     expect(topic('sdk')).toContain('Revision 10 additions (`FEATURE_345`)');
     expect(topic('sdk')).toContain('per-Run `prompt.ephemeral` reference context on `input.submit`');
     expect(topic('sdk')).toContain('`SessionPolicy.prompt` and a Host at revision 9 or below reject `ephemeral` with `invalid_params`');
@@ -992,5 +990,26 @@ describe('FEATURE_218 manual registry', () => {
     expect(topic('extensions')).toContain('`tool:before` and `tool:after` hooks also receive `ctx.abortSignal`');
     // TUI
     expect(topic('commands')).toContain('Resuming or switching a Session restores that Session\'s input history');
+  });
+
+  it('documents the v0.8.0-alpha.4 revision 11 serialScope, typed Script leaves, warm worker and Host v2 perf', () => {
+    const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
+
+    // kodax/2 revision 11: the manual must not present revision 10 as the current one.
+    expect(topic('sdk')).toContain('(`kodax/2`, revision 11):');
+    expect(topic('sdk')).toContain('Revision 11 additions (ADR-113)');
+    expect(topic('sdk')).toContain('`HostTool.serialScope`');
+    expect(topic('sdk')).toContain('`HostToolResult.haltSerialScope`');
+    expect(topic('sdk')).toContain('`host_tool_serial_scope_unsupported`');
+    expect(topic('sdk')).toContain('`SERIAL_SCOPE_HALTED`');
+    expect(topic('sdk')).toContain('`Promise<Leaf<T>>`');
+    expect(topic('sdk')).toContain('incremental `run-status-index` updates');
+    expect(topic('sdk')).not.toContain('revision 10: `ensureKodaXHostClient`');
+    // Tools topic
+    expect(topic('tools')).toContain('typed `Promise<Leaf<T>>`');
+    expect(topic('tools')).toContain('`$defs`/`$ref`/`allOf`');
+    expect(topic('tools')).toContain('`serialScope`');
+    expect(topic('tools')).toContain('`SERIAL_SCOPE_HALTED`');
+    expect(topic('tools')).toContain('warm Script Worker');
   });
 });
