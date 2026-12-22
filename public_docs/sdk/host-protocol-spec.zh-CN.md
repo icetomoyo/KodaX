@@ -1,6 +1,6 @@
 # 实现 KodaX Host 协议 v2 客户端
 
-本文适用于 `kodax/2` 修订版 10。选择接入方式见 [SDK 概览](overview.zh-CN.md)，
+本文适用于 `kodax/2` 修订版 11。选择接入方式见 [SDK 概览](overview.zh-CN.md)，
 TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的参数与结果见
 [自动生成的方法参考](host-protocol-reference.md)。
 
@@ -11,8 +11,8 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
 
 | npm 导出 | Release 文件 |
 |---|---|
-| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev10.contract.json` |
-| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev10.conformance.json` |
+| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev11.contract.json` |
+| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev11.conformance.json` |
 
 契约按用途组织 JSON Schema 2020-12 片段。`contractFormat` 表示文件结构版本，
 与线协议修订号独立。确认两份文件的 `protocol` 和 `revision` 相同。
@@ -29,8 +29,9 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
   `prompt.ephemeral` 检查（重复键、`Managed Run Context` 信封标记以及
   16,000 字符的总长度上限）。校验通过后按下文检查
   `answer_required`、`host_tool_blocks_unsupported`（低于修订版 8）、
-  低于修订版 9 时拒绝含 `skill` 的 `input.submit`，以及
-  低于修订版 10 时拒绝含 `prompt.ephemeral` 的 `input.submit`。
+  低于修订版 9 时拒绝含 `skill` 的 `input.submit`、
+  低于修订版 10 时拒绝含 `prompt.ephemeral` 的 `input.submit`，以及
+  `host_tool_serial_scope_unsupported`（低于修订版 11）。
   样例指定 `revision` 时以它为准。`accept` 只涉及这些夹具检查，
   不依赖实际会话、blob 存储、凭据或授权。
 
@@ -271,3 +272,20 @@ Host 在交付前逐条核对普通 `after_turn` 输入的 Session 策略和私�
 - **Provider 兼容性（fail-fast）**：若目标 Provider 不原生支持 `ephemeralSuffix`
   （`!provider.supportsEphemeralSuffix()`），Run 在发送模型请求前显式报错失败，
   绝不静默丢弃或偷偷拼入持久历史消息。
+
+## 有状态宿主工具串行域（修订版 11）
+
+在 `lease.register` 中携带 `HostTool.serialScope` 或在 `lease.complete` 中携带
+`HostToolResult.haltSerialScope` 前，先检查 `handshake.protocol === 'kodax/2'` 与
+`handshake.revision >= 11`。旧版 Host（修订版 10 及以下）会以 `invalid_params`
+及 `data.reason: 'host_tool_serial_scope_unsupported'` 拒绝这两个字段。
+
+- **共享串行域（`HostTool.serialScope`）**：匹配 `/^[A-Za-z0-9_.-]{1,64}$/` 的可选
+  标识符。共享同一 `serialScope` 的工具在 `script`（`Promise.all`）与 `direct`
+  双模式下均严格串行执行，包括 `sideEffect: 'none'` 的只读工具；不同串行域或未声明
+  串行域的工具仍可并发执行。
+- **同域失败阻断（`HostToolResult.haltSerialScope`）**：`lease.complete` 上的可选
+  布尔值。当返回 `isError: true` 且 `haltSerialScope: true`，或发生
+  `host_tool_unknown`（`outcomeUnknown: true`）时，同一 cell/batch 内该 `serialScope`
+  后续调用会被调度层直接拦截并返回 `SERIAL_SCOPE_HALTED`（不触发处理器）；普通
+  `isError: true` 不会阻断串行域，保留 cell 内 `if (r.isError)` 容错分支。

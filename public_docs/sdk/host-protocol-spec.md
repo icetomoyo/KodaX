@@ -1,6 +1,6 @@
 # Implementing a KodaX Host protocol v2 client
 
-These rules apply to `kodax/2` revision 10. For integration choices see the
+These rules apply to `kodax/2` revision 11. For integration choices see the
 [SDK overview](overview.md). For a TypeScript implementation see the
 [Host client guide](host-client.md). The generated
 [method reference](host-protocol-reference.md) lists the request and reply fields.
@@ -13,8 +13,8 @@ Verify each download with its `.sha256` file or the release `SHA256SUMS`.
 
 | npm export | Release asset |
 |---|---|
-| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev10.contract.json` |
-| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev10.conformance.json` |
+| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev11.contract.json` |
+| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev11.conformance.json` |
 
 Read the contract as a directory of JSON Schema 2020-12 fragments.
 `contractFormat` versions this directory independently of the wire revision.
@@ -35,8 +35,9 @@ in the four fixture arrays independently and compare with `expected`.
   keys, `Managed Run Context` envelope markers, and the 16,000-character
   aggregate length limit). After validation check for `answer_required`,
   `host_tool_blocks_unsupported` (revisions below 8), rejection of
-  `input.submit` with `skill` on revisions below 9, and rejection of
-  `input.submit` with `prompt.ephemeral` on revisions below 10. Use the row's
+  `input.submit` with `skill` on revisions below 9, rejection of
+  `input.submit` with `prompt.ephemeral` on revisions below 10, and
+  `host_tool_serial_scope_unsupported` (revisions below 11). Use the row's
   `revision` when supplied. `accept` covers only these fixture checks.
   No live Session, blob store, credential or access check is implied.
 
@@ -332,3 +333,24 @@ Before sending `prompt.ephemeral` on `input.submit`, check
   natively support `ephemeralSuffix` (`!provider.supportsEphemeralSuffix()`),
   the Run fails explicitly before streaming rather than silently dropping the
   snapshot or injecting it into persistent history.
+
+## Stateful Host tool serialization (revision 11)
+
+Before sending `HostTool.serialScope` on `lease.register` or
+`HostToolResult.haltSerialScope` on `lease.complete`, check
+`handshake.protocol === 'kodax/2'` and `handshake.revision >= 11`. Older Hosts
+(revision 10 and below) reject both fields with `invalid_params` and
+`data.reason: 'host_tool_serial_scope_unsupported'`.
+
+- **Shared serial domain (`HostTool.serialScope`)**: optional identifier
+  matching `/^[A-Za-z0-9_.-]{1,64}$/`. Tools sharing a `serialScope` execute
+  strictly sequentially in both `script` (`Promise.all`) and `direct` batches,
+  even when marked `sideEffect: 'none'`. Tools with distinct scopes or no scope
+  may still run concurrently.
+- **Scope-level failure halting (`HostToolResult.haltSerialScope`)**: optional
+  boolean on `lease.complete`. When `isError: true` and `haltSerialScope: true`
+  are returned — or when a Host tool fails with `host_tool_unknown`
+  (`outcomeUnknown: true`) — subsequent calls in the same `serialScope` within
+  that cell or batch are halted with `SERIAL_SCOPE_HALTED` without invoking
+  their handlers. Ordinary `isError: true` responses do not halt the scope, so
+  in-cell fallback branching (`if (r.isError)`) continues to work.

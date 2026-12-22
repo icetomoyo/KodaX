@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-21_
+_Last Updated: 2026-12-23_
 
 ---
 
@@ -3957,6 +3957,11 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 - Historical archived issues are maintained in ISSUES_ARCHIVED.md
 
 ## Changelog
+
+### 2026-12-23: v0.8.0-alpha.4 release preparation (ADR-113 rev 11, Host v2 perf, Windows supervisor budget)
+
+- No issue ID. `0.8.0-alpha.4` ships ADR-113 (`kodax/2` revision 11 `HostTool.serialScope` / `HostToolResult.haltSerialScope`, typed `Promise<Leaf<T>>` with `$defs`/`$ref`/`allOf` TS aliases, capability-gated Script prompts, fail-open leaf input path validation, Session-scoped warm QuickJS Worker reuse, and bracketed cell journal appends; `5ece1a4a5`, `53ea3e605`), Host v2 event-loop and session/run rescan elimination (`be92e262e`), and the Windows release archive retry (`e448a495b`).
+- Resolved the slow-runner Windows effect Job supervisor note from `50652003293`: `packages/agent/src/runtime/windows-effect-job.ts` now separates `NATIVE_TIMEOUT_MS` (15 s for the precompiled native helper) from `POWERSHELL_TIMEOUT_MS` (60 s for the PowerShell `Add-Type` C# fallback) and emits `timeoutMs` in the startup diagnostic (`59cce60a4`).
 
 ### 2026-12-20: v0.8.0-alpha.3 published
 

@@ -2,8 +2,8 @@
 
 Documentation for KodaX users, product-client integrators and trusted Host developers.
 
-This pre-release tree (`v0.8.0-alpha.3` on `main`) runs Host protocol
-v2 exclusively (`kodax/2`, revision `10`; v1 removed in `FEATURE_314`) across
+This pre-release tree (`v0.8.0-alpha.4` on `main`) runs Host protocol
+v2 exclusively (`kodax/2`, revision `11`; v1 removed in `FEATURE_314`) across
 five core workspace packages (`@kodax-ai/host` extracted in `FEATURE_322`,
 Node `>= 22.4.0`), with shared local Host stdio bridging (`kodax host connect --stdio`,
 `FEATURE_341`), cross-process multimodal `host_tool` image results (`FEATURE_342`),
@@ -25,6 +25,15 @@ video input (ADR-108), guest-only Script cell deadlines with session-scoped
 `session.goal.update`, and npm 12 supply-chain security with OIDC Trusted
 Publishing (`FEATURE_262`). It includes all `v0.7.97` stable fixes (`v0.7.97`
 remains public npm `latest`).
+
+`v0.8.0-alpha.4` advances Host protocol `kodax/2` to revision 11 (ADR-113:
+`HostTool.serialScope` and `HostToolResult.haltSerialScope`, typed
+`Promise<Leaf<T>>` signatures with `$defs`/`$ref`/`allOf` TypeScript aliases,
+capability-gated Script prompts, fail-open leaf input path validation,
+Session-scoped warm QuickJS Worker reuse, and bracketed cell journal appends),
+eliminates Host v2 event-loop stalls and full session/run rescans, and hardens
+the Windows effect Job PowerShell supervisor startup budget and release archive
+step.
 
 `v0.8.0-alpha.3` adds capability-gated Agent prompts and workspace probes and
 per-Run `prompt.ephemeral` reference context (`FEATURE_345`, protocol revision

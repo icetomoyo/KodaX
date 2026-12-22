@@ -8,6 +8,94 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [0.8.0-alpha.4] - 2026-12-23
+
+Fourth pre-release of the `v0.8.0` line. Host protocol `kodax/2` moves to
+revision 11 with unified `serialScope` / `haltSerialScope` for stateful Host
+tools, `script_exec` renders `HostTool.outputSchema` as typed `Promise<Leaf<T>>`
+with `$defs`/`$ref`/`allOf` TypeScript aliases, capability-gated Script prompts
+and Session-scoped warm QuickJS Worker reuse (ADR-113), Host v2 eliminates
+event-loop stalls and full session/run rescans, and the Windows effect Job
+PowerShell fallback and release archive step are hardened for loaded runners.
+Version bumped to `0.8.0-alpha.4` across the root and workspace packages.
+
+### Added
+
+- **Unified `serialScope` and scope failure halting (`kodax/2` revision 11, ADR-113)**:
+  `lease.register` accepts optional `HostTool.serialScope` (`^[A-Za-z0-9_.-]{1,64}$`)
+  so stateful tools sharing a domain run strictly sequentially across both
+  `script` (`Promise.all`) and `direct` tool batches (including `sideEffect: 'none'`
+  readonly tools), while distinct scopes still run concurrently.
+  `lease.complete` accepts optional `HostToolResult.haltSerialScope`; setting
+  `haltSerialScope: true` with `isError: true`, or receiving `host_tool_unknown`
+  (`outcomeUnknown: true`), halts remaining same-scope calls in that cell or
+  batch with `SERIAL_SCOPE_HALTED` without invoking their handlers, while
+  ordinary `isError: true` preserves in-cell `if (r.isError)` fallback branching.
+  Hosts at revision 10 or below reject both fields with `invalid_params`
+  (`host_tool_serial_scope_unsupported`).
+  [Host protocol spec](public_docs/sdk/host-protocol-spec.md#stateful-host-tool-serialization-revision-11)
+- **Typed `Leaf<T>` Script signatures & fail-open leaf input validation (ADR-113)**:
+  `buildScriptModelDescription` projects `HostTool.outputSchema` into generic
+  `Promise<Leaf<T>>` signatures with deterministic, structurally deduplicated
+  multiline TypeScript `type` aliases (including standard JSON Schema
+  `$defs`/`$ref` and `allOf` composition, with depth/size guardrails), while
+  `direct` mode keeps omitting `outputSchema`. `script_exec` leaf calls run
+  fail-open JSON Schema path validation before dispatch and report exact paths
+  (e.g. `steps[0].selector`) without invoking the handler.
+
+### Changed & Performance
+
+- **Capability-gated Script prompts & typed reading prose (ADR-113)**:
+  `script_exec` concurrency (`Promise.all` vs sequential), reading guidance
+  (`r.isError` + `r.json()` for all-typed surfaces), multi-page `store()` sample
+  guidance, and shell/undo wording follow the exposed leaf tools while keeping
+  full coding/retrieval surfaces unchanged.
+- **Session-scoped warm QuickJS Worker & bracketed cell appends (ADR-113)**:
+  each Session reuses a warm Node `Worker` with precompiled QuickJS WASM (LRU
+  cap of 4 idle sessions, 60 s idle TTL, `.unref()`'d when idle) while creating
+  a fresh `QuickJSRuntime`/`QuickJSContext` per cell and hard-terminating on
+  timeout, cancellation, OOM, or error (compiled-JS microbenchmark P50 1.39 ms vs
+  58.46 ms cold). In Host-owned Runs already bracketed by durable canonical
+  snapshots, normal cell records append incrementally via
+  `storage.appendSessionRecords` instead of forcing full-session rewrites.
+- **Host v2 event-loop & rescan elimination**:
+  - `run-status-index` updates active, recent and pending entries in place under
+    the index lock (eliminating self-dirtying rescans) and adds a lock-free
+    `activeOnly` async fast path; `admitRunStatus` invokes `onCommitted`
+    synchronously on atomic rename so `deps.runs` never lags persisted
+    `status.json`.
+  - `HostDocument` splits refresh hints into `runs`, `interactions` and
+    `sessions` channels with per-session targeted upserts, in-memory `lastRun`
+    updates and a Host-shared sessions projection.
+  - `FileSessionStorage` caches session summaries and directory listings with
+    `StableFileIdentity` validation, skips wasted cross-project resume-index
+    reads, replaces per-session sync lock-stat loops in
+    `completeSessionLocationTraversal` with a single directory read, and yields
+    during actor metadata scans.
+  - Deduplicated `loadExecutable` within a single submit/start lock and added
+    source-stamp-validated caching to `discoverSkills`.
+
+### Fixed & Release Hardening
+
+- **Windows effect Job PowerShell supervisor startup budget**: separated
+  `NATIVE_TIMEOUT_MS` (15 s for the precompiled native helper) from
+  `POWERSHELL_TIMEOUT_MS` (60 s for the PowerShell `Add-Type` C# fallback that
+  exceeded 15 s on loaded shared CI runners in Release dispatch `50652003293`),
+  and recorded `timeoutMs` in the startup diagnostic.
+- **Windows release archive retry & Git Bash probe budget**: the `win-x64`
+  release archive step now runs `Compress-Archive` with `-ErrorAction Stop` and
+  retries up to ten times (3 s apart) while an antivirus scanner holds a freshly
+  built `kodax.exe`; the Git Bash heredoc output contract test uses a 30 s
+  `probeTimeoutMs`.
+
+### Documentation
+
+- `kodax_manual`, `host-protocol-spec` (EN/ZH), READMEs, `public_docs`,
+  trackers and `docs/features/v0.8.0.md` are aligned on `v0.8.0-alpha.4` and
+  Host protocol `kodax/2` revision 11.
+
+---
+
 ## [0.8.0-alpha.3] - 2026-12-20
 
 Third pre-release of the `v0.8.0` line. Host protocol `kodax/2` moves to revision
