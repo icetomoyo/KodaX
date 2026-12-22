@@ -132,12 +132,15 @@ on one commit.
 ## v0.8.0-alpha.4 release preparation
 
 Release state: `0.8.0-alpha.4` is the fourth pre-release of the `v0.8.0` line
-on `main` (pending dispatch). All seven workspace manifests plus
+on `main`. Release run `51137616558` published tag `v0.8.0-alpha.4` at
+`d8efd209f`, the GitHub pre-release (17 assets) and
+`@kodax-ai/kodax@0.8.0-alpha.4` on npm with dist-tag `alpha` and SLSA
+provenance (after re-running one transient browser-timeout job, below); public
+npm `latest` remains `@kodax-ai/kodax@0.7.97`. All seven workspace manifests plus
 `package-lock.json` are aligned on `0.8.0-alpha.4`, and the feature-design
 submodule `docs/features` moved to `cd2c40c` labeling the `v0.8.0` features as
 `0.8.0-alpha.4`. Host protocol v2 moved from `kodax/2` revision 10 to revision
 11 with ADR-113 (`HostTool.serialScope` and `HostToolResult.haltSerialScope`).
-Public npm `latest` remains `@kodax-ai/kodax@0.7.97`.
 
 Changes over `v0.8.0-alpha.3`:
 
@@ -269,6 +272,28 @@ Pre-release verification for `v0.8.0-alpha.4`:
   validation, Session-scoped warm QuickJS Worker reuse, bracketed cell appends,
   and Host v2 `run-status-index` / `HostDocument` / `FileSessionStorage`
   performance changes.
+- Release gates (`release-workflow`, `tracker-consistency`, `docs-drift`, the
+  manual registry, `supply-chain-security`, `workspace-cycles`) passed on the
+  edited tree with `docs/features` at `cd2c40c`.
+- The release dispatch (`51137616558`, `d8efd209f`) passed every Windows job
+  (including `packaged Electron daemon (Windows)`, all four Windows source
+  shards, and `shell execution contract (Windows)`), all five binary builds,
+  and the universal npm package on the first attempt. `Full CI / test (node 24
+  fast)` failed one case, `tests/feature-335-taste-fixtures.test.ts:127`, on a
+  30 s headless-browser timeout on a loaded shared Ubuntu runner (passed on
+  `test (node 22 fast)` on the same commit; untouched code), which also
+  cancelled the queued `darwin-arm64` sandbox job.
+- The re-run of failed jobs passed both. The `release` job created tag
+  `v0.8.0-alpha.4` at `d8efd209f` and the GitHub pre-release at 19:11 UTC with
+  all 17 assets: the five archives with a checksum each, the npm tarball with
+  its checksum, both Host protocol v2 rev11 files with a checksum each, and
+  `SHA256SUMS`. `publish-npm` published via OIDC Trusted Publishing with SLSA
+  provenance at 19:12 UTC, and its registry-readback, provenance, and
+  `--ignore-scripts` consumer smoke verification passed at 19:26 UTC. All 22
+  jobs ended `success`. npm `alpha` is `0.8.0-alpha.4` (SHA-1
+  `a41a1544556b27f81ec9e01fcee0bda81311478c`, SHA-512
+  `sha512-IKCPWE3K/z4C6ULw7A88qhSx5x0WjhtbgooEVs7w5MZ0e75lIKxCyziKJSFTQ7Jt8BoKQcO5oonJOlfT57554g==`)
+  and `latest` stays `0.7.97`.
 
 ## v0.8.0-alpha.3 release preparation
 

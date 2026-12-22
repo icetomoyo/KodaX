@@ -3958,6 +3958,10 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 ## Changelog
 
+### 2026-12-23: v0.8.0-alpha.4 published
+
+- Release run `51137616558` published tag `v0.8.0-alpha.4` at `d8efd209f`, the GitHub pre-release (17 assets including Host protocol v2 rev11 contract/conformance) and `@kodax-ai/kodax@0.8.0-alpha.4` on npm (dist-tag `alpha`, with SLSA provenance; public npm `latest` stays `@kodax-ai/kodax@0.7.97`). Every Windows job, all five binary builds, and the universal npm package passed on the first attempt. Its first attempt failed one case in `Full CI / test (node 24 fast)`: `tests/feature-335-taste-fixtures.test.ts:127` hit its default 30 s headless-browser timeout on a loaded shared Ubuntu runner (passed on `test (node 22 fast)` on the same commit; code untouched), which also cancelled the queued `darwin-arm64` sandbox job. Re-running failed jobs passed both, and all 22 jobs ended `success`.
+
 ### 2026-12-23: v0.8.0-alpha.4 release preparation (ADR-113 rev 11, Host v2 perf, Windows supervisor budget)
 
 - No issue ID. `0.8.0-alpha.4` ships ADR-113 (`kodax/2` revision 11 `HostTool.serialScope` / `HostToolResult.haltSerialScope`, typed `Promise<Leaf<T>>` with `$defs`/`$ref`/`allOf` TS aliases, capability-gated Script prompts, fail-open leaf input path validation, Session-scoped warm QuickJS Worker reuse, and bracketed cell journal appends; `5ece1a4a5`, `53ea3e605`), Host v2 event-loop and session/run rescan elimination (`be92e262e`), and the Windows release archive retry (`e448a495b`).
