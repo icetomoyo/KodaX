@@ -430,6 +430,7 @@ export type WatchSessionsCallback = (
 
 export interface SessionManager {
   listSessions: typeof listSessions;
+  readSessionSummary?(id: string): Promise<SessionSummary | null>;
   loadSession: typeof loadSession;
   loadFullTranscript: typeof loadFullTranscript;
   readFullTranscript: typeof readFullTranscript;
@@ -512,16 +513,29 @@ export async function listSessions(opts?: ListSessionsOptions): Promise<SessionS
   return listSessionsImpl(opts, undefined);
 }
 
+async function readSessionSummaryWithStorage(
+  id: string,
+  storage: FileSessionStorage,
+): Promise<SessionSummary | null> {
+  try {
+    const raw = await storage.readListEntry(id);
+    return raw ? toSessionSummary(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function listSessionsImpl(
   opts: ListSessionsOptions | undefined,
   sessionsDirOverride: string | undefined,
+  storageOverride?: FileSessionStorage,
 ): Promise<SessionSummary[]> {
   try {
     const sessionsDir = resolveSessionsDir(sessionsDirOverride);
     // FileSessionStorage.list() accepts an optional gitRoot to scope to the
     // current workspace. Map projectRoot alias to gitRoot.
     const gitRoot = opts?.projectRoot;
-    const storage = getStorage(sessionsDirOverride);
+    const storage = storageOverride ?? getStorage(sessionsDirOverride);
 
     // Read all .jsonl files directly so we can lift the hard-cap of 10 that
     // FileSessionStorage.list() applies, and support scope='all' / 'managed-task-worker'.
@@ -1877,7 +1891,8 @@ export function createSessionManager(opts?: {
     : new FileSessionStorage();
   if (sessionsDir === undefined && configHome === undefined) {
     return {
-      listSessions,
+      listSessions: (o) => listSessionsImpl(o, undefined, storage),
+      readSessionSummary: (id) => readSessionSummaryWithStorage(id, storage),
       loadSession: (id) => loadSessionWithStorage(id, storage),
       loadFullTranscript: async (id) => {
         try {
@@ -1909,7 +1924,8 @@ export function createSessionManager(opts?: {
     };
   }
   return {
-    listSessions: (o) => listSessionsImpl(o, sessionsDir),
+    listSessions: (o) => listSessionsImpl(o, sessionsDir, storage),
+    readSessionSummary: (id) => readSessionSummaryWithStorage(id, storage),
     loadSession: (id) => loadSessionWithStorage(id, storage),
     loadFullTranscript: async (id) => {
       try {

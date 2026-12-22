@@ -164,6 +164,8 @@ export interface RuntimeTrustedStartRunInput extends RuntimeStartRunInput {
   readonly origin?: RuntimeRunStatus["origin"];
   readonly trustedRunId?: string;
   readonly requiredAfterRunId?: string;
+  /** Single-operation snapshot already loaded under the same sessionOperations lock. */
+  readonly preloadedExecutable?: KodaXSessionData;
 }
 
 export interface RuntimeTrustedSubmitInput extends RuntimeSubmitInput {
@@ -565,7 +567,11 @@ export interface RuntimePersistence {
   close(): void;
   nextSessionOrder(sessionId: string): Promise<number>;
   saveRunProgress(status: RuntimeRunStatus): Promise<void>;
-  admitRunStatus(status: RuntimeRunStatus, actor?: RuntimeIndependentActorRef): Promise<RuntimeRunStatus>;
+  admitRunStatus(
+    status: RuntimeRunStatus,
+    actor?: RuntimeIndependentActorRef,
+    onCommitted?: () => void,
+  ): Promise<RuntimeRunStatus>;
   saveRunStatus(status: RuntimeRunStatus, actor?: RuntimeIndependentActorRef,
     expected?: PersistedRuntimeRunStatus): RuntimeRunStatus;
   saveGenerationRecovery(runId: string, recovery: RuntimeGenerationRecovery): void;
@@ -580,6 +586,7 @@ export interface RuntimePersistence {
   ): PersistedRuntimeRunStop;
   loadRunStatus(runId: string): PersistedRuntimeRunStatus | undefined;
   loadRunStatuses(): readonly PersistedRuntimeRunStatus[];
+  loadRunStatusesAsync(options?: { readonly activeOnly?: boolean }): Promise<readonly PersistedRuntimeRunStatus[]>;
   loadSessionSettings(sessionId: string): RuntimeSessionSettings;
   saveSessionSettings(
     sessionId: string,

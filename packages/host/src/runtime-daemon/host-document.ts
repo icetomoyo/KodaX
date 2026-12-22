@@ -9,9 +9,13 @@ import { randomUUID } from 'node:crypto';
 import { hostRpcNotification, newHostIncident, type HostIncident } from '../host-protocol/codec.js';
 import type { HostDocument, LocalHostDocument } from '../host-protocol/view.js';
 import { diffSessionView, type SyncItem, type SyncView } from '../host-protocol/view-sync.js';
+import type { RuntimeHostDocumentChange } from '../runtime/event-types.js';
 import type { HostViewSubscription } from './host-view.js';
 
 type Document = SyncView<SyncItem>;
+
+export type HostDocumentChangeHint = RuntimeHostDocumentChange;
+export type HostDocumentDirtyHints = readonly HostDocumentChangeHint[] | 'all';
 
 /** Reads go no closer together than this, however often something changes. */
 const READ_INTERVAL_MS = 1000;
@@ -19,7 +23,7 @@ const READ_INTERVAL_MS = 1000;
 /** One subscription. A new object each time the id is subscribed, so a late read can tell it was replaced. */
 interface Stream {
   readonly subscriptionId: string;
-  readonly read: () => Promise<Readonly<Record<string, unknown>>>;
+  readonly read: (hints?: HostDocumentDirtyHints) => Promise<Readonly<Record<string, unknown>>>;
   /** What the client holds and where it stands. Absent until the subscription is answered. */
   copy?: { seq: number; document: Document };
   answered: boolean;
@@ -28,6 +32,8 @@ interface Stream {
   /** A read is running; `again` asks for one more after it. */
   reading: boolean;
   again: boolean;
+  /** Channel hints accumulated since the last read started; `'all'` means full reread. */
+  pendingHints: HostDocumentChangeHint[] | 'all';
   lastRead: number;
   timer?: ReturnType<typeof setTimeout>;
   /** Why the Host ended the subscription before its answer was on the wire. */
@@ -41,20 +47,31 @@ export interface HostDocumentStreamsOptions {
   /** Whether the link is holding back what was already sent to it. */
   readonly congested: () => boolean;
   /** Starts calling `changed` whenever what the document shows may have changed. Resolves with how to stop. */
-  readonly follow: (changed: () => void) => Promise<() => void>;
+  readonly follow: (changed: (hint?: HostDocumentChangeHint) => void) => Promise<() => void>;
   readonly onInternalError: (method: string, error: unknown, incident: HostIncident) => void;
 }
 
 export interface HostDocumentStreams {
   /** Subscribing under an id already in use replaces that subscription. `read` reads the document as the client may see it. */
-  subscribe(subscriptionId: string, read: () => Promise<Readonly<Record<string, unknown>>>): Promise<HostViewSubscription>;
+  subscribe(
+    subscriptionId: string,
+    read: (hints?: HostDocumentDirtyHints) => Promise<Readonly<Record<string, unknown>>>,
+  ): Promise<HostViewSubscription>;
   /** Succeeds whether or not the subscription exists. */
   unsubscribe(subscriptionId: string): void;
   /** Something this connection did may show in its documents. */
-  changed(): void;
+  changed(hint?: HostDocumentChangeHint): void;
   /** The link can take frames again. */
   drained(): void;
   close(): void;
+}
+
+function recordHint(stream: Stream, hint?: HostDocumentChangeHint): void {
+  if (hint === undefined || stream.pendingHints === 'all') {
+    stream.pendingHints = 'all';
+    return;
+  }
+  stream.pendingHints.push(hint);
 }
 
 export function createHostDocumentStreams(options: HostDocumentStreamsOptions): HostDocumentStreams {
@@ -111,7 +128,13 @@ export function createHostDocumentStreams(options: HostDocumentStreamsOptions): 
     stream.reading = true;
     stream.again = false;
     stream.lastRead = Date.now();
-    void stream.read()
+    const hints: HostDocumentDirtyHints = stream.pendingHints === 'all'
+      ? 'all'
+      : stream.pendingHints.length > 0
+        ? stream.pendingHints
+        : 'all';
+    stream.pendingHints = [];
+    void stream.read(hints)
       .then((document) => {
         if (streams.get(stream.subscriptionId) !== stream) return;
         stream.pending = parse(document);
@@ -123,8 +146,11 @@ export function createHostDocumentStreams(options: HostDocumentStreamsOptions): 
         if (stream.again) refresh(stream);
       });
   };
-  const changed = (): void => {
-    for (const stream of streams.values()) refresh(stream);
+  const changed = (hint?: HostDocumentChangeHint): void => {
+    for (const stream of streams.values()) {
+      recordHint(stream, hint);
+      refresh(stream);
+    }
   };
   const stopFollowing = (): void => {
     const stopping = following;
@@ -135,7 +161,15 @@ export function createHostDocumentStreams(options: HostDocumentStreamsOptions): 
   return {
     async subscribe(subscriptionId, read) {
       const previous = streams.get(subscriptionId);
-      const stream: Stream = { subscriptionId, read, answered: false, reading: true, again: false, lastRead: Date.now() };
+      const stream: Stream = {
+        subscriptionId,
+        read,
+        answered: false,
+        reading: true,
+        again: false,
+        pendingHints: [],
+        lastRead: Date.now(),
+      };
       streams.set(subscriptionId, stream);
       if (previous !== undefined) release(previous);
       try {
@@ -147,7 +181,7 @@ export function createHostDocumentStreams(options: HostDocumentStreamsOptions): 
           started.catch(() => { if (following === started) following = undefined; });
         }
         await following;
-        const document = parse(await read());
+        const document = parse(await read('all'));
         stream.copy = { seq: 0, document };
       } catch (error: unknown) {
         release(stream);

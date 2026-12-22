@@ -69,7 +69,13 @@ export function createRunQueue(deps: Pick<RuntimeRunServiceDeps,
 
   const enqueue = async (record: RuntimeRunRecord): Promise<void> => {
     const status = statusFromRecord(record);
-    const authoritative = await deps.persistence.admitRunStatus(status, record.independentActorRef);
+    const authoritative = await deps.persistence.admitRunStatus(
+      status,
+      record.independentActorRef,
+      () => {
+        deps.runs.set(record.runId, record);
+      },
+    );
     if (authoritative !== status) {
       applyAuthoritativeRunStatus(record, authoritative);
       throw createRuntimeConflictError(

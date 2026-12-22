@@ -202,7 +202,7 @@ export function createHostFacade({
       identity,
       permissions,
       userInputs,
-      listRuns: () => runService.list(),
+      listRuns: (filter) => runService.list(filter),
       sessionManager,
       sessionAdmission,
       workflows,

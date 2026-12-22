@@ -124,8 +124,15 @@ export function createRunLaunch(deps: Pick<RuntimeRunServiceDeps,
     activeRunBySession.set(record.sessionId, record.runId);
     const startedStatus = statusFromRecord(record);
     let authoritative;
-    try { authoritative = await deps.persistence.admitRunStatus(startedStatus, record.independentActorRef); }
-    catch (error) { releaseActiveRun(record); throw error; }
+    try {
+      authoritative = await deps.persistence.admitRunStatus(
+        startedStatus,
+        record.independentActorRef,
+        () => {
+          deps.runs.set(record.runId, record);
+        },
+      );
+    } catch (error) { releaseActiveRun(record); throw error; }
     if (record.terminalEmitted) return;
     if (record.abortController?.signal.aborted || record.stop) {
       markRunTerminal(deps.bus, deps.persistence, record, 'cancelled', {

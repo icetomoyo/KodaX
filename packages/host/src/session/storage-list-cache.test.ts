@@ -1,0 +1,192 @@
+import { FileSessionStorage } from './storage.js';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+
+async function seedSessionFile(
+  sessionsDir: string,
+  projectKey: string,
+  id: string,
+  options: {
+    readonly title: string;
+    readonly createdAt: string;
+    readonly lastMessageAt: string;
+    readonly msgCount?: number;
+    readonly archived?: boolean;
+    readonly scope?: 'user' | 'managed-task-worker';
+  },
+): Promise<string> {
+  const dir = options.archived
+    ? path.join(sessionsDir, projectKey, 'archived')
+    : path.join(sessionsDir, projectKey);
+  await mkdir(dir, { recursive: true });
+  const filePath = path.join(dir, `${id}.jsonl`);
+  const meta = {
+    _type: 'meta',
+    title: options.title,
+    createdAt: options.createdAt,
+    lastMessageAt: options.lastMessageAt,
+    activeMessageCount: options.msgCount ?? 2,
+    scope: options.scope ?? 'user',
+    gitRoot: `/projects/${projectKey}`,
+    runtimeInfo: {
+      canonicalRepoRoot: `/projects/${projectKey}`,
+      workspaceRoot: `/projects/${projectKey}`,
+    },
+  };
+  await writeFile(filePath, `${JSON.stringify(meta)}\n`, 'utf8');
+  return filePath;
+}
+
+describe('FileSessionStorage list summary cache', () => {
+  it('immediately reflects external appends, additions, archives, and deletions across instances', async () => {
+    const sessionsDir = await mkdtemp(path.join(tmpdir(), 'kodax-list-cache-'));
+    try {
+      const storage = new FileSessionStorage({ sessionsDir });
+      const fileA = await seedSessionFile(sessionsDir, 'proj-a', 'sess-a', {
+        title: 'Old A',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastMessageAt: '2026-01-01T00:00:00.000Z',
+        msgCount: 2,
+      });
+      await seedSessionFile(sessionsDir, 'proj-b', 'sess-b', {
+        title: 'Initial B',
+        createdAt: '2026-01-02T00:00:00.000Z',
+        lastMessageAt: '2026-01-02T00:00:00.000Z',
+        msgCount: 2,
+      });
+
+      // Wait briefly so mtime is past the racy-file-identity window and cache populates
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const first = await storage.list(undefined, { limit: 50 });
+      expect(first.map((s) => [s.id, s.title, s.msgCount])).toEqual([
+        ['sess-b', 'Initial B', 2],
+        ['sess-a', 'Old A', 2],
+      ]);
+
+      // External append to existing file A (does NOT change parent dir mtime on NTFS)
+      await appendFile(
+        fileA,
+        `${JSON.stringify({
+          _type: 'meta_update',
+          title: 'Updated A',
+          activeMessageCount: 6,
+          lastMessageAt: '2026-01-05T00:00:00.000Z',
+        })}\n`,
+        'utf8',
+      );
+      const afterAppend = await storage.list(undefined, { limit: 50 });
+      expect(afterAppend.map((s) => [s.id, s.title, s.msgCount])).toEqual([
+        ['sess-a', 'Updated A', 6],
+        ['sess-b', 'Initial B', 2],
+      ]);
+
+      // External creation of file C
+      await seedSessionFile(sessionsDir, 'proj-c', 'sess-c', {
+        title: 'New C',
+        createdAt: '2026-01-06T00:00:00.000Z',
+        lastMessageAt: '2026-01-06T00:00:00.000Z',
+        msgCount: 1,
+      });
+      const afterAdd = await storage.list(undefined, { limit: 50 });
+      expect(afterAdd.map((s) => s.id)).toEqual(['sess-c', 'sess-a', 'sess-b']);
+
+      // External deletion via another storage instance
+      const other = new FileSessionStorage({ sessionsDir });
+      await other.delete('sess-b');
+      const afterDelete = await storage.list(undefined, { limit: 50 });
+      expect(afterDelete.map((s) => s.id)).toEqual(['sess-c', 'sess-a']);
+    } finally {
+      await rm(sessionsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips reopening unchanged jsonl files on warm list() and deduplicates concurrent list() scans', async () => {
+    const sessionsDir = await mkdtemp(path.join(tmpdir(), 'kodax-list-cache-hit-'));
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        await seedSessionFile(sessionsDir, `proj-${i % 3}`, `sess-${i}`, {
+          title: `Session ${i}`,
+          createdAt: `2026-01-${String(i + 1).padStart(2, '0')}T00:00:00.000Z`,
+          lastMessageAt: `2026-01-${String(i + 1).padStart(2, '0')}T00:00:00.000Z`,
+        });
+      }
+      // Advance wall clock past the 2s racy-witness window so seeded files act as historical sessions.
+      const futureNow = Date.now() + 5_000;
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(futureNow);
+
+      const storage = new FileSessionStorage({ sessionsDir });
+      const fsPromises = await import('node:fs/promises');
+      const openSpy = vi.spyOn(fsPromises.default, 'open');
+      try {
+        const first = await storage.list(undefined, { limit: 50 });
+        expect(first).toHaveLength(10);
+        expect(openSpy.mock.calls.length).toBeGreaterThanOrEqual(10);
+
+        openSpy.mockClear();
+        const second = await storage.list(undefined, { limit: 50 });
+        expect(second).toHaveLength(10);
+        // Warm cache hit must not open any unchanged .jsonl files!
+        expect(openSpy).not.toHaveBeenCalled();
+
+        // Single-flight: concurrent calls share one scan
+        const readdirSpy = vi.spyOn(fsPromises.default, 'readdir');
+        readdirSpy.mockClear();
+        const [a, b, c] = await Promise.all([
+          storage.list(undefined, { limit: 5 }),
+          storage.list(undefined, { limit: 10 }),
+          storage.list(undefined, { limit: 3 }),
+        ]);
+        expect(a).toHaveLength(5);
+        expect(b).toHaveLength(10);
+        expect(c).toHaveLength(3);
+        // Top-level readdir runs once (not 3x)
+        expect(readdirSpy).toHaveBeenCalledTimes(1);
+        readdirSpy.mockRestore();
+      } finally {
+        openSpy.mockRestore();
+        nowSpy.mockRestore();
+      }
+    } finally {
+      await rm(sessionsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('readListEntry returns active user session summary and ignores archived or worker sessions', async () => {
+    const sessionsDir = await mkdtemp(path.join(tmpdir(), 'kodax-list-entry-'));
+    try {
+      await seedSessionFile(sessionsDir, 'proj-a', 'active-1', {
+        title: 'Active One',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastMessageAt: '2026-01-02T00:00:00.000Z',
+        msgCount: 4,
+      });
+      await seedSessionFile(sessionsDir, 'proj-a', 'archived-1', {
+        title: 'Archived One',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastMessageAt: '2026-01-02T00:00:00.000Z',
+        archived: true,
+      });
+      await seedSessionFile(sessionsDir, 'proj-a', 'worker-1', {
+        title: 'Worker One',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastMessageAt: '2026-01-02T00:00:00.000Z',
+        scope: 'managed-task-worker',
+      });
+
+      const storage = new FileSessionStorage({ sessionsDir });
+      const active = await storage.readListEntry('active-1');
+      expect(active).toMatchObject({
+        id: 'active-1',
+        title: 'Active One',
+        msgCount: 4,
+        lastMessageAt: '2026-01-02T00:00:00.000Z',
+      });
+      expect(await storage.readListEntry('archived-1')).toBeNull();
+      expect(await storage.readListEntry('worker-1')).toBeNull();
+    } finally {
+      await rm(sessionsDir, { recursive: true, force: true });
+    }
+  });
+});

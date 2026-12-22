@@ -81,7 +81,7 @@ interface ScannedSkillEntry {
 export async function readSkillSourceStamp(path: string): Promise<string> {
   try {
     const info = await stat(path);
-    return `${info.mtimeMs}:${info.size}`;
+    return `${info.mtimeMs}:${info.ctimeMs}:${info.size}`;
   } catch (error) {
     // Discovery reports unreadable sources itself; the stamp only has to change when they do.
     return typeof error === 'object' && error !== null && 'code' in error ? `error:${String(error.code)}` : 'error';
@@ -163,6 +163,106 @@ export function lookupExactSkillCandidate(
     return { status: 'found', candidate: matched[0]! };
   }
   return { status: 'ambiguous', candidates: matched };
+}
+
+const SKILL_DISCOVERY_CACHE_LIMIT = 32;
+
+interface CachedSkillDiscoveryEntry {
+  readonly result: DiscoveryResult;
+  readonly stamps: readonly (readonly [string, string])[];
+}
+
+const skillDiscoveryCache = new Map<string, CachedSkillDiscoveryEntry>();
+const skillDiscoveryInFlight = new Map<string, Promise<DiscoveryResult>>();
+
+function resolveSkillDiscoverySources(
+  projectRoot?: string,
+  customPaths?: Partial<SkillPathsConfig>,
+): SkillDiscoverySource[] {
+  const defaultPaths = getDefaultSkillPaths(projectRoot);
+  const useGlobalPluginFallback = customPaths?.pluginEntries === undefined
+    && customPaths?.pluginPaths === undefined;
+  const config: SkillPathsConfig = {
+    ...defaultPaths,
+    ...customPaths,
+    ...(useGlobalPluginFallback ? { pluginEntries: listPluginSkillPathEntries() } : {}),
+  };
+  return getSkillDiscoverySources(config);
+}
+
+function skillDiscoveryCacheKey(sources: readonly SkillDiscoverySource[]): string {
+  return JSON.stringify(sources.map((source) => [
+    source.origin,
+    source.source,
+    source.path,
+    source.providerId ?? '',
+    source.extensionPath ?? '',
+    source.label ?? '',
+    source.registrationGeneration ?? '',
+  ]));
+}
+
+async function stampsMatch(stamps: readonly (readonly [string, string])[]): Promise<boolean> {
+  const current = await Promise.all(stamps.map(([stampPath]) => readSkillSourceStamp(stampPath)));
+  for (let index = 0; index < stamps.length; index += 1) {
+    if (current[index] !== stamps[index]![1]) return false;
+  }
+  return true;
+}
+
+/** Clears the shared immutable skill discovery cache (used on explicit reload or test reset). */
+export function invalidateSkillDiscoveryCache(): void {
+  skillDiscoveryCache.clear();
+}
+
+/**
+ * Cached skill discovery validated by `sourceStamps`.
+ * Returns an immutable shared snapshot so concurrent `SkillRegistry` instances
+ * never mutate or clear each other's skill maps, while avoiding repeated directory
+ * scans and duplicate `skill_shadowed` diagnostics on unchanged skill trees.
+ */
+export async function discoverSkillsCached(
+  projectRoot?: string,
+  customPaths?: Partial<SkillPathsConfig>,
+): Promise<DiscoveryResult> {
+  const sources = resolveSkillDiscoverySources(projectRoot, customPaths);
+  const key = skillDiscoveryCacheKey(sources);
+  const cached = skillDiscoveryCache.get(key);
+  if (cached !== undefined && await stampsMatch(cached.stamps)) {
+    // Refresh LRU position
+    skillDiscoveryCache.delete(key);
+    skillDiscoveryCache.set(key, cached);
+    return cached.result;
+  }
+
+  let pending = skillDiscoveryInFlight.get(key);
+  if (pending === undefined) {
+    pending = discoverSkills(projectRoot, customPaths)
+      .then((result) => {
+        if (result.errors.length === 0) {
+          const entry: CachedSkillDiscoveryEntry = {
+            result,
+            stamps: [...result.sourceStamps],
+          };
+          skillDiscoveryCache.delete(key);
+          skillDiscoveryCache.set(key, entry);
+          if (skillDiscoveryCache.size > SKILL_DISCOVERY_CACHE_LIMIT) {
+            const oldest = skillDiscoveryCache.keys().next().value;
+            if (oldest !== undefined) skillDiscoveryCache.delete(oldest);
+          }
+        } else {
+          skillDiscoveryCache.delete(key);
+        }
+        return result;
+      })
+      .finally(() => {
+        if (skillDiscoveryInFlight.get(key) === pending) {
+          skillDiscoveryInFlight.delete(key);
+        }
+      });
+    skillDiscoveryInFlight.set(key, pending);
+  }
+  return pending;
 }
 
 /**

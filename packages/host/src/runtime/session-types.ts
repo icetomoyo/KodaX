@@ -638,6 +638,10 @@ export interface RuntimeSessionService {
   ): Promise<SessionTranscriptEntry | null>;
   rewind(input: RuntimeRewindSessionInput): Promise<RuntimeSession | null>;
   confirmIdentityAlias(input: RuntimeConfirmIdentityAliasInput): Promise<KodaXExtensionSessionRecord>;
+  /** Single-session summary read used for targeted HostDocument updates without full directory scans. */
+  readSummary?(sessionId: string): Promise<RuntimeSession | null>;
+  /** Pure in-memory update of a cached Session summary's `lastRun` field. */
+  attachLastRun?<Session extends ClientSession>(session: Session): Session;
   setActiveEntry(
     input: RuntimeSetActiveEntryInput,
   ): Promise<RuntimeSession | null>;

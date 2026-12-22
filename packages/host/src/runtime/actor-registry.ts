@@ -216,9 +216,10 @@ export function createRuntimeAgentActorRegistry(
       const storage = sessionManager.storage;
       const sessionIds = await retryChangedPreflightRead(() => storage.listActiveSessionIds(), signal);
       const snapshots: Array<{ sessionId: string; snapshot: Pick<AgentTreeSnapshot, 'actors'> } | undefined> = [];
-      for (let index = 0; index < sessionIds.length; index += 48) {
+      const ACTIVE_TURNS_BATCH_SIZE = 16;
+      for (let index = 0; index < sessionIds.length; index += ACTIVE_TURNS_BATCH_SIZE) {
         signal?.throwIfAborted();
-        snapshots.push(...await Promise.all(sessionIds.slice(index, index + 48).map(async (sessionId) => {
+        snapshots.push(...await Promise.all(sessionIds.slice(index, index + ACTIVE_TURNS_BATCH_SIZE).map(async (sessionId) => {
           signal?.throwIfAborted();
           const existing = sessions.get(sessionId);
           if (existing) {
@@ -253,6 +254,9 @@ export function createRuntimeAgentActorRegistry(
             snapshot: actorSnapshot,
           };
         })));
+        if (index + ACTIVE_TURNS_BATCH_SIZE < sessionIds.length) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
       }
       signal?.throwIfAborted();
       return snapshots.flatMap((entry) => {

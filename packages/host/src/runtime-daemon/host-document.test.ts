@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HostDocument } from '../host-protocol/view.js';
-import { createHostDocumentStreams } from './host-document.js';
+import { createHostDocumentStreams, type HostDocumentChangeHint } from './host-document.js';
 
 const session = (id: string) => ({ id, title: id, archived: false });
 const document = (...ids: string[]) => ({ items: [], sessions: ids.map(session), runs: [], interactions: [] });
@@ -12,7 +12,7 @@ afterEach(() => {
 
 function makeStreams(options: { readonly congested?: () => boolean } = {}) {
   const frames: Array<{ method: string; params: Record<string, unknown> }> = [];
-  let changed = (): void => undefined;
+  let changed = (_hint?: HostDocumentChangeHint): void => undefined;
   const stopped = vi.fn();
   const errors: unknown[] = [];
   const streams = createHostDocumentStreams({
@@ -25,7 +25,7 @@ function makeStreams(options: { readonly congested?: () => boolean } = {}) {
     },
     onInternalError: (_method, error) => errors.push(error),
   });
-  return { streams, frames, stopped, errors, changed: () => changed() };
+  return { streams, frames, stopped, errors, changed: (hint?: HostDocumentChangeHint) => changed(hint) };
 }
 
 describe('Host document streams', () => {
@@ -94,5 +94,42 @@ describe('Host document streams', () => {
     }]);
     await vi.advanceTimersByTimeAsync(0);
     expect(stopped).toHaveBeenCalledTimes(1);
+  });
+
+  it('batches channel hints across the coalesce window and preserves hints arriving mid-read', async () => {
+    vi.useFakeTimers();
+    const { streams, changed } = makeStreams();
+    const receivedHints: Array<readonly HostDocumentChangeHint[] | 'all'> = [];
+    let resolvePendingRead: (() => void) | undefined;
+    const read = vi.fn(async (hints?: readonly HostDocumentChangeHint[] | 'all') => {
+      receivedHints.push(hints ?? 'all');
+      if (receivedHints.length === 2) {
+        await new Promise<void>((resolve) => { resolvePendingRead = resolve; });
+      }
+      return document('a');
+    });
+
+    const subscription = await streams.subscribe('host', read);
+    subscription.answered();
+    expect(receivedHints).toEqual(['all']);
+
+    // Coalesce distinct hints within one interval
+    changed({ channel: 'runs' });
+    changed({ channel: 'interactions' });
+    changed({ channel: 'sessions', sessionId: 's-1', lastRunOnly: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(receivedHints).toHaveLength(2);
+    expect(receivedHints[1]).toEqual([
+      { channel: 'runs' },
+      { channel: 'interactions' },
+      { channel: 'sessions', sessionId: 's-1', lastRunOnly: true },
+    ]);
+
+    // A hint arriving while read #2 is in flight must trigger read #3 with that hint
+    changed({ channel: 'sessions', sessionId: 's-2' });
+    resolvePendingRead!();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(receivedHints).toHaveLength(3);
+    expect(receivedHints[2]).toEqual([{ channel: 'sessions', sessionId: 's-2' }]);
   });
 });

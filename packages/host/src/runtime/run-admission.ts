@@ -206,14 +206,16 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
     deps.persistence.assertPendingInputsReadable(input.sessionId);
     let admittedSessionContext = requiredAfterRun?.admittedSessionContext;
     let hasWorkModeHistory = requiredAfterRun !== undefined;
+    let loadedExecutable = trustedInput.preloadedExecutable;
     if (requiredAfterRun !== undefined && admittedSessionContext === undefined) {
       throw new RuntimeContinuationStaleError(requiredAfterRun.runId);
     }
     if (admittedSessionContext === undefined) {
       assertSessionNotCompacting(input.sessionId);
-      const session = await deps.sessionAdmission.loadExecutable(
+      const session = loadedExecutable ?? await deps.sessionAdmission.loadExecutable(
         input.sessionId,
       );
+      loadedExecutable = session;
       hasWorkModeHistory = sessionHasWorkModeHistory(session);
       await migrateLegacyWorkspaceSandboxRoots({
         session,
@@ -622,7 +624,7 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
       ?? (sideWake || wake || deps.sessionManager.storage.isDraft(input.sessionId) ? runId : undefined);
     let firstUserInputText: string | undefined;
     if (canonicalInputId !== undefined && !recovery) {
-      const session = await deps.sessionAdmission.loadExecutable(input.sessionId);
+      const session = loadedExecutable ?? await deps.sessionAdmission.loadExecutable(input.sessionId);
       if (typedByUser && productInput !== undefined && isUntitledUserSession(session, input.sessionId)) {
         firstUserInputText = productInput.text;
       }
@@ -650,6 +652,7 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
         matchesInput: messageConsumesInput,
         onInputConflict: () => createRuntimeConflictError('Input ID already belongs to a different intent.', 0),
       });
+      loadedExecutable = undefined;
       if (!found) {
         throw new Error(`Session ${input.sessionId} was removed before user input could be saved.`);
       }

@@ -1,5 +1,6 @@
 import { runNotFoundError } from './errors.js';
 import type { RuntimeRunServiceInternal } from './internal-types.js';
+import type { RuntimeRunFilter } from './types.js';
 import {
   boundedRuntimeRunStatuses,
   canonicalRuntimeRunStatuses,
@@ -25,6 +26,11 @@ export function createRunInspection(deps: Pick<RuntimeRunServiceDeps,
 > {
   const { assertRunRecordAccess } = owners.access;
   const { inspectPersistedRun, observePersistedRun } = owners.ownership;
+  const isActiveOnlyFilter = (filter?: RuntimeRunFilter): boolean => {
+    if (filter?.phase === undefined) return false;
+    const phases = Array.isArray(filter.phase) ? filter.phase : [filter.phase];
+    return phases.length > 0 && phases.every((phase) => !isTerminalRunPhase(phase));
+  };
   return {
 
     async await(runId) {
@@ -82,7 +88,9 @@ export function createRunInspection(deps: Pick<RuntimeRunServiceDeps,
       if (filter?.sessionId !== undefined) {
         await deps.sessionAdmission.assertRunAccess(filter.sessionId);
       }
-      const persistedEntries = deps.persistence.loadRunStatuses();
+      const persistedEntries = await deps.persistence.loadRunStatusesAsync({
+        activeOnly: isActiveOnlyFilter(filter),
+      });
       const persistedStatuses = await Promise.all(
         persistedEntries.map((entry) =>
           observePersistedRun(entry, deps.runs.get(entry.status.runId))
@@ -116,7 +124,9 @@ export function createRunInspection(deps: Pick<RuntimeRunServiceDeps,
       if (filter?.sessionId !== undefined) {
         await deps.sessionAdmission.assertRunAccess(filter.sessionId);
       }
-      const persistedEntries = deps.persistence.loadRunStatuses();
+      const persistedEntries = await deps.persistence.loadRunStatusesAsync({
+        activeOnly: isActiveOnlyFilter(filter),
+      });
       const persistedStatuses = await Promise.all(
         persistedEntries.map((entry) =>
           inspectPersistedRun(entry, deps.runs.get(entry.status.runId))

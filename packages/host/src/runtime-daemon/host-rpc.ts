@@ -41,7 +41,13 @@ import type { HostDeviceRegistry } from '../host-server/devices.js';
 import type { HostBlobStore } from './host-blobs.js';
 import type { HostProviderKeys } from './host-provider-keys.js';
 import { contextWaiting } from '../run-waiting.js';
-import { createHostDocumentStreams, type HostDocumentStreams } from './host-document.js';
+import {
+  createHostDocumentStreams,
+  type HostDocumentChangeHint,
+  type HostDocumentDirtyHints,
+  type HostDocumentStreams,
+} from './host-document.js';
+import { compareSessionRecency } from '../session/session-recency.js';
 import { createHostActorViewStreams, type HostActorViewStreams } from './host-actor-view.js';
 import { createNote, forgetNote, getNote, listNotes, updateNote, type HostNoteStores } from './host-notes.js';
 import { boundViewItem, type ItemBoundedSessionView } from '../session-view.js';
@@ -642,7 +648,7 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     if (target.kind === 'host') {
       await caller.views.unsubscribe(subscriptionId);
       caller.actors.unsubscribe(subscriptionId);
-      subscription = await caller.documents.subscribe(subscriptionId, () => readHostDocument(caller));
+      subscription = await caller.documents.subscribe(subscriptionId, createHostDocumentReader(caller));
     } else if (target.kind === 'actor') {
       caller.documents.unsubscribe(subscriptionId);
       await caller.views.unsubscribe(subscriptionId);
@@ -2635,25 +2641,230 @@ const UNSETTLED_RUN_PHASES: readonly RuntimeRunPhase[] = [
   'queued', 'running', 'waiting_agent', 'recovering', 'waiting_permission', 'waiting_user_input', 'unknown',
 ];
 
-/** The Host document as the caller may see it, each part read as the caller's own query would read it. */
-async function readHostDocument(caller: HostCaller): Promise<Readonly<Record<string, unknown>>> {
-  const [sessions, runs, interactions] = await Promise.all([
-    HOST_HANDLERS['session.list']({ limit: HOST_DOCUMENT_SESSIONS }, caller) as Promise<{ readonly items: unknown }>,
-    caller.engine('run.list', ({ runtime }) => runtime.runs.list({ phase: UNSETTLED_RUN_PHASES })),
-    HOST_HANDLERS['interaction.list']({}, caller) as Promise<{ readonly items: unknown }>,
-  ]);
-  return {
-    items: [],
-    sessions: sessions.items,
-    runs: runs.map(run => ({ id: run.runId, sessionId: run.sessionId, phase: run.phase })),
-    interactions: interactions.items,
+interface SharedHostSessionsProjection {
+  sessions?: readonly RuntimeSession[];
+  version: number;
+  fullDirty: boolean;
+  readonly dirtySessionIds: Set<string>;
+  readonly dirtyLastRunSessionIds: Set<string>;
+  inFlight?: Promise<readonly RuntimeSession[]>;
+  followers: number;
+  stopFollowing?: () => void;
+  readonly listeners: Set<(hint?: HostDocumentChangeHint) => void>;
+}
+
+const sharedHostSessionsByRuntime = new WeakMap<KodaXRuntime, SharedHostSessionsProjection>();
+
+function getSharedHostSessions(runtime: KodaXRuntime): SharedHostSessionsProjection {
+  let shared = sharedHostSessionsByRuntime.get(runtime);
+  if (shared === undefined) {
+    shared = {
+      version: 0,
+      fullDirty: true,
+      dirtySessionIds: new Set(),
+      dirtyLastRunSessionIds: new Set(),
+      followers: 0,
+      listeners: new Set(),
+    };
+    sharedHostSessionsByRuntime.set(runtime, shared);
+  }
+  return shared;
+}
+
+function markSharedHostSessionChange(shared: SharedHostSessionsProjection, hint?: HostDocumentChangeHint): void {
+  if (hint === undefined) {
+    shared.fullDirty = true;
+    shared.dirtySessionIds.clear();
+    shared.dirtyLastRunSessionIds.clear();
+    return;
+  }
+  if (hint.channel !== 'sessions') return;
+  if (hint.sessionId === undefined) {
+    shared.fullDirty = true;
+    shared.dirtySessionIds.clear();
+    shared.dirtyLastRunSessionIds.clear();
+    return;
+  }
+  if (shared.fullDirty) return;
+  if (hint.lastRunOnly === true) {
+    if (!shared.dirtySessionIds.has(hint.sessionId)) {
+      shared.dirtyLastRunSessionIds.add(hint.sessionId);
+    }
+    return;
+  }
+  shared.dirtyLastRunSessionIds.delete(hint.sessionId);
+  shared.dirtySessionIds.add(hint.sessionId);
+}
+
+async function readSharedHostSessions(runtime: KodaXRuntime): Promise<readonly RuntimeSession[]> {
+  const shared = getSharedHostSessions(runtime);
+  const runRefresh = async (): Promise<readonly RuntimeSession[]> => {
+    while (
+      shared.sessions === undefined
+      || shared.fullDirty
+      || shared.dirtySessionIds.size > 0
+      || shared.dirtyLastRunSessionIds.size > 0
+    ) {
+      if (shared.sessions === undefined || shared.fullDirty || runtime.sessions.readSummary === undefined) {
+        shared.fullDirty = false;
+        shared.dirtySessionIds.clear();
+        shared.dirtyLastRunSessionIds.clear();
+        const found = await runtime.sessions.list({ limit: HOST_DOCUMENT_SESSIONS });
+        shared.sessions = found.slice(0, HOST_DOCUMENT_SESSIONS);
+        shared.version += 1;
+        continue;
+      }
+      const next = [...shared.sessions];
+      const byId = new Map(next.map((item, index) => [item.id, index] as const));
+      const dirtyLastRun = [...shared.dirtyLastRunSessionIds];
+      shared.dirtyLastRunSessionIds.clear();
+      if (dirtyLastRun.length > 0 && runtime.sessions.attachLastRun !== undefined) {
+        for (const sessionId of dirtyLastRun) {
+          const index = byId.get(sessionId);
+          if (index === undefined) continue;
+          next[index] = runtime.sessions.attachLastRun(next[index]!);
+        }
+      }
+      const dirtyIds = [...shared.dirtySessionIds];
+      shared.dirtySessionIds.clear();
+      let needFullBackfill = false;
+      for (const sessionId of dirtyIds) {
+        const updated = await runtime.sessions.readSummary(sessionId);
+        const existingIndex = byId.get(sessionId);
+        if (updated === null) {
+          if (existingIndex !== undefined) {
+            if (next.length >= HOST_DOCUMENT_SESSIONS) {
+              needFullBackfill = true;
+              break;
+            }
+            next.splice(existingIndex, 1);
+            byId.clear();
+            next.forEach((item, index) => byId.set(item.id, index));
+          }
+          continue;
+        }
+        if (existingIndex !== undefined) {
+          next[existingIndex] = updated;
+        } else {
+          next.push(updated);
+          byId.set(updated.id, next.length - 1);
+        }
+      }
+      if (needFullBackfill) {
+        shared.fullDirty = true;
+        continue;
+      }
+      if (dirtyIds.length > 0) {
+        next.sort(compareSessionRecency);
+      }
+      shared.sessions = next.slice(0, HOST_DOCUMENT_SESSIONS);
+      shared.version += 1;
+    }
+    return shared.sessions;
+  };
+  if (shared.inFlight !== undefined) {
+    await shared.inFlight;
+    if (
+      shared.sessions !== undefined
+      && !shared.fullDirty
+      && shared.dirtySessionIds.size === 0
+      && shared.dirtyLastRunSessionIds.size === 0
+    ) {
+      return shared.sessions;
+    }
+  }
+  const current = runRefresh().finally(() => {
+    if (shared.inFlight === current) shared.inFlight = undefined;
+  });
+  shared.inFlight = current;
+  return current;
+}
+
+/** Creates a channel-selective Host document reader for one subscription. */
+function createHostDocumentReader(
+  caller: HostCaller,
+): (hints?: HostDocumentDirtyHints) => Promise<Readonly<Record<string, unknown>>> {
+  let cachedSessions: readonly Readonly<Record<string, unknown>>[] | undefined;
+  let cachedSessionsVersion = -1;
+  let cachedRuns: readonly Readonly<Record<string, unknown>>[] | undefined;
+  let cachedInteractions: readonly Readonly<Record<string, unknown>>[] | undefined;
+
+  return async (hints: HostDocumentDirtyHints = 'all') => {
+    const readAll = hints === 'all'
+      || cachedSessions === undefined
+      || cachedRuns === undefined
+      || cachedInteractions === undefined;
+    const readSessions = readAll || hints.some((hint) => hint.channel === 'sessions');
+    const readRuns = readAll || hints.some((hint) => hint.channel === 'runs');
+    const readInteractions = readAll || hints.some((hint) => hint.channel === 'interactions');
+
+    const [sessions, runs, interactions] = await Promise.all([
+      readSessions
+        ? caller.engine('session.list', async ({ runtime }) => {
+            const shared = getSharedHostSessions(runtime);
+            const list = await readSharedHostSessions(runtime);
+            return { list, version: shared.version };
+          }).then(async ({ list, version }) => {
+            if (cachedSessions !== undefined && cachedSessionsVersion === version) {
+              return cachedSessions;
+            }
+            const projected = await Promise.all(list.map((session) => toSession(session, caller)));
+            cachedSessionsVersion = version;
+            return projected;
+          })
+        : Promise.resolve(cachedSessions!),
+      readRuns
+        ? caller.engine('run.list', ({ runtime }) => runtime.runs.list({ phase: UNSETTLED_RUN_PHASES }))
+            .then((list) => list.map((run) => ({ id: run.runId, sessionId: run.sessionId, phase: run.phase })))
+        : Promise.resolve(cachedRuns!),
+      readInteractions
+        ? (HOST_HANDLERS['interaction.list']({}, caller) as Promise<{ readonly items: readonly Readonly<Record<string, unknown>>[] }>)
+            .then((result) => result.items)
+        : Promise.resolve(cachedInteractions!),
+    ]);
+    cachedSessions = sessions;
+    cachedRuns = runs;
+    cachedInteractions = interactions;
+    return {
+      items: [],
+      sessions,
+      runs,
+      interactions,
+    };
   };
 }
 
-/** Calls `changed` when the Session list may have changed. */
-async function followHost(runtime: KodaXRuntime, changed: () => void): Promise<() => void> {
-  const sessions = runtime.events.onSessionListChanged?.(changed);
-  if (sessions === undefined) throw new Error('This runtime does not report changes to its Session list.');
-  return () => sessions.close();
+/** Calls `changed` when the Session list, Runs or interactions may have changed. */
+async function followHost(
+  runtime: KodaXRuntime,
+  changed: (hint?: HostDocumentChangeHint) => void,
+): Promise<() => void> {
+  const shared = getSharedHostSessions(runtime);
+  if (shared.followers === 0) {
+    const sub = runtime.events.onSessionListChanged?.((hint) => {
+      markSharedHostSessionChange(shared, hint);
+      for (const listener of [...shared.listeners]) listener(hint);
+    });
+    if (sub === undefined) throw new Error('This runtime does not report changes to its Session list.');
+    shared.stopFollowing = () => sub.close();
+  }
+  shared.followers += 1;
+  shared.listeners.add(changed);
+  let closed = false;
+  return () => {
+    if (closed) return;
+    closed = true;
+    shared.listeners.delete(changed);
+    shared.followers = Math.max(0, shared.followers - 1);
+    if (shared.followers === 0) {
+      const stop = shared.stopFollowing;
+      shared.stopFollowing = undefined;
+      shared.sessions = undefined;
+      shared.fullDirty = true;
+      shared.dirtySessionIds.clear();
+      shared.dirtyLastRunSessionIds.clear();
+      stop?.();
+    }
+  };
 }
 

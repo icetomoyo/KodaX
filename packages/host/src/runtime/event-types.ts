@@ -394,6 +394,11 @@ export interface RuntimeSubscription {
   close(): void;
 }
 
+export type RuntimeHostDocumentChange =
+  | { readonly channel: 'sessions'; readonly sessionId?: string; readonly lastRunOnly?: true }
+  | { readonly channel: 'runs' }
+  | { readonly channel: 'interactions' };
+
 export interface RuntimeEventService {
   subscribe(
     filter: RuntimeEventFilter,
@@ -403,8 +408,8 @@ export interface RuntimeEventService {
    * Calls the listener when the Session list may have changed: a Session was
    * created, archived, restored, deleted or promoted, entered or left recovery,
    * a Run started, changed phase or ended, or an interaction opened or settled.
-   * It does not say which, so it tells a listener nothing it could not read.
+   * An optional change hint names which channel (and optional Session) changed.
    * Absent on a runtime that reaches its Host as a client.
    */
-  onSessionListChanged?(listener: () => void): RuntimeSubscription;
+  onSessionListChanged?(listener: (change?: RuntimeHostDocumentChange) => void): RuntimeSubscription;
 }

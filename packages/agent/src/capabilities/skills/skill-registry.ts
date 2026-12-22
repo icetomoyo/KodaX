@@ -20,7 +20,14 @@ import type {
   SkillPathsConfig,
 } from './types.js';
 import { emitKodaXDiagnostic } from '../../diagnostics.js';
-import { discoverSkills, lookupExactSkillCandidate, readSkillSourceStamp, type DiscoveryError } from './discovery.js';
+import {
+  discoverSkills,
+  discoverSkillsCached,
+  invalidateSkillDiscoveryCache,
+  lookupExactSkillCandidate,
+  readSkillSourceStamp,
+  type DiscoveryError,
+} from './discovery.js';
 import { loadFullSkill } from './skill-loader.js';
 import { resolveSkillContent } from './skill-resolver.js';
 
@@ -137,7 +144,7 @@ export class SkillRegistry implements ISkillRegistry {
    * Discover skills from all configured paths
    */
   async discover(): Promise<void> {
-    const result = await discoverSkills(this.projectRoot, this.customPaths);
+    const result = await discoverSkillsCached(this.projectRoot, this.customPaths);
     this.incompleteDiscovery = result.errors.length > 0;
     this.discoveryErrors = [...result.errors];
     this.sourceStamps = result.sourceStamps;
@@ -253,6 +260,7 @@ export class SkillRegistry implements ISkillRegistry {
     this.fullSkillsByName.clear();
     this.candidatesList = [];
     this.discoveryErrors = [];
+    invalidateSkillDiscoveryCache();
 
     // Re-discover
     await this.discover();
@@ -377,4 +385,5 @@ export async function initializeSkillRegistry(
  */
 export function resetSkillRegistry(): void {
   _instance = null;
+  invalidateSkillDiscoveryCache();
 }

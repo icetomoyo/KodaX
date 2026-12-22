@@ -11,6 +11,7 @@ import type {
   RuntimeSessionSettingsOwner,
 } from './internal-types.js';
 import type {
+  RuntimeHostDocumentChange,
   RuntimeIdentity,
   RuntimePermissionRequest,
   RuntimeRunStatus,
@@ -78,7 +79,7 @@ export interface RuntimeSessionServiceDeps {
   readonly hostDefault: { readonly provider?: string; readonly model?: string };
   readonly recoveries: SessionRecoveryTracker;
   /** Tells those following the Session list that it may have changed. */
-  readonly sessionListChanged: () => void;
+  readonly sessionListChanged: (change?: RuntimeHostDocumentChange) => void;
   /** Adds how the Session's last Run ended. */
   readonly attachLastRun: <Session extends ClientSession>(session: Session) => Session;
 }

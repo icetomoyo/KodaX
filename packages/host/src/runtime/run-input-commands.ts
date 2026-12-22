@@ -11,7 +11,7 @@ import { isActiveRunPhase, isTerminalRunPhase, runtimeRunStopReceipt, sessionSto
 import type { RuntimeKodaXOptions, RuntimeRunHandle, RuntimeRunStopReceipt } from './types.js';
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 import { sessionVisualMediaDirectory } from '@kodax-ai/agent/media';
-import { createSessionVisualObservationOwner } from '@kodax-ai/coding';
+import { createSessionVisualObservationOwner, type KodaXSessionData } from '@kodax-ai/coding';
 import type { ClientSubmitInput } from '@kodax-ai/coding/client-contract';
 import type { RuntimeRunServiceDeps } from './run-service-deps.js';
 import type { createRunInputState } from './run-input-state.js';
@@ -148,6 +148,11 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
         deps.ensureOpen();
         const savedVisual = productInput.inputArtifacts?.some(artifact => artifact.kind === 'image')
           ? await deps.sessionAdmission.loadExecutable(input.sessionId) : undefined;
+        let loadedExecutable = savedVisual;
+        const getLoadedExecutable = async (): Promise<KodaXSessionData> => {
+          loadedExecutable ??= await deps.sessionAdmission.loadExecutable(input.sessionId);
+          return loadedExecutable;
+        };
         const visualReceipt = savedVisual ? readRuntimeVisualInputReceipt(savedVisual, input.sessionId, input.inputId) : undefined;
         // The queue answers durable withdrawals itself (owner and intent checked); the receipt covers older withdrawals it no longer remembers.
         const duplicate = productQueue.rebind(productInput);
@@ -222,7 +227,7 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
           await assertProductExecutionMode(input.sessionId, currentProductExecution());
           clearSessionSuggestion(input.sessionId, productInput.text);
           if (runOptions !== undefined) {
-            const policy = (await deps.sessionAdmission.loadExecutable(input.sessionId)).runtimeInfo?.policy;
+            const policy = (await getLoadedExecutable()).runtimeInfo?.policy;
             applySessionPolicy(applySessionPolicy({}, runOptions), parseSessionPolicy(policy));
           }
           const execution = await resolveProductExecution(productInput, currentProductExecution());
@@ -242,6 +247,7 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
               productInput,
               permissionBroker: "runtime",
               prepare: preparedSkill.prepare,
+              ...(loadedExecutable !== undefined ? { preloadedExecutable: loadedExecutable } : {}),
             } as RuntimeTrustedStartRunInput, "runtime.runs.start");
             return { sessionId: handle.sessionId, inputId: productInput.inputId, runId: handle.runId, state: "submitted" as const };
           });
@@ -251,7 +257,7 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
         clearSessionSuggestion(input.sessionId, productInput.text);
         if (runOptions !== undefined) {
           // Refused now, not when a queued input reaches its turn: the policy of the Session does not change under it.
-          const policy = (await deps.sessionAdmission.loadExecutable(input.sessionId)).runtimeInfo?.policy;
+          const policy = (await getLoadedExecutable()).runtimeInfo?.policy;
           applySessionPolicy(applySessionPolicy({}, runOptions), parseSessionPolicy(policy));
         }
         if (productInput.delivery === "steer") {
@@ -261,7 +267,7 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
           return acceptRedirectInput(productInput);
         }
         if ((productInput.delivery === "after_turn" && activeRunBySession.has(input.sessionId)) || productQueue.list(input.sessionId).length > 0) {
-          await deps.sessionAdmission.loadExecutable(input.sessionId);
+          await getLoadedExecutable();
           await stagePendingVisualInput(productInput);
           const activeId = activeRunBySession.get(input.sessionId);
           const activeMethod = currentProductExecution()?.resolve !== undefined && activeId !== undefined
@@ -284,6 +290,7 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
             : {}),
           productInput, permissionBroker: "runtime",
           ...(preparedSkill ? { prepare: preparedSkill.prepare } : {}),
+          ...(loadedExecutable !== undefined ? { preloadedExecutable: loadedExecutable } : {}),
         } as RuntimeTrustedStartRunInput, "runtime.runs.start");
           return { sessionId: handle.sessionId, inputId: productInput.inputId, runId: handle.runId, state: "submitted" as const };
         });

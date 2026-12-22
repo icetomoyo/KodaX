@@ -393,7 +393,7 @@ it('does not resurrect rewound history when another storage instance rewinds bet
   expect(u2Entry?.id).toBeTruthy();
   expect(a2Entry?.id).toBeTruthy();
 
-  // Trigger a concurrent rewind from a second storage instance right after startRun's second load (run-admission.ts:616) reads [U1, A1, U2, A2].
+  // Trigger a concurrent rewind from a second storage instance right after startRun's admission load reads [U1, A1, U2, A2].
   const origLoad = FileSessionStorage.prototype.load;
   let startRunLoads = 0;
   let rewound = false;
@@ -402,7 +402,7 @@ it('does not resurrect rewound history when another storage instance rewinds bet
     const loaded = await origLoad.call(this, id);
     if (id === sessionId && stack.includes('startRun')) {
       startRunLoads += 1;
-      if (!rewound && startRunLoads === 2 && loaded?.messages.length === 4) {
+      if (!rewound && startRunLoads === 1 && loaded?.messages.length === 4) {
         rewound = true;
         const other = new FileSessionStorage({ sessionsDir });
         await other.rewind(sessionId, u2Entry!.id);
@@ -417,6 +417,7 @@ it('does not resurrect rewound history when another storage instance rewinds bet
     loadSpy.mockRestore();
   }
 
+  expect(startRunLoads).toBe(1);
   expect(rewound).toBe(true);
   const cold = new FileSessionStorage({ sessionsDir });
   const after = await cold.load(sessionId);
@@ -447,7 +448,7 @@ it('persists a concurrent same-content user input with a different inputId on ad
   expect((await client.call('run.wait', { runId: first.input.runId! })).run.outcome?.status).toBe('completed');
   await awaitNoteWork(5_000);
 
-  // Race: another instance saves identical content "same" with inputId "external-B" right after startRun's second load reads [U1, A1].
+  // Race: another instance saves identical content "same" with inputId "external-B" right after startRun's admission load reads [U1, A1].
   const origLoad = FileSessionStorage.prototype.load;
   let startRunLoads = 0;
   let raced = false;
@@ -457,7 +458,7 @@ it('persists a concurrent same-content user input with a different inputId on ad
     const loaded = await origLoad.call(this, id);
     if (id === sessionId && stack.includes('startRun')) {
       startRunLoads += 1;
-      if (!raced && startRunLoads === 2 && loaded?.messages.length === 2) {
+      if (!raced && startRunLoads === 1 && loaded?.messages.length === 2) {
         raced = true;
         const other = new FileSessionStorage({ sessionsDir });
         await other.save(sessionId, {
@@ -490,6 +491,7 @@ it('persists a concurrent same-content user input with a different inputId on ad
     loadSpy.mockRestore();
   }
 
+  expect(startRunLoads).toBe(1);
   expect(raced).toBe(true);
   expect(submittedInputId).toBeTruthy();
   expect(postAdmissionInputIds).toContain('external-B');

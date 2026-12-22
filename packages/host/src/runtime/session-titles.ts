@@ -124,7 +124,7 @@ export function createSessionTitles(deps: Pick<RuntimeSessionServiceDeps,
         ));
         if (outcome.updated) {
           sessionViews.changed(sessionId, true);
-          sessionListChanged();
+          sessionListChanged({ channel: 'sessions', sessionId });
         }
       } catch (error: unknown) {
         // Fail open: the first-input title stays. Closing the Host cancels on purpose.

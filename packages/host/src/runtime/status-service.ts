@@ -9,17 +9,23 @@ import { toRuntimeSessionSummary } from './session-summary.js';
 import type {
   RuntimeDaemonPreflight,
   RuntimeIdentity,
+  RuntimeRunFilter,
+  RuntimeRunPhase,
   RuntimeRunStatus,
   RuntimeStatusService,
   RuntimeWorkflowService,
 } from './types.js';
+
+const UNSETTLED_RUN_PHASES: readonly RuntimeRunPhase[] = [
+  'queued', 'running', 'waiting_agent', 'recovering', 'waiting_permission', 'waiting_user_input', 'unknown',
+];
 import type { SessionManager } from '../headless.js';
 
 export function createRuntimeStatusService(deps: {
   readonly identity: RuntimeIdentity;
   readonly permissions: RuntimePermissionRegistry;
   readonly userInputs: RuntimeUserInputRegistry;
-  readonly listRuns: () => Promise<readonly RuntimeRunStatus[]>;
+  readonly listRuns: (filter?: RuntimeRunFilter) => Promise<readonly RuntimeRunStatus[]>;
   readonly sessionManager: SessionManager;
   readonly sessionAdmission: RuntimeSessionAdmission;
   readonly workflows: RuntimeWorkflowService;
@@ -28,7 +34,7 @@ export function createRuntimeStatusService(deps: {
 }): RuntimeStatusService {
   return {
     async snapshot() {
-      const runs = await deps.listRuns();
+      const runs = await deps.listRuns({ phase: UNSETTLED_RUN_PHASES });
       return {
         runtimeId: deps.identity.runtimeId,
         mode: deps.identity.mode,
@@ -46,7 +52,7 @@ export function createRuntimeStatusService(deps: {
     },
     async preflight(options) {
       options?.signal?.throwIfAborted();
-      const runs = await deps.listRuns();
+      const runs = await deps.listRuns({ phase: UNSETTLED_RUN_PHASES });
       options?.signal?.throwIfAborted();
       // Work already asked to stop has nothing left to protect. Its executor
       // may never return (a tool call that ignores abort), and Host exit ends

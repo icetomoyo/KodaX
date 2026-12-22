@@ -26,7 +26,7 @@ export function createSessionLifecycleCommands(deps: Pick<RuntimeSessionServiceD
   | 'sessionViews' | 'sessionMcpStore' | 'stopBackground' | 'withActorSessionFileMutation'
 >, owners: LifecycleDependencies): Pick<RuntimeSessionOperations,
   'cancel' | 'stopBackground' | 'chargeGoal' | 'schedules' | 'create' | 'promote' | 'updatePolicy'
-  | 'updateMcpServers' | 'readPromotion' | 'load' | 'list' | 'status'
+  | 'updateMcpServers' | 'readPromotion' | 'load' | 'list' | 'readSummary' | 'attachLastRun' | 'status'
 > {
   const {
     admission,
@@ -77,7 +77,7 @@ export function createSessionLifecycleCommands(deps: Pick<RuntimeSessionServiceD
         cancelPromptCacheWarming(request.sessionId);
       });
       sessionViews.changed(request.sessionId, true);
-      sessionListChanged();
+      sessionListChanged({ channel: 'sessions', sessionId: request.sessionId });
       return { requestId: request.requestId, session: await owners.service.load(request.sessionId) };
     },
 
@@ -149,6 +149,25 @@ export function createSessionLifecycleCommands(deps: Pick<RuntimeSessionServiceD
           && (includeTemporary === true || summary.runtimeInfo?.temporary !== true))
         .slice(0, filter?.limit ?? 50)
         .map(summary => recoveries.attach(attachLastRun(withExecutionCwd(toRuntimeSessionSummary(summary)))));
+    },
+
+    async readSummary(sessionId) {
+      ensureOpen();
+      if (isSideId(sessionId)) return null;
+      const summary = await manager.readSessionSummary?.(sessionId);
+      if (
+        !summary
+        || !admission.admitsSummary(summary)
+        || summary.runtimeInfo?.temporary === true
+      ) {
+        return null;
+      }
+      return recoveries.attach(attachLastRun(withExecutionCwd(toRuntimeSessionSummary(summary))));
+    },
+
+    attachLastRun(session) {
+      ensureOpen();
+      return attachLastRun(session);
     },
 
     async status(sessionId) {

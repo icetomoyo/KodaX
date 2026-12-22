@@ -514,6 +514,34 @@ function isTransientBoundaryProbeError(error: unknown): boolean {
 
 let sessionTempSequence = 0;
 
+interface CachedSessionListEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly msgCount: number;
+  readonly tag?: string;
+  readonly createdAt?: string;
+  readonly lastMessageAt?: string;
+  readonly runtimeInfo?: KodaXSessionRuntimeInfo;
+  readonly gitRoot?: string;
+  readonly scope: KodaXSessionScope;
+  readonly archived: boolean;
+}
+
+interface SessionListResultEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly msgCount: number;
+  readonly tag?: string;
+  readonly runtimeInfo?: KodaXSessionRuntimeInfo;
+  readonly archived?: boolean;
+  readonly createdAt?: string;
+  readonly lastMessageAt?: string;
+}
+
+function yieldStorageEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 export class FileSessionStorage implements KodaXSessionStorage {
   readonly actorSnapshotEligibilityTimeoutMs = ACTOR_SAVE_ELIGIBILITY_TIMEOUT_MS;
 
@@ -529,6 +557,15 @@ export class FileSessionStorage implements KodaXSessionStorage {
   private readonly drafts = new Map<string, SessionData>();
   private inventoryCache: SessionInventoryCache | undefined;
   private readonly actorMetadataCache = new Map<string, ActorMetadataCacheEntry>();
+  private readonly listDirCache = new Map<string, {
+    readonly identity: StableFileIdentity;
+    readonly files: readonly string[];
+  }>();
+  private readonly listSummaryCache = new Map<string, {
+    readonly identity: StableFileIdentity;
+    readonly entry: CachedSessionListEntry | null;
+  }>();
+  private readonly listInFlight = new Map<string, Promise<readonly SessionListResultEntry[]>>();
 
   /**
    * v0.7.46 — optional explicit project cwd for in-process embedders
@@ -758,18 +795,49 @@ export class FileSessionStorage implements KodaXSessionStorage {
       paths.push(filePath);
       pathsById.set(id, paths);
     }
-    const topologyById = new Map<string, SessionTopologyIdentity>();
-    for (const id of pathsById.keys()) {
-      const topology = this.readSessionTopologyIdentitySync(id);
-      if (topology === undefined) {
+    // Read `.write-locks` once instead of 4×N synchronous statSync/readFileSync
+    // calls per session ID. Most sessions have no active write lock or queue.
+    const writeLocksRoot = sessionGlobalWriteBoundaryPath(this.sessionsDir);
+    let writeLockNames: Set<string>;
+    try {
+      writeLockNames = new Set(fsSync.readdirSync(writeLocksRoot));
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         this.indexSessionLocations(filePaths, false);
         return;
       }
-      topologyById.set(id, topology);
+      writeLockNames = new Set();
+    }
+    const emptySessionTopology: SessionTopologyIdentity = {
+      root: topologyAfterTraversal.root,
+      epoch: topologyAfterTraversal.epoch,
+      writerScope: 'session',
+      writerIdentity: null,
+      activeWriterIdentity: null,
+    };
+    const topologyById = new Map<string, SessionTopologyIdentity>();
+    if (writeLockNames.size > 0) {
+      for (const id of pathsById.keys()) {
+        const key = createHash('sha256').update(id, 'utf8').digest('hex');
+        const lockName = `${key}.lock`;
+        const queueName = `${key}.lock.queue`;
+        if (!writeLockNames.has(lockName) && !writeLockNames.has(queueName)) {
+          topologyById.set(id, emptySessionTopology);
+          continue;
+        }
+        const topology = this.readSessionTopologyIdentitySync(id);
+        if (topology === undefined) {
+          this.indexSessionLocations(filePaths, false);
+          return;
+        }
+        topologyById.set(id, topology);
+      }
     }
     const topologyAfterWitnesses = this.readSessionTopologyIdentitySync('', 'global');
+    const writerDigestAfterWitnesses = sessionWriterTopologyDigestSync(this.sessionsDir);
     const stableWitnessCollection = topologyAfterWitnesses !== undefined
       && topologyAfterTraversal !== undefined
+      && writerDigestAfterWitnesses === writerTopologyDigestAfter
       && !fsSync.existsSync(sessionLocationTopologyLockPath(this.sessionsDir))
       && sameSessionTopologyIdentity(topologyAfterTraversal, topologyAfterWitnesses);
     if (!stableWitnessCollection) {
@@ -777,7 +845,16 @@ export class FileSessionStorage implements KodaXSessionStorage {
       return;
     }
     for (const [id, paths] of pathsById) {
-      this.indexSessionLocations(paths, true, topologyById.get(id));
+      const unique = paths.length === 1 ? paths : [...new Set(paths)].sort();
+      const topology = writeLockNames.size === 0 ? emptySessionTopology : topologyById.get(id)!;
+      this.sessionLocations.set(id, unique.length === 1
+        ? {
+            kind: 'located',
+            filePath: unique[0]!,
+            globallyVerified: true,
+            topologyIdentity: topology,
+          }
+        : { kind: 'ambiguous', filePaths: unique });
     }
   }
 
@@ -3793,16 +3870,23 @@ export class FileSessionStorage implements KodaXSessionStorage {
       }
     };
     collect(this.sessionsDir, rootEntries.filter(entry => entry.isFile()).map(entry => entry.name), false);
-    await Promise.all(rootEntries.filter(entry => entry.isDirectory() && !entry.name.startsWith('.')).map(async entry => {
-      const directory = path.join(this.sessionsDir, entry.name);
-      const legacyArchive = entry.name === 'archived';
-      if (!legacyArchive) await witness(directory);
-      collect(directory, await fs.readdir(directory), legacyArchive);
-      if (legacyArchive) return;
-      const archived = path.join(directory, 'archived');
-      try { collect(archived, await fs.readdir(archived), true); }
-      catch (error: unknown) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    }));
+    const projectDirEntries = rootEntries.filter(entry => entry.isDirectory() && !entry.name.startsWith('.'));
+    const SCAN_DIR_CONCURRENCY = 16;
+    for (let offset = 0; offset < projectDirEntries.length; offset += SCAN_DIR_CONCURRENCY) {
+      await Promise.all(projectDirEntries.slice(offset, offset + SCAN_DIR_CONCURRENCY).map(async entry => {
+        const directory = path.join(this.sessionsDir, entry.name);
+        const legacyArchive = entry.name === 'archived';
+        if (!legacyArchive) await witness(directory);
+        collect(directory, await fs.readdir(directory), legacyArchive);
+        if (legacyArchive) return;
+        const archived = path.join(directory, 'archived');
+        try { collect(archived, await fs.readdir(archived), true); }
+        catch (error: unknown) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      }));
+      if (offset + SCAN_DIR_CONCURRENCY < projectDirEntries.length) {
+        await yieldStorageEventLoop();
+      }
+    }
     this.completeSessionLocationTraversal(boundary, paths, true);
     const after = this.readSessionTopologyIdentitySync('', 'global');
     assertSessionMigrationInactive(this.sessionsDir);
@@ -3845,6 +3929,11 @@ export class FileSessionStorage implements KodaXSessionStorage {
   async readActorMetadata(id: string, options: SessionReadOptions = {}): Promise<SessionActorMetadata | undefined> {
     throwIfSessionReadAborted(options.signal);
     normalizeSessionReadTimeout(options.timeoutMs);
+    if (!this.writeQueues.has(id) && options.timeoutMs === undefined && !this.drafts.has(id)) {
+      const cached = await this.cachedActorMetadata(id);
+      throwIfSessionReadAborted(options.signal);
+      if (cached !== undefined) return cached;
+    }
     const startedAt = Date.now();
     return raceSessionRead(this.serializedRead(id, options, startedAt, async () => {
       throwIfSessionReadAborted(options.signal);
@@ -4747,6 +4836,123 @@ export class FileSessionStorage implements KodaXSessionStorage {
    * that only destructured `{id, title, msgCount, runtimeInfo}` are
    * unaffected (extra fields are ignored).
    */
+  private async readDirectoryCached(directory: string): Promise<{
+    readonly files: readonly string[];
+    readonly complete: boolean;
+  }> {
+    const observedAt = Date.now();
+    const identity = await statStableFileIdentity(directory);
+    if (identity === null) {
+      this.listDirCache.delete(directory);
+      return { files: [], complete: true };
+    }
+    const cached = this.listDirCache.get(directory);
+    if (cached !== undefined && sameStableFileIdentity(cached.identity, identity)) {
+      return { files: cached.files, complete: true };
+    }
+    try {
+      const files = await fs.readdir(directory);
+      const after = await statStableFileIdentity(directory);
+      if (after !== null && sameStableFileIdentity(identity, after) && !isRacyStableFileIdentity(after, observedAt)) {
+        this.listDirCache.set(directory, { identity: after, files });
+      }
+      return { files, complete: true };
+    } catch (error: unknown) {
+      this.listDirCache.delete(directory);
+      return {
+        files: [],
+        complete: (error as NodeJS.ErrnoException).code === 'ENOENT',
+      };
+    }
+  }
+
+  private async readCachedSessionListEntry(
+    filePath: string,
+    archived: boolean,
+  ): Promise<CachedSessionListEntry | null> {
+    const observedAt = Date.now();
+    const before = await statStableFileIdentity(filePath);
+    if (before === null) {
+      this.listSummaryCache.delete(filePath);
+      return null;
+    }
+    const cached = this.listSummaryCache.get(filePath);
+    if (
+      cached !== undefined
+      && sameStableFileIdentity(cached.identity, before)
+      && (cached.entry === null || cached.entry.archived === archived)
+    ) {
+      return cached.entry;
+    }
+    let entry: CachedSessionListEntry | null = null;
+    try {
+      const first = await readEffectiveSessionMetadata(filePath);
+      if (first) {
+        if (isRecord(first) && first._type === 'meta') {
+          const sessionGitRoot = typeof first.gitRoot === 'string' ? first.gitRoot : '';
+          const sessionRuntime = isKodaXSessionRuntimeInfo(first.runtimeInfo)
+            ? first.runtimeInfo
+            : undefined;
+          const scope: KodaXSessionScope = first.scope === 'managed-task-worker'
+            ? 'managed-task-worker'
+            : 'user';
+          const extensionRecordCount =
+            typeof first.extensionRecordCount === 'number' && first.extensionRecordCount > 0
+              ? first.extensionRecordCount
+              : 0;
+          const activeMessageCount =
+            typeof first.activeMessageCount === 'number' && first.activeMessageCount >= 0
+              ? first.activeMessageCount
+              : Math.max(0, (await countSessionLines(filePath)) - 1 - extensionRecordCount);
+          let resumeItemCount = countEffectiveResumableSessionItems(activeMessageCount, first);
+          if (!archived && scope === 'user' && resumeItemCount === 0) {
+            const latest = await readPersistedSessionFile(filePath);
+            const latestActiveMessageCount = latest?.meta?.activeMessageCount;
+            resumeItemCount = countResumableSessionItems(
+              typeof latestActiveMessageCount === 'number' ? latestActiveMessageCount : 0,
+              latest?.meta?.uiHistory,
+            );
+          }
+          const runtimeInfo = sessionRuntime
+            ? { ...sessionRuntime }
+            : sessionGitRoot
+              ? { canonicalRepoRoot: sessionGitRoot }
+              : undefined;
+          entry = {
+            id: path.basename(filePath, '.jsonl'),
+            title: typeof first.title === 'string' ? first.title : '',
+            msgCount: resumeItemCount,
+            ...(typeof first.tag === 'string' ? { tag: first.tag } : {}),
+            ...(typeof first.createdAt === 'string' ? { createdAt: first.createdAt } : {}),
+            ...(validSessionTimestamp(first.lastMessageAt) !== undefined
+              ? { lastMessageAt: validSessionTimestamp(first.lastMessageAt) }
+              : {}),
+            ...(runtimeInfo ? { runtimeInfo } : {}),
+            ...(sessionGitRoot ? { gitRoot: sessionGitRoot } : {}),
+            scope,
+            archived,
+          };
+        } else {
+          const lineCount = await countSessionLines(filePath);
+          entry = {
+            id: path.basename(filePath, '.jsonl'),
+            title: '',
+            msgCount: lineCount,
+            scope: 'user',
+            archived,
+          };
+        }
+      }
+    } catch {
+      return null;
+    }
+    const after = await statStableFileIdentity(filePath);
+    if (after !== null && sameStableFileIdentity(before, after) && !isRacyStableFileIdentity(after, observedAt)) {
+      this.listSummaryCache.set(filePath, { identity: after, entry });
+    }
+    return entry;
+  }
+
   async list(
     gitRoot?: string,
     opts?: { limit?: number; includeArchived?: boolean },
@@ -4760,21 +4966,37 @@ export class FileSessionStorage implements KodaXSessionStorage {
     createdAt?: string;
     lastMessageAt?: string;
   }>> {
-    await fs.mkdir(this.sessionsDir, { recursive: true });
-    // v0.7.46 fix — only auto-resolve gitRoot when the caller has
-    // signaled project intent (explicit `gitRoot` arg OR `hostCwd`
-    // on the FileSessionStorage instance). Previously this fell
-    // through to `getGitRoot(undefined)` → `git rev-parse` in the
-    // host process's `process.cwd()`, which is the SDK consumer's
-    // startup directory (NOT the project the user opened) for
-    // in-process embedders like KodaX Space. Result: the
-    // per-project filter at line 1237 (`currentGitRoot ? [...new Set([currentProjectKey, ...discoveryRoots.map(root => deriveProjectKeyFromRoot(root).key)])]
-    // : <all dirs>`) silently selected the wrong project,
-    // and the user saw an empty session list. With no project
-    // intent supplied, `currentGitRoot` stays null → the
-    // per-project loop scans all project dirs (the "show me
-    // everything" behavior the slow path provides).
     const requestedGitRoot = gitRoot && gitRoot.trim() ? gitRoot : undefined;
+    const includeArchived = opts?.includeArchived === true;
+    const limit = opts?.limit ?? 10;
+    const inFlightKey = `${requestedGitRoot ?? ''}\u0000${includeArchived ? '1' : '0'}`;
+    let pending = this.listInFlight.get(inFlightKey);
+    if (pending === undefined) {
+      pending = this.listAllSorted(requestedGitRoot, includeArchived).finally(() => {
+        if (this.listInFlight.get(inFlightKey) === pending) {
+          this.listInFlight.delete(inFlightKey);
+        }
+      });
+      this.listInFlight.set(inFlightKey, pending);
+    }
+    const sorted = await pending;
+    return sorted.slice(0, limit).map((item) => ({
+      id: item.id,
+      title: item.title,
+      msgCount: item.msgCount,
+      ...(item.tag !== undefined ? { tag: item.tag } : {}),
+      ...(item.runtimeInfo ? { runtimeInfo: { ...item.runtimeInfo } } : {}),
+      ...(item.createdAt !== undefined ? { createdAt: item.createdAt } : {}),
+      ...(item.lastMessageAt !== undefined ? { lastMessageAt: item.lastMessageAt } : {}),
+      ...(item.archived ? { archived: true } : {}),
+    }));
+  }
+
+  private async listAllSorted(
+    requestedGitRoot: string | undefined,
+    includeArchived: boolean,
+  ): Promise<readonly SessionListResultEntry[]> {
+    await fs.mkdir(this.sessionsDir, { recursive: true });
     const hasProjectIntent = requestedGitRoot !== undefined || this.hostCwd !== undefined;
     const currentGitRoot =
       requestedGitRoot ?? (this.hostCwd ? await getGitRoot(this.hostCwd) : null);
@@ -4786,19 +5008,10 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const indexRoot = currentRuntime?.canonicalRepoRoot ?? currentGitRoot ?? this.hostCwd;
     const discovery = indexRoot ? await resolveSessionDiscoveryRoots(indexRoot) : undefined;
     const discoveryRoots = discovery ? [discovery.canonicalProjectRoot, ...discovery.compatibleRoots] : [];
-    // FEATURE_219 — candidate files come from the CURRENT project's directory
-    // (O(sessions-in-project), the whole point of the per-project layout) plus
-    // the read-only legacy flat pool. When there
-    // is no resolvable project root (rootless `kodax -c`), fall back to scanning
-    // every project dir so the "show me everything" behavior is preserved.
-    // Exclude `.archive.jsonl` island sidecars and the `archived/` subdir.
     const locationBoundary = hasProjectIntent
       ? undefined
       : this.beginSessionLocationTraversal();
     const topEntries = await fs.readdir(this.sessionsDir, { withFileTypes: true });
-    // A directory manifest authenticates the bucket, not every later file.
-    // Project-scoped reads still validate each metadata identity they already
-    // open so an out-of-band or legacy misplaced file cannot cross projects.
     const candidatePaths: Array<{ path: string; archived: boolean }> = [];
     const indexedResumeEntries = new Map<string, ResumeIndexEntry>();
     const locatedPaths: string[] = [];
@@ -4814,34 +5027,24 @@ export class FileSessionStorage implements KodaXSessionStorage {
       ? [...new Set([currentProjectKey, ...discoveryRoots.map(root => deriveProjectKeyFromRoot(root).key)])]
       : topEntries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
     let locationTraversalComplete = !hasProjectIntent;
-    const readDirectory = async (directory: string): Promise<{
-      readonly files: readonly string[];
-      readonly complete: boolean;
-    }> => {
-      try {
-        return { files: await fs.readdir(directory), complete: true };
-      } catch (error: unknown) {
-        return {
-          files: [],
-          complete: (error as NodeJS.ErrnoException).code === 'ENOENT',
-        };
-      }
-    };
-    const LIST_DIRECTORY_CONCURRENCY = 48;
+    const LIST_DIRECTORY_CONCURRENCY = 16;
     for (let offset = 0; offset < projectDirNames.length; offset += LIST_DIRECTORY_CONCURRENCY) {
       const projectFiles = await Promise.all(
         projectDirNames.slice(offset, offset + LIST_DIRECTORY_CONCURRENCY).map(async (key) => {
           const projectDir = this.projectDir(key);
+          const shouldMaintainResumeIndex = hasProjectIntent && Boolean(indexRoot) && key === currentProjectKey;
           const [active, archived, existingResumeEntries] = await Promise.all([
-            readDirectory(projectDir),
-            readDirectory(path.join(projectDir, 'archived')),
-            readResumeIndex(projectDir).catch((error: unknown) => {
-              reportStorageDiagnostic('warn', `Unable to read the resume index in ${key}.`, error);
-              return undefined;
-            }),
+            this.readDirectoryCached(projectDir),
+            this.readDirectoryCached(path.join(projectDir, 'archived')),
+            shouldMaintainResumeIndex
+              ? readResumeIndex(projectDir).catch((error: unknown) => {
+                  reportStorageDiagnostic('warn', `Unable to read the resume index in ${key}.`, error);
+                  return undefined;
+                })
+              : Promise.resolve(undefined),
           ]);
           let resumeEntries = existingResumeEntries;
-          if (resumeEntries === undefined && indexRoot && key === currentProjectKey) {
+          if (resumeEntries === undefined && shouldMaintainResumeIndex && indexRoot) {
             await maintainProjectResumeIndex({ sessionsDir: this.sessionsDir, projectRoot: indexRoot });
             resumeEntries = await readResumeIndex(projectDir).catch((error: unknown) => {
               reportStorageDiagnostic('warn', `Unable to read the rebuilt resume index in ${key}.`, error);
@@ -4870,10 +5073,13 @@ export class FileSessionStorage implements KodaXSessionStorage {
           if (!file.endsWith('.jsonl') || isSidecar(file)) continue;
           const filePath = path.join(project.projectDir, 'archived', file);
           locatedPaths.push(filePath);
-          if (opts?.includeArchived) {
+          if (includeArchived) {
             candidatePaths.push({ path: filePath, archived: true });
           }
         }
+      }
+      if (offset + LIST_DIRECTORY_CONCURRENCY < projectDirNames.length) {
+        await yieldStorageEventLoop();
       }
     }
     for (const e of topEntries) {
@@ -4882,7 +5088,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         e.name.endsWith('.jsonl') &&
         !isSidecar(e.name) &&
         !e.name.startsWith('archived-') &&
-        !e.name.startsWith('.') // skip control files like .migration-journal.jsonl
+        !e.name.startsWith('.')
       ) {
         const filePath = path.join(this.sessionsDir, e.name);
         locatedPaths.push(filePath);
@@ -4900,123 +5106,52 @@ export class FileSessionStorage implements KodaXSessionStorage {
       );
     }
 
-    const sessions: Array<{
-      id: string;
-      title: string;
-      msgCount: number;
-      tag?: string;
-      createdAt?: string;
-      lastMessageAt?: string;
-      archived?: boolean;
-      runtimeInfo?: KodaXSessionRuntimeInfo;
-    }> = [];
-
-    type SessionEntry = (typeof sessions)[number];
-    const parseSessionFile = async (filePath: string, archived: boolean): Promise<SessionEntry | null> => {
-      try {
-        const first = await readEffectiveSessionMetadata(filePath);
-        if (!first) {
-          return null;
-        }
-        if (isRecord(first) && first._type === 'meta') {
-          const sessionGitRoot = typeof first.gitRoot === 'string' ? first.gitRoot : '';
-          const sessionRuntime = isKodaXSessionRuntimeInfo(first.runtimeInfo)
-            ? first.runtimeInfo
-            : undefined;
-          const scope: KodaXSessionScope = first.scope === 'managed-task-worker'
-            ? 'managed-task-worker'
-            : 'user';
-          if (currentRuntime !== undefined && currentProjectKey !== undefined) {
-            const sameProject = sessionProjectMatchesAnyRoot({
-              gitRoot: sessionGitRoot || undefined,
-              runtimeInfo: sessionRuntime,
-            }, [
-              currentRuntime.canonicalRepoRoot,
-              currentRuntime.workspaceRoot,
-              currentRuntime.executionCwd,
-              currentGitRoot,
-              ...discoveryRoots,
-            ].filter((root): root is string => typeof root === 'string' && root.length > 0));
-            if (!sameProject) return null;
-          }
-          if (scope !== 'user') {
-            return null;
-          }
-
-          const extensionRecordCount =
-            typeof first.extensionRecordCount === 'number' && first.extensionRecordCount > 0
-              ? first.extensionRecordCount
-              : 0;
-          // `activeMessageCount` (present on modern meta records) lets us avoid
-          // reading the whole file. Only legacy meta records without it need a
-          // full line count — rare, and these tend to be small/old sessions.
-          const activeMessageCount =
-            typeof first.activeMessageCount === 'number' && first.activeMessageCount >= 0
-              ? first.activeMessageCount
-              : Math.max(0, (await countSessionLines(filePath)) - 1 - extensionRecordCount);
-          const indexedResume = archived ? undefined : indexedResumeEntries.get(filePath);
-          let resumeItemCount = indexedResume?.msgCount
-            ?? countEffectiveResumableSessionItems(activeMessageCount, first);
-          if (!archived && indexedResume === undefined && resumeItemCount === 0) {
-            // Prepared tails are append-only, so an originally empty Session
-            // may gain its first canonical or presentation-only item in a
-            // trailing meta_update. Keep the common non-empty head/index path
-            // bounded; only empty candidates need the full compatibility read.
-            const latest = await readPersistedSessionFile(filePath);
-            const latestActiveMessageCount = latest?.meta?.activeMessageCount;
-            resumeItemCount = countResumableSessionItems(
-              typeof latestActiveMessageCount === 'number' ? latestActiveMessageCount : 0,
-              latest?.meta?.uiHistory,
-            );
-          }
-          return {
-            id: path.basename(filePath, '.jsonl'),
-            title: indexedResume?.title ?? (typeof first.title === 'string' ? first.title : ''),
-            msgCount: resumeItemCount,
-            ...(typeof first.tag === 'string' ? { tag: first.tag } : {}),
-            createdAt: typeof first.createdAt === 'string' ? first.createdAt : undefined,
-            lastMessageAt: indexedResume?.lastMessageAt ?? validSessionTimestamp(first.lastMessageAt),
-            // v0.7.46 fix — fall back to `sessionGitRoot` when the meta
-            // record predates the nested `runtimeInfo` field. Without
-            // this, legacy meta records returned `runtimeInfo:
-            // undefined` even though `gitRoot` was right there at the
-            // top level — the in-process embedder bug Space reported.
-            //
-            // Wrapped as `{ canonicalRepoRoot }` (NOT `{ gitRoot }`)
-            // because `KodaXSessionRuntimeInfo` uses canonicalRepoRoot
-            // as the project-identity field — verified semantic match
-            // in storage.ts:842 (`isSameCanonicalRepo(...,
-            // { canonicalRepoRoot: data.gitRoot })`) and in
-            // session/public-api.ts:234 where `extractRuntimeInfoSummary`
-            // remaps `canonicalRepoRoot → gitRoot` on the consumer side.
-            runtimeInfo: sessionRuntime
-              ? { ...sessionRuntime }
-              : sessionGitRoot
-                ? { canonicalRepoRoot: sessionGitRoot }
-                : undefined,
-            ...(archived ? { archived: true } : {}),
-          };
-        }
-        const lineCount = await countSessionLines(filePath);
-        return {
-          id: path.basename(filePath, '.jsonl'),
-          title: '',
-          msgCount: lineCount,
-          ...(archived ? { archived: true } : {}),
-        };
-      } catch {
-        return null;
+    if (!hasProjectIntent && locationTraversalComplete) {
+      const livePaths = new Set(locatedPaths);
+      for (const cachedPath of this.listSummaryCache.keys()) {
+        if (!livePaths.has(cachedPath)) this.listSummaryCache.delete(cachedPath);
       }
-    };
+    }
 
-    // Head-read every candidate concurrently (bounded so we never exhaust fds
-    // on a large sessions dir). Project-dir paths are listed before flat paths,
-    // so on a duplicate id (a session mid-migration) the project-dir copy wins.
-    const LIST_READ_CONCURRENCY = 48;
+    const projectRootsFilter = currentRuntime !== undefined && currentProjectKey !== undefined
+      ? [
+          currentRuntime.canonicalRepoRoot,
+          currentRuntime.workspaceRoot,
+          currentRuntime.executionCwd,
+          currentGitRoot,
+          ...discoveryRoots,
+        ].filter((root): root is string => typeof root === 'string' && root.length > 0)
+      : undefined;
+
+    const sessions: SessionListResultEntry[] = [];
+    const LIST_READ_CONCURRENCY = 16;
     const seenIds = new Set<string>();
     for (let i = 0; i < candidatePaths.length; i += LIST_READ_CONCURRENCY) {
       const batch = await Promise.all(
-        candidatePaths.slice(i, i + LIST_READ_CONCURRENCY).map((c) => parseSessionFile(c.path, c.archived)),
+        candidatePaths.slice(i, i + LIST_READ_CONCURRENCY).map(async (candidate) => {
+          const entry = await this.readCachedSessionListEntry(candidate.path, candidate.archived);
+          if (!entry || entry.scope !== 'user') return null;
+          if (projectRootsFilter !== undefined) {
+            const sameProject = sessionProjectMatchesAnyRoot({
+              gitRoot: entry.gitRoot,
+              runtimeInfo: entry.runtimeInfo,
+            }, projectRootsFilter);
+            if (!sameProject) return null;
+          }
+          const indexedResume = candidate.archived ? undefined : indexedResumeEntries.get(candidate.path);
+          return {
+            id: entry.id,
+            title: indexedResume?.title ?? entry.title,
+            msgCount: indexedResume?.msgCount ?? entry.msgCount,
+            ...(entry.tag !== undefined ? { tag: entry.tag } : {}),
+            ...(entry.runtimeInfo ? { runtimeInfo: entry.runtimeInfo } : {}),
+            ...(entry.createdAt !== undefined ? { createdAt: entry.createdAt } : {}),
+            ...(indexedResume?.lastMessageAt ?? entry.lastMessageAt
+              ? { lastMessageAt: indexedResume?.lastMessageAt ?? entry.lastMessageAt }
+              : {}),
+            ...(candidate.archived ? { archived: true } : {}),
+          } satisfies SessionListResultEntry;
+        }),
       );
       for (const entry of batch) {
         if (entry && !seenIds.has(entry.id)) {
@@ -5024,30 +5159,47 @@ export class FileSessionStorage implements KodaXSessionStorage {
           sessions.push(entry);
         }
       }
+      if (i + LIST_READ_CONCURRENCY < candidatePaths.length) {
+        await yieldStorageEventLoop();
+      }
     }
 
-    // v0.7.46 — `opts.limit` overrides the legacy 10-entry hard cap.
-    // Default stays at 10 so the interactive REPL picker keeps its
-    // existing behavior; SDK consumers pass an explicit limit.
-    const limit = opts?.limit ?? 10;
-    return sessions
-      .sort(compareSessionRecency)
-      .slice(0, limit)
-      // v0.7.46 — surface `createdAt` so the public-api fast path can
-      // populate `SessionSummary.createdAt` instead of silently
-      // emitting `undefined` (previously every fast-path summary had
-      // createdAt=undefined → consumer UIs sorting by date got
-      // random order).
-      .map(({ id, title, msgCount, tag, runtimeInfo, createdAt, lastMessageAt, archived }) => ({
-        id,
-        title,
-        msgCount,
-        ...(tag !== undefined ? { tag } : {}),
-        ...(runtimeInfo ? { runtimeInfo } : {}),
-        ...(createdAt !== undefined ? { createdAt } : {}),
-        ...(lastMessageAt !== undefined ? { lastMessageAt } : {}),
-        ...(archived ? { archived: true } : {}),
-      }));
+    return sessions.sort(compareSessionRecency);
+  }
+
+  /**
+   * Targeted single-session summary read used for incremental HostDocument updates.
+   * Mirrors `list()` for one active user-scoped session without scanning all projects.
+   */
+  async readListEntry(id: string): Promise<{
+    id: string;
+    title: string;
+    msgCount: number;
+    tag?: string;
+    runtimeInfo?: KodaXSessionRuntimeInfo;
+    createdAt?: string;
+    lastMessageAt?: string;
+  } | null> {
+    if (this.drafts.has(id)) return null;
+    const filePath = await this.resolveSessionLocation(id, false);
+    if (!filePath) return null;
+    if (
+      path.basename(path.dirname(filePath)) === 'archived'
+      || path.basename(filePath).startsWith('archived-')
+    ) {
+      return null;
+    }
+    const entry = await this.readCachedSessionListEntry(filePath, false);
+    if (!entry || entry.scope !== 'user') return null;
+    return {
+      id: entry.id,
+      title: entry.title,
+      msgCount: entry.msgCount,
+      ...(entry.tag !== undefined ? { tag: entry.tag } : {}),
+      ...(entry.runtimeInfo ? { runtimeInfo: { ...entry.runtimeInfo } } : {}),
+      ...(entry.createdAt !== undefined ? { createdAt: entry.createdAt } : {}),
+      ...(entry.lastMessageAt !== undefined ? { lastMessageAt: entry.lastMessageAt } : {}),
+    };
   }
 
   /**

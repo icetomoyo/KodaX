@@ -88,7 +88,15 @@ export function createRuntimePersistence(
     }
     return maxOrder;
   };
-  const { reader, finalizeRunStatusIndex, updateRunStatusIndex } = createRunStatusIndexStore(runtimeDir, runsDir, statusFile);
+  const {
+    reader,
+    prepareRunDirectory,
+    prepareRunDirectoryAsync,
+    finalizeRunStatusIndex,
+    finalizeRunStatusIndexAsync,
+    updateRunStatusIndex,
+    updateRunStatusIndexAsync,
+  } = createRunStatusIndexStore(runtimeDir, runsDir, statusFile);
   const prepareStatus = (file: string, ...[status, actor, expected]: Parameters<RuntimePersistence['saveRunStatus']>) => {
     const existing = readPersistedRuntimeRunStatus(file);
     if (expected && (!existing || existing.revision !== expected.revision
@@ -134,7 +142,14 @@ export function createRuntimePersistence(
         updateRunStatusIndex(status, false);
       }
     };
-    return { status, value, publish };
+    const publishAsync = async () => {
+      if (isTerminalRunPhase(status.phase)) {
+        await finalizeRunStatusIndexAsync(status);
+      } else if (existing === undefined) {
+        await updateRunStatusIndexAsync(status, false);
+      }
+    };
+    return { status, value, publish, publishAsync };
   };
   return {
     ...reader,
@@ -279,16 +294,21 @@ export function createRuntimePersistence(
     },
     saveRunStatus(status, actor, expected) {
       const dir = runDir(status.runId);
-      fs.mkdirSync(dir, { recursive: true });
+      prepareRunDirectory(status.runId, dir);
       const file = statusFile(status.runId);
-      return withRuntimeStatusFileLock(file, () => {
+      let publish: (() => void) | undefined;
+      const result = withRuntimeStatusFileLock(file, () => {
         const plan = prepareStatus(file, status, actor, expected);
         if (plan.value) {
           writeRuntimeJsonAtomic(file, plan.value);
-          plan.publish();
+          publish = plan.publish;
         }
         return plan.status;
       });
+      // Release the per-run lock before touching run-status-index.json so the
+      // two locks are never nested.
+      publish?.();
+      return result;
     },
     async saveRunProgress(status) {
       // Never hold a lock across fsync for progress. Stop, recovery and terminal
@@ -304,17 +324,29 @@ export function createRuntimePersistence(
         return true;
       }));
     },
-    async admitRunStatus(status, actor) {
-      await fs.promises.mkdir(runDir(status.runId), { recursive: true });
+    async admitRunStatus(status, actor, onCommitted) {
+      const dir = runDir(status.runId);
+      await prepareRunDirectoryAsync(status.runId, dir);
       const file = statusFile(status.runId);
-      return withRuntimeStatusFileLockAsync(file, async () => {
+      let publishAsync: (() => Promise<void>) | undefined;
+      const result = await withRuntimeStatusFileLockAsync(file, async () => {
         const plan = prepareStatus(file, status, actor);
         if (plan.value) {
-          await writeRuntimeJsonAtomicAsync(file, plan.value);
-          plan.publish();
+          // Register the owned run synchronously on the same turn that
+          // status.json becomes visible on disk, so concurrent runs.await()
+          // cannot observe the persisted running status before deps.runs has
+          // the in-memory record.
+          await writeRuntimeJsonAtomicAsync(file, plan.value, (temporary) => {
+            fs.renameSync(temporary, file);
+            onCommitted?.();
+            return true;
+          });
+          publishAsync = plan.publishAsync;
         }
         return plan.status;
       });
+      await publishAsync?.();
+      return result;
     },
     saveGenerationRecovery(runId, recovery) {
       withRuntimeStatusFileLock(statusFile(runId), () => {
