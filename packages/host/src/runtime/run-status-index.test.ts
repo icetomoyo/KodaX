@@ -185,4 +185,26 @@ describe('run-status-index performance and consistency', () => {
       await rm(configHome, { recursive: true, force: true });
     }
   });
+
+  it('commits synchronous stop and terminal writes while async activeOnly scans run concurrently', async () => {
+    const configHome = await mkdtemp(path.join(tmpdir(), 'kodax-run-index-win-race-'));
+    const owner = { ownerId: 'owner-1', runtimeId: 'runtime-1', pid: process.pid, startedAt: new Date().toISOString() };
+    const store = createRuntimePersistence({ configHome }, owner);
+    try {
+      for (let i = 0; i < 25; i += 1) {
+        const runId = `run-race-${i}`;
+        await store.admitRunStatus(makeRun(runId, 'running', { sessionOrder: i + 1 }));
+        const reader = store.loadRunStatusesAsync({ activeOnly: true });
+        store.requestRunStop(runId, 'cancelled by test', owner.ownerId);
+        const reader2 = store.loadRunStatusesAsync({ activeOnly: true });
+        const terminal = store.saveRunStatus(makeRun(runId, 'completed', { sessionOrder: i + 1 }));
+        expect(terminal.phase).toBe('completed');
+        await Promise.all([reader, reader2]);
+      }
+      expect(await store.loadRunStatusesAsync({ activeOnly: true })).toEqual([]);
+    } finally {
+      store.close();
+      await rm(configHome, { recursive: true, force: true });
+    }
+  });
 });

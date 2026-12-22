@@ -6,6 +6,7 @@ import { parseSessionSchedules, type SessionSchedule } from '../session-schedule
 import { parseSessionWakeState, type SessionWakeState } from '../session-wake.js';
 import { SideChats } from '../side-chat.js';
 import { createRuntimeConflictError, normalizeError } from './errors.js';
+import { renameRuntimeAtomicSync } from './atomic-writes.js';
 import { withRuntimeStatusFileLock, withRuntimeStatusFileLockAsync, writeRuntimeJsonAtomic, writeRuntimeJsonAtomicAsync } from './file-locks.js';
 import type { RuntimeGenerationRecovery, RuntimePersistence } from './internal-types.js';
 import { resolveRuntimeConfigHome, resolveRuntimeStateHome } from './paths.js';
@@ -75,7 +76,10 @@ export function createRuntimePersistence(
     for await (const entry of await fs.promises.opendir(runsDir)) {
       if (!entry.isDirectory()) continue;
       try {
-        const raw = await fs.promises.readFile(path.join(runsDir, entry.name, 'status.json'), 'utf8');
+        const statusPath = path.join(runsDir, entry.name, 'status.json');
+        const raw = process.platform === 'win32'
+          ? fs.readFileSync(statusPath, 'utf8')
+          : await fs.promises.readFile(statusPath, 'utf8');
         const persisted = parsePersistedRuntimeRunStatus(JSON.parse(raw));
         if (persisted?.status.sessionId !== sessionId) continue;
         maxOrder = Math.max(
@@ -320,7 +324,7 @@ export function createRuntimePersistence(
       await writeRuntimeJsonAtomicAsync(file, plan.value, temporary => withRuntimeStatusFileLock(file, () => {
         const current = readPersistedRuntimeRunStatus(file);
         if (current?.revision !== revision - 1 || current.owner?.ownerId !== runOwner.ownerId) return false;
-        fs.renameSync(temporary, file);
+        renameRuntimeAtomicSync(temporary, file);
         return true;
       }));
     },
@@ -337,7 +341,7 @@ export function createRuntimePersistence(
           // cannot observe the persisted running status before deps.runs has
           // the in-memory record.
           await writeRuntimeJsonAtomicAsync(file, plan.value, (temporary) => {
-            fs.renameSync(temporary, file);
+            renameRuntimeAtomicSync(temporary, file);
             onCommitted?.();
             return true;
           });

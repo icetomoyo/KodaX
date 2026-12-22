@@ -89,9 +89,15 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
       return cached.persisted;
     }
     try {
-      const persisted = parsePersistedRuntimeRunStatus(
-        JSON.parse(await fs.promises.readFile(file, "utf-8")),
-      );
+      // On Windows, fs.promises.readFile keeps an OS file handle open across
+      // event-loop turns between open, read, and close; a same-process
+      // synchronous renameSync (saveRunStatus / requestRunStop) then fails
+      // with EPERM and cannot yield to let the handle close. Read the small
+      // status JSON synchronously on win32 after the async stat cache check.
+      const raw = process.platform === "win32"
+        ? fs.readFileSync(file, "utf-8")
+        : await fs.promises.readFile(file, "utf-8");
+      const persisted = parsePersistedRuntimeRunStatus(JSON.parse(raw));
       if (persisted) {
         rememberStatusCache(runId, identity, persisted);
         return persisted;
@@ -352,6 +358,9 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
   };
 
   const readRunStatusIndexAsync = async (): Promise<RuntimeRunStatusIndex | undefined> => {
+    // Avoid keeping a FileHandle open across event-loop turns on Windows where
+    // same-process synchronous renameSync cannot yield to close it.
+    if (process.platform === "win32") return readRunStatusIndex();
     let handle: fs.promises.FileHandle | undefined;
     try {
       handle = await fs.promises.open(runStatusIndexFile, "r");
