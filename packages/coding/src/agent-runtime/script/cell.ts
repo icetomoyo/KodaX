@@ -6,8 +6,7 @@ import { Worker } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import type { RunnerToolResult, RunnerWrapUpSignal } from '@kodax-ai/agent';
 import type { KodaXJsonValue, ToolResultData, ToolResultProjection } from '../../types.js';
-import { createScriptControlBudget } from './control.js';
-import { formatSerialScopeHaltedMessage } from '../tool-dispatch.js';
+import { createScriptControlBudget, formatSerialScopeHaltedMessage } from './control.js';
 
 export interface ScriptCellLimits {
   readonly timeoutMs: number;

@@ -1,4 +1,5 @@
 import { withToolBudget } from './tool-budget.js';
+import { formatSerialScopeHaltedMessage } from './script/control.js';
 /**
  * Tool dispatch — CAP-024 + CAP-025 + CAP-077 + CAP-078 + CAP-079
  *
@@ -979,17 +980,7 @@ function resolveToolSerialScope(
     ?? lookupRunScopedTool(ctx?.extensionRuntime, name)?.serialScope;
 }
 
-export function formatSerialScopeHaltedMessage(
-  name: string,
-  serialScope: string,
-  causeTool: string,
-  reason: 'outcome_unknown' | 'scope_invalidated',
-  causeCallId?: number,
-): string {
-  const causeRef = causeCallId !== undefined ? `#${causeCallId} "${causeTool}"` : `"${causeTool}"`;
-  const detail = reason === 'outcome_unknown' ? 'unknown side-effect outcome' : 'scope-invalidating error';
-  return `[Tool Error] SERIAL_SCOPE_HALTED: tool "${name}" in serial scope "${serialScope}" was not run because earlier call ${causeRef} ended with ${detail}. Inspect settled calls and re-observe state before retrying.`;
-}
+export { formatSerialScopeHaltedMessage };
 
 function requiresSerialToolExecution(
   call: { readonly id: string; readonly name: string; readonly input?: Record<string, unknown> },

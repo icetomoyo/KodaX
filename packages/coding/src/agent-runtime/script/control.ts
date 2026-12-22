@@ -9,3 +9,19 @@ export function createScriptControlBudget(limits: { maxCalls: number; maxTransfe
     }
   };
 }
+
+/**
+ * Shared by both `script/cell.ts` (bundled standalone into `dist/script-cell.js`)
+ * and `tool-dispatch.ts`. Keep this module free of workspace imports.
+ */
+export function formatSerialScopeHaltedMessage(
+  name: string,
+  serialScope: string,
+  causeTool: string,
+  reason: 'outcome_unknown' | 'scope_invalidated',
+  causeCallId?: number,
+): string {
+  const causeRef = causeCallId !== undefined ? `#${causeCallId} "${causeTool}"` : `"${causeTool}"`;
+  const detail = reason === 'outcome_unknown' ? 'unknown side-effect outcome' : 'scope-invalidating error';
+  return `[Tool Error] SERIAL_SCOPE_HALTED: tool "${name}" in serial scope "${serialScope}" was not run because earlier call ${causeRef} ended with ${detail}. Inspect settled calls and re-observe state before retrying.`;
+}
