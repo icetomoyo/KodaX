@@ -129,6 +129,147 @@ on one commit.
   refused. All CI and Release `npm ci` steps run with `--ignore-scripts` and
   root `package.json#allowScripts` explicitly denies `esbuild` and `fsevents`.
 
+## v0.8.0-alpha.4 release preparation
+
+Release state: `0.8.0-alpha.4` is the fourth pre-release of the `v0.8.0` line
+on `main` (pending dispatch). All seven workspace manifests plus
+`package-lock.json` are aligned on `0.8.0-alpha.4`, and the feature-design
+submodule `docs/features` moved to `cd2c40c` labeling the `v0.8.0` features as
+`0.8.0-alpha.4`. Host protocol v2 moved from `kodax/2` revision 10 to revision
+11 with ADR-113 (`HostTool.serialScope` and `HostToolResult.haltSerialScope`).
+Public npm `latest` remains `@kodax-ai/kodax@0.7.97`.
+
+Changes over `v0.8.0-alpha.3`:
+
+- **Unified `serialScope` & `haltSerialScope` (`kodax/2` revision 11, ADR-113)**:
+  `lease.register` accepts optional `HostTool.serialScope`
+  (`^[A-Za-z0-9_.-]{1,64}$`) so stateful tools in the same scope execute
+  strictly sequentially across both `script` (`Promise.all`) and `direct` tool
+  batches (including `sideEffect: 'none'` readonly tools), while distinct scopes
+  remain concurrent. `lease.complete` accepts optional
+  `HostToolResult.haltSerialScope`; setting `haltSerialScope: true` with
+  `isError: true`, or receiving `host_tool_unknown` (`outcomeUnknown: true`),
+  halts remaining same-scope calls in that cell/batch with `SERIAL_SCOPE_HALTED`
+  without invoking their handlers. Hosts at revision 10 or below reject both
+  fields with `invalid_params` (`host_tool_serial_scope_unsupported`).
+- **Typed `Leaf<T>` Script signatures, fail-open leaf validation & capability-gated prompts (ADR-113)**:
+  `buildScriptModelDescription` projects `HostTool.outputSchema` into generic
+  `Promise<Leaf<T>>` signatures with deterministic multiline TypeScript `type`
+  aliases (including `$defs`/`$ref` and `allOf` composition, 4,096-character
+  cap), while `direct` mode keeps omitting `outputSchema`. `script_exec` leaf
+  calls run fail-open JSON Schema path validation before dispatch and report
+  exact paths (e.g. `steps[0].selector`) without invoking handlers. Script
+  prompts and typed reading prose gate on the exposed leaf surface.
+- **Session-scoped warm QuickJS Worker & bracketed cell appends (ADR-113)**:
+  each Session reuses a warm Node `Worker` with precompiled QuickJS WASM (LRU
+  cap of 4 idle sessions, 60 s idle TTL, `.unref()`'d when idle) while creating
+  a fresh `QuickJSRuntime`/`QuickJSContext` per cell and hard-terminating on
+  timeout, cancellation, OOM, or error. Host-owned Runs already bracketed by
+  durable snapshots append normal cell records incrementally via
+  `storage.appendSessionRecords`.
+- **Host v2 event-loop & rescan elimination**:
+  `run-status-index` updates active, recent and pending entries in place under
+  the index lock and adds an `activeOnly` lock-free async fast path;
+  `admitRunStatus` invokes `onCommitted` synchronously on atomic rename;
+  `HostDocument` splits refresh hints into `runs`, `interactions` and `sessions`
+  channels with per-session targeted upserts and a Host-shared sessions
+  projection; `FileSessionStorage` adds summary/directory caching with
+  `StableFileIdentity` validation; `loadExecutable` is deduplicated within one
+  submit/start lock and `discoverSkills` uses source-stamp-validated caching.
+- **Windows CI & Host hardening**:
+  separated `POWERSHELL_TIMEOUT_MS` (60 s) from `NATIVE_TIMEOUT_MS` (15 s) in
+  `windows-effect-job.ts` (`59cce60a4`), added Windows `Compress-Archive`
+  `-ErrorAction Stop` with 10x retry (`e448a495b`), raised the Git Bash test
+  probe budget to 30 s (`4243f5bcc`), kept `dist/script-cell.js` standalone
+  (`3dc23911a`), restored recent terminal runs in `runtime.status.snapshot()`
+  (`63f51c998`), and eliminated same-process Windows `EPERM` races between
+  lock-free async `status.json` / `run-status-index.json` reads and synchronous
+  `saveRunStatus` atomic renames (`4a7275f52`).
+
+Pre-release verification for `v0.8.0-alpha.4`:
+
+- Auditing the unreleased commits (`4243f5bcc`..`59cce60a4`) locally across
+  Windows, macOS (`darwin-arm64`) and arm64 Linux VM before touching GitHub CI
+  caught five issues that would have broken Full CI or Windows runtime
+  stability:
+  - `5ece1a4a5` imported `formatSerialScopeHaltedMessage` from `../tool-dispatch.js`
+    in `packages/coding/src/agent-runtime/script/cell.ts`, inflating
+    `dist/script-cell.js` from 13.4 kB to 3.33 MB and failing ESM execution
+    (`Dynamic require of "path" is not supported`) across all three platforms in
+    `test:bundle`. Moving the formatter to `script/control.ts` (`3dc23911a`)
+    restored the standalone 13,365-byte bundle with 0 workspace cycles.
+  - Three Script fixtures (`tests/first-turn-script-changes.test.ts`,
+    `tests/first-turn-script-repo.test.ts` and
+    `tests/sdk-host-output-schema.e2e.test.ts`) went stale under ADR-113's
+    fail-fast leaf schema validation and 4,096-character `outputSchema` cap;
+    aligned with schema-valid runtime error cases, explicit fail-fast validation
+    cases, and an over-budget schema marker (`a9fb8cf3f`).
+  - `be92e262e` narrowed `createRuntimeStatusService().snapshot()` to
+    `UNSETTLED_RUN_PHASES` alongside `preflight()`, breaking
+    `runtime.status.snapshot()` and `host.get` (`counts.runs`) for completed
+    runs (`src/sdk-runtime.test.ts`). Restored `deps.listRuns()` in `snapshot()`
+    while keeping `UNSETTLED_RUN_PHASES` in `preflight()` (`63f51c998`).
+  - Three pre-`be92e262e` `run-status-index` cases in `src/sdk-runtime.test.ts`
+    expected sync-only `renameSync` on `admitRunStatus` and self-dirtying
+    `requiresRescan: true` on terminal transitions; updated to intercept both
+    async and sync renames and assert in-place `requiresRescan: false` updates
+    (`8c8ee9f05`).
+  - Under parallel Windows load (`test:fast`, `win-portable-1/2`, and 5/6 in a
+    6x stress repro), `src/sdk-client.repl-activity.test.ts` exposed a genuine
+    Windows Host regression from `be92e262e`: lock-free `fs.promises.readFile`
+    on `status.json` / `fs.promises.open` on `run-status-index.json` kept a
+    Windows file handle open across event-loop turns, causing same-process
+    synchronous `saveRunStatus` -> `fs.renameSync` to fail with `EPERM`,
+    putting Run 1 permanently into `phase: "unknown"` and fencing the session.
+    Switching the small post-stat JSON reads to synchronous read-and-close on
+    `win32` plus bounded Windows `EPERM`/`EBUSY` retry in `atomic-writes.ts`
+    (`4a7275f52`) took the 6x parallel stress repro from 5/6 failures to 6/6
+    passes and added regression tests in `atomic-writes.test.ts` and
+    `run-status-index.test.ts`.
+- Windows workstation (`Node 22.23.1`, `TEMP=C:\Users\ADMIN\kxt\t`, `CI=true`):
+  - At `4a7275f52`: `npm run build` (`dist/kodax_cli.js` = 5,324 kB,
+    `dist/script-cell.js` = 13,365 bytes), `npm run typecheck`, `check:cycles`
+    (0 cycles across 1,637 production modules), `workspace-cycles` +
+    `supply-chain-security` (8/8), full `test:fast` (4,522 passed, 63 skipped,
+    0 failed), full `src/sdk-runtime.test.ts` (330 passed, 0 failed), and
+    `test:bundle` (106 passed, 1 skipped + 3 + 3) all passed. Under `Node 24.22.2`,
+    `test:bundle` also passed (106 passed, 1 skipped + 3 + 3).
+  - At `204e3ff8e` (before the targeted Script/Host fixes verified above):
+    `build:repo-intel` + `cargo test --release --locked` + `test:native` (123/123),
+    `test:contract` (1,211/1,211), `test:host-cutover` (3/3),
+    `shell-contract-windows` (all 16 files + `sdk-runtime.test.ts` gate),
+    `KODAX_HOST_STRESS=1`, `win-concurrent-startup`, `win-ownership-cancel`
+    (116/116), `win-trusted-text` (42/42), `win-wfp-probe`, `win-attach-pressure`,
+    `win-portable-2/2`, `win-system-1/2`, and `test:unit` (16,988 passed, only
+    the documented local workstation `EBUSY` of `note-reflection-job.test.ts`)
+    all passed. The real Windows v2 sandbox policy gate, note memory gate and
+    packaged Electron daemon gate are left to the disposable CI runners.
+- macOS `darwin-arm64` (`icetomoyo@192.168.1.249`, portable Node 22.23.1):
+  - At `204e3ff8e`: `npmci`, `packages`, `typecheck`, `nativebuild`, `bundle`,
+    `dts`, `test:native`, `trustedtext`, `posixsandbox`, `contract`, `stress`
+    all passed.
+  - At `8c8ee9f05` and `4a7275f52`: `packages`, `typecheck`, `bundle`,
+    `test:bundle`, `atomic-writes.test.ts`, and `run-status-index.test.ts` all
+    passed.
+- arm64 Linux in the Colima Ubuntu 24.04 VM (`icetomoyo@192.168.1.249`):
+  - At `204e3ff8e`: `npmci`, `packages`, `typecheck`, `linuxnative` +
+    `nativeprebuilt` + `glibc` 2.17 ABI check, `bundle`, `dts`, `test:native`,
+    `trustedtext`, `posixsandbox`, `gates`, `cycles`, `ownership`,
+    `hostcutover`, `unixgate`, `contract`, `stress`, and `unit` (0 failures) all
+    passed.
+  - At `8c8ee9f05` and `4a7275f52`: `packages`, `typecheck`, `bundle`,
+    `test:bundle`, `first-turn-script-changes.test.ts`,
+    `first-turn-script-repo.test.ts`, `sdk-host-output-schema.e2e.test.ts`,
+    `sdk-client.repl-activity.test.ts`, `atomic-writes.test.ts`,
+    `run-status-index.test.ts`, and all 330 cases in `src/sdk-runtime.test.ts`
+    passed.
+- `kodax_manual` (`packages/coding/src/self-knowledge/manual-topics.json`) and
+  its registry test cover `0.8.0-alpha.4`, `kodax/2` revision 11 (`serialScope`
+  / `haltSerialScope`), typed `Leaf<T>` Script signatures, fail-open leaf input
+  validation, Session-scoped warm QuickJS Worker reuse, bracketed cell appends,
+  and Host v2 `run-status-index` / `HostDocument` / `FileSessionStorage`
+  performance changes.
+
 ## v0.8.0-alpha.3 release preparation
 
 Release state: `0.8.0-alpha.3` is the third pre-release of the `v0.8.0` line

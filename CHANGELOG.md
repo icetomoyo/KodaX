@@ -82,6 +82,13 @@ Version bumped to `0.8.0-alpha.4` across the root and workspace packages.
   `POWERSHELL_TIMEOUT_MS` (60 s for the PowerShell `Add-Type` C# fallback that
   exceeded 15 s on loaded shared CI runners in Release dispatch `50652003293`),
   and recorded `timeoutMs` in the startup diagnostic.
+- **Host v2 Windows run-status atomic writes, snapshot & standalone Script cell**:
+  avoided same-process Windows `EPERM` races between lock-free async `status.json`
+  / `run-status-index.json` reads and synchronous `saveRunStatus` atomic renames
+  (plus bounded `EPERM`/`EBUSY` retry for cross-process readers), kept recent
+  terminal runs visible in `runtime.status.snapshot()` while narrowing only
+  `preflight()` to unsettled phases, and kept `dist/script-cell.js` standalone
+  (13.4 kB) without pulling `tool-dispatch.ts` or Node builtins into the worker.
 - **Windows release archive retry & Git Bash probe budget**: the `win-x64`
   release archive step now runs `Compress-Archive` with `-ErrorAction Stop` and
   retries up to ten times (3 s apart) while an antivirus scanner holds a freshly
