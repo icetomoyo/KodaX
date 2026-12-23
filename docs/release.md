@@ -129,6 +129,132 @@ on one commit.
   refused. All CI and Release `npm ci` steps run with `--ignore-scripts` and
   root `package.json#allowScripts` explicitly denies `esbuild` and `fsevents`.
 
+## v0.8.0-alpha.5 release preparation
+
+Release state: `0.8.0-alpha.5` is the fifth pre-release of the `v0.8.0` line on
+`main` (public npm `latest` remains `@kodax-ai/kodax@0.7.97`). All seven
+workspace manifests plus `package-lock.json` are aligned on `0.8.0-alpha.5`,
+and the feature-design submodule `docs/features` moved to `2d594d6` labeling
+the `v0.8.0` features as `0.8.0-alpha.5`. Host protocol v2 remains at `kodax/2`
+revision 11 with no new feature ID.
+
+Changes over `v0.8.0-alpha.4`:
+
+- **Model catalog refresh & Kimi K3.2 Flash routes (`ebcd46eb9`)**:
+  - Anthropic adds `claude-opus-5-6` and `claude-sonnet-5-6` (1M context, 128K
+    output ceiling, `medium` default effort) on the native history path, plus
+    `schema_enforcement_failed` stop-reason retry and strict-tool fallback.
+  - OpenAI and `codex-cli` add `gpt-6.3-astra` (1.05M context, 128K output
+    ceiling, `low`..`max` always-on effort, long-context pricing above 272K
+    unknown).
+  - `kimi` / `kimi-code` add `kimi-k3.2-flash` / `k3.2-flash` (1M
+    context/ceiling, always-on thinking defaulting to `high`, native image
+    input; `kimi-code/k3.2-flash` live-verified).
+  - Provider presets add `qwen-token-plan-individual-cn` (43 presets) and point
+    Qwen Token Plan gateways at `token-plan.maas.{qwencloudapi,qianwenaiapi}.com`;
+    domestic/coding catalogs add `qwen4-max`, `qwen4-35b-a3b`, cross-provider
+    `glm-5.4` (`zhipu`/`zhipu-coding`/`zai-coding`/`qwen-token-plan`/`ark-coding`),
+    `kimi-k3.1-pro` (`qwen-token-plan`), `DeepSeek-Flash` (`minimax-coding`,
+    `videoInput: false`), `deepseek-v4.1-flash-1214` (`qwen-token-plan`/`ark-coding`),
+    `mimo-v2.6-pro-ultraspeed` (`mimo`/`mimo-coding`), and
+    `doubao-seed-2.1-pro` / `doubao-seed-2.1-lite` / `doubao-seed-evolving`
+    (`ark-coding`).
+- **RepoIntel TTFT & Host session I/O optimizations (`64a1a2e9b`)**:
+  short-circuited non-Git `changed_scope` checks without scanning or writing
+  artifacts, consolidated Git status into single-flight `porcelain=v2 --branch`,
+  shared `{snapshot, changedScope}` per turn, fixed `isNewSessionRunner`
+  ordering, added opt-in 60 s non-Git auto-context reuse, let
+  `FileSessionStorage.list()` skip redundant global traversal under valid
+  directory caches and topology witnesses (with batched async traversal and
+  `.lock.queue` ABA fencing), added a `loadMetadataRequired` fast path for
+  `getSettingsVersioned`, added bounded `StableFileIdentity`-validated `.jsonl`
+  (2 / 20 MiB) and `.islands.jsonl` (2 / 16 MiB) read caches with zero-string-copy
+  structural cloning, and made Windows `watchSessions` polling async with
+  unref'd timers/watchers.
+- **Read/sidecar cache isolation, legacy headerless settings, `git rm --cached`, in-workspace RepoIntel storage, and Windows watch hardening (`643ffaf71`, `ef6afafc8`)**:
+  isolated `archivedSidecarCache` on write and hit via `clonePlainValue`,
+  verified post-write `sessionReadCache` against synced handle identity,
+  removed the placeholder-blind early no-op skip in `mergeAndWriteInternal`,
+  restored `loadRequired()` fallback for headerless legacy JSONL sessions in
+  `getSettingsVersioned()`, preserved per-scope porcelain candidates for
+  `git rm --cached` staged deletions, excluded an in-workspace RepoIntel
+  storage root from managed metadata scans and `changed_scope` reports, and
+  retained `lastSnapshot` with diagnostics instead of false `remove` events on
+  transient Windows `watchSessions` read errors.
+
+Pre-release verification for `v0.8.0-alpha.5`:
+
+- Auditing the unreleased commits (`ebcd46eb9`..`643ffaf71`) locally across
+  Windows, macOS (`darwin-arm64`) and arm64 Linux VM before touching GitHub CI
+  caught three issues that would have broken Full CI across platforms:
+  - `tests/bundled-responses.test.mjs:130` still asserted 42 provider presets
+    after `ebcd46eb9` added `qwen-token-plan-individual-cn` (43 presets),
+    failing `test:bundle` on Linux and macOS (`0e8400cab`).
+  - `64a1a2e9b` read `inspectGitWorkspaceState()` before writing RepoIntel
+    cache artifacts; when `KODAX_HOME` or `KODAX_REPO_INTELLIGENCE_STORAGE_DIR`
+    resided inside a Git workspace root, subsequent `changed_scope` calls
+    reported KodaX's own `repo-intelligence/` artifacts as untracked changes,
+    failing two cases in `tests/first-turn-script-changes.test.ts`.
+    `isManagedMetadataPath()` now excludes the active in-workspace storage root
+    across Git status, file walks, and line-stat scans (`ef6afafc8`, with a
+    regression test in `routing-signals.test.ts`).
+  - `packages/repl/src/interactive/completers/argument-completer.test.ts:242`
+    still asserted only `['MiniMax-M3.1-Flash', 'MiniMax-M4']` for
+    `minimax-coding`, failing `test:unit` after `ebcd46eb9` added
+    `DeepSeek-Flash` (`4cf4df032`).
+- Windows workstation (`Node 22.23.1` and `Node 24.22.2`, separate worktree
+  `wt-a5`, `TEMP=C:\Users\ADMIN\kxt\t`, `CI=true`):
+  - Full `npm run build` (`dist/kodax_cli.js` = 5,345 kB, `dist/script-cell.js`
+    = 13,365 bytes), `npm run build:repo-intel` + `cargo test --release --locked`
+    (86 + 4 passed), `npm run typecheck`, `check:cycles` (0 cycles across 1,637
+    production modules), `workspace-cycles` + `supply-chain-security` +
+    `windows-test-files` + `sdk-entrypoints` (12/12), `test:native`,
+    `test:host-cutover`, `test:contract` (121 files, 1,211/1,211), `test:bundle`
+    on Node 22.23.1 (106 passed, 1 skipped + 3 + 3) and Node 24.22.2 (106
+    passed, 1 skipped + 3 + 3), `shell-contract-windows` (16 files, 323 passed,
+    2 skipped + `sdk-runtime.test.ts` gate), `win-concurrent-startup` (6/6),
+    `KODAX_HOST_STRESS=1` (30/30 trials, 77.2 ms median, 18.3 ms delay +
+    bounded 200-receipt append), `win-attach-pressure`, `win-ownership-cancel`
+    (116/116), `win-trusted-text` (42 passed, 1 skipped), `win-wfp-probe`
+    (10/10), all four Windows source shards (`portable 1/2`: 2,018 passed, 32
+    skipped; `portable 2/2`: 1,510 passed, 7 skipped; `system 1/2`: 312 passed,
+    2 skipped; `system 2/2`: 574 passed, 29 skipped), and the fixed RepoIntel
+    / `first-turn-script-changes` / `argument-completer` suites (184/184 +
+    55/55) all passed. `test:fast` at `97425957a` passed 4,520 of 4,523
+    (failing only the two `first-turn-script-changes` cases fixed by `ef6afafc8`
+    and the expected uninitialized submodule check in the detached worktree,
+    which passed in the main checkout). The real Windows v2 sandbox policy
+    gate, note memory gate, and packaged Electron daemon gate are left to the
+    disposable CI runners.
+- macOS `darwin-arm64` (`icetomoyo@192.168.1.249`, portable Node 22.23.1,
+  canonical `TMPDIR`):
+  - `npmci`, `packages`, `typecheck`, `nativebuild`, `build:repo-intel`,
+    `cargo test --release --locked`, `bundle`, `dts`, `test:native`,
+    `trustedtext`, `posixsandbox`, `test:bundle` (at `0e8400cab`), `contract`,
+    `touched` (all `packages/llm`, `repo-intelligence`, `host/session`,
+    `host/runtime` tests), `stress`, and at `4cf4df032` `first-turn-script-changes`
+    + `routing-signals` + `argument-completer` (78/78) all passed.
+- arm64 Linux in the Colima Ubuntu 24.04 VM (`icetomoyo@192.168.1.249`,
+  portable Node 22.23.1):
+  - `npmci`, `packages`, `typecheck`, `linuxnative` + `nativeprebuilt` +
+    `glibc` 2.17 ABI check, `bundle`, `dts`, `gates` + `check:cycles`,
+    `test:native`, `trustedtext`, `posixsandbox`, `test:host-cutover`,
+    `test:bundle` (at `0e8400cab`), `ownership` recovery regressions, `contract`,
+    `touched`, `stress`, full `test:system -- --no-file-parallelism --maxWorkers=1`
+    (130 files, 1,651 passed, 133 skipped, 0 failed), and at `4cf4df032`
+    `typecheck` + `first-turn-script-changes` + `routing-signals` +
+    `argument-completer` (78/78) all passed. Full `test:unit` at `0e8400cab`
+    passed 16,800 of 16,801 (failing only `argument-completer.test.ts:242`,
+    fixed in `4cf4df032`).
+- `kodax_manual` (`packages/coding/src/self-knowledge/manual-topics.json`) and
+  its registry test cover `0.8.0-alpha.5`, the 2026-12-23 model catalogs and
+  43 presets, RepoIntel TTFT / `porcelain=v2` / `git rm --cached`, and Host v2
+  session list/settings/read-cache/watch hardening.
+- Release gates (`release-workflow`, `tracker-consistency`, `docs-drift`,
+  `registry`, `commands-manual-drift`, `supply-chain-security`,
+  `workspace-cycles`, `windows-test-files`, `sdk-entrypoints`) passed on the
+  edited tree with `docs/features` at `2d594d6`.
+
 ## v0.8.0-alpha.4 release preparation
 
 Release state: `0.8.0-alpha.4` is the fourth pre-release of the `v0.8.0` line

@@ -86,7 +86,10 @@ to `0.8.0-alpha.5` across the root and workspace packages.
     `data_changed` retry logic in `session-admission`.
   - Preserved per-scope porcelain candidates before path deduplication in
     `packages/coding/src/repo-intelligence/index.ts` so `git rm --cached` staged
-    deletions are not overwritten by untracked entries.
+    deletions are not overwritten by untracked entries, and excluded an
+    in-workspace RepoIntel storage directory (`KODAX_HOME` /
+    `KODAX_REPO_INTELLIGENCE_STORAGE_DIR` inside `workspaceRoot`) from managed
+    metadata scans and `changed_scope` reports (`ef6afafc8`).
   - Windows async directory polling in `watchSessions` now retains
     `lastSnapshot` and emits a diagnostic instead of false `remove` events on
     transient read errors.
