@@ -3958,6 +3958,10 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 ## Changelog
 
+### 2026-12-23: v0.8.0-alpha.5 published
+
+- Release run `51350914691` published tag `v0.8.0-alpha.5` at `9a5ca106c`, the GitHub pre-release (17 assets including Host protocol v2 rev11 contract/conformance) and `@kodax-ai/kodax@0.8.0-alpha.5` on npm (dist-tag `alpha`, with SLSA provenance; public npm `latest` stays `@kodax-ai/kodax@0.7.97`). Earlier dispatch `51344931541` (`60f101dc4`) passed every Windows job, `build (win-x64/linux-x64/linux-arm64/darwin-x64)`, `fast` (Node 22 & 24), `system (node 22)`, and `npm 12 gate`, and caught a real Linux inotify debounce bug in `watchSessionsPosix` (`packages/host/src/runtime/session-settings-fastpath.test.ts:196`, fixed in `32ee4bb5e`). On `51350914691`, all 17 executed CI/build jobs passed on the first attempt with zero test failures; the two `darwin-arm64` jobs failed hosted `macos-15` runner acquisition on attempts 1–2 and passed on attempt 3, after which `Build universal npm package`, `Publish GitHub Release`, and `Publish npm package (OIDC)` all succeeded (22/22 `success`).
+
 ### 2026-12-23: v0.8.0-alpha.5 release preparation (model catalogs, RepoIntel/Host I/O perf, cache & watch hardening)
 
 - No issue ID. `0.8.0-alpha.5` refreshes model catalogs and presets (`ebcd46eb9`: Claude 5.6 with `schema_enforcement_failed` retry/strict fallback, GPT-6.3 Astra, Kimi K3.2 Flash, Qwen 4 & 43 presets, cross-provider GLM-5.4, MiniMax `DeepSeek-Flash`, MiMo `mimo-v2.6-pro-ultraspeed`, Ark Doubao Seed 2.1), cuts first-turn RepoIntel scans, `session.list` lock-queue stalls, and large-session I/O (`64a1a2e9b`), and hardens session read/sidecar cache isolation, legacy headerless `getSettingsVersioned()` reads, `git rm --cached` porcelain handling, and Windows async `watchSessions` transient read-error resilience (`643ffaf71`). Host protocol remains `kodax/2` revision 11.

@@ -132,11 +132,15 @@ on one commit.
 ## v0.8.0-alpha.5 release preparation
 
 Release state: `0.8.0-alpha.5` is the fifth pre-release of the `v0.8.0` line on
-`main` (public npm `latest` remains `@kodax-ai/kodax@0.7.97`). All seven
-workspace manifests plus `package-lock.json` are aligned on `0.8.0-alpha.5`,
-and the feature-design submodule `docs/features` moved to `2d594d6` labeling
-the `v0.8.0` features as `0.8.0-alpha.5`. Host protocol v2 remains at `kodax/2`
-revision 11 with no new feature ID.
+`main`. Release run `51350914691` published tag `v0.8.0-alpha.5` at `9a5ca106c`,
+the GitHub pre-release (17 assets) and `@kodax-ai/kodax@0.8.0-alpha.5` on npm
+with dist-tag `alpha` and SLSA provenance (after re-running the two
+`darwin-arm64` jobs that failed `macos-15` runner acquisition, below); public
+npm `latest` remains `@kodax-ai/kodax@0.7.97`. All seven workspace manifests
+plus `package-lock.json` are aligned on `0.8.0-alpha.5`, and the feature-design
+submodule `docs/features` moved to `2d594d6` labeling the `v0.8.0` features as
+`0.8.0-alpha.5`. Host protocol v2 remains at `kodax/2` revision 11 with no new
+feature ID.
 
 Changes over `v0.8.0-alpha.4`:
 
@@ -270,6 +274,26 @@ Pre-release verification for `v0.8.0-alpha.5`:
   turned the Colima Linux VM probe from 5/5 fails to 5/5 passes and passed
   `packages/host/src/session/` + `session-settings-fastpath.test.ts` on
   Windows, macOS, and Linux.
+- The release dispatch (`51350914691`, `9a5ca106c`) passed all 17 executed CI
+  and build jobs on the first attempt with zero test failures (including
+  `Full CI / test (node 22 unit)` in 10m57s, `Full CI / packaged Electron
+  daemon (Windows)` in 23m0s, all four Windows source shards, `shell execution
+  contract (Windows)`, `test (node 22 fast)` & `test (node 24 fast)`,
+  `system (node 22)`, `npm 12 gate`, and `build (win-x64/linux-x64/linux-arm64/darwin-x64)`).
+  The two `darwin-arm64` jobs failed hosted `macos-15` runner acquisition on
+  attempts 1 and 2 due to GitHub runner capacity constraints and passed on
+  attempt 3 (`build (darwin-arm64)` in 8m13s, `trusted text and POSIX sandbox
+  (darwin-arm64)` in 2m28s). `Build universal npm package` passed in 4m5s,
+  `Publish GitHub Release` created tag `v0.8.0-alpha.5` at `9a5ca106c` and the
+  GitHub pre-release at 15:01 UTC with all 17 assets (the five archives with
+  checksums, the npm tarball with checksum, both Host protocol v2 rev11 files
+  with checksums, and `SHA256SUMS`), and `Publish npm package (OIDC)` published
+  via OIDC Trusted Publishing with SLSA provenance and passed its
+  registry-readback, signature, and `--ignore-scripts` consumer verification in
+  14m42s. All 22 jobs ended `success`. npm `alpha` is `0.8.0-alpha.5` (SHA-1
+  `1a3d23dfb21b6043d7722b9345a4a65a4282f115`, SHA-512
+  `sha512-doEhKcjFxz8CVlCNs7apt5umStqnhPRdgTdQYgUbHUvdpkfG7KYvpk6xnGlq/0kCGpKuPaxU7pbJERIAUJSftQ==`)
+  and `latest` stays `0.7.97`.
 
 ## v0.8.0-alpha.4 release preparation
 
