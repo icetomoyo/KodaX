@@ -92,7 +92,10 @@ to `0.8.0-alpha.5` across the root and workspace packages.
     metadata scans and `changed_scope` reports (`ef6afafc8`).
   - Windows async directory polling in `watchSessions` now retains
     `lastSnapshot` and emits a diagnostic instead of false `remove` events on
-    transient read errors.
+    transient read errors, and `watchSessionsPosix` preserves pending `'add'`
+    events when Linux inotify emits `IN_CREATE` (`'rename'`) followed
+    immediately by `IN_MODIFY` (`'change'`) within the 100 ms debounce window
+    (`32ee4bb5e`).
 
 ### Documentation
 

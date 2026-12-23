@@ -254,6 +254,22 @@ Pre-release verification for `v0.8.0-alpha.5`:
   `registry`, `commands-manual-drift`, `supply-chain-security`,
   `workspace-cycles`, `windows-test-files`, `sdk-entrypoints`) passed on the
   edited tree with `docs/features` at `2d594d6`.
+- First release dispatch (`51344931541`, `60f101dc4`) passed every Windows job
+  (including `packaged Electron daemon (Windows)` in 22m50s, all four Windows
+  source shards, `shell execution contract (Windows)`, and `build (win-x64)`),
+  `build (linux-x64/linux-arm64/darwin-x64)`, `test (node 22 fast)`,
+  `test (node 24 fast)`, `system (node 22)`, `npm 12 gate`, and `linux-arm64` /
+  `darwin-x64` sandbox gates on the first try. Both `darwin-arm64` jobs failed
+  runner acquisition (`macos-15` capacity), and `Full CI / test (node 22 unit)`
+  failed 1 of 16,801 tests: `packages/host/src/runtime/session-settings-fastpath.test.ts:196`,
+  exposing a real Linux inotify debounce bug in `watchSessionsPosix` where
+  `IN_CREATE` (`rename` -> `add`) followed within 100 ms by `IN_MODIFY`
+  (`change`) overwrote the pending `add` event with `change` (reproduced 5/5
+  fails in the Colima Linux VM). Preserving `effectiveKind = 'add'` across a
+  coalesced `change` in `packages/host/src/session/public-api.ts` (`32ee4bb5e`)
+  turned the Colima Linux VM probe from 5/5 fails to 5/5 passes and passed
+  `packages/host/src/session/` + `session-settings-fastpath.test.ts` on
+  Windows, macOS, and Linux.
 
 ## v0.8.0-alpha.4 release preparation
 
