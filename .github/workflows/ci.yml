@@ -172,12 +172,12 @@ jobs:
           try {
             first = await ensureKodaXHostClient({
               homeDir,
-              client: { name: 'ci-unix-a', version: '0.8.0-alpha.4' },
+              client: { name: 'ci-unix-a', version: '0.8.0-alpha.5' },
             });
             owner = getKodaXRuntimeOwnerState({ homeDir }).owner;
             second = await ensureKodaXHostClient({
               homeDir,
-              client: { name: 'ci-unix-b', version: '0.8.0-alpha.4' },
+              client: { name: 'ci-unix-b', version: '0.8.0-alpha.5' },
             });
 
             const { session } = await first.call('session.create', {
