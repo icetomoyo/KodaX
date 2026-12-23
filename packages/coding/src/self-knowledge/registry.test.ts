@@ -319,7 +319,7 @@ describe('FEATURE_218 manual registry', () => {
     const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
 
     expect(topic('providers')).toContain('`MiniMax-M4` is selectable with the same efforts, 1M context and a');
-    expect(topic('providers')).toContain('262,144 output ceiling. M Plan lists only M4 and M3.1 Flash.');
+    expect(topic('providers')).toContain('262,144 output ceiling. M Plan lists M4, M3.1 Flash, and `DeepSeek-Flash` (`videoInput: false`).');
     expect(topic('providers')).toContain('MiniMax-M4 was live-verified on that endpoint on 2026-12-03');
     expect(topic('providers')).not.toContain('MiMo/MiniMax updates are document-backed');
     expect(topic('providers')).toContain("`/model provider/` lists that provider's models in catalog order, so the default comes first");
@@ -913,7 +913,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(customProviders).toContain('multimodalSupport');
   });
 
-  it('documents v0.8.0-alpha.4 Host workspace, video input, MCP progress, ACP, wake, compaction seed, and supply-chain contracts', () => {
+  it('documents v0.8.0-alpha.5 Host workspace, video input, MCP progress, ACP, wake, compaction seed, and supply-chain contracts', () => {
     const install = resolveKodaXManual({ topic: 'install' }).content;
     const customProviders = resolveKodaXManual({ topic: 'custom-providers' }).content;
     const commands = resolveKodaXManual({ topic: 'commands' }).content;
@@ -946,7 +946,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(sessions).toContain('includeTemporary: true');
     expect(compaction).toContain('boundCompactMemorySeed');
     expect(sdk).toContain('@kodax-ai/host');
-    expect(sdk).toContain('v0.8.0-alpha.4');
+    expect(sdk).toContain('v0.8.0-alpha.5');
     expect(sdk).toContain('revision 8');
     expect(sdk).toContain('protocol/contract.json');
     expect(sdk).toContain('protocol/conformance.json');
@@ -1011,5 +1011,30 @@ describe('FEATURE_218 manual registry', () => {
     expect(topic('tools')).toContain('`serialScope`');
     expect(topic('tools')).toContain('`SERIAL_SCOPE_HALTED`');
     expect(topic('tools')).toContain('warm Script Worker');
+  });
+
+  it('documents the v0.8.0-alpha.5 model catalogs, RepoIntel TTFT optimizations and Host session I/O hardening', () => {
+    const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
+
+    // 2026-12-23 model catalogs & presets
+    expect(topic('providers')).toContain('`claude-opus-5-6` and `claude-sonnet-5-6`');
+    expect(topic('providers')).toContain('`schema_enforcement_failed`');
+    expect(topic('providers')).toContain('`gpt-6.3-astra`');
+    expect(topic('providers')).toContain('`kimi-k3.2-flash`');
+    expect(topic('providers')).toContain('`k3.2-flash`');
+    expect(topic('providers')).toContain('`qwen4-max` and `qwen4-35b-a3b`');
+    expect(topic('providers')).toContain('`qwen-token-plan-individual-cn` (43 presets)');
+    expect(topic('providers')).toContain('`glm-5.4` is available across `zhipu`, `zhipu-coding`, `zai-coding`, `qwen-token-plan`, and `ark-coding`');
+    expect(topic('providers')).toContain('`mimo-v2.6-pro-ultraspeed`');
+    expect(topic('providers')).toContain('`DeepSeek-Flash` (`videoInput: false`)');
+    expect(topic('providers')).toContain('`doubao-seed-2.1-pro` / `doubao-seed-2.1-lite` / `doubao-seed-evolving`');
+    // Repo intelligence TTFT & porcelain=v2
+    expect(topic('repo-intelligence')).toContain('Non-Git changed-scope checks short-circuit');
+    expect(topic('repo-intelligence')).toContain('`porcelain=v2 --branch`');
+    expect(topic('repo-intelligence')).toContain('`git rm --cached`');
+    // Host v2 session I/O, caches & Windows watch resilience
+    expect(topic('sdk')).toContain('`loadMetadataRequired` fast path');
+    expect(topic('sdk')).toContain('`StableFileIdentity`');
+    expect(topic('sdk')).toContain('Windows `watchSessions` polling asynchronously');
   });
 });
