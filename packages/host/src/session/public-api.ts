@@ -1724,17 +1724,19 @@ function watchSessionsPosix(
   let watcher: fs.FSWatcher | null = null;
   let closed = false;
 
-  const debounceMap = new Map<string, ReturnType<typeof setTimeout>>();
+  const debounceMap = new Map<string, { timer: ReturnType<typeof setTimeout>; kind: 'change' | 'add' | 'remove' }>();
 
   function emitDebounced(kind: 'change' | 'add' | 'remove', sessionId: string): void {
     const existing = debounceMap.get(sessionId);
-    if (existing !== undefined) clearTimeout(existing);
+    if (existing !== undefined) clearTimeout(existing.timer);
+    // Preserve 'add' when Linux inotify emits IN_CREATE ('rename') followed immediately by IN_MODIFY ('change').
+    const effectiveKind = existing?.kind === 'add' && kind === 'change' ? 'add' : kind;
     const timer = setTimeout(() => {
       debounceMap.delete(sessionId);
-      if (!closed) cb({ kind, sessionId });
+      if (!closed) cb({ kind: effectiveKind, sessionId });
     }, 100);
     timer.unref?.();
-    debounceMap.set(sessionId, timer);
+    debounceMap.set(sessionId, { timer, kind: effectiveKind });
   }
 
   function startWatch(): void {
@@ -1780,7 +1782,7 @@ function watchSessionsPosix(
       closed = true;
       watcher?.close();
       watcher = null;
-      for (const t of debounceMap.values()) clearTimeout(t);
+      for (const entry of debounceMap.values()) clearTimeout(entry.timer);
       debounceMap.clear();
     },
   };
