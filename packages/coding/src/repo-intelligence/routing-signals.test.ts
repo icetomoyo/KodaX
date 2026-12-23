@@ -201,4 +201,37 @@ describe('git-only routing signals', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('excludes in-workspace RepoIntel storage artifacts across repeated changed_scope calls', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kodax-in-workspace-home-'));
+    const previousHome = process.env.KODAX_HOME;
+    try {
+      process.env.KODAX_HOME = path.join(dir, 'home');
+      const git = (args: string[]) => execFileSync('git', args, {
+        cwd: dir,
+        stdio: 'pipe',
+        windowsHide: true,
+      });
+      git(['init']);
+      git(['config', 'user.email', 'test@example.com']);
+      git(['config', 'user.name', 'Test User']);
+      await writeFile(path.join(dir, 'a.ts'), 'export const a = 1;\n', 'utf8');
+      git(['add', 'a.ts']);
+      git(['commit', '-m', 'init']);
+      await writeFile(path.join(dir, 'b.ts'), 'export const b = 2;\n', 'utf8');
+
+      const first = await analyzeChangedScope({ executionCwd: dir, gitRoot: dir }, { scope: 'all' });
+      const second = await analyzeChangedScope({ executionCwd: dir, gitRoot: dir }, { scope: 'all' });
+      expect(first.files.map((file) => file.path)).toEqual(['b.ts']);
+      expect(second.files.map((file) => file.path)).toEqual(['b.ts']);
+      expect(second.totalChangedFiles).toBe(1);
+    } finally {
+      if (previousHome === undefined) {
+        delete process.env.KODAX_HOME;
+      } else {
+        process.env.KODAX_HOME = previousHome;
+      }
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

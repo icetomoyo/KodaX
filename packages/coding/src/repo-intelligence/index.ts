@@ -383,11 +383,35 @@ function sameNormalizedPathList(left: string[], right: string[]): boolean {
   return true;
 }
 
-function isManagedMetadataPath(filePath: string): boolean {
+function resolveManagedStorageRelativePrefix(workspaceRoot?: string): string | undefined {
+  if (!workspaceRoot) {
+    return undefined;
+  }
+  const resolvedRoot = path.resolve(workspaceRoot);
+  const resolvedStorage = path.resolve(resolveRepoIntelligenceStorageRoot(resolvedRoot));
+  const relative = path.relative(resolvedRoot, resolvedStorage);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+    return undefined;
+  }
+  const normalized = normalizeRelativePath(relative).replace(/\/+$/, '');
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+function isManagedMetadataPath(filePath: string, storageRelativePrefix?: string): boolean {
   const normalized = normalizeRelativePath(filePath);
-  return normalized === '.agent'
+  if (
+    normalized === '.agent'
     || normalized === '.kodax'
-    || MANAGED_METADATA_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+    || MANAGED_METADATA_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+  ) {
+    return true;
+  }
+  if (!storageRelativePrefix) {
+    return false;
+  }
+  const left = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  const right = process.platform === 'win32' ? storageRelativePrefix.toLowerCase() : storageRelativePrefix;
+  return left === right || left.startsWith(`${right}/`);
 }
 
 function sameResolvedPath(left: string, right: string): boolean {
@@ -458,13 +482,14 @@ async function resolveTargetDirectory(targetPath: string): Promise<string> {
 }
 
 async function listGitFiles(workspaceRoot: string): Promise<{ files: string[]; truncated: boolean }> {
+  const managedStoragePrefix = resolveManagedStorageRelativePrefix(workspaceRoot);
   const tracked = (await runGit(['ls-files', '-z'], workspaceRoot)).split('\0').filter(Boolean);
   const untracked = (await runGit(['ls-files', '--others', '--exclude-standard', '-z'], workspaceRoot))
     .split('\0')
     .filter(Boolean);
   const files = Array.from(new Set([...tracked, ...untracked]
     .map(normalizeRelativePath)
-    .filter((file) => !isManagedMetadataPath(file))));
+    .filter((file) => !isManagedMetadataPath(file, managedStoragePrefix))));
   return {
     files: files.slice(0, MAX_TRACKED_FILES),
     truncated: files.length > MAX_TRACKED_FILES,
@@ -472,6 +497,7 @@ async function listGitFiles(workspaceRoot: string): Promise<{ files: string[]; t
 }
 
 async function walkFilesystemFiles(workspaceRoot: string): Promise<{ files: string[]; truncated: boolean }> {
+  const managedStoragePrefix = resolveManagedStorageRelativePrefix(workspaceRoot);
   const files: string[] = [];
   let truncated = false;
 
@@ -492,6 +518,10 @@ async function walkFilesystemFiles(workspaceRoot: string): Promise<{ files: stri
         if (IGNORED_DIR_NAMES.has(entry.name)) {
           continue;
         }
+        const childRelative = normalizeRelativePath(path.relative(workspaceRoot, path.join(currentDir, entry.name)));
+        if (isManagedMetadataPath(childRelative, managedStoragePrefix)) {
+          continue;
+        }
         await walk(path.join(currentDir, entry.name));
         continue;
       }
@@ -501,7 +531,7 @@ async function walkFilesystemFiles(workspaceRoot: string): Promise<{ files: stri
       }
 
       const relativePath = normalizeRelativePath(path.relative(workspaceRoot, path.join(currentDir, entry.name)));
-      if (!isManagedMetadataPath(relativePath)) {
+      if (!isManagedMetadataPath(relativePath, managedStoragePrefix)) {
         files.push(relativePath);
       }
     }
@@ -656,6 +686,7 @@ function findNthSpace(value: string, count: number): number {
  */
 async function inspectGitWorkspaceState(workspaceRoot: string): Promise<GitWorkspaceState | undefined> {
   try {
+    const managedStoragePrefix = resolveManagedStorageRelativePrefix(workspaceRoot);
     const output = await runGit(['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], workspaceRoot);
     const chunks = output.split('\0');
     let branch: string | undefined;
@@ -687,12 +718,12 @@ async function inspectGitWorkspaceState(workspaceRoot: string): Promise<GitWorks
         continue;
       }
       if (chunk.startsWith('1 ')) {
-        hasUncommittedChanges = true;
         const xy = chunk.slice(2, 4);
         const pathStart = findNthSpace(chunk, 8);
         if (pathStart < 0) continue;
         const normalizedPath = normalizeRelativePath(chunk.slice(pathStart + 1));
-        if (normalizedPath && !isManagedMetadataPath(normalizedPath)) {
+        if (normalizedPath && !isManagedMetadataPath(normalizedPath, managedStoragePrefix)) {
+          hasUncommittedChanges = true;
           dirtyPaths.add(normalizedPath);
           candidates.push({
             status: xy,
@@ -704,13 +735,13 @@ async function inspectGitWorkspaceState(workspaceRoot: string): Promise<GitWorks
         continue;
       }
       if (chunk.startsWith('2 ')) {
-        hasUncommittedChanges = true;
         const xy = chunk.slice(2, 4);
         const pathStart = findNthSpace(chunk, 9);
         const destPath = pathStart >= 0 ? normalizeRelativePath(chunk.slice(pathStart + 1)) : '';
         const origPath = normalizeRelativePath(chunks[index + 1] ?? '');
         index += 1;
-        if (destPath && !isManagedMetadataPath(destPath)) {
+        if (destPath && !isManagedMetadataPath(destPath, managedStoragePrefix)) {
+          hasUncommittedChanges = true;
           dirtyPaths.add(destPath);
           candidates.push({
             status: xy,
@@ -719,18 +750,19 @@ async function inspectGitWorkspaceState(workspaceRoot: string): Promise<GitWorks
             unstaged: xy[1] !== '.',
           });
         }
-        if (origPath && !isManagedMetadataPath(origPath)) {
+        if (origPath && !isManagedMetadataPath(origPath, managedStoragePrefix)) {
+          hasUncommittedChanges = true;
           dirtyPaths.add(origPath);
         }
         continue;
       }
       if (chunk.startsWith('u ')) {
-        hasUncommittedChanges = true;
         const xy = chunk.slice(2, 4);
         const pathStart = findNthSpace(chunk, 10);
         if (pathStart < 0) continue;
         const normalizedPath = normalizeRelativePath(chunk.slice(pathStart + 1));
-        if (normalizedPath && !isManagedMetadataPath(normalizedPath)) {
+        if (normalizedPath && !isManagedMetadataPath(normalizedPath, managedStoragePrefix)) {
+          hasUncommittedChanges = true;
           dirtyPaths.add(normalizedPath);
           candidates.push({
             status: xy,
@@ -742,9 +774,9 @@ async function inspectGitWorkspaceState(workspaceRoot: string): Promise<GitWorks
         continue;
       }
       if (chunk.startsWith('? ')) {
-        hasUncommittedChanges = true;
         const normalizedPath = normalizeRelativePath(chunk.slice(2));
-        if (normalizedPath && !isManagedMetadataPath(normalizedPath)) {
+        if (normalizedPath && !isManagedMetadataPath(normalizedPath, managedStoragePrefix)) {
+          hasUncommittedChanges = true;
           dirtyPaths.add(normalizedPath);
           candidates.push({
             status: '??',
@@ -805,6 +837,7 @@ export async function readRepoOverviewInventory(
 }
 
 export async function collectWorkspaceDirtyPaths(workspaceRoot: string): Promise<string[]> {
+  const managedStoragePrefix = resolveManagedStorageRelativePrefix(workspaceRoot);
   const output = await runGit(['status', '--porcelain=v1', '-z', '--untracked-files=all'], workspaceRoot);
   const chunks = output.split('\0');
   const dirtyPaths = new Set<string>();
@@ -817,13 +850,13 @@ export async function collectWorkspaceDirtyPaths(workspaceRoot: string): Promise
 
     const status = chunk.slice(0, 2);
     const primaryPath = normalizeRelativePath(chunk.slice(3));
-    if (primaryPath && !isManagedMetadataPath(primaryPath)) {
+    if (primaryPath && !isManagedMetadataPath(primaryPath, managedStoragePrefix)) {
       dirtyPaths.add(primaryPath);
     }
 
     if (status.includes('R') || status.includes('C')) {
       const secondaryPath = normalizeRelativePath(chunks[index + 1] ?? '');
-      if (secondaryPath && !isManagedMetadataPath(secondaryPath)) {
+      if (secondaryPath && !isManagedMetadataPath(secondaryPath, managedStoragePrefix)) {
         dirtyPaths.add(secondaryPath);
       }
       index += 1;
@@ -1630,6 +1663,7 @@ async function collectChangedFiles(
   scope: 'unstaged' | 'staged' | 'all' | 'compare',
   baseRef?: string,
 ): Promise<ChangedFileCandidate[]> {
+  const managedStoragePrefix = resolveManagedStorageRelativePrefix(workspaceRoot);
   if (scope === 'compare') {
     const compareBase = baseRef?.trim() || 'HEAD~1';
     if (!compareBase || compareBase.startsWith('-') || /[\u0000-\u001f\s]/.test(compareBase)) {
@@ -1650,7 +1684,7 @@ async function collectChangedFiles(
       // Unlike status -z, diff -z lists a rename/copy source before its destination.
       if (status.startsWith('R') || status.startsWith('C')) candidatePath = chunks[index++];
       const normalizedPath = normalizeRelativePath(candidatePath);
-      if (!isManagedMetadataPath(normalizedPath)) candidates.push({ path: normalizedPath, status: resolveChangedStatus(status) });
+      if (!isManagedMetadataPath(normalizedPath, managedStoragePrefix)) candidates.push({ path: normalizedPath, status: resolveChangedStatus(status) });
     }
     return candidates;
   }
@@ -1663,7 +1697,7 @@ async function collectChangedFiles(
     if (!candidate) continue;
     // status -z has destination first, followed by a separate source field.
     if (candidate.status.includes('R') || candidate.status.includes('C')) index += 1;
-    if (!includesCandidate(candidate, scope) || isManagedMetadataPath(candidate.path)) {
+    if (!includesCandidate(candidate, scope) || isManagedMetadataPath(candidate.path, managedStoragePrefix)) {
       continue;
     }
     deduped.set(candidate.path, {
@@ -1680,6 +1714,7 @@ async function collectChangedLineStats(
   scope: 'unstaged' | 'staged' | 'all' | 'compare',
   baseRef?: string,
 ): Promise<ChangedLineStats> {
+  const managedStoragePrefix = resolveManagedStorageRelativePrefix(workspaceRoot);
   let output = '';
   if (scope === 'compare') {
     const compareBase = baseRef?.trim() || 'HEAD~1';
@@ -1705,7 +1740,7 @@ async function collectChangedLineStats(
     }
     const [, addedRaw, deletedRaw, filePathRaw] = match;
     const normalizedPath = normalizeRelativePath(filePathRaw.split(' -> ').pop() ?? filePathRaw);
-    if (isManagedMetadataPath(normalizedPath)) {
+    if (isManagedMetadataPath(normalizedPath, managedStoragePrefix)) {
       continue;
     }
     const added = addedRaw === '-' ? 0 : Number.parseInt(addedRaw, 10);
@@ -1760,10 +1795,11 @@ export async function analyzeChangedScopeFromSnapshot(
     throw new Error('changed_scope requires a git-backed workspace.');
   }
 
+  const managedStoragePrefix = resolveManagedStorageRelativePrefix(overview.workspaceRoot);
   const changedCandidates: ChangedFileCandidate[] = scope !== 'compare' && snapshot.gitStatusCandidates !== undefined
     ? Array.from(
         snapshot.gitStatusCandidates
-          .filter((candidate) => includesCandidate(candidate, scope) && !isManagedMetadataPath(candidate.path))
+          .filter((candidate) => includesCandidate(candidate, scope) && !isManagedMetadataPath(candidate.path, managedStoragePrefix))
           .reduce((deduped, candidate) => {
             deduped.set(candidate.path, {
               path: candidate.path,
