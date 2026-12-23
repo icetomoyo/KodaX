@@ -103,6 +103,7 @@ import {
   archivedEntryAnchor,
   artifactLedgerDedupKey,
   buildSessionData,
+  clonePlainValue,
   cloneSessionDataForRead,
   conversationIdentityFilterHash,
   countSessionLines,
@@ -1771,10 +1772,10 @@ export class FileSessionStorage implements KodaXSessionStorage {
     return matches[0]!;
   }
 
-  private static readonly MAX_ARCHIVED_SIDECAR_CACHE_ENTRIES = 6;
-  private static readonly MAX_ARCHIVED_SIDECAR_CACHE_BYTES = 24 * 1024 * 1024;
-  private static readonly MAX_SESSION_READ_CACHE_ENTRIES = 3;
-  private static readonly MAX_SESSION_READ_CACHE_BYTES = 32 * 1024 * 1024;
+  private static readonly MAX_ARCHIVED_SIDECAR_CACHE_ENTRIES = 2;
+  private static readonly MAX_ARCHIVED_SIDECAR_CACHE_BYTES = 16 * 1024 * 1024;
+  private static readonly MAX_SESSION_READ_CACHE_ENTRIES = 2;
+  private static readonly MAX_SESSION_READ_CACHE_BYTES = 20 * 1024 * 1024;
 
   private deleteArchivedSidecarCacheEntry(sidecarPath: string): void {
     const existing = this.archivedSidecarCache.get(sidecarPath);
@@ -1798,7 +1799,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     this.archivedSidecarCache.set(sidecarPath, {
       identity,
       strictVerified,
-      records,
+      records: records.map((record) => clonePlainValue(record)),
       approxBytes,
     });
     this.archivedSidecarCacheBytes += approxBytes;
@@ -1994,7 +1995,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
               this.archivedSidecarCache.delete(sidecarPath);
               this.archivedSidecarCache.set(sidecarPath, cached);
               for (const record of cached.records) {
-                entries.push(record);
+                entries.push(clonePlainValue(record));
               }
               continue;
             }
@@ -2682,6 +2683,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
             );
           }
         };
+    let writtenTempIdentity: StableFileIdentity | undefined;
     const write = async (): Promise<void> => {
       try {
         canonicalObserver?.beginTiming('tempWrite');
@@ -2706,6 +2708,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           const fsyncStartedAt = performance.now();
           try {
             await handle.sync();
+            writtenTempIdentity = stableFileIdentity(await handle.stat({ bigint: true }));
           } finally {
             canonicalObserver?.recordTiming('fsync', elapsedMs(fsyncStartedAt));
           }
@@ -2747,11 +2750,24 @@ export class FileSessionStorage implements KodaXSessionStorage {
     } else if (appendedContent === undefined) {
       await write();
     }
-    const syncedIdentity = appendCommit !== undefined
+    const postRenameIdentity = appendCommit !== undefined
       ? appendCommit.committedIdentity
       : await statStableFileIdentity(targetPath);
+    const matchesWrittenTemp = writtenTempIdentity === undefined
+      || (
+        postRenameIdentity !== null
+        && postRenameIdentity.dev === writtenTempIdentity.dev
+        && postRenameIdentity.ino === writtenTempIdentity.ino
+        && postRenameIdentity.size === writtenTempIdentity.size
+        && postRenameIdentity.mtimeNs === writtenTempIdentity.mtimeNs
+      );
+    const syncedIdentity = postRenameIdentity !== null && matchesWrittenTemp
+      ? postRenameIdentity
+      : null;
     if (syncedIdentity !== null) {
       this.syncedMainIdentities.set(id, { filePath: targetPath, identity: syncedIdentity });
+    } else {
+      this.syncedMainIdentities.delete(id);
     }
     try {
       await commitResumeIndexEntry(
@@ -3053,29 +3069,6 @@ export class FileSessionStorage implements KodaXSessionStorage {
         }
       }
     }
-    if (
-      !skippedArchiveRead
-      && existing !== null
-      && !this.isDraft(id)
-      && data.lineage === undefined
-      && existing.data.lineage !== undefined
-      && merged.lineage === existing.data.lineage
-      && hasSameSnapshotMetadata(existing.data, merged)
-    ) {
-      const fastNoopArchiveResult = archiveOldIslands(existing.data.lineage);
-      if (fastNoopArchiveResult.archivedEntries.length === 0) {
-        const candidatePersisted: SessionData = {
-          ...merged,
-          lineage: fastNoopArchiveResult.slimmedLineage,
-          lastMessageAt: latestSessionMessageAt(existing.data.lineage.entries, merged.lastMessageAt),
-        };
-        if (canSkipUnchangedSnapshot(existing, candidatePersisted, false)) {
-          reconciledLineage = existing.data.lineage;
-          archiveResult = fastNoopArchiveResult;
-          skippedArchiveRead = true;
-        }
-      }
-    }
     if (!skippedArchiveRead) {
       preArchiveSidecars = existing !== null
         ? await this.tryStatArchiveSidecarIdentities(id, existing.filePath, 'pre-archive read')
@@ -3239,7 +3232,12 @@ export class FileSessionStorage implements KodaXSessionStorage {
       this.cleanArchiveBoundaries.delete(id);
     }
     this.recordGoalStateCache(id, targetPath, postWriteIdentity ?? undefined, persisted);
-    if (postWriteIdentity !== null) {
+    const verifiedSynced = this.syncedMainIdentities.get(id);
+    const canCachePostWrite = postWriteIdentity !== null
+      && verifiedSynced !== undefined
+      && verifiedSynced.filePath === targetPath
+      && sameStableFileIdentity(postWriteIdentity, verifiedSynced.identity);
+    if (canCachePostWrite) {
       const persistedMessages = persisted.lineage
         ? getSessionMessagesFromLineage(persisted.lineage)
         : persisted.messages;
@@ -4239,7 +4237,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
   /** Read Session data without recovery writes or append-watermark mutation. */
   async peek(id: string): Promise<SessionData | null> {
     const resolved = await this.readSession(id, { migrate: false, allowReadCache: true });
-    return resolved ? cloneSessionDataForRead(resolved.data) : null;
+    return resolved ? resolved.data : null;
   }
 
   /** Runtime preflight projection. Actor snapshots are replaced only in canonical metadata. */
@@ -5307,6 +5305,39 @@ export class FileSessionStorage implements KodaXSessionStorage {
     }
   }
 
+  private async areProjectDirsStillCached(
+    expectedDirNames: readonly string[],
+    concurrency: number,
+  ): Promise<boolean> {
+    const recheckTop = await fs.readdir(this.sessionsDir, { withFileTypes: true });
+    const recheckDirs = recheckTop
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .map((entry) => entry.name)
+      .sort();
+    if (
+      recheckDirs.length !== expectedDirNames.length
+      || !recheckDirs.every((name, idx) => name === expectedDirNames[idx])
+    ) {
+      return false;
+    }
+    for (let offset = 0; offset < recheckDirs.length; offset += concurrency) {
+      const checks = await Promise.all(
+        recheckDirs.slice(offset, offset + concurrency).map(async (key) => {
+          const projectDir = this.projectDir(key);
+          const [active, archived] = await Promise.all([
+            this.readDirectoryCached(projectDir),
+            this.readDirectoryCached(path.join(projectDir, 'archived')),
+          ]);
+          return active.cacheHit && archived.cacheHit;
+        }),
+      );
+      if (!checks.every(Boolean)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private async readCachedSessionListEntry(
     filePath: string,
     archived: boolean,
@@ -5572,27 +5603,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           // A warm-witness miss means directories changed since the prior global
           // traversal; capture a fresh boundary and confirm directories stayed stable.
           locationBoundary = await this.beginSessionLocationTraversalAsync();
-          const recheckTop = await fs.readdir(this.sessionsDir, { withFileTypes: true });
-          const recheckDirs = recheckTop.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name).sort();
-          let recheckStable = recheckDirs.length === projectDirNames.length
-            && recheckDirs.every((name, idx) => name === projectDirNames[idx]);
-          if (recheckStable) {
-            for (let offset = 0; offset < recheckDirs.length; offset += LIST_DIRECTORY_CONCURRENCY) {
-              const checks = await Promise.all(recheckDirs.slice(offset, offset + LIST_DIRECTORY_CONCURRENCY).map(async (key) => {
-                const projectDir = this.projectDir(key);
-                const [active, archived] = await Promise.all([
-                  this.readDirectoryCached(projectDir),
-                  this.readDirectoryCached(path.join(projectDir, 'archived')),
-                ]);
-                return active.cacheHit && archived.cacheHit;
-              }));
-              if (!checks.every(Boolean)) {
-                recheckStable = false;
-                break;
-              }
-            }
-          }
-          if (!recheckStable) {
+          if (!(await this.areProjectDirsStillCached(projectDirNames, LIST_DIRECTORY_CONCURRENCY))) {
             locationTraversalComplete = false;
           }
         }

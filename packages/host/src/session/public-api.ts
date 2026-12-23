@@ -1836,18 +1836,28 @@ function watchSessionsWindows(
     return ids;
   }
 
-  async function addIdsAsync(target: Set<string>, dir: string): Promise<void> {
+  async function addIdsAsync(target: Set<string>, dir: string): Promise<boolean> {
     try {
       for (const f of await fsPromises.readdir(dir)) {
         const id = sessionIdFromFilename(f);
         if (id) target.add(id);
       }
-    } catch {
-      // unreadable dir — skip
+      return true;
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return true;
+      }
+      emitKodaXDiagnostic({
+        source: 'session.watch',
+        level: 'warn',
+        message: 'Skipping Windows session watch poll after directory read error.',
+        detail: { dir, error },
+      });
+      return false;
     }
   }
 
-  async function buildSnapshotAsync(): Promise<Set<string>> {
+  async function buildSnapshotAsync(): Promise<Set<string> | null> {
     const ids = new Set<string>();
     try {
       const entries = await fsPromises.readdir(sessionsDir, { withFileTypes: true });
@@ -1862,16 +1872,29 @@ function watchSessionsWindows(
       }
       const POLL_CONCURRENCY = 16;
       for (let i = 0; i < subdirs.length; i += POLL_CONCURRENCY) {
-        if (closed) return ids;
-        await Promise.all(subdirs.slice(i, i + POLL_CONCURRENCY).map(async (dir) => {
-          await addIdsAsync(ids, dir);
-          await addIdsAsync(ids, path.join(dir, 'archived'));
+        if (closed) return null;
+        const okList = await Promise.all(subdirs.slice(i, i + POLL_CONCURRENCY).map(async (dir) => {
+          const activeOk = await addIdsAsync(ids, dir);
+          const archivedOk = await addIdsAsync(ids, path.join(dir, 'archived'));
+          return activeOk && archivedOk;
         }));
+        if (!okList.every(Boolean)) {
+          return null;
+        }
       }
-    } catch {
-      // best-effort
+      return ids;
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return ids;
+      }
+      emitKodaXDiagnostic({
+        source: 'session.watch',
+        level: 'warn',
+        message: 'Retaining prior session watch snapshot after Windows root read error.',
+        detail: { sessionsDir, error },
+      });
+      return null;
     }
-    return ids;
   }
 
   // Build initial snapshot without emitting events.
@@ -1882,7 +1905,7 @@ function watchSessionsWindows(
     if (closed || polling) return;
     polling = true;
     void buildSnapshotAsync().then((current) => {
-      if (closed) return;
+      if (closed || current === null) return;
       for (const id of current) {
         if (!lastSnapshot.has(id)) cb({ kind: 'add', sessionId: id });
       }

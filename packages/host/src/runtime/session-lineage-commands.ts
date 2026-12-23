@@ -124,10 +124,25 @@ export function createSessionLineageCommands(deps: Pick<RuntimeSessionServiceDep
     async getSettingsVersioned(sessionId) {
       ensureOpen();
       await sessionViews.flush(sessionId);
-      const metadata = await admission.loadMetadataRequired(sessionId);
-      const workModeLocked = metadata.runtimeInfo?.workModeLocked !== false
-        ? true
-        : sessionHasWorkModeHistory(await admission.loadRequired(sessionId));
+      let workModeLocked: boolean;
+      try {
+        const metadata = await admission.loadMetadataRequired(sessionId);
+        workModeLocked = metadata.runtimeInfo?.workModeLocked !== false
+          ? true
+          : sessionHasWorkModeHistory(await admission.loadRequired(sessionId));
+      } catch (error: unknown) {
+        // Legacy headerless message-only JSONL sessions have no leading `_type: 'meta'` line;
+        // fall back to full load so valid legacy sessions remain readable while real corruption still throws.
+        if (
+          error instanceof hostInfrastructure.SessionReadError
+          && error.code === 'data_corrupt'
+          && error.message === 'Session metadata is missing'
+        ) {
+          workModeLocked = sessionHasWorkModeHistory(await admission.loadRequired(sessionId));
+        } else {
+          throw error;
+        }
+      }
       return {
         ...await settingsOwner.read(sessionId),
         workModeLocked,

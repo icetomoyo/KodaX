@@ -662,7 +662,7 @@ async function inspectGitWorkspaceState(workspaceRoot: string): Promise<GitWorks
     let head: string | undefined;
     let hasUncommittedChanges = false;
     const dirtyPaths = new Set<string>();
-    const candidates = new Map<string, ParsedPorcelainCandidate>();
+    const candidates: ParsedPorcelainCandidate[] = [];
 
     for (let index = 0; index < chunks.length; index += 1) {
       const chunk = chunks[index];
@@ -694,7 +694,7 @@ async function inspectGitWorkspaceState(workspaceRoot: string): Promise<GitWorks
         const normalizedPath = normalizeRelativePath(chunk.slice(pathStart + 1));
         if (normalizedPath && !isManagedMetadataPath(normalizedPath)) {
           dirtyPaths.add(normalizedPath);
-          candidates.set(normalizedPath, {
+          candidates.push({
             status: xy,
             path: normalizedPath,
             staged: xy[0] !== '.',
@@ -712,7 +712,7 @@ async function inspectGitWorkspaceState(workspaceRoot: string): Promise<GitWorks
         index += 1;
         if (destPath && !isManagedMetadataPath(destPath)) {
           dirtyPaths.add(destPath);
-          candidates.set(destPath, {
+          candidates.push({
             status: xy,
             path: destPath,
             staged: xy[0] !== '.',
@@ -732,7 +732,7 @@ async function inspectGitWorkspaceState(workspaceRoot: string): Promise<GitWorks
         const normalizedPath = normalizeRelativePath(chunk.slice(pathStart + 1));
         if (normalizedPath && !isManagedMetadataPath(normalizedPath)) {
           dirtyPaths.add(normalizedPath);
-          candidates.set(normalizedPath, {
+          candidates.push({
             status: xy,
             path: normalizedPath,
             staged: true,
@@ -746,7 +746,7 @@ async function inspectGitWorkspaceState(workspaceRoot: string): Promise<GitWorks
         const normalizedPath = normalizeRelativePath(chunk.slice(2));
         if (normalizedPath && !isManagedMetadataPath(normalizedPath)) {
           dirtyPaths.add(normalizedPath);
-          candidates.set(normalizedPath, {
+          candidates.push({
             status: '??',
             path: normalizedPath,
             staged: false,
@@ -763,7 +763,7 @@ async function inspectGitWorkspaceState(workspaceRoot: string): Promise<GitWorks
         hasUncommittedChanges,
       },
       dirtyPaths: Array.from(dirtyPaths).sort((left, right) => left.localeCompare(right)),
-      candidates: Array.from(candidates.values()),
+      candidates,
     };
   } catch (error) {
     // Callers treat an unknown Git state as changed, so no cached snapshot is reused.
@@ -1761,12 +1761,18 @@ export async function analyzeChangedScopeFromSnapshot(
   }
 
   const changedCandidates: ChangedFileCandidate[] = scope !== 'compare' && snapshot.gitStatusCandidates !== undefined
-    ? snapshot.gitStatusCandidates
-        .filter((candidate) => includesCandidate(candidate, scope) && !isManagedMetadataPath(candidate.path))
-        .map((candidate) => ({
-          path: candidate.path,
-          status: resolveChangedStatus(candidate.status),
-        }))
+    ? Array.from(
+        snapshot.gitStatusCandidates
+          .filter((candidate) => includesCandidate(candidate, scope) && !isManagedMetadataPath(candidate.path))
+          .reduce((deduped, candidate) => {
+            deduped.set(candidate.path, {
+              path: candidate.path,
+              status: resolveChangedStatus(candidate.status),
+            });
+            return deduped;
+          }, new Map<string, ChangedFileCandidate>())
+          .values(),
+      )
     : await collectChangedFiles(overview.workspaceRoot, scope, options.baseRef);
   const needsLineStats = scope === 'compare' || changedCandidates.some((candidate) => candidate.status !== 'untracked');
   const changedLineStats = needsLineStats

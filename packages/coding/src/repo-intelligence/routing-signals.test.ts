@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -168,6 +169,35 @@ describe('git-only routing signals', () => {
     } finally {
       opendirSpy.mockRestore();
       invalidateAutoFilesystemOverviewCache(dir);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves staged deletions when git rm --cached leaves the file untracked on disk', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kodax-git-rm-cached-'));
+    try {
+      const git = (args: string[]) => execFileSync('git', args, {
+        cwd: dir,
+        stdio: 'pipe',
+        windowsHide: true,
+      });
+      git(['init']);
+      git(['config', 'user.email', 'test@example.com']);
+      git(['config', 'user.name', 'Test User']);
+      await writeFile(path.join(dir, 'a.ts'), 'export const a = 1;\n', 'utf8');
+      git(['add', 'a.ts']);
+      git(['commit', '-m', 'init']);
+      git(['rm', '--cached', 'a.ts']);
+
+      const staged = await analyzeChangedScope({ executionCwd: dir, gitRoot: dir }, { scope: 'staged' });
+      expect(staged.totalChangedFiles).toBe(1);
+      expect(staged.files[0]).toMatchObject({ path: 'a.ts', status: 'deleted' });
+      expect(staged.deletedLineCount).toBe(1);
+
+      const unstaged = await analyzeChangedScope({ executionCwd: dir, gitRoot: dir }, { scope: 'unstaged' });
+      expect(unstaged.totalChangedFiles).toBe(1);
+      expect(unstaged.files[0]).toMatchObject({ path: 'a.ts', status: 'untracked' });
+    } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });

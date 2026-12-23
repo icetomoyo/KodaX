@@ -872,7 +872,7 @@ export function buildSessionData(
   };
 }
 
-function clonePlainValue<T>(value: T): T {
+export function clonePlainValue<T>(value: T): T {
   if (value === null || typeof value !== 'object') {
     return value;
   }

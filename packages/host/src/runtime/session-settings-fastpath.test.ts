@@ -136,6 +136,15 @@ describe('getSettingsVersioned metadata fast path', () => {
         code: 'session_not_admitted',
       });
 
+      // Legacy headerless message-only JSONL (no leading `_type: 'meta'` line) must fall back cleanly
+      await writeFile(
+        path.join(dir, 'legacy-headerless.jsonl'),
+        `${JSON.stringify({ role: 'user', content: 'old message without meta line' })}\n`,
+        'utf8',
+      );
+      const headerlessRes = await nonEnforced.getSettingsVersioned('legacy-headerless');
+      expect(headerlessRes.workModeLocked).toBe(true);
+
       // Verify transient data_changed on readActorMetadata is retried
       await manager.storage.save('retry-sess', {
         title: 'Retry',
@@ -185,6 +194,20 @@ describe('watchSessions unref behavior', () => {
       await writeFile(path.join(dir, 'added-sess.jsonl'), '{"_type":"meta","title":"T"}\n', 'utf8');
       await new Promise((resolve) => setTimeout(resolve, 1300));
       expect(events.some((e) => e.kind === 'add' && e.sessionId === 'added-sess')).toBe(true);
+
+      // Transient directory read errors on Windows must retain lastSnapshot and NOT emit false removals
+      if (process.platform === 'win32') {
+        const fsPromises = await import('node:fs/promises');
+        const readdirSpy = vi.spyOn(fsPromises.default, 'readdir').mockRejectedValue(
+          Object.assign(new Error('EBUSY: simulated transient lock'), { code: 'EBUSY' }),
+        );
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 1300));
+          expect(events.some((e) => e.kind === 'remove' && e.sessionId === 'added-sess')).toBe(false);
+        } finally {
+          readdirSpy.mockRestore();
+        }
+      }
     } finally {
       handle?.close();
       setIntervalSpy.mockRestore();

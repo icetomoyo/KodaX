@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -172,6 +172,163 @@ describe('FileSessionStorage StableFileIdentity read and sidecar caches', () => 
 
       // Strict readFullSnapshot MUST still detect the corrupt sidecar and NOT reuse non-strict cache
       await expect(storage.readFullSnapshot(sessionId)).rejects.toThrow();
+    } finally {
+      await rm(sessionsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('isolates archivedSidecarCache from in-place mutations on loadFullLineage()', async () => {
+    const sessionsDir = await mkdtemp(path.join(tmpdir(), 'kodax-sidecar-isolation-'));
+    try {
+      const storage = new FileSessionStorage({ sessionsDir });
+      const sessionId = 'sidecar-iso-1';
+      await seedCompactedSession(storage, sessionsDir, sessionId);
+
+      // Warm sidecar cache and read full lineage
+      const first = await storage.loadFullLineage(sessionId);
+      expect(first).not.toBeNull();
+      const firstArchivedMsg = first!.entries.find(
+        (entry) => entry.type === 'message' && typeof entry.message.content === 'string' && entry.message.content.startsWith('old user 0'),
+      );
+      expect(firstArchivedMsg).toBeDefined();
+      if (firstArchivedMsg?.type === 'message') {
+        firstArchivedMsg.message.content = 'MUTATED ARCHIVED ENTRY';
+      }
+
+      // Second read from same storage instance must NOT see the mutation
+      const second = await storage.loadFullLineage(sessionId);
+      const secondArchivedMsg = second?.entries.find(
+        (entry) => entry.type === 'message' && entry.id === firstArchivedMsg?.id,
+      );
+      expect(secondArchivedMsg?.type === 'message' && secondArchivedMsg.message.content).toBe('old user 0');
+    } finally {
+      await rm(sessionsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('drops post-write sessionReadCache instead of binding stale data when external writer replaces file before post-write stat', async () => {
+    const sessionsDir = await mkdtemp(path.join(tmpdir(), 'kodax-postwrite-race-'));
+    try {
+      const storage = new FileSessionStorage({ sessionsDir });
+      const sessionId = 'race-postwrite-1';
+      await storage.save(sessionId, {
+        title: 'Title A',
+        gitRoot: sessionsDir,
+        messages: [{ role: 'user', content: 'seed' }],
+      });
+      const mainPath = await findSessionFile(sessionsDir, `${sessionId}.jsonl`);
+      expect(mainPath).toBeDefined();
+
+      // Prepare an external replacement file representing another writer committing Title B
+      const siblingDir = await mkdtemp(path.join(tmpdir(), 'kodax-postwrite-sibling-'));
+      let replacementBytes: string;
+      try {
+        const other = new FileSessionStorage({ sessionsDir: siblingDir });
+        await other.save(sessionId, {
+          title: 'External Title B',
+          gitRoot: sessionsDir,
+          messages: [
+            { role: 'user', content: 'seed' },
+            { role: 'user', content: 'from external writer B' },
+          ],
+        });
+        const otherMain = await findSessionFile(siblingDir, `${sessionId}.jsonl`);
+        replacementBytes = await readFile(otherMain!, 'utf8');
+      } finally {
+        await rm(siblingDir, { recursive: true, force: true });
+      }
+
+      // Inject replacement right when post-write statStableFileIdentity(targetPath) runs after writeSessionInternal commits
+      const fsPromises = await import('node:fs/promises');
+      const origStat = fsPromises.default.stat.bind(fsPromises.default);
+      let injected = false;
+      const origRename = fsPromises.default.rename.bind(fsPromises.default);
+      let sawCommitRename = false;
+      const renameSpy = vi.spyOn(fsPromises.default, 'rename').mockImplementation(async (from, to) => {
+        const res = await origRename(from, to);
+        if (String(to) === mainPath) {
+          sawCommitRename = true;
+        }
+        return res;
+      });
+      const statSpy = vi.spyOn(fsPromises.default, 'stat').mockImplementation((async (...args: Parameters<typeof origStat>) => {
+        if (sawCommitRename && !injected && String(args[0]) === mainPath) {
+          injected = true;
+          const tmp = `${mainPath}.external-b.tmp`;
+          await writeFile(tmp, replacementBytes, 'utf8');
+          await origRename(tmp, mainPath!);
+        }
+        return origStat(...args);
+      }) as typeof origStat);
+
+      try {
+        await storage.save(sessionId, {
+          title: 'Title A Updated',
+          gitRoot: sessionsDir,
+          messages: [{ role: 'user', content: 'from writer A' }],
+        });
+      } finally {
+        renameSpy.mockRestore();
+        statSpy.mockRestore();
+      }
+
+      expect(injected).toBe(true);
+      // Subsequent load MUST observe External Title B, NOT stale Writer A bound to B's identity!
+      const loaded = await storage.load(sessionId);
+      expect(loaded?.title).toBe('External Title B');
+      expect(loaded?.messages.at(-1)?.content).toBe('from external writer B');
+    } finally {
+      await rm(sessionsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not skip archive reconciliation on an unchanged save when main contains a compacted placeholder that sidecar can heal', async () => {
+    const sessionsDir = await mkdtemp(path.join(tmpdir(), 'kodax-placeholder-heal-'));
+    try {
+      const storage = new FileSessionStorage({ sessionsDir });
+      const sessionId = 'placeholder-heal-1';
+      const initialLineage = createSessionLineage([
+        { role: 'user', content: '[compacted]' },
+        { role: 'assistant', content: 'kept answer' },
+      ]);
+      const placeholderEntry = initialLineage.entries[0]!;
+      await storage.save(sessionId, {
+        title: 'Heal Test',
+        gitRoot: sessionsDir,
+        messages: [
+          { role: 'user', content: '[compacted]' },
+          { role: 'assistant', content: 'kept answer' },
+        ],
+        lineage: initialLineage,
+      });
+
+      const mainPath = await findSessionFile(sessionsDir, `${sessionId}.jsonl`);
+      expect(mainPath).toBeDefined();
+      const islandsPath = mainPath!.replace(/\.jsonl$/, '.islands.jsonl');
+      // Externally supply the exact original entry in `.islands.jsonl`
+      await writeFile(
+        islandsPath,
+        `${JSON.stringify({
+          _type: 'archived_entry',
+          archiveBatchId: 'batch-heal-1',
+          entry: {
+            ...placeholderEntry,
+            message: { role: 'user', content: 'restored exact message from archive' },
+          },
+        })}\n`,
+        'utf8',
+      );
+
+      // An unchanged-content save MUST still reconcile placeholders against `.islands.jsonl`
+      const before = await storage.load(sessionId);
+      expect(before?.messages[0]?.content).toBe('[compacted]');
+      await storage.saveHostOwnedSnapshot(sessionId, {
+        ...before!,
+        lineage: undefined,
+      });
+
+      const healed = await new FileSessionStorage({ sessionsDir }).load(sessionId);
+      expect(healed?.messages[0]?.content).toBe('restored exact message from archive');
     } finally {
       await rm(sessionsDir, { recursive: true, force: true });
     }
