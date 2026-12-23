@@ -239,7 +239,7 @@ describe('ArgumentCompleter', () => {
         expect(completions.every(c => c.display.startsWith('minimax-coding/'))).toBe(true);
 
         const modelNames = completions.map(c => c.display.replace('minimax-coding/', ''));
-        expect(modelNames).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M4']);
+        expect(modelNames).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M4', 'DeepSeek-Flash']);
       });
 
       it('should keep catalog order with the provider default first, not sort by name length', async () => {
