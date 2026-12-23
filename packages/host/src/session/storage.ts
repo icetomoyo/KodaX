@@ -67,6 +67,7 @@ import {
   type PersistedSessionLocationHint,
   persistStableFileIdentity,
   prepareStableSessionReadBoundary,
+  collectSessionWriterTopologyAsync,
   readSessionLocationHint,
   readStableSessionBundleAtPath,
   readStableSessionBundleBoundaryAtPath,
@@ -566,6 +567,28 @@ export class FileSessionStorage implements KodaXSessionStorage {
     readonly entry: CachedSessionListEntry | null;
   }>();
   private readonly listInFlight = new Map<string, Promise<readonly SessionListResultEntry[]>>();
+  private lastGlobalLocationTraversalWitness: {
+    readonly root: StableFileIdentity;
+    readonly epoch: string | null;
+    readonly projectDirNames: readonly string[];
+    readonly topLevelSessionNamesDigest: string;
+  } | undefined;
+  /** Bounded StableFileIdentity-validated cache for parsed `.islands.jsonl` / `.archive.jsonl` sidecars. */
+  private readonly archivedSidecarCache = new Map<string, {
+    readonly identity: StableFileIdentity;
+    readonly strictVerified: boolean;
+    readonly records: readonly ArchivedLineageRecord[];
+    readonly approxBytes: number;
+  }>();
+  private archivedSidecarCacheBytes = 0;
+  /** Bounded StableFileIdentity-validated cache for parsed main `.jsonl` snapshots. */
+  private readonly sessionReadCache = new Map<string, {
+    readonly identity: StableFileIdentity;
+    readonly strictVerified: boolean;
+    readonly resolved: ResolvedSessionSnapshot;
+    readonly approxBytes: number;
+  }>();
+  private sessionReadCacheBytes = 0;
 
   /**
    * v0.7.46 — optional explicit project cwd for in-process embedders
@@ -736,6 +759,170 @@ export class FileSessionStorage implements KodaXSessionStorage {
           }
         : { kind: 'ambiguous', filePaths: known });
     }
+  }
+
+  /** @internal Start an authoritative all-project locator traversal asynchronously without blocking the event loop. */
+  async beginSessionLocationTraversalAsync(): Promise<SessionLocationTraversalBoundary> {
+    let locationIndexReady = true;
+    try {
+      await fs.mkdir(path.join(this.sessionsDir, SESSION_LOCATION_INDEX_DIR), {
+        recursive: true,
+      });
+    } catch (error: unknown) {
+      locationIndexReady = false;
+      reportStorageDiagnostic(
+        'warn',
+        'Unable to prepare the durable Session location index.',
+        error,
+      );
+    }
+    const writerBefore = locationIndexReady
+      ? await collectSessionWriterTopologyAsync(this.sessionsDir)
+      : undefined;
+    return {
+      topologyBefore: locationIndexReady
+        ? this.readSessionTopologyIdentitySync('', 'global')
+        : undefined,
+      writerTopologyDigestBefore: writerBefore?.digest,
+      topologyMutationBefore: !locationIndexReady || fsSync.existsSync(
+        sessionLocationTopologyLockPath(this.sessionsDir),
+      ),
+    };
+  }
+
+  /**
+   * @internal Commit locator hints asynchronously using batched writer-queue
+   * identities collected in `collectSessionWriterTopologyAsync`, avoiding O(N)
+   * synchronous `statSync`/`readFileSync` loops when historical empty
+   * `.lock.queue` directories exist.
+   */
+  async completeSessionLocationTraversalAsync(
+    boundary: SessionLocationTraversalBoundary,
+    filePaths: readonly string[],
+    traversalComplete: boolean,
+  ): Promise<boolean> {
+    const writerAfter = await collectSessionWriterTopologyAsync(this.sessionsDir);
+    const topologyAfterTraversal = this.readSessionTopologyIdentitySync('', 'global');
+    const stableTraversal = traversalComplete
+      && !boundary.topologyMutationBefore
+      && !fsSync.existsSync(sessionLocationTopologyLockPath(this.sessionsDir))
+      && boundary.topologyBefore !== undefined
+      && boundary.writerTopologyDigestBefore !== undefined
+      && topologyAfterTraversal !== undefined
+      && writerAfter !== undefined
+      && sameSessionTopologyIdentity(boundary.topologyBefore, topologyAfterTraversal)
+      && boundary.writerTopologyDigestBefore === writerAfter.digest;
+    if (!stableTraversal) {
+      this.indexSessionLocations(filePaths, false);
+      return false;
+    }
+
+    const pathsById = new Map<string, string[]>();
+    for (const filePath of filePaths) {
+      const id = path.basename(filePath, '.jsonl');
+      const paths = pathsById.get(id) ?? [];
+      paths.push(filePath);
+      pathsById.set(id, paths);
+    }
+
+    const emptySessionTopology: SessionTopologyIdentity = {
+      root: topologyAfterTraversal.root,
+      epoch: topologyAfterTraversal.epoch,
+      writerScope: 'session',
+      writerIdentity: null,
+      activeWriterIdentity: null,
+    };
+
+    const topologyById = new Map<string, SessionTopologyIdentity>();
+    let probedActiveLock = false;
+    if (writerAfter.queueIdentities.size > 0 || writerAfter.activeLockNames.size > 0) {
+      const idsWithActiveLock: Array<{ readonly id: string; readonly queueIdentity: StableFileIdentity | null }> = [];
+      let processed = 0;
+      for (const id of pathsById.keys()) {
+        const key = createHash('sha256').update(id, 'utf8').digest('hex');
+        const queueIdentity = writerAfter.queueIdentities.get(`${key}.lock.queue`) ?? null;
+        const hasActiveLock = writerAfter.activeLockNames.has(`${key}.lock`);
+        if (hasActiveLock) {
+          idsWithActiveLock.push({ id, queueIdentity });
+        } else if (queueIdentity === null) {
+          topologyById.set(id, emptySessionTopology);
+        } else {
+          topologyById.set(id, {
+            root: topologyAfterTraversal.root,
+            epoch: topologyAfterTraversal.epoch,
+            writerScope: 'session',
+            writerIdentity: queueIdentity,
+            activeWriterIdentity: null,
+          });
+        }
+        processed += 1;
+        if (processed % 512 === 0) {
+          await yieldStorageEventLoop();
+        }
+      }
+
+      if (idsWithActiveLock.length > 0) {
+        probedActiveLock = true;
+        const ACTIVE_LOCK_CONCURRENCY = 32;
+        for (let offset = 0; offset < idsWithActiveLock.length; offset += ACTIVE_LOCK_CONCURRENCY) {
+          const slice = idsWithActiveLock.slice(offset, offset + ACTIVE_LOCK_CONCURRENCY);
+          const results = await Promise.all(slice.map(async ({ id, queueIdentity }) => {
+            try {
+              const activeWriterIdentity = await statStableFileIdentity(
+                sessionWriteLockPath(this.sessionsDir, id),
+              );
+              return { id, queueIdentity, activeWriterIdentity, ok: true as const };
+            } catch {
+              return { id, queueIdentity, activeWriterIdentity: null, ok: false as const };
+            }
+          }));
+          for (const item of results) {
+            if (!item.ok) {
+              this.indexSessionLocations(filePaths, false);
+              return false;
+            }
+            topologyById.set(item.id, {
+              root: topologyAfterTraversal.root,
+              epoch: topologyAfterTraversal.epoch,
+              writerScope: 'session',
+              writerIdentity: item.queueIdentity,
+              activeWriterIdentity: item.activeWriterIdentity,
+            });
+          }
+          if (offset + ACTIVE_LOCK_CONCURRENCY < idsWithActiveLock.length) {
+            await yieldStorageEventLoop();
+          }
+        }
+      }
+    }
+
+    const topologyAfterWitnesses = this.readSessionTopologyIdentitySync('', 'global');
+    const writerDigestAfterWitnesses = probedActiveLock
+      ? (await collectSessionWriterTopologyAsync(this.sessionsDir))?.digest
+      : writerAfter.digest;
+    const stableWitnessCollection = topologyAfterWitnesses !== undefined
+      && writerDigestAfterWitnesses === writerAfter.digest
+      && !fsSync.existsSync(sessionLocationTopologyLockPath(this.sessionsDir))
+      && sameSessionTopologyIdentity(topologyAfterTraversal, topologyAfterWitnesses);
+    if (!stableWitnessCollection) {
+      this.indexSessionLocations(filePaths, false);
+      return false;
+    }
+
+    const hasAnyLocks = writerAfter.queueIdentities.size > 0 || writerAfter.activeLockNames.size > 0;
+    for (const [id, paths] of pathsById) {
+      const unique = paths.length === 1 ? paths : [...new Set(paths)].sort();
+      const topology = hasAnyLocks ? topologyById.get(id)! : emptySessionTopology;
+      this.sessionLocations.set(id, unique.length === 1
+        ? {
+            kind: 'located',
+            filePath: unique[0]!,
+            globallyVerified: true,
+            topologyIdentity: topology,
+          }
+        : { kind: 'ambiguous', filePaths: unique });
+    }
+    return true;
   }
 
   /** @internal Start an authoritative all-project locator traversal. */
@@ -1584,28 +1771,153 @@ export class FileSessionStorage implements KodaXSessionStorage {
     return matches[0]!;
   }
 
+  private static readonly MAX_ARCHIVED_SIDECAR_CACHE_ENTRIES = 6;
+  private static readonly MAX_ARCHIVED_SIDECAR_CACHE_BYTES = 24 * 1024 * 1024;
+  private static readonly MAX_SESSION_READ_CACHE_ENTRIES = 3;
+  private static readonly MAX_SESSION_READ_CACHE_BYTES = 32 * 1024 * 1024;
+
+  private deleteArchivedSidecarCacheEntry(sidecarPath: string): void {
+    const existing = this.archivedSidecarCache.get(sidecarPath);
+    if (existing !== undefined) {
+      this.archivedSidecarCacheBytes = Math.max(0, this.archivedSidecarCacheBytes - existing.approxBytes);
+      this.archivedSidecarCache.delete(sidecarPath);
+    }
+  }
+
+  private setArchivedSidecarCacheEntry(
+    sidecarPath: string,
+    identity: StableFileIdentity,
+    strictVerified: boolean,
+    records: readonly ArchivedLineageRecord[],
+    approxBytes: number,
+  ): void {
+    this.deleteArchivedSidecarCacheEntry(sidecarPath);
+    if (approxBytes > FileSessionStorage.MAX_ARCHIVED_SIDECAR_CACHE_BYTES) {
+      return;
+    }
+    this.archivedSidecarCache.set(sidecarPath, {
+      identity,
+      strictVerified,
+      records,
+      approxBytes,
+    });
+    this.archivedSidecarCacheBytes += approxBytes;
+    while (
+      this.archivedSidecarCache.size > FileSessionStorage.MAX_ARCHIVED_SIDECAR_CACHE_ENTRIES
+      || this.archivedSidecarCacheBytes > FileSessionStorage.MAX_ARCHIVED_SIDECAR_CACHE_BYTES
+    ) {
+      const oldest = this.archivedSidecarCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.deleteArchivedSidecarCacheEntry(oldest);
+    }
+  }
+
+  private deleteSessionReadCacheEntry(filePath: string): void {
+    const existing = this.sessionReadCache.get(filePath);
+    if (existing !== undefined) {
+      this.sessionReadCacheBytes = Math.max(0, this.sessionReadCacheBytes - existing.approxBytes);
+      this.sessionReadCache.delete(filePath);
+    }
+  }
+
+  private invalidateSessionCachesForId(id: string): void {
+    for (const filePath of [...this.sessionReadCache.keys()]) {
+      if (path.basename(filePath, '.jsonl') === id) {
+        this.deleteSessionReadCacheEntry(filePath);
+      }
+    }
+    for (const sidecarPath of [...this.archivedSidecarCache.keys()]) {
+      if (
+        path.basename(sidecarPath) === `${id}.islands.jsonl`
+        || path.basename(sidecarPath) === `${id}.archive.jsonl`
+      ) {
+        this.deleteArchivedSidecarCacheEntry(sidecarPath);
+      }
+    }
+  }
+
+  private setSessionReadCacheEntry(
+    filePath: string,
+    identity: StableFileIdentity,
+    strictVerified: boolean,
+    resolved: ResolvedSessionSnapshot,
+  ): void {
+    this.deleteSessionReadCacheEntry(filePath);
+    const approxBytes = Number(identity.size);
+    if (!Number.isFinite(approxBytes) || approxBytes > FileSessionStorage.MAX_SESSION_READ_CACHE_BYTES) {
+      return;
+    }
+    const stored: ResolvedSessionSnapshot = {
+      ...resolved,
+      mainIdentity: identity,
+      data: cloneSessionDataForRead(resolved.data),
+    };
+    this.sessionReadCache.set(filePath, {
+      identity,
+      strictVerified,
+      resolved: stored,
+      approxBytes,
+    });
+    this.sessionReadCacheBytes += approxBytes;
+    while (
+      this.sessionReadCache.size > FileSessionStorage.MAX_SESSION_READ_CACHE_ENTRIES
+      || this.sessionReadCacheBytes > FileSessionStorage.MAX_SESSION_READ_CACHE_BYTES
+    ) {
+      const oldest = this.sessionReadCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.deleteSessionReadCacheEntry(oldest);
+    }
+  }
+
   private async readSession(
     id: string,
-    options: { readonly migrate?: boolean; readonly strict?: boolean } = {},
+    options: { readonly migrate?: boolean; readonly strict?: boolean; readonly allowReadCache?: boolean } = {},
   ): Promise<ResolvedSessionSnapshot | null> {
     const draft = this.drafts.get(id);
     if (draft) return { data: cloneSessionDataForRead(draft), filePath: this.writeFilePath(id, draft),
       activeMessageCount: draft.messages.length };
-    const filePath = await this.resolveSessionLocation(id, options.strict === true);
+    const strict = options.strict === true;
+    const allowReadCache = options.allowReadCache === true;
+    const filePath = await this.resolveSessionLocation(id, strict);
     if (!filePath) {
       return null;
     }
-    const topologyIdentity = options.strict === true
+    const topologyIdentity = strict
       ? this.verifiedLocationTopology(id)
       : undefined;
+    const cached = allowReadCache ? this.sessionReadCache.get(filePath) : undefined;
+    if (cached !== undefined && (!strict || cached.strictVerified)) {
+      const currentIdentity = await statStableFileIdentity(filePath);
+      if (currentIdentity !== null && sameStableFileIdentity(currentIdentity, cached.identity)) {
+        if (strict) {
+          this.assertLocationTopologyUnchanged(id, topologyIdentity);
+        }
+        // Touch LRU order and always return an isolated copy so callers cannot mutate the cache.
+        this.sessionReadCache.delete(filePath);
+        this.sessionReadCache.set(filePath, cached);
+        const resolved = cached.resolved;
+        if (resolved.createdAt !== undefined) this.createdAts.set(id, resolved.createdAt);
+        if (resolved.lineageIdentityFilterHash === undefined) {
+          this.lineageIdentityFilterHashes.delete(id);
+        } else {
+          this.lineageIdentityFilterHashes.set(id, resolved.lineageIdentityFilterHash);
+        }
+        return {
+          ...resolved,
+          data: cloneSessionDataForRead(resolved.data),
+        };
+      }
+      this.deleteSessionReadCacheEntry(filePath);
+    }
     const snapshot = await readPersistedSessionFile(
       filePath,
-      options.strict === true,
+      strict,
     );
     if (!snapshot) {
+      this.deleteSessionReadCacheEntry(filePath);
       return null;
     }
-    if (options.strict === true) {
+    if (strict) {
       this.assertLocationTopologyUnchanged(id, topologyIdentity);
     }
 
@@ -1617,6 +1929,13 @@ export class FileSessionStorage implements KodaXSessionStorage {
     } else {
       this.lineageIdentityFilterHashes.set(id, resolved.lineageIdentityFilterHash);
     }
+    if (
+      resolved.mainIdentity !== undefined
+      && resolved.fileChangedDuringRead !== true
+      && snapshot.malformedCount === 0
+    ) {
+      this.setSessionReadCacheEntry(filePath, resolved.mainIdentity, strict, resolved);
+    }
     return resolved;
   }
 
@@ -1625,6 +1944,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     sessionPath?: string,
     strict = false,
     contentOverrides?: ReadonlyMap<string, string | null>,
+    preStattedSidecars?: ArchiveSidecarIdentities | null,
   ): Promise<ArchivedLineageRecord[]> {
     const located = sessionPath ?? await this.resolveSessionLocation(id);
     if (!located) return [];
@@ -1637,18 +1957,61 @@ export class FileSessionStorage implements KodaXSessionStorage {
     for (let streamId = 0; streamId < paths.length; streamId += 1) {
       const sidecarPath = paths[streamId]!;
       let content: string;
+      let cacheBeforeIdentity: StableFileIdentity | undefined;
+      // Strict archive validation (full rewrite / strict snapshot) always reads
+      // fresh bytes from disk so concurrent sidecar mutations are caught by the
+      // caller's before/after sidecar witness.
+      const useCache = !strict && !contentOverrides?.has(sidecarPath) && preStattedSidecars !== null;
       if (contentOverrides?.has(sidecarPath)) {
         const contentOverride = contentOverrides.get(sidecarPath);
         if (contentOverride === null || contentOverride === undefined) continue;
         content = contentOverride;
       } else {
+        if (useCache) {
+          if (preStattedSidecars !== undefined) {
+            const statted = preStattedSidecars[streamId];
+            if (statted === null) {
+              this.deleteArchivedSidecarCacheEntry(sidecarPath);
+              continue;
+            }
+            cacheBeforeIdentity = statted;
+          } else {
+            try {
+              const stats = await fs.stat(sidecarPath, { bigint: true });
+              cacheBeforeIdentity = stableFileIdentity(stats);
+            } catch (error: unknown) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                this.deleteArchivedSidecarCacheEntry(sidecarPath);
+                continue;
+              }
+              // Transient stat failure (e.g. EBUSY) skips cache lookup without aborting readFile.
+              cacheBeforeIdentity = undefined;
+            }
+          }
+          if (cacheBeforeIdentity !== undefined) {
+            const cached = this.archivedSidecarCache.get(sidecarPath);
+            if (cached !== undefined && sameStableFileIdentity(cached.identity, cacheBeforeIdentity)) {
+              this.archivedSidecarCache.delete(sidecarPath);
+              this.archivedSidecarCache.set(sidecarPath, cached);
+              for (const record of cached.records) {
+                entries.push(record);
+              }
+              continue;
+            }
+          }
+        }
         try {
           content = await fs.readFile(sidecarPath, 'utf-8');
         } catch (error: unknown) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            this.deleteArchivedSidecarCacheEntry(sidecarPath);
+            continue;
+          }
           throw error;
         }
       }
+      const streamEntries: ArchivedLineageRecord[] = [];
+      let hadNonStrictSkip = false;
       const lines = content.split(/\r?\n/);
       let lastRecordIndex = -1;
       for (let index = lines.length - 1; index >= 0; index -= 1) {
@@ -1664,7 +2027,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
           const parsed: unknown = JSON.parse(line);
           if (isPersistedArchivedEntryLine(parsed)) {
             const record = parsed as PersistedArchivedEntryCore & Record<string, unknown>;
-            entries.push({
+            streamEntries.push({
               ...parsed,
               previousEntryId: archivedEntryAnchor(record.previousEntryId),
               nextEntryId: archivedEntryAnchor(record.nextEntryId),
@@ -1677,6 +2040,8 @@ export class FileSessionStorage implements KodaXSessionStorage {
               'version_incompatible',
               `Unsupported island sidecar record at ${path.basename(sidecarPath)}:${index + 1}`,
             );
+          } else {
+            hadNonStrictSkip = true;
           }
         } catch (error: unknown) {
           if (error instanceof SessionReadError) throw error;
@@ -1686,6 +2051,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
               `Malformed island sidecar record at ${path.basename(sidecarPath)}:${index + 1}`,
             );
           }
+          hadNonStrictSkip = true;
           // A crash can leave one partial tail record. Earlier flushed records
           // and the main session remain authoritative and readable.
           reportStorageDiagnostic(
@@ -1696,6 +2062,23 @@ export class FileSessionStorage implements KodaXSessionStorage {
             error,
           );
         }
+      }
+      for (const record of streamEntries) {
+        entries.push(record);
+      }
+      if (
+        useCache
+        && cacheBeforeIdentity !== undefined
+        && !hadNonStrictSkip
+        && BigInt(Buffer.byteLength(content, 'utf8')) === cacheBeforeIdentity.size
+      ) {
+        this.setArchivedSidecarCacheEntry(
+          sidecarPath,
+          cacheBeforeIdentity,
+          false,
+          streamEntries,
+          Number(cacheBeforeIdentity.size),
+        );
       }
     }
     return entries;
@@ -1755,6 +2138,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       await handle.sync();
     } finally {
       await handle.close();
+      this.deleteArchivedSidecarCacheEntry(archivePath);
     }
   }
 
@@ -2669,11 +3053,40 @@ export class FileSessionStorage implements KodaXSessionStorage {
         }
       }
     }
+    if (
+      !skippedArchiveRead
+      && existing !== null
+      && !this.isDraft(id)
+      && data.lineage === undefined
+      && existing.data.lineage !== undefined
+      && merged.lineage === existing.data.lineage
+      && hasSameSnapshotMetadata(existing.data, merged)
+    ) {
+      const fastNoopArchiveResult = archiveOldIslands(existing.data.lineage);
+      if (fastNoopArchiveResult.archivedEntries.length === 0) {
+        const candidatePersisted: SessionData = {
+          ...merged,
+          lineage: fastNoopArchiveResult.slimmedLineage,
+          lastMessageAt: latestSessionMessageAt(existing.data.lineage.entries, merged.lastMessageAt),
+        };
+        if (canSkipUnchangedSnapshot(existing, candidatePersisted, false)) {
+          reconciledLineage = existing.data.lineage;
+          archiveResult = fastNoopArchiveResult;
+          skippedArchiveRead = true;
+        }
+      }
+    }
     if (!skippedArchiveRead) {
       preArchiveSidecars = existing !== null
         ? await this.tryStatArchiveSidecarIdentities(id, existing.filePath, 'pre-archive read')
         : undefined;
-      const archivedRecords = await this.readArchivedEntries(id, existing?.filePath);
+      const archivedRecords = await this.readArchivedEntries(
+        id,
+        existing?.filePath,
+        false,
+        undefined,
+        existing !== null ? (preArchiveSidecars ?? null) : undefined,
+      );
       reconciledLineage = reconcileCompactionLineage(
         merged.lineage!,
         existing?.data.lineage,
@@ -2826,6 +3239,31 @@ export class FileSessionStorage implements KodaXSessionStorage {
       this.cleanArchiveBoundaries.delete(id);
     }
     this.recordGoalStateCache(id, targetPath, postWriteIdentity ?? undefined, persisted);
+    if (postWriteIdentity !== null) {
+      const persistedMessages = persisted.lineage
+        ? getSessionMessagesFromLineage(persisted.lineage)
+        : persisted.messages;
+      this.setSessionReadCacheEntry(targetPath, postWriteIdentity, false, {
+        createdAt: existing?.createdAt ?? this.createdAts.get(id),
+        filePath: targetPath,
+        ...(appendedInPlace && existing?.hasUiHistoryUpdate ? { hasUiHistoryUpdate: true as const } : {}),
+        ...(appendedInPlace && existing?.hasFullUiHistoryUpdate ? { hasFullUiHistoryUpdate: true as const } : {}),
+        ...(preservedUiHistoryAppendBytes !== undefined
+          ? { uiHistoryAppendBytes: preservedUiHistoryAppendBytes }
+          : {}),
+        mainIdentity: postWriteIdentity,
+        activeMessageCount: persistedMessages.length,
+        ...(this.lineageIdentityFilterHashes.get(id) !== undefined
+          ? { lineageIdentityFilterHash: this.lineageIdentityFilterHashes.get(id) }
+          : {}),
+        data: {
+          ...persisted,
+          messages: persistedMessages,
+        },
+      });
+    } else {
+      this.deleteSessionReadCacheEntry(targetPath);
+    }
     // The caller continues with the unslimmed lineage. Keep its count as the
     // append watermark even though storage moved old entries to the sidecar.
     this.syncAppendState(
@@ -3800,7 +4238,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
 
   /** Read Session data without recovery writes or append-watermark mutation. */
   async peek(id: string): Promise<SessionData | null> {
-    const resolved = await this.readSession(id, { migrate: false });
+    const resolved = await this.readSession(id, { migrate: false, allowReadCache: true });
     return resolved ? cloneSessionDataForRead(resolved.data) : null;
   }
 
@@ -3845,9 +4283,10 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const witness = async (directory: string): Promise<void> => {
       directories.set(directory, await statStableFileIdentity(directory));
     };
-    const boundary = {
+    const writerBefore = await collectSessionWriterTopologyAsync(this.sessionsDir);
+    const boundary: SessionLocationTraversalBoundary = {
       topologyBefore: this.readSessionTopologyIdentitySync('', 'global'),
-      writerTopologyDigestBefore: sessionWriterTopologyDigestSync(this.sessionsDir),
+      writerTopologyDigestBefore: writerBefore?.digest,
       topologyMutationBefore: fsSync.existsSync(sessionLocationTopologyLockPath(this.sessionsDir)),
     };
     // Do not create/migrate the directory merely to inspect an empty Runtime.
@@ -3887,7 +4326,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         await yieldStorageEventLoop();
       }
     }
-    this.completeSessionLocationTraversal(boundary, paths, true);
+    await this.completeSessionLocationTraversalAsync(boundary, paths, true);
     const after = this.readSessionTopologyIdentitySync('', 'global');
     assertSessionMigrationInactive(this.sessionsDir);
     // Content writes change writer queues and flat-directory timestamps without
@@ -4305,7 +4744,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         return { found: true, goal: structuredClone(cached.goal) };
       }
     }
-    const resolved = await this.readSession(id);
+    const resolved = await this.readSession(id, { allowReadCache: true });
     if (resolved === null) {
       this.goalStateCache.delete(id);
       return { found: false };
@@ -4325,7 +4764,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
   async load(id: string): Promise<SessionData | null> {
     const draft = this.drafts.get(id);
     if (draft) return cloneSessionDataForRead(draft);
-    const resolved = await this.readSession(id);
+    const resolved = await this.readSession(id, { allowReadCache: true });
     if (!resolved) {
       this.goalStateCache.delete(id);
       return null;
@@ -4839,16 +5278,17 @@ export class FileSessionStorage implements KodaXSessionStorage {
   private async readDirectoryCached(directory: string): Promise<{
     readonly files: readonly string[];
     readonly complete: boolean;
+    readonly cacheHit: boolean;
   }> {
     const observedAt = Date.now();
     const identity = await statStableFileIdentity(directory);
     if (identity === null) {
-      this.listDirCache.delete(directory);
-      return { files: [], complete: true };
+      const existedBefore = this.listDirCache.delete(directory);
+      return { files: [], complete: true, cacheHit: !existedBefore };
     }
     const cached = this.listDirCache.get(directory);
     if (cached !== undefined && sameStableFileIdentity(cached.identity, identity)) {
-      return { files: cached.files, complete: true };
+      return { files: cached.files, complete: true, cacheHit: true };
     }
     try {
       const files = await fs.readdir(directory);
@@ -4856,12 +5296,13 @@ export class FileSessionStorage implements KodaXSessionStorage {
       if (after !== null && sameStableFileIdentity(identity, after) && !isRacyStableFileIdentity(after, observedAt)) {
         this.listDirCache.set(directory, { identity: after, files });
       }
-      return { files, complete: true };
+      return { files, complete: true, cacheHit: false };
     } catch (error: unknown) {
       this.listDirCache.delete(directory);
       return {
         files: [],
         complete: (error as NodeJS.ErrnoException).code === 'ENOENT',
+        cacheHit: false,
       };
     }
   }
@@ -5008,9 +5449,18 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const indexRoot = currentRuntime?.canonicalRepoRoot ?? currentGitRoot ?? this.hostCwd;
     const discovery = indexRoot ? await resolveSessionDiscoveryRoots(indexRoot) : undefined;
     const discoveryRoots = discovery ? [discovery.canonicalProjectRoot, ...discovery.compatibleRoots] : [];
-    const locationBoundary = hasProjectIntent
+    const globalTopologyBefore = !hasProjectIntent && !fsSync.existsSync(sessionLocationTopologyLockPath(this.sessionsDir))
+      ? this.readSessionTopologyIdentitySync('', 'global')
+      : undefined;
+    const warmWitness = !hasProjectIntent && globalTopologyBefore !== undefined
+      && this.lastGlobalLocationTraversalWitness !== undefined
+      && sameStableFileIdentity(globalTopologyBefore.root, this.lastGlobalLocationTraversalWitness.root)
+      && globalTopologyBefore.epoch === this.lastGlobalLocationTraversalWitness.epoch
+      ? this.lastGlobalLocationTraversalWitness
+      : undefined;
+    let locationBoundary = hasProjectIntent || warmWitness !== undefined
       ? undefined
-      : this.beginSessionLocationTraversal();
+      : await this.beginSessionLocationTraversalAsync();
     const topEntries = await fs.readdir(this.sessionsDir, { withFileTypes: true });
     const candidatePaths: Array<{ path: string; archived: boolean }> = [];
     const indexedResumeEntries = new Map<string, ResumeIndexEntry>();
@@ -5025,8 +5475,9 @@ export class FileSessionStorage implements KodaXSessionStorage {
     const isSidecar = (f: string): boolean => f.endsWith('.archive.jsonl') || f.endsWith('.islands.jsonl');
     const projectDirNames = currentProjectKey !== undefined
       ? [...new Set([currentProjectKey, ...discoveryRoots.map(root => deriveProjectKeyFromRoot(root).key)])]
-      : topEntries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
+      : topEntries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name).sort();
     let locationTraversalComplete = !hasProjectIntent;
+    let allDirsCacheHit = true;
     const LIST_DIRECTORY_CONCURRENCY = 16;
     for (let offset = 0; offset < projectDirNames.length; offset += LIST_DIRECTORY_CONCURRENCY) {
       const projectFiles = await Promise.all(
@@ -5061,6 +5512,9 @@ export class FileSessionStorage implements KodaXSessionStorage {
         if (!project.active.complete || !project.archived.complete) {
           locationTraversalComplete = false;
         }
+        if (!project.active.cacheHit || !project.archived.cacheHit) {
+          allDirsCacheHit = false;
+        }
         for (const file of project.active.files) {
           if (!file.endsWith('.jsonl') || isSidecar(file)) continue;
           const filePath = path.join(project.projectDir, file);
@@ -5082,6 +5536,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
         await yieldStorageEventLoop();
       }
     }
+    const topLevelSessionNames: string[] = [];
     for (const e of topEntries) {
       if (
         e.isFile() &&
@@ -5090,20 +5545,74 @@ export class FileSessionStorage implements KodaXSessionStorage {
         !e.name.startsWith('archived-') &&
         !e.name.startsWith('.')
       ) {
+        topLevelSessionNames.push(e.name);
         const filePath = path.join(this.sessionsDir, e.name);
         locatedPaths.push(filePath);
         candidatePaths.push({ path: filePath, archived: false });
       }
     }
+    topLevelSessionNames.sort();
+    const topLevelSessionNamesDigest = topLevelSessionNames.length === 0
+      ? ''
+      : createHash('sha256').update(topLevelSessionNames.join('\0')).digest('hex');
 
-    if (locationBoundary === undefined) {
+    if (hasProjectIntent) {
       this.indexSessionLocations(locatedPaths, false);
     } else {
-      this.completeSessionLocationTraversal(
-        locationBoundary,
-        locatedPaths,
-        locationTraversalComplete,
-      );
+      const warmWitnessHeld = warmWitness !== undefined
+        && allDirsCacheHit
+        && locationTraversalComplete
+        && warmWitness.topLevelSessionNamesDigest === topLevelSessionNamesDigest
+        && warmWitness.projectDirNames.length === projectDirNames.length
+        && warmWitness.projectDirNames.every((name, idx) => name === projectDirNames[idx])
+        && !fsSync.existsSync(sessionLocationTopologyLockPath(this.sessionsDir));
+      if (!warmWitnessHeld) {
+        this.lastGlobalLocationTraversalWitness = undefined;
+        if (locationBoundary === undefined) {
+          // A warm-witness miss means directories changed since the prior global
+          // traversal; capture a fresh boundary and confirm directories stayed stable.
+          locationBoundary = await this.beginSessionLocationTraversalAsync();
+          const recheckTop = await fs.readdir(this.sessionsDir, { withFileTypes: true });
+          const recheckDirs = recheckTop.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name).sort();
+          let recheckStable = recheckDirs.length === projectDirNames.length
+            && recheckDirs.every((name, idx) => name === projectDirNames[idx]);
+          if (recheckStable) {
+            for (let offset = 0; offset < recheckDirs.length; offset += LIST_DIRECTORY_CONCURRENCY) {
+              const checks = await Promise.all(recheckDirs.slice(offset, offset + LIST_DIRECTORY_CONCURRENCY).map(async (key) => {
+                const projectDir = this.projectDir(key);
+                const [active, archived] = await Promise.all([
+                  this.readDirectoryCached(projectDir),
+                  this.readDirectoryCached(path.join(projectDir, 'archived')),
+                ]);
+                return active.cacheHit && archived.cacheHit;
+              }));
+              if (!checks.every(Boolean)) {
+                recheckStable = false;
+                break;
+              }
+            }
+          }
+          if (!recheckStable) {
+            locationTraversalComplete = false;
+          }
+        }
+        const committed = await this.completeSessionLocationTraversalAsync(
+          locationBoundary,
+          locatedPaths,
+          locationTraversalComplete,
+        );
+        if (committed) {
+          const afterGlobal = this.readSessionTopologyIdentitySync('', 'global');
+          if (afterGlobal !== undefined && !fsSync.existsSync(sessionLocationTopologyLockPath(this.sessionsDir))) {
+            this.lastGlobalLocationTraversalWitness = {
+              root: afterGlobal.root,
+              epoch: afterGlobal.epoch,
+              projectDirNames,
+              topLevelSessionNamesDigest,
+            };
+          }
+        }
+      }
     }
 
     if (!hasProjectIntent && locationTraversalComplete) {
@@ -5124,7 +5633,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       : undefined;
 
     const sessions: SessionListResultEntry[] = [];
-    const LIST_READ_CONCURRENCY = 16;
+    const LIST_READ_CONCURRENCY = 64;
     const seenIds = new Set<string>();
     for (let i = 0; i < candidatePaths.length; i += LIST_READ_CONCURRENCY) {
       const batch = await Promise.all(
@@ -5299,6 +5808,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
     this.cleanArchiveBoundaries.delete(id);
     this.goalStateCache.delete(id);
     this.lineageIdentityFilterHashes.delete(id);
+    this.invalidateSessionCachesForId(id);
     await this.rebuildConversationCache(id, movedPath);
   }
 
@@ -5588,6 +6098,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
       this.staleResumeIndexSessions.delete(id);
       this.cleanArchiveBoundaries.delete(id);
       this.goalStateCache.delete(id);
+      this.invalidateSessionCachesForId(id);
     });
   }
 
@@ -5672,6 +6183,7 @@ export class FileSessionStorage implements KodaXSessionStorage {
             ], new Set([sessionVisualMediaDirectory(this.sessionsDir, id)])),
           );
           this.sessionLocations.delete(id);
+          this.invalidateSessionCachesForId(id);
           this.syncedMainIdentities.delete(id);
           this.staleResumeIndexSessions.delete(id);
           this.cleanArchiveBoundaries.delete(id);

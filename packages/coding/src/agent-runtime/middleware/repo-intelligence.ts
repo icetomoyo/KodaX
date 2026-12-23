@@ -45,12 +45,17 @@
  * pre-FEATURE_100 baseline — during FEATURE_100 P2.
  */
 
+import path from 'node:path';
 import {
   type KodaXEvents,
   type KodaXOptions,
   type KodaXRepoIntelligenceCarrier,
 } from '../../types.js';
-import { buildRepoIntelligenceContext } from '../../repo-intelligence/index.js';
+import {
+  buildRepoIntelligenceContext,
+  type ChangedScopeReport,
+  type RepoOverviewSnapshot,
+} from '../../repo-intelligence/index.js';
 import type { RepoIntelQuery } from '../../repo-intelligence/engine/supervisor.js';
 import {
   getImpactEstimate,
@@ -91,6 +96,42 @@ interface AutoContextPreturnKeyContext {
 }
 
 const autoContextPreturnStates = new Map<string, AutoContextPreturnState>();
+
+export interface PrecomputedRunRepoIntelligence {
+  readonly executionCwd?: string;
+  readonly gitRoot?: string;
+  readonly snapshot: RepoOverviewSnapshot;
+  readonly changedScope?: ChangedScopeReport;
+}
+
+const precomputedPlanRepoIntelligence = new WeakMap<ReasoningPlan, PrecomputedRunRepoIntelligence>();
+
+function normalizeRunRepoWorkspaceKey(context: AutoContextPreturnKeyContext): string {
+  const norm = (value: string | undefined): string => {
+    if (!value) return '';
+    const resolved = path.resolve(value);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return `${norm(context.executionCwd)}\0${norm(context.gitRoot)}`;
+}
+
+export function attachPrecomputedPlanRepoIntelligence(
+  plan: ReasoningPlan,
+  precomputed: PrecomputedRunRepoIntelligence,
+): void {
+  precomputedPlanRepoIntelligence.set(plan, precomputed);
+}
+
+function getPrecomputedPlanRepoIntelligence(
+  plan: ReasoningPlan,
+  context: AutoContextPreturnKeyContext,
+): PrecomputedRunRepoIntelligence | undefined {
+  const entry = precomputedPlanRepoIntelligence.get(plan);
+  if (!entry) return undefined;
+  return normalizeRunRepoWorkspaceKey(entry) === normalizeRunRepoWorkspaceKey(context)
+    ? entry
+    : undefined;
+}
 
 /**
  * The engine's map of the repository, once its index is ready: a map of part of the repository
@@ -299,6 +340,7 @@ export async function buildAutoRepoIntelligenceContext(
         }),
       ))
       : Promise.resolve({ value: null, timedOut: false });
+    const precomputed = getPrecomputedPlanRepoIntelligence(reasoningPlan, repoContext);
     const overviewBudgetPromise = settleWithinAutoContextBudget(
       buildRepoIntelligenceContext({
         executionCwd: options.context?.executionCwd,
@@ -308,6 +350,11 @@ export async function buildAutoRepoIntelligenceContext(
         includeChangedScope,
         refreshOverview: false,
         changedScope: 'all',
+        filesystemReuseTtlMs: AUTO_CONTEXT_PRETURN_STATE_TTL_MS,
+        ...(precomputed ? {
+          precomputedSnapshot: precomputed.snapshot,
+          ...(precomputed.changedScope ? { precomputedChangedScope: precomputed.changedScope } : {}),
+        } : {}),
       }).catch(() => null),
     );
     const mapBudgetPromise = includeRepoOverview

@@ -63,7 +63,11 @@ export {
 } from './runtime-config.js';
 import { debugLogRepoIntelligence, RepoIntelligenceQueryError, RepoIntelligenceUnavailableError } from './internal.js';
 export { RepoIntelligenceUnavailableError } from './internal.js';
-import { getChangeRoutingSignals } from './routing-signals.js';
+import {
+  getChangeRoutingContext,
+  getChangeRoutingSignals,
+  type ChangeRoutingContextResult,
+} from './routing-signals.js';
 
 type RepoContext = Pick<KodaXToolExecutionContext, 'executionCwd' | 'gitRoot'>;
 const REPO_INTELLIGENCE_PREWARM_DISABLED = '0';
@@ -802,17 +806,31 @@ export async function getImpactEstimate(
 }
 
 /**
+ * Routing signals plus optional precomputed snapshot/changedScope for an agent
+ * Run, allowing the same Run's auto repo-intelligence context to reuse them
+ * without running a second scan.
+ */
+export async function getAgentRepoRoutingContext(
+  context: RepoContext,
+  mode?: KodaXRepoIntelligenceMode,
+): Promise<ChangeRoutingContextResult> {
+  if (!isRepoIntelligenceSemanticSurfaceEnabled(mode)) {
+    return getChangeRoutingContext(context);
+  }
+  return {
+    signals: await getRepoRoutingSignals(context, { mode: resolveKodaXHotPathRepoMode(mode) }),
+  };
+}
+
+/**
  * Routing signals for an agent Run. Without the semantic surface they come from
  * git changes alone, so starting a Run never builds the semantic index.
  */
-export function getAgentRepoRoutingSignals(
+export async function getAgentRepoRoutingSignals(
   context: RepoContext,
   mode?: KodaXRepoIntelligenceMode,
 ): Promise<KodaXRepoRoutingSignals> {
-  if (!isRepoIntelligenceSemanticSurfaceEnabled(mode)) {
-    return getChangeRoutingSignals(context);
-  }
-  return getRepoRoutingSignals(context, { mode: resolveKodaXHotPathRepoMode(mode) });
+  return (await getAgentRepoRoutingContext(context, mode)).signals;
 }
 
 export async function getRepoRoutingSignals(

@@ -219,3 +219,15 @@ async function sweepStaleTempFiles(
       }),
   );
 }
+
+const changedScopeSnapshots = new WeakMap<object, unknown>();
+
+/** @internal Associate a ChangedScopeReport with the RepoOverviewSnapshot it was derived from. */
+export function recordChangedScopeSnapshot<T>(report: object, snapshot: T): void {
+  changedScopeSnapshots.set(report, snapshot);
+}
+
+/** @internal Read the RepoOverviewSnapshot associated with a ChangedScopeReport, if any. */
+export function getChangedScopeSnapshot<T>(report: object): T | undefined {
+  return changedScopeSnapshots.get(report) as T | undefined;
+}

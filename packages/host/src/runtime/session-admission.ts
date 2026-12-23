@@ -43,6 +43,40 @@ async function loadRequiredSession(
   throw new Error("unreachable Session load retry state");
 }
 
+async function loadRequiredSessionMetadata(
+  manager: SessionManager,
+  sessionId: string,
+  options?: SessionReadOptions,
+): Promise<{ readonly id: string; readonly runtimeInfo?: KodaXSessionData['runtimeInfo'] }> {
+  const budget = createRuntimeReadBudget(options);
+  for (
+    let attempt = 0;
+    attempt <= RUNTIME_SESSION_LOAD_RETRY_DELAYS_MS.length;
+    attempt += 1
+  ) {
+    try {
+      const data = await manager.storage.readActorMetadata(
+        sessionId,
+        sessionReadOptionsFromBudget(budget),
+      );
+      if (!data) throw sessionNotFoundError(sessionId);
+      return data;
+    } catch (error: unknown) {
+      if (
+        !(error instanceof hostInfrastructure.SessionReadError)
+        || error.code !== "data_changed"
+      ) throw error;
+      const delayMs = RUNTIME_SESSION_LOAD_RETRY_DELAYS_MS[attempt];
+      if (delayMs === undefined) throw error;
+      await awaitRuntimeReadOperation(
+        () => new Promise<void>((resolve) => setTimeout(resolve, delayMs)),
+        budget,
+      );
+    }
+  }
+  throw new Error("unreachable Session metadata load retry state");
+}
+
 /**
  * Preflight reads every Session, and another process may be writing one of
  * them. A strict read fails while that write is in flight, so wait for the
@@ -251,6 +285,14 @@ export function createRuntimeSessionAdmission(
       if (!admitsSide(sessionId)) reject(sessionId);
       if (!enforced) return;
       await loadAdmitted(sessionId);
+    },
+    async loadMetadataRequired(sessionId, options) {
+      if (!admitsSide(sessionId)) reject(sessionId);
+      const data = await loadRequiredSessionMetadata(manager, sessionId, options);
+      if (!admitted(data.runtimeInfo?.surface, data.runtimeInfo?.profileId)) {
+        reject(sessionId);
+      }
+      return data;
     },
     async loadRequired(sessionId, options) {
       return loadAdmitted(sessionId, options);

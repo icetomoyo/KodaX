@@ -1,6 +1,10 @@
 import type { KodaXRepoRoutingSignals, KodaXToolExecutionContext } from '../types.js';
-import { analyzeChangedScope, type ChangedScopeReport } from './index.js';
-import { debugLogRepoIntelligence } from './internal.js';
+import {
+  analyzeChangedScope,
+  type ChangedScopeReport,
+  type RepoOverviewSnapshot,
+} from './index.js';
+import { debugLogRepoIntelligence, getChangedScopeSnapshot } from './internal.js';
 
 export function deriveRoutingComplexity(
   changedFileCount: number,
@@ -85,15 +89,34 @@ export function buildChangeRoutingSignals(
   };
 }
 
-export async function getChangeRoutingSignals(
+export interface ChangeRoutingContextResult {
+  readonly signals: KodaXRepoRoutingSignals;
+  readonly snapshot?: RepoOverviewSnapshot;
+  readonly changedScope?: ChangedScopeReport;
+}
+
+export async function getChangeRoutingContext(
   context: Pick<KodaXToolExecutionContext, 'executionCwd' | 'gitRoot'>,
-): Promise<KodaXRepoRoutingSignals> {
+): Promise<ChangeRoutingContextResult> {
   const workspaceRoot = context.gitRoot ?? context.executionCwd;
   const changedScope = await analyzeChangedScope(context, { scope: 'all', refreshOverview: false })
     .catch((error: unknown) => {
-      // A non-git workspace has no changed scope; routing then sees no changes.
+      // A non-git or unreadable workspace has no changed scope; routing then sees no changes.
       debugLogRepoIntelligence('Change routing signals could not load changed scope.', error);
       return undefined;
     });
-  return buildChangeRoutingSignals(workspaceRoot, changedScope);
+  const snapshot = changedScope
+    ? getChangedScopeSnapshot<RepoOverviewSnapshot>(changedScope)
+    : undefined;
+  return {
+    signals: buildChangeRoutingSignals(workspaceRoot, changedScope),
+    ...(snapshot ? { snapshot } : {}),
+    ...(changedScope ? { changedScope } : {}),
+  };
+}
+
+export async function getChangeRoutingSignals(
+  context: Pick<KodaXToolExecutionContext, 'executionCwd' | 'gitRoot'>,
+): Promise<KodaXRepoRoutingSignals> {
+  return (await getChangeRoutingContext(context)).signals;
 }

@@ -8,6 +8,7 @@ import { resolveWorkspaceTargetPath } from '../runtime-paths.js';
 import type { KodaXToolExecutionContext } from '../types.js';
 import {
   debugLogRepoIntelligence,
+  recordChangedScopeSnapshot,
   resolveRepoIntelligenceStorageRoot,
   safeReadJson,
   ensureRepoIntelligenceStorageDir,
@@ -175,6 +176,21 @@ export interface RepoOverviewSnapshot {
   overview: RepoOverview;
   inventory: RepoOverviewInventory | null;
   dirtyPaths?: string[];
+  /** @internal Live porcelain candidates captured alongside the Git summary so changed_scope avoids a second git status spawn. */
+  gitStatusCandidates?: readonly ParsedPorcelainCandidate[];
+}
+
+interface ParsedPorcelainCandidate {
+  readonly status: string;
+  readonly path: string;
+  readonly staged: boolean;
+  readonly unstaged: boolean;
+}
+
+interface GitWorkspaceState {
+  readonly git: GitSummary;
+  readonly dirtyPaths: string[];
+  readonly candidates: readonly ParsedPorcelainCandidate[];
 }
 
 export interface ChangedScopeAreaSummary {
@@ -374,9 +390,43 @@ function isManagedMetadataPath(filePath: string): boolean {
     || MANAGED_METADATA_PREFIXES.some((prefix) => normalized.startsWith(prefix));
 }
 
-async function resolveWorkspaceRoot(targetPath: string): Promise<{ workspaceRoot: string; source: 'git' | 'filesystem' }> {
+function sameResolvedPath(left: string, right: string): boolean {
+  return process.platform === 'win32'
+    ? left.toLowerCase() === right.toLowerCase()
+    : left === right;
+}
+
+async function isDirectGitRootForTarget(targetPath: string, knownGitRoot: string): Promise<boolean> {
+  const resolvedTarget = path.resolve(targetPath);
+  const resolvedRoot = path.resolve(knownGitRoot);
+  if (!(await exists(path.join(resolvedRoot, '.git')))) {
+    return false;
+  }
+  let current = resolvedTarget;
+  while (true) {
+    if (sameResolvedPath(current, resolvedRoot)) {
+      return true;
+    }
+    if (await exists(path.join(current, '.git'))) {
+      return false;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return false;
+    }
+    current = parent;
+  }
+}
+
+async function resolveWorkspaceRoot(
+  targetPath: string,
+  knownGitRoot?: string,
+): Promise<{ workspaceRoot: string; source: 'git' | 'filesystem' }> {
   try {
     if (!mayHaveGitWorktree(targetPath)) return { workspaceRoot: path.resolve(targetPath), source: 'filesystem' };
+    if (knownGitRoot && await isDirectGitRootForTarget(targetPath, knownGitRoot)) {
+      return { workspaceRoot: path.resolve(knownGitRoot), source: 'git' };
+    }
     const root = (await runGit(['rev-parse', '--show-toplevel'], targetPath)).trim();
     if (root) {
       return { workspaceRoot: path.resolve(root), source: 'git' };
@@ -386,6 +436,16 @@ async function resolveWorkspaceRoot(targetPath: string): Promise<{ workspaceRoot
   }
 
   return { workspaceRoot: path.resolve(targetPath), source: 'filesystem' };
+}
+
+/** Lightweight Git workspace check without scanning files or writing overview artifacts. */
+export async function isGitBackedWorkspace(
+  context: Pick<KodaXToolExecutionContext, 'executionCwd' | 'gitRoot'>,
+  targetPath?: string,
+): Promise<boolean> {
+  const targetDir = await resolveTargetDirectory(resolveWorkspaceTargetPath(targetPath, context));
+  const { source } = await resolveWorkspaceRoot(targetDir, context.gitRoot);
+  return source === 'git';
 }
 
 async function resolveTargetDirectory(targetPath: string): Promise<string> {
@@ -577,26 +637,137 @@ async function buildAreas(workspaceRoot: string, files: string[]): Promise<RepoA
   });
 }
 
-async function getGitSummary(workspaceRoot: string, source: 'git' | 'filesystem'): Promise<GitSummary | undefined> {
-  if (source !== 'git') {
-    return undefined;
+function findNthSpace(value: string, count: number): number {
+  let seen = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    if (value[index] === ' ') {
+      seen += 1;
+      if (seen === count) {
+        return index;
+      }
+    }
   }
+  return -1;
+}
 
+/**
+ * Capture branch, HEAD, dirty paths, and porcelain change candidates in a
+ * single `git status --porcelain=v2 --branch -z --untracked-files=all` call.
+ */
+async function inspectGitWorkspaceState(workspaceRoot: string): Promise<GitWorkspaceState | undefined> {
   try {
-    const [branch, head, status] = await Promise.all([
-      runGit(['branch', '--show-current'], workspaceRoot),
-      runGit(['rev-parse', 'HEAD'], workspaceRoot),
-      runGit(['status', '--short'], workspaceRoot),
-    ]);
+    const output = await runGit(['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], workspaceRoot);
+    const chunks = output.split('\0');
+    let branch: string | undefined;
+    let head: string | undefined;
+    let hasUncommittedChanges = false;
+    const dirtyPaths = new Set<string>();
+    const candidates = new Map<string, ParsedPorcelainCandidate>();
+
+    for (let index = 0; index < chunks.length; index += 1) {
+      const chunk = chunks[index];
+      if (!chunk) {
+        continue;
+      }
+      if (chunk.startsWith('# branch.oid ')) {
+        const rawOid = chunk.slice('# branch.oid '.length).trim();
+        if (rawOid && rawOid !== '(initial)') {
+          head = rawOid;
+        }
+        continue;
+      }
+      if (chunk.startsWith('# branch.head ')) {
+        const rawHead = chunk.slice('# branch.head '.length).trim();
+        if (rawHead && rawHead !== '(detached)') {
+          branch = rawHead;
+        }
+        continue;
+      }
+      if (chunk.startsWith('# ') || chunk.startsWith('! ')) {
+        continue;
+      }
+      if (chunk.startsWith('1 ')) {
+        hasUncommittedChanges = true;
+        const xy = chunk.slice(2, 4);
+        const pathStart = findNthSpace(chunk, 8);
+        if (pathStart < 0) continue;
+        const normalizedPath = normalizeRelativePath(chunk.slice(pathStart + 1));
+        if (normalizedPath && !isManagedMetadataPath(normalizedPath)) {
+          dirtyPaths.add(normalizedPath);
+          candidates.set(normalizedPath, {
+            status: xy,
+            path: normalizedPath,
+            staged: xy[0] !== '.',
+            unstaged: xy[1] !== '.',
+          });
+        }
+        continue;
+      }
+      if (chunk.startsWith('2 ')) {
+        hasUncommittedChanges = true;
+        const xy = chunk.slice(2, 4);
+        const pathStart = findNthSpace(chunk, 9);
+        const destPath = pathStart >= 0 ? normalizeRelativePath(chunk.slice(pathStart + 1)) : '';
+        const origPath = normalizeRelativePath(chunks[index + 1] ?? '');
+        index += 1;
+        if (destPath && !isManagedMetadataPath(destPath)) {
+          dirtyPaths.add(destPath);
+          candidates.set(destPath, {
+            status: xy,
+            path: destPath,
+            staged: xy[0] !== '.',
+            unstaged: xy[1] !== '.',
+          });
+        }
+        if (origPath && !isManagedMetadataPath(origPath)) {
+          dirtyPaths.add(origPath);
+        }
+        continue;
+      }
+      if (chunk.startsWith('u ')) {
+        hasUncommittedChanges = true;
+        const xy = chunk.slice(2, 4);
+        const pathStart = findNthSpace(chunk, 10);
+        if (pathStart < 0) continue;
+        const normalizedPath = normalizeRelativePath(chunk.slice(pathStart + 1));
+        if (normalizedPath && !isManagedMetadataPath(normalizedPath)) {
+          dirtyPaths.add(normalizedPath);
+          candidates.set(normalizedPath, {
+            status: xy,
+            path: normalizedPath,
+            staged: true,
+            unstaged: true,
+          });
+        }
+        continue;
+      }
+      if (chunk.startsWith('? ')) {
+        hasUncommittedChanges = true;
+        const normalizedPath = normalizeRelativePath(chunk.slice(2));
+        if (normalizedPath && !isManagedMetadataPath(normalizedPath)) {
+          dirtyPaths.add(normalizedPath);
+          candidates.set(normalizedPath, {
+            status: '??',
+            path: normalizedPath,
+            staged: false,
+            unstaged: true,
+          });
+        }
+      }
+    }
 
     return {
-      branch: branch.trim() || undefined,
-      head: head.trim() || undefined,
-      hasUncommittedChanges: status.trim().length > 0,
+      git: {
+        branch,
+        head,
+        hasUncommittedChanges,
+      },
+      dirtyPaths: Array.from(dirtyPaths).sort((left, right) => left.localeCompare(right)),
+      candidates: Array.from(candidates.values()),
     };
   } catch (error) {
     // Callers treat an unknown Git state as changed, so no cached snapshot is reused.
-    debugLogRepoIntelligence('Could not read the Git summary; treating the workspace as changed.', error);
+    debugLogRepoIntelligence('Could not read the Git workspace state; treating the workspace as changed.', error);
     return undefined;
   }
 }
@@ -992,19 +1163,101 @@ async function buildRepoOverviewSnapshotForWorkspace(
   };
 }
 
-export async function resolveRepoOverviewSnapshot(
-  context: Pick<KodaXToolExecutionContext, 'executionCwd' | 'gitRoot'>,
-  options: { targetPath?: string; refresh?: boolean } = {},
+const inFlightRepoOverviewSnapshots = new Map<string, Promise<RepoOverviewSnapshot>>();
+
+interface AutoFilesystemOverviewCacheEntry {
+  readonly snapshot: RepoOverviewSnapshot;
+  readonly rootMtimeNs: bigint;
+  readonly expiresAt: number;
+}
+
+const MAX_AUTO_FILESYSTEM_OVERVIEW_CACHE = 32;
+const autoFilesystemOverviewCache = new Map<string, AutoFilesystemOverviewCacheEntry>();
+
+function normalizeWorkspaceCacheKey(workspaceRoot: string): string {
+  const resolved = path.resolve(workspaceRoot);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Invalidate the opt-in auto-context filesystem overview cache (for example,
+ * right after a mutating tool or shell command runs in the workspace).
+ */
+export function invalidateAutoFilesystemOverviewCache(workspaceRoot?: string): void {
+  if (workspaceRoot === undefined) {
+    autoFilesystemOverviewCache.clear();
+    return;
+  }
+  const normalized = normalizeWorkspaceCacheKey(workspaceRoot);
+  for (const key of autoFilesystemOverviewCache.keys()) {
+    if (
+      key === normalized
+      || key.startsWith(`${normalized}${path.sep}`)
+      || normalized.startsWith(`${key}${path.sep}`)
+    ) {
+      autoFilesystemOverviewCache.delete(key);
+    }
+  }
+}
+
+async function readAutoFilesystemOverviewCache(
+  workspaceRoot: string,
+  now: number,
+): Promise<RepoOverviewSnapshot | undefined> {
+  const key = normalizeWorkspaceCacheKey(workspaceRoot);
+  const entry = autoFilesystemOverviewCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= now) {
+    autoFilesystemOverviewCache.delete(key);
+    return undefined;
+  }
+  try {
+    const stats = await fs.stat(workspaceRoot, { bigint: true });
+    if (stats.mtimeNs === entry.rootMtimeNs) {
+      return entry.snapshot;
+    }
+  } catch {
+    // Workspace disappeared or became unreadable — drop cache.
+  }
+  autoFilesystemOverviewCache.delete(key);
+  return undefined;
+}
+
+async function recordAutoFilesystemOverviewCache(
+  snapshot: RepoOverviewSnapshot,
+  ttlMs: number,
+): Promise<void> {
+  if (snapshot.source !== 'filesystem' || ttlMs <= 0) return;
+  try {
+    const stats = await fs.stat(snapshot.workspaceRoot, { bigint: true });
+    const key = normalizeWorkspaceCacheKey(snapshot.workspaceRoot);
+    autoFilesystemOverviewCache.delete(key);
+    autoFilesystemOverviewCache.set(key, {
+      snapshot,
+      rootMtimeNs: stats.mtimeNs,
+      expiresAt: Date.now() + ttlMs,
+    });
+    if (autoFilesystemOverviewCache.size > MAX_AUTO_FILESYSTEM_OVERVIEW_CACHE) {
+      const oldest = autoFilesystemOverviewCache.keys().next().value;
+      if (oldest !== undefined) autoFilesystemOverviewCache.delete(oldest);
+    }
+  } catch {
+    // Best-effort cache population only.
+  }
+}
+
+async function resolveRepoOverviewSnapshotUncached(
+  workspaceRoot: string,
+  source: 'git' | 'filesystem',
+  refresh: boolean,
 ): Promise<RepoOverviewSnapshot> {
-  const targetDir = await resolveTargetDirectory(resolveWorkspaceTargetPath(options.targetPath, context));
-  const { workspaceRoot, source } = await resolveWorkspaceRoot(targetDir);
   const cached = await readStoredRepoOverview(workspaceRoot, OVERVIEW_FILE);
   const cachedManifest = await readStoredRepoOverviewManifest(workspaceRoot);
-  let liveGit: GitSummary | undefined;
+  const gitState = source === 'git' ? await inspectGitWorkspaceState(workspaceRoot) : undefined;
+  const liveGit: GitSummary | undefined = gitState?.git;
   let dirtyIdentity: DirtyOverviewIdentity | undefined;
 
-  if (!options.refresh) {
-    liveGit = await getGitSummary(workspaceRoot, source);
+  if (!refresh) {
     if (source !== 'git') {
       const cachedInventory = cached?.schemaVersion === SCHEMA_VERSION
         ? await readRepoOverviewInventory(workspaceRoot, cached.generatedAt)
@@ -1049,11 +1302,12 @@ export async function resolveRepoOverviewSnapshot(
         source,
         overview: cached,
         inventory: await readRepoOverviewInventory(workspaceRoot, cached.generatedAt),
+        ...(gitState ? { gitStatusCandidates: gitState.candidates } : {}),
       };
     }
 
     if (source === 'git' && liveGit?.hasUncommittedChanges === true) {
-      const dirtyPaths = await collectWorkspaceDirtyPaths(workspaceRoot).catch((error) => {
+      const dirtyPaths = gitState?.dirtyPaths ?? await collectWorkspaceDirtyPaths(workspaceRoot).catch((error) => {
         debugLogRepoIntelligence('Could not collect dirty workspace paths for repo overview.', error);
         return null;
       });
@@ -1066,6 +1320,7 @@ export async function resolveRepoOverviewSnapshot(
             overview: cached,
             inventory: await readRepoOverviewInventory(workspaceRoot, cached.generatedAt),
             dirtyPaths: dirtyIdentity.dirtyPaths,
+            ...(gitState ? { gitStatusCandidates: gitState.candidates } : {}),
           };
         }
 
@@ -1077,22 +1332,23 @@ export async function resolveRepoOverviewSnapshot(
             overview: dirtyOverview,
             inventory: await readRepoOverviewInventory(workspaceRoot, dirtyOverview.generatedAt),
             dirtyPaths: dirtyIdentity.dirtyPaths,
+            ...(gitState ? { gitStatusCandidates: gitState.candidates } : {}),
           };
         }
       }
     }
 
-    return buildRepoOverviewSnapshotForWorkspace(
+    const built = await buildRepoOverviewSnapshotForWorkspace(
       workspaceRoot,
       source,
       liveGit,
       dirtyIdentity,
     );
+    return gitState ? { ...built, gitStatusCandidates: gitState.candidates } : built;
   }
 
-  liveGit = await getGitSummary(workspaceRoot, source);
   if (source === 'git' && liveGit?.hasUncommittedChanges === true) {
-    const dirtyPaths = await collectWorkspaceDirtyPaths(workspaceRoot).catch((error) => {
+    const dirtyPaths = gitState?.dirtyPaths ?? await collectWorkspaceDirtyPaths(workspaceRoot).catch((error) => {
       debugLogRepoIntelligence('Could not collect dirty workspace paths for refreshed repo overview.', error);
       return null;
     });
@@ -1101,12 +1357,34 @@ export async function resolveRepoOverviewSnapshot(
     }
   }
 
-  return buildRepoOverviewSnapshotForWorkspace(
+  const built = await buildRepoOverviewSnapshotForWorkspace(
     workspaceRoot,
     source,
     liveGit,
     dirtyIdentity,
   );
+  return gitState ? { ...built, gitStatusCandidates: gitState.candidates } : built;
+}
+
+export async function resolveRepoOverviewSnapshot(
+  context: Pick<KodaXToolExecutionContext, 'executionCwd' | 'gitRoot'>,
+  options: { targetPath?: string; refresh?: boolean } = {},
+): Promise<RepoOverviewSnapshot> {
+  const targetDir = await resolveTargetDirectory(resolveWorkspaceTargetPath(options.targetPath, context));
+  const { workspaceRoot, source } = await resolveWorkspaceRoot(targetDir, context.gitRoot);
+  const refresh = options.refresh === true;
+  const key = `${process.platform === 'win32' ? workspaceRoot.toLowerCase() : workspaceRoot}\0${source}\0${refresh ? '1' : '0'}`;
+  const existing = inFlightRepoOverviewSnapshots.get(key);
+  if (existing) {
+    return existing;
+  }
+  const promise = resolveRepoOverviewSnapshotUncached(workspaceRoot, source, refresh).finally(() => {
+    if (inFlightRepoOverviewSnapshots.get(key) === promise) {
+      inFlightRepoOverviewSnapshots.delete(key);
+    }
+  });
+  inFlightRepoOverviewSnapshots.set(key, promise);
+  return promise;
 }
 
 export async function buildRepoOverview(
@@ -1179,17 +1457,48 @@ export async function buildRepoIntelligenceContext(
     refreshOverview?: boolean;
     changedScope?: 'unstaged' | 'staged' | 'all' | 'compare';
     baseRef?: string;
+    precomputedSnapshot?: RepoOverviewSnapshot;
+    precomputedChangedScope?: ChangedScopeReport;
+    /** Opt-in TTL for non-Git auto-context reuse, validated against root mtime and invalidated on tool mutations. */
+    filesystemReuseTtlMs?: number;
   } = {},
 ): Promise<string> {
   const sections: string[] = [];
   const includeRepoOverview = options.includeRepoOverview !== false;
   const includeChangedScope = options.includeChangedScope === true;
-  const snapshot = includeRepoOverview || includeChangedScope
-    ? await resolveRepoOverviewSnapshot(context, {
+  if (!includeRepoOverview && !includeChangedScope) {
+    return '';
+  }
+  const canReusePrecomputedSnapshot = options.precomputedSnapshot !== undefined && options.refreshOverview !== true;
+  if (!includeRepoOverview && includeChangedScope && !canReusePrecomputedSnapshot && !(await isGitBackedWorkspace(context, options.targetPath))) {
+    return '';
+  }
+  let snapshot: RepoOverviewSnapshot;
+  if (canReusePrecomputedSnapshot) {
+    snapshot = options.precomputedSnapshot!;
+  } else if (options.refreshOverview !== true && options.filesystemReuseTtlMs !== undefined && options.filesystemReuseTtlMs > 0) {
+    const targetDir = await resolveTargetDirectory(resolveWorkspaceTargetPath(options.targetPath, context));
+    const { workspaceRoot, source } = await resolveWorkspaceRoot(targetDir, context.gitRoot);
+    const cachedFilesystem = source === 'filesystem'
+      ? await readAutoFilesystemOverviewCache(workspaceRoot, Date.now())
+      : undefined;
+    if (cachedFilesystem) {
+      snapshot = cachedFilesystem;
+    } else {
+      snapshot = await resolveRepoOverviewSnapshot(context, {
+        targetPath: options.targetPath,
+        refresh: options.refreshOverview,
+      });
+      if (snapshot.source === 'filesystem') {
+        await recordAutoFilesystemOverviewCache(snapshot, options.filesystemReuseTtlMs);
+      }
+    }
+  } else {
+    snapshot = await resolveRepoOverviewSnapshot(context, {
       targetPath: options.targetPath,
       refresh: options.refreshOverview,
-    })
-    : null;
+    });
+  }
 
   if (includeRepoOverview && snapshot) {
     sections.push(['## Repository Intelligence', renderRepoOverview(snapshot.overview)].join('\n'));
@@ -1197,10 +1506,17 @@ export async function buildRepoIntelligenceContext(
 
   if (includeChangedScope && snapshot) {
     try {
-      const report = await analyzeChangedScopeFromSnapshot(snapshot, {
-        scope: options.changedScope ?? 'all',
-        baseRef: options.baseRef,
-      });
+      const requestedScope = options.changedScope ?? 'all';
+      const canReuseChangedScope = options.precomputedChangedScope !== undefined
+        && options.refreshOverview !== true
+        && options.precomputedChangedScope.scope === requestedScope
+        && options.precomputedChangedScope.baseRef === options.baseRef;
+      const report = canReuseChangedScope
+        ? options.precomputedChangedScope!
+        : await analyzeChangedScopeFromSnapshot(snapshot, {
+            scope: requestedScope,
+            baseRef: options.baseRef,
+          });
       // Both sections use this snapshot; standalone scope still needs its identity.
       sections.push(['## Repository Change Scope', renderChangedScopeContent(report, !includeRepoOverview)].join('\n'));
     } catch {
@@ -1418,11 +1734,16 @@ export async function analyzeChangedScope(
     refreshOverview?: boolean;
   } = {},
 ): Promise<ChangedScopeReport> {
+  if (!(await isGitBackedWorkspace(context, options.targetPath))) {
+    throw new Error('changed_scope requires a git-backed workspace.');
+  }
   const snapshot = await resolveRepoOverviewSnapshot(context, {
     targetPath: options.targetPath,
     refresh: options.refreshOverview,
   });
-  return analyzeChangedScopeFromSnapshot(snapshot, options);
+  const report = await analyzeChangedScopeFromSnapshot(snapshot, options);
+  recordChangedScopeSnapshot(report, snapshot);
+  return report;
 }
 
 export async function analyzeChangedScopeFromSnapshot(
@@ -1439,16 +1760,30 @@ export async function analyzeChangedScopeFromSnapshot(
     throw new Error('changed_scope requires a git-backed workspace.');
   }
 
-  const changedCandidates = await collectChangedFiles(overview.workspaceRoot, scope, options.baseRef);
-  const changedLineStats = await collectChangedLineStats(overview.workspaceRoot, scope, options.baseRef)
-    .catch((error) => {
-      debugLogRepoIntelligence('Changed scope could not load line stats.', error);
-      return {
+  const changedCandidates: ChangedFileCandidate[] = scope !== 'compare' && snapshot.gitStatusCandidates !== undefined
+    ? snapshot.gitStatusCandidates
+        .filter((candidate) => includesCandidate(candidate, scope) && !isManagedMetadataPath(candidate.path))
+        .map((candidate) => ({
+          path: candidate.path,
+          status: resolveChangedStatus(candidate.status),
+        }))
+    : await collectChangedFiles(overview.workspaceRoot, scope, options.baseRef);
+  const needsLineStats = scope === 'compare' || changedCandidates.some((candidate) => candidate.status !== 'untracked');
+  const changedLineStats = needsLineStats
+    ? await collectChangedLineStats(overview.workspaceRoot, scope, options.baseRef)
+        .catch((error) => {
+          debugLogRepoIntelligence('Changed scope could not load line stats.', error);
+          return {
+            changedLineCount: 0,
+            addedLineCount: 0,
+            deletedLineCount: 0,
+          } satisfies ChangedLineStats;
+        })
+    : {
         changedLineCount: 0,
         addedLineCount: 0,
         deletedLineCount: 0,
       } satisfies ChangedLineStats;
-    });
   const changedFiles: ChangedFileEntry[] = changedCandidates.map((candidate) => {
     const area = findAreaForFile(candidate.path, overview.areas);
     return {

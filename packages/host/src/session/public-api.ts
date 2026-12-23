@@ -573,10 +573,10 @@ async function listSessionsImpl(
     // Slow path: read the sessions directory ourselves for scope / before
     // filtering. FEATURE_219 — gather from the per-project layout (+ flat
     // legacy pool), dedup by id (a session mid-migration may appear twice).
-    const locationBoundary = storage.beginSessionLocationTraversal();
+    const locationBoundary = await storage.beginSessionLocationTraversalAsync();
     const locationDiscovery = await collectSessionFilePaths(sessionsDir, true);
     const locatedFilePaths = locationDiscovery.paths;
-    storage.completeSessionLocationTraversal(
+    await storage.completeSessionLocationTraversalAsync(
       locationBoundary,
       locatedFilePaths.filter(
         (filePath) => !path.basename(filePath).startsWith('archived-'),
@@ -1733,6 +1733,7 @@ function watchSessionsPosix(
       debounceMap.delete(sessionId);
       if (!closed) cb({ kind, sessionId });
     }, 100);
+    timer.unref?.();
     debounceMap.set(sessionId, timer);
   }
 
@@ -1741,7 +1742,7 @@ function watchSessionsPosix(
     try {
       if (!fs.existsSync(sessionsDir)) {
         // Directory not yet created — retry after 1s.
-        setTimeout(startWatch, 1000);
+        setTimeout(startWatch, 1000).unref?.();
         return;
       }
       // FEATURE_219 — watch recursively so per-project subdir writes surface.
@@ -1760,11 +1761,12 @@ function watchSessionsPosix(
       } catch {
         watcher = fs.watch(sessionsDir, onEvent);
       }
+      watcher.unref?.();
       watcher.on('error', () => {
         // Watcher error (e.g. directory deleted) — restart.
         watcher?.close();
         watcher = null;
-        if (!closed) setTimeout(startWatch, 1000);
+        if (!closed) setTimeout(startWatch, 1000).unref?.();
       });
     } catch {
       // Silently ignore — directory may not exist yet.
@@ -1834,20 +1836,65 @@ function watchSessionsWindows(
     return ids;
   }
 
+  async function addIdsAsync(target: Set<string>, dir: string): Promise<void> {
+    try {
+      for (const f of await fsPromises.readdir(dir)) {
+        const id = sessionIdFromFilename(f);
+        if (id) target.add(id);
+      }
+    } catch {
+      // unreadable dir — skip
+    }
+  }
+
+  async function buildSnapshotAsync(): Promise<Set<string>> {
+    const ids = new Set<string>();
+    try {
+      const entries = await fsPromises.readdir(sessionsDir, { withFileTypes: true });
+      const subdirs: string[] = [];
+      for (const entry of entries) {
+        if (entry.isFile()) {
+          const id = sessionIdFromFilename(entry.name);
+          if (id) ids.add(id);
+        } else if (entry.isDirectory() && !entry.name.startsWith('.')) {
+          subdirs.push(path.join(sessionsDir, entry.name));
+        }
+      }
+      const POLL_CONCURRENCY = 16;
+      for (let i = 0; i < subdirs.length; i += POLL_CONCURRENCY) {
+        if (closed) return ids;
+        await Promise.all(subdirs.slice(i, i + POLL_CONCURRENCY).map(async (dir) => {
+          await addIdsAsync(ids, dir);
+          await addIdsAsync(ids, path.join(dir, 'archived'));
+        }));
+      }
+    } catch {
+      // best-effort
+    }
+    return ids;
+  }
+
   // Build initial snapshot without emitting events.
   lastSnapshot = buildSnapshot();
 
+  let polling = false;
   const interval = setInterval(() => {
-    if (closed) return;
-    const current = buildSnapshot();
-    for (const id of current) {
-      if (!lastSnapshot.has(id)) cb({ kind: 'add', sessionId: id });
-    }
-    for (const id of lastSnapshot) {
-      if (!current.has(id)) cb({ kind: 'remove', sessionId: id });
-    }
-    lastSnapshot = current;
+    if (closed || polling) return;
+    polling = true;
+    void buildSnapshotAsync().then((current) => {
+      if (closed) return;
+      for (const id of current) {
+        if (!lastSnapshot.has(id)) cb({ kind: 'add', sessionId: id });
+      }
+      for (const id of lastSnapshot) {
+        if (!current.has(id)) cb({ kind: 'remove', sessionId: id });
+      }
+      lastSnapshot = current;
+    }).finally(() => {
+      polling = false;
+    });
   }, 1000);
+  interval.unref?.();
 
   return {
     close() {

@@ -1,6 +1,15 @@
-import { describe, expect, it } from 'vitest';
-import type { ChangedScopeReport } from './index.js';
-import { buildChangeRoutingSignals } from './routing-signals.js';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  analyzeChangedScope,
+  buildRepoIntelligenceContext,
+  invalidateAutoFilesystemOverviewCache,
+  resolveRepoOverviewSnapshot,
+  type ChangedScopeReport,
+} from './index.js';
+import { buildChangeRoutingSignals, getChangeRoutingContext, getChangeRoutingSignals } from './routing-signals.js';
 
 function scope(overrides: Partial<ChangedScopeReport>): ChangedScopeReport {
   return {
@@ -67,5 +76,99 @@ describe('git-only routing signals', () => {
     expect(signals.plannerBias).toBe(true);
     expect(signals.investigationBias).toBe(true);
     expect(signals.riskHints).toHaveLength(4);
+  });
+
+  it('short-circuits non-git workspaces without scanning or writing overview artifacts', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kodax-non-git-routing-'));
+    try {
+      await writeFile(path.join(dir, 'index.ts'), 'export const x = 1;\n', 'utf8');
+
+      const result = await getChangeRoutingContext({ executionCwd: dir });
+      expect(result.snapshot).toBeUndefined();
+      expect(result.changedScope).toBeUndefined();
+      expect(result.signals.changedFileCount).toBe(0);
+
+      const signals = await getChangeRoutingSignals({ executionCwd: dir });
+      expect(signals.changedFileCount).toBe(0);
+
+      await expect(analyzeChangedScope({ executionCwd: dir })).rejects.toThrow(
+        'changed_scope requires a git-backed workspace.',
+      );
+
+      // Must not have created .kodax/repo-intelligence artifacts on a non-git routing check
+      await expect(stat(path.join(dir, '.kodax', 'repo-intelligence', 'repo-overview.json'))).rejects.toThrow();
+
+      // Standalone includeChangedScope on non-git also returns empty without writing artifacts
+      const scopeOnly = await buildRepoIntelligenceContext(
+        { executionCwd: dir },
+        { includeRepoOverview: false, includeChangedScope: true, refreshOverview: false },
+      );
+      expect(scopeOnly).toBe('');
+      await expect(stat(path.join(dir, '.kodax', 'repo-intelligence', 'repo-overview.json'))).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('coalesces concurrent resolveRepoOverviewSnapshot calls via single-flight', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kodax-single-flight-'));
+    try {
+      await writeFile(path.join(dir, 'a.ts'), 'export const a = 1;\n', 'utf8');
+      const [first, second] = await Promise.all([
+        resolveRepoOverviewSnapshot({ executionCwd: dir }, { refresh: false }),
+        resolveRepoOverviewSnapshot({ executionCwd: dir }, { refresh: false }),
+      ]);
+      expect(first).toBe(second);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reuses non-git filesystem overview only when opt-in TTL is set and invalidates on mutation or root change', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kodax-non-git-reuse-'));
+    const fsPromises = await import('node:fs/promises');
+    const opendirSpy = vi.spyOn(fsPromises.default, 'opendir');
+    try {
+      await writeFile(path.join(dir, 'a.ts'), 'export const a = 1;\n', 'utf8');
+
+      const first = await buildRepoIntelligenceContext(
+        { executionCwd: dir },
+        { includeRepoOverview: true, includeChangedScope: false, refreshOverview: false, filesystemReuseTtlMs: 60_000 },
+      );
+      expect(first).toContain('Files: 1 total');
+      expect(opendirSpy.mock.calls.length).toBeGreaterThan(0);
+
+      // Second auto-context call within TTL reuses cached snapshot without walking directories
+      opendirSpy.mockClear();
+      const second = await buildRepoIntelligenceContext(
+        { executionCwd: dir },
+        { includeRepoOverview: true, includeChangedScope: false, refreshOverview: false, filesystemReuseTtlMs: 60_000 },
+      );
+      expect(second).toBe(first);
+      expect(opendirSpy).not.toHaveBeenCalled();
+
+      // Explicit direct call without filesystemReuseTtlMs stays live and does not use the auto cache
+      const direct = await buildRepoIntelligenceContext(
+        { executionCwd: dir },
+        { includeRepoOverview: true, includeChangedScope: false, refreshOverview: false },
+      );
+      expect(direct).toContain('Files: 1 total');
+      expect(opendirSpy.mock.calls.length).toBeGreaterThan(0);
+
+      // Explicit invalidation (as triggered by write/edit/bash tools) forces fresh walk
+      opendirSpy.mockClear();
+      invalidateAutoFilesystemOverviewCache(dir);
+      await writeFile(path.join(dir, 'b.ts'), 'export const b = 2;\n', 'utf8');
+      const third = await buildRepoIntelligenceContext(
+        { executionCwd: dir },
+        { includeRepoOverview: true, includeChangedScope: false, refreshOverview: false, filesystemReuseTtlMs: 60_000 },
+      );
+      expect(third).toContain('Files: 2 total');
+      expect(opendirSpy.mock.calls.length).toBeGreaterThan(0);
+    } finally {
+      opendirSpy.mockRestore();
+      invalidateAutoFilesystemOverviewCache(dir);
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

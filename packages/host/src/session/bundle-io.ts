@@ -81,6 +81,88 @@ export function sessionGlobalWriteBoundaryPath(sessionsDir: string): string {
   return path.join(sessionsDir, '.write-locks');
 }
 
+export interface SessionWriterTopologySnapshot {
+  readonly digest: string;
+  readonly queueIdentities: ReadonlyMap<string, StableFileIdentity>;
+  readonly activeLockNames: ReadonlySet<string>;
+}
+
+const WRITER_TOPOLOGY_STAT_CONCURRENCY = 64;
+
+/**
+ * Async, event-loop-yielding equivalent of `sessionWriterTopologyDigestSync`.
+ * Also retains the per-queue `StableFileIdentity` map and active `.lock` names
+ * so `completeSessionLocationTraversalAsync` can build per-session topology
+ * witnesses without re-statting thousands of historical empty `.lock.queue`
+ * directories synchronously on the main thread.
+ */
+export async function collectSessionWriterTopologyAsync(
+  sessionsDir: string,
+): Promise<SessionWriterTopologySnapshot | undefined> {
+  const root = sessionGlobalWriteBoundaryPath(sessionsDir);
+  let rawEntries: fsSync.Dirent[];
+  try {
+    rawEntries = await fs.readdir(root, { withFileTypes: true });
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return {
+        digest: createHash('sha256').digest('hex'),
+        queueIdentities: new Map(),
+        activeLockNames: new Set(),
+      };
+    }
+    return undefined;
+  }
+  const queueNames: string[] = [];
+  const activeLockNames = new Set<string>();
+  for (const entry of rawEntries) {
+    if (entry.isDirectory() && entry.name.endsWith('.lock.queue')) {
+      queueNames.push(entry.name);
+    } else if (entry.isFile() && entry.name.endsWith('.lock')) {
+      activeLockNames.add(entry.name);
+    }
+  }
+  queueNames.sort((left, right) => left.localeCompare(right));
+  const queueIdentities = new Map<string, StableFileIdentity>();
+  const digest = createHash('sha256');
+  try {
+    for (let offset = 0; offset < queueNames.length; offset += WRITER_TOPOLOGY_STAT_CONCURRENCY) {
+      const slice = queueNames.slice(offset, offset + WRITER_TOPOLOGY_STAT_CONCURRENCY);
+      const identities = await Promise.all(
+        slice.map(async (name) => ({
+          name,
+          identity: stableFileIdentity(await fs.stat(path.join(root, name), { bigint: true })),
+        })),
+      );
+      for (const { name, identity } of identities) {
+        queueIdentities.set(name, identity);
+        digest.update(name);
+        digest.update('\0');
+        digest.update(identity.dev.toString());
+        digest.update('\0');
+        digest.update(identity.ino.toString());
+        digest.update('\0');
+        digest.update(identity.size.toString());
+        digest.update('\0');
+        digest.update(identity.mtimeNs.toString());
+        digest.update('\0');
+        digest.update(identity.ctimeNs.toString());
+        digest.update('\n');
+      }
+      if (offset + WRITER_TOPOLOGY_STAT_CONCURRENCY < queueNames.length) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+    return {
+      digest: digest.digest('hex'),
+      queueIdentities,
+      activeLockNames,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export function sessionWriterTopologyDigestSync(sessionsDir: string): string | undefined {
   const root = sessionGlobalWriteBoundaryPath(sessionsDir);
   try {

@@ -1,7 +1,9 @@
 import { FileSessionStorage } from './storage.js';
+import { createHash } from 'node:crypto';
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import { describe, expect, it, vi } from 'vitest';
 
 async function seedSessionFile(
@@ -186,6 +188,95 @@ describe('FileSessionStorage list summary cache', () => {
       expect(await storage.readListEntry('archived-1')).toBeNull();
       expect(await storage.readListEntry('worker-1')).toBeNull();
     } finally {
+      await rm(sessionsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('stays fast and non-blocking on warm list() even with thousands of leftover .lock.queue dirs', async () => {
+    const sessionsDir = await mkdtemp(path.join(tmpdir(), 'kodax-list-lockqueue-'));
+    const writeLocksDir = path.join(sessionsDir, '.write-locks');
+    const monitor = monitorEventLoopDelay({ resolution: 1 });
+    try {
+      await mkdir(writeLocksDir, { recursive: true });
+      const totalSessions = 350;
+      const totalLockQueues = 300;
+      const projectCount = 10;
+      for (let p = 0; p < projectCount; p += 1) {
+        await mkdir(path.join(sessionsDir, `proj-${p}`), { recursive: true });
+      }
+      const seedBatch = 50;
+      for (let i = 0; i < totalSessions; i += seedBatch) {
+        await Promise.all(
+          Array.from({ length: Math.min(seedBatch, totalSessions - i) }, (_, k) => {
+            const idx = i + k;
+            const id = `sess-${String(idx).padStart(4, '0')}`;
+            const proj = `proj-${idx % projectCount}`;
+            const filePath = path.join(sessionsDir, proj, `${id}.jsonl`);
+            const meta = {
+              _type: 'meta',
+              title: `Session ${idx}`,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              lastMessageAt: `2026-01-${String((idx % 28) + 1).padStart(2, '0')}T00:00:00.000Z`,
+              activeMessageCount: 2,
+              scope: 'user',
+              gitRoot: `/projects/${proj}`,
+            };
+            return writeFile(filePath, `${JSON.stringify(meta)}\n`, 'utf8');
+          }),
+        );
+      }
+      for (let i = 0; i < totalLockQueues; i += seedBatch) {
+        await Promise.all(
+          Array.from({ length: Math.min(seedBatch, totalLockQueues - i) }, (_, k) => {
+            const idx = i + k;
+            const id = `sess-${String(idx).padStart(4, '0')}`;
+            const key = createHash('sha256').update(id, 'utf8').digest('hex');
+            return mkdir(path.join(writeLocksDir, `${key}.lock.queue`), { recursive: true });
+          }),
+        );
+      }
+
+      const futureNow = Date.now() + 5_000;
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(futureNow);
+      const storage = new FileSessionStorage({ sessionsDir });
+      try {
+        // Cold list populates caches + global traversal witness asynchronously
+        const first = await storage.list(undefined, { limit: 50 });
+        expect(first).toHaveLength(50);
+
+        // Warm list must NOT touch .write-locks at all and must keep event-loop delay low
+        const fsSync = await import('node:fs');
+        const readdirSyncSpy = vi.spyOn(fsSync.default, 'readdirSync');
+        const statSyncSpy = vi.spyOn(fsSync.default, 'statSync');
+        readdirSyncSpy.mockClear();
+        statSyncSpy.mockClear();
+        monitor.reset();
+        monitor.enable();
+        const t0 = performance.now();
+        const second = await storage.list(undefined, { limit: 50 });
+        const elapsedMs = performance.now() - t0;
+        monitor.disable();
+        const maxDelayMs = monitor.max / 1e6;
+
+        expect(second).toHaveLength(50);
+        // Zero sync readdirSync on .write-locks during warm list
+        expect(readdirSyncSpy).not.toHaveBeenCalled();
+        // Only the single global topology root statSync (not 300+ per-queue stats)
+        expect(statSyncSpy.mock.calls.length).toBeLessThan(10);
+        expect(elapsedMs).toBeLessThan(200);
+        expect(maxDelayMs).toBeLessThan(50);
+
+        // Strict read still works with verified topology (cross-process consistency preserved)
+        const loaded = await storage.read('sess-0001');
+        expect(loaded?.title).toBe('Session 1');
+
+        readdirSyncSpy.mockRestore();
+        statSyncSpy.mockRestore();
+      } finally {
+        nowSpy.mockRestore();
+      }
+    } finally {
+      monitor.disable();
       await rm(sessionsDir, { recursive: true, force: true });
     }
   });

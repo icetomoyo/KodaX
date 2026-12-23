@@ -618,6 +618,10 @@ export interface RuntimeSessionAdmission {
   ): void;
   admitsSession(sessionId: string): Promise<boolean>;
   assertRunAccess(sessionId: string): Promise<void>;
+  loadMetadataRequired(
+    sessionId: string,
+    options?: RuntimeReadOptions,
+  ): Promise<{ readonly id: string; readonly runtimeInfo?: KodaXSessionData['runtimeInfo'] }>;
   loadRequired(
     sessionId: string,
     options?: RuntimeReadOptions,

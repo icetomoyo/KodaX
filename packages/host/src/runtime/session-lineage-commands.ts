@@ -124,10 +124,13 @@ export function createSessionLineageCommands(deps: Pick<RuntimeSessionServiceDep
     async getSettingsVersioned(sessionId) {
       ensureOpen();
       await sessionViews.flush(sessionId);
-      const data = await admission.loadRequired(sessionId);
+      const metadata = await admission.loadMetadataRequired(sessionId);
+      const workModeLocked = metadata.runtimeInfo?.workModeLocked !== false
+        ? true
+        : sessionHasWorkModeHistory(await admission.loadRequired(sessionId));
       return {
         ...await settingsOwner.read(sessionId),
-        workModeLocked: sessionHasWorkModeHistory(data),
+        workModeLocked,
       };
     },
 

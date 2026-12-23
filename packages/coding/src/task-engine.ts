@@ -41,9 +41,12 @@ import { recordRunError, recordRunResult } from './resilience/history-rejection.
 import { runManagedTaskViaRunner } from './task-engine/runner-driven.js';
 import { runWithPromptCacheWarming } from './agent-runtime/prompt-cache-warmer.js';
 import {
-  getAgentRepoRoutingSignals,
+  getAgentRepoRoutingContext,
   resolveKodaXAutoRepoMode,
 } from './repo-intelligence/runtime.js';
+import {
+  attachPrecomputedPlanRepoIntelligence,
+} from './agent-runtime/middleware/repo-intelligence.js';
 import {
   emitManagedRepoIntelligenceTrace,
 } from './task-engine/_internal/managed-task/repo-intelligence.js';
@@ -277,15 +280,17 @@ export async function buildManagedReasoningPlan(options: KodaXOptions, prompt: s
     options.context?.executionCwd || options.context?.gitRoot,
   );
   const autoRepoMode = resolveKodaXAutoRepoMode(options.context?.repoIntelligenceMode);
-  const repoRoutingSignals = options.context?.repoRoutingSignals
-    ?? (
-      shouldLoadRepoSignals && autoRepoMode !== 'off'
-        ? await getAgentRepoRoutingSignals({
-          executionCwd: options.context?.executionCwd,
-          gitRoot: options.context?.gitRoot ?? undefined,
-        }, options.context?.repoIntelligenceMode).catch(() => null)
-        : null
-    );
+  const repoRoutingContext = options.context?.repoRoutingSignals
+    ? { signals: options.context.repoRoutingSignals }
+    : (
+        shouldLoadRepoSignals && autoRepoMode !== 'off'
+          ? await getAgentRepoRoutingContext({
+            executionCwd: options.context?.executionCwd,
+            gitRoot: options.context?.gitRoot ?? undefined,
+          }, options.context?.repoIntelligenceMode).catch(() => null)
+          : null
+      );
+  const repoRoutingSignals = repoRoutingContext?.signals ?? null;
   emitManagedRepoIntelligenceTrace(
     options.events,
     options,
@@ -296,16 +301,28 @@ export async function buildManagedReasoningPlan(options: KodaXOptions, prompt: s
       : undefined,
   );
 
+  const attachPrecomputed = <T extends import('./reasoning.js').ReasoningPlan>(plan: T): T => {
+    if (repoRoutingContext && 'snapshot' in repoRoutingContext && repoRoutingContext.snapshot) {
+      attachPrecomputedPlanRepoIntelligence(plan, {
+        executionCwd: options.context?.executionCwd,
+        gitRoot: options.context?.gitRoot ?? undefined,
+        snapshot: repoRoutingContext.snapshot,
+        changedScope: repoRoutingContext.changedScope,
+      });
+    }
+    return plan;
+  };
+
   try {
     const provider = resolveProvider(options.provider);
     const recentMessagesReadonly = extractRecentMessagesForPlan(options.session?.initialMessages);
     // createReasoningPlan accepts a mutable array — copy from the
     // readonly slice so we don't widen its signature for one caller.
     const recentMessages = recentMessagesReadonly ? [...recentMessagesReadonly] : undefined;
-    return await createReasoningPlan(options, prompt, provider, {
+    return attachPrecomputed(await createReasoningPlan(options, prompt, provider, {
       repoSignals: repoRoutingSignals ?? undefined,
       recentMessages,
-    });
+    }));
   } catch {
     // Match legacy resilience (task-engine.ts:1721-1762): reasoning failure
     // must not abort the AMA run. Previously returned `undefined` on
@@ -316,10 +333,10 @@ export async function buildManagedReasoningPlan(options: KodaXOptions, prompt: s
     // downstream role prompts still receive the full v0.7.22-parity
     // context (decision summary, tool-policy, dispatch rules).
     const fallbackDecision = buildFallbackRoutingDecision(prompt);
-    return {
+    return attachPrecomputed({
       effort: options.effort ?? mapLegacyReasoningModeToEffortIntent(resolveReasoningMode(options)),
       decision: fallbackDecision,
       promptOverlay: '',
-    };
+    });
   }
 }

@@ -872,12 +872,45 @@ export function buildSessionData(
   };
 }
 
+function clonePlainValue<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    const length = value.length;
+    const out = new Array(length);
+    for (let i = 0; i < length; i += 1) {
+      out[i] = clonePlainValue(value[i]);
+    }
+    return out as unknown as T;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return structuredClone(value);
+  }
+  const source = value as Record<string, unknown>;
+  const keys = Object.keys(source);
+  const out: Record<string, unknown> = proto === null ? Object.create(null) : {};
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    out[key] = clonePlainValue(source[key]);
+  }
+  return out as T;
+}
+
 export function cloneSessionDataForRead(data: SessionData): SessionData {
-  const cloned = structuredClone(data);
-  // Re-materialize from the cloned lineage so callers keep explicit message
-  // provenance after the read-isolation copy and can safely save context edits.
-  if (cloned.lineage) cloned.messages = getSessionMessagesFromLineage(cloned.lineage);
-  return cloned;
+  // Clone plain object/array shells without copying immutable string payloads
+  // (which dominate multi-MB sessions and make V8 structuredClone ~50-100x slower).
+  // When lineage exists, skip cloning the derived `messages` array and
+  // re-materialize it directly from the cloned lineage so callers keep exact
+  // message provenance without double-cloning the transcript.
+  if (data.lineage !== undefined) {
+    const { messages: _derived, ...rest } = data;
+    const cloned = clonePlainValue(rest) as SessionData;
+    cloned.messages = getSessionMessagesFromLineage(cloned.lineage!);
+    return cloned;
+  }
+  return clonePlainValue(data);
 }
 
 export function createSessionMeta(

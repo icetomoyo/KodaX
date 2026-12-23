@@ -29,6 +29,7 @@ import type {
   ManagedMutationTracker,
 } from '../../../types.js';
 import { matchesShellPattern, SHELL_WRITE_PATTERNS } from './tool-policy.js';
+import { invalidateAutoFilesystemOverviewCache } from '../../../repo-intelligence/index.js';
 
 // =============================================================================
 // Tool wrapping: coding handler -> RunnableTool
@@ -130,6 +131,7 @@ export function recordMutationForTool(
   if (!tracker) return;
   const normalized = toolName.toLowerCase();
   if (MUTATES_FS_TOOL_NAMES.has(normalized)) {
+    invalidateAutoFilesystemOverviewCache();
     const filePath = typeof input.file_path === 'string'
       ? input.file_path
       : typeof input.path === 'string'
@@ -143,6 +145,7 @@ export function recordMutationForTool(
     if (options?.viaScript) tracker.viaScript = true;
     tracker.totalOps += 1;
   } else if (normalized === 'bash') {
+    invalidateAutoFilesystemOverviewCache();
     const cmd = typeof input.command === 'string' ? input.command : '';
     if (matchesRiskyShellMutation(cmd)) {
       if (options?.viaScript) tracker.viaScript = true;

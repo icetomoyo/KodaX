@@ -215,7 +215,13 @@ import { withDurableCompactionPersistence } from '../agent-runtime/durable-compa
 // CAP-008: shared initial-messages resolver. Three-tier fallback
 // (inline → storage.load → empty) for AMA frame entry; the direct engine
 // already uses this from `run-substrate.ts`.
-import { appendPromptIfNotDuplicate, discoverAutoResumeSessionId, resolveInitialMessages, type ResolvedInitialMessages } from '../agent-runtime/middleware/auto-resume.js';
+import {
+  appendPromptIfNotDuplicate,
+  discoverAutoResumeSessionId,
+  extractComparableUserMessageText,
+  resolveInitialMessages,
+  type ResolvedInitialMessages,
+} from '../agent-runtime/middleware/auto-resume.js';
 import {
   createExtensionGoalContinueCheck,
   createExtensionRuntimeSessionController,
@@ -1642,19 +1648,41 @@ async function runManagedTaskViaRunnerInner(
     // (FEATURE_143). No cross-role summary is needed (single-role V2 chain).
     return ctx;
   };
+  // Resolve initial messages before building automatic repo-intelligence so
+  // `isNewSessionRunner` reflects true prior history even when the Host
+  // Runtime loads history from `session.storage` instead of passing
+  // `session.initialMessages`.
+  const resolvedInitial = await resolveInitialMessages(options, options.session?.id ?? resolvedSessionId);
+  // Retain recovery metadata without another storage read or changing load order.
+  recovery.initial = resolvedInitial;
+
   // Pre-compute the repo-intelligence context block once per
   // Runner-driven entry so the hidden managed context carries repo
   // overview + changed scope + active module + impact metadata from turn 1
   // without changing the stable System prefix. Best-effort: failure to build
   // must not fail the run.
   //
-  // `isNewSession` mirrors the `messages.length === 1` heuristic used by
-  // `runKodaX` at agent.ts:2423 — when the session has no prior messages,
-  // we're on the user's first turn and want the full repo overview.
+  // A Host Runtime session pre-persists the opening user message before
+  // launching the Runner, so turn 1 has `ordinaryPrior.length === 1` with
+  // the current `inputId` at index 0. Treat that as a new session so turn 1
+  // still receives the full repository overview, while turns 2+ reuse the
+  // overview already retained in conversation history.
   let prebuiltRepoIntelligenceContext: string | undefined;
   if (plan) {
-    const isNewSessionRunner = !options.session?.initialMessages
-      || options.session.initialMessages.length === 0;
+    const isNewSessionRunner = (() => {
+      if (options.session?.generationCheckpoint) return false;
+      const ordinaryPrior = stripManagedRunContextMessages(resolvedInitial.messages);
+      if (ordinaryPrior.length === 0) return true;
+      if (options.session?.inputId !== undefined) {
+        const idx = ordinaryPrior.findIndex(
+          (message) => message.role === 'user' && message.inputId === options.session!.inputId,
+        );
+        return idx === 0;
+      }
+      return ordinaryPrior.length === 1
+        && ordinaryPrior[0]?.role === 'user'
+        && extractComparableUserMessageText(ordinaryPrior[0]) === transcriptPrompt;
+    })();
     try {
       prebuiltRepoIntelligenceContext = await buildAutoRepoIntelligenceContext(
         options,
@@ -1871,9 +1899,6 @@ async function runManagedTaskViaRunnerInner(
   //      messages were provided. Pre-FEATURE_100 the AMA path skipped this
   //      tier and started fresh; substrate parity restores it.
   //   3. empty messages — first turn / unknown session
-  const resolvedInitial = await resolveInitialMessages(options, options.session?.id ?? resolvedSessionId);
-  // Retain recovery metadata without another storage read or changing load order.
-  recovery.initial = resolvedInitial;
   // FEATURE_308: notes opened by earlier runs of this session were counted when those runs ended.
   const noteEarlierCalls = toolUseIds(resolvedInitial.messages);
   if (options.session?.generationCheckpoint && options.context?.runtimeRunId) {
