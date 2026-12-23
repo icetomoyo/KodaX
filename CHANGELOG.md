@@ -8,6 +8,98 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [0.8.0-alpha.5] - 2026-12-23
+
+Fifth pre-release of the `v0.8.0` line (Host protocol remains `kodax/2`
+revision 11). Refreshes model catalogs and presets to the 2026-12-23 snapshot
+(Claude 5.6, GPT-6.3 Astra, Kimi K3.2 Flash, Qwen 4 & 43 presets, cross-provider
+GLM-5.4, MiniMax `DeepSeek-Flash`, MiMo `mimo-v2.6-pro-ultraspeed`, Ark Doubao
+Seed 2.1), cuts first-turn RepoIntel scans, `session.list` lock-queue stalls,
+and large-session read/settings I/O, and hardens session read/sidecar cache
+isolation, legacy headerless settings reads, `git rm --cached` porcelain
+handling, and Windows `watchSessions` transient error resilience. Version bumped
+to `0.8.0-alpha.5` across the root and workspace packages.
+
+### Added
+
+- **Model catalog refresh & Kimi K3.2 Flash routes (`ebcd46eb9`)**:
+  - **Anthropic**: added `claude-opus-5-6` and `claude-sonnet-5-6` (1M context,
+    128K output ceiling, `medium` default effort) on the native history path,
+    plus `schema_enforcement_failed` stop-reason retry and strict-tool fallback
+    (default remains `claude-sonnet-5-5`).
+  - **OpenAI & Codex CLI**: added `gpt-6.3-astra` (1.05M context, 128K output
+    ceiling, `low`..`max` always-on effort, long-context pricing above 272K
+    marked unknown; default remains `gpt-6.2-sol`).
+  - **Kimi & Kimi Code**: added `kimi-k3.2-flash` and `k3.2-flash` (1M
+    context/ceiling, always-on thinking with `low`/`high`/`max` efforts
+    defaulting to `high`, native image input, official CNY estimate and nominal
+    USD usage-value rates; `kimi-code/k3.2-flash` live-verified for streaming,
+    efforts, image input, and multi-turn thinking + tool-result replay).
+  - **Presets & domestic/coding catalogs**: added `qwen-token-plan-individual-cn`
+    (43 presets total) and updated Qwen Token Plan preset gateways to
+    `token-plan.maas.{qwencloudapi,qianwenaiapi}.com`; added `qwen4-max` and
+    `qwen4-35b-a3b` (`qwen` / `qwen-token-plan`), `glm-5.4` across `zhipu` /
+    `zhipu-coding` / `zai-coding` / `qwen-token-plan` / `ark-coding` (1M
+    context, 131K / 128K output, always-on thinking, image input),
+    `kimi-k3.1-pro` (`qwen-token-plan`), `DeepSeek-Flash` (`minimax-coding`,
+    `videoInput: false`), `deepseek-v4.1-flash-1214` (`qwen-token-plan` /
+    `ark-coding`), `mimo-v2.6-pro-ultraspeed` (`mimo` / `mimo-coding`), and
+    `doubao-seed-2.1-pro` / `doubao-seed-2.1-lite` / `doubao-seed-evolving`
+    (`ark-coding`).
+
+### Changed & Performance
+
+- **RepoIntel TTFT & single-flight Git status (`64a1a2e9b`)**:
+  short-circuited non-Git `changed_scope` checks without scanning or writing
+  artifacts, consolidated Git status into a single-flight
+  `git status --porcelain=v2 --branch` query, shared `{snapshot, changedScope}`
+  across `buildManagedReasoningPlan` and `buildAutoRepoIntelligenceContext`,
+  fixed `isNewSessionRunner` ordering in `runner-driven`, and added opt-in 60 s
+  non-Git auto-context reuse with root-mtime and write-tool invalidation.
+- **Host session `list()`, settings fast path, and bounded read caches (`64a1a2e9b`)**:
+  - `FileSessionStorage.list()` skips redundant global location traversal when
+    directory caches and topology witnesses hold, uses batched async
+    `collectSessionWriterTopologyAsync` / `completeSessionLocationTraversalAsync`
+    without weakening `.lock.queue` ABA fencing, and tunes summary concurrency
+    to 64.
+  - Added a `loadMetadataRequired` fast path for `getSettingsVersioned` so
+    locked and existing sessions avoid full `.jsonl` reads while preserving
+    admission / `not_found` / `data_changed` retry semantics.
+  - Added bounded `StableFileIdentity`-validated caches for main `.jsonl`
+    (2 entries / 20 MiB) and non-strict `.islands.jsonl` sidecars (2 entries /
+    16 MiB), early no-op snapshot skips, and zero-string-copy structural cloning
+    in `cloneSessionDataForRead`.
+  - `watchSessions` unrefs timers/watchers on Windows and POSIX and runs
+    Windows polling asynchronously.
+
+### Fixed
+
+- **Session read/sidecar cache isolation, legacy headerless settings, `git rm --cached`, and Windows watch errors (`643ffaf71`)**:
+  - Isolated `archivedSidecarCache` on both write and hit via `clonePlainValue`
+    (fixing `loadFullLineage` cache pollution), verified post-write
+    `sessionReadCache` against `writeSessionInternal`'s synced handle identity
+    (preventing stale A-under-B binding), removed the placeholder-blind early
+    no-op skip in `mergeAndWriteInternal`, dropped `peek()` double-cloning, and
+    flattened project-dir recheck nesting.
+  - `getSettingsVersioned()` now falls back to full `loadRequired()` for legacy
+    headerless JSONL sessions without a leading meta line, with unified
+    `data_changed` retry logic in `session-admission`.
+  - Preserved per-scope porcelain candidates before path deduplication in
+    `packages/coding/src/repo-intelligence/index.ts` so `git rm --cached` staged
+    deletions are not overwritten by untracked entries.
+  - Windows async directory polling in `watchSessions` now retains
+    `lastSnapshot` and emits a diagnostic instead of false `remove` events on
+    transient read errors.
+
+### Documentation
+
+- `kodax_manual`, `public_docs/configuration/providers` (EN/ZH), `public_docs`
+  index/deployment/SDK overview, trackers, `docs/test-guides/v0.8.0_TEST_GUIDE.md`,
+  and `docs/features/v0.8.0.md` are aligned on `v0.8.0-alpha.5` (Host protocol
+  `kodax/2` revision 11).
+
+---
+
 ## [0.8.0-alpha.4] - 2026-12-23
 
 Fourth pre-release of the `v0.8.0` line. Host protocol `kodax/2` moves to

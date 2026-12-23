@@ -1,6 +1,6 @@
 # Remote access to your own Host
 
-> Pre-release (`v0.8.0-alpha.4`). Device pairing ships with the v2 Host
+> Pre-release (`v0.8.0-alpha.5`). Device pairing ships with the v2 Host
 > protocol (`kodax/2`, revision 11), and needs a web UI to open: KodaX Space
 > will ship one.
 

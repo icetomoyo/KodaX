@@ -32,6 +32,25 @@ provider's authentication behavior is unchanged.
 
 > Model snapshot date: 2026-12-23. Run `kodax setup --help` for the latest list.
 
+## 2026-12-23 catalog refresh highlights
+
+- **Anthropic**: added `claude-opus-5-6` and `claude-sonnet-5-6` (1M context,
+  128K output ceiling, `medium` default effort, native history path +
+  `schema_enforcement_failed` stop-reason retry and strict-tool fallback);
+  default stays `claude-sonnet-5-5`.
+- **OpenAI & Codex CLI**: added `gpt-6.3-astra` (1.05M context, 128K output
+  ceiling, `low`..`max` always-on effort; long-context pricing above 272K
+  marked unknown); default stays `gpt-6.2-sol`.
+- **Qwen & presets**: added `qwen4-max` and `qwen4-35b-a3b` on `qwen` and
+  `qwen-token-plan`, plus `glm-5.4`, `kimi-k3.1-pro`, and
+  `deepseek-v4.1-flash-1214` on `qwen-token-plan`; added preset
+  `qwen-token-plan-individual-cn` (43 presets total) and updated Qwen Token
+  Plan preset gateways to `token-plan.maas.{qwencloudapi,qianwenaiapi}.com`.
+- **MiniMax, MiMo & Ark Coding**: added `DeepSeek-Flash` (`videoInput: false`)
+  on `minimax-coding`, `mimo-v2.6-pro-ultraspeed` on `mimo` / `mimo-coding`,
+  and `glm-5.4`, `deepseek-v4.1-flash-1214`, `doubao-seed-2.1-pro`,
+  `doubao-seed-2.1-lite`, and `doubao-seed-evolving` on `ark-coding`.
+
 ## Kimi K3.2 Flash and K3.1 routes
 
 `kimi-code` offers `k3.2-flash`, `k3.1-pro`, and `k3.1-pro-highspeed` using

@@ -1,6 +1,6 @@
 # 为远程客户端运行 KodaX Host
 
-> 预发布（`v0.8.0-alpha.4`）。这里说的网络监听随 v2 Host 协议（`kodax/2`，revision 11）提供。
+> 预发布（`v0.8.0-alpha.5`）。这里说的网络监听随 v2 Host 协议（`kodax/2`，revision 11）提供。
 
 这篇写给替别人运行 KodaX Host 的一方：给每个用户开云端工作区的平台、驱动 Agent 的后端，或者想让自己电脑上的 Host 一直在线的个人。它写清楚 Host 需要平台提供什么，以及 Host 承诺什么。想用手机连自己电脑上的 Host，看[远程访问](remote-access.zh-CN.md)。
 

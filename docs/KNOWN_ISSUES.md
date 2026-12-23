@@ -3958,6 +3958,10 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 ## Changelog
 
+### 2026-12-23: v0.8.0-alpha.5 release preparation (model catalogs, RepoIntel/Host I/O perf, cache & watch hardening)
+
+- No issue ID. `0.8.0-alpha.5` refreshes model catalogs and presets (`ebcd46eb9`: Claude 5.6 with `schema_enforcement_failed` retry/strict fallback, GPT-6.3 Astra, Kimi K3.2 Flash, Qwen 4 & 43 presets, cross-provider GLM-5.4, MiniMax `DeepSeek-Flash`, MiMo `mimo-v2.6-pro-ultraspeed`, Ark Doubao Seed 2.1), cuts first-turn RepoIntel scans, `session.list` lock-queue stalls, and large-session I/O (`64a1a2e9b`), and hardens session read/sidecar cache isolation, legacy headerless `getSettingsVersioned()` reads, `git rm --cached` porcelain handling, and Windows async `watchSessions` transient read-error resilience (`643ffaf71`). Host protocol remains `kodax/2` revision 11.
+
 ### 2026-12-23: v0.8.0-alpha.4 published
 
 - Release run `51137616558` published tag `v0.8.0-alpha.4` at `d8efd209f`, the GitHub pre-release (17 assets including Host protocol v2 rev11 contract/conformance) and `@kodax-ai/kodax@0.8.0-alpha.4` on npm (dist-tag `alpha`, with SLSA provenance; public npm `latest` stays `@kodax-ai/kodax@0.7.97`). Every Windows job, all five binary builds, and the universal npm package passed on the first attempt. Its first attempt failed one case in `Full CI / test (node 24 fast)`: `tests/feature-335-taste-fixtures.test.ts:127` hit its default 30 s headless-browser timeout on a loaded shared Ubuntu runner (passed on `test (node 22 fast)` on the same commit; code untouched), which also cancelled the queued `darwin-arm64` sandbox job. Re-running failed jobs passed both, and all 22 jobs ended `success`.

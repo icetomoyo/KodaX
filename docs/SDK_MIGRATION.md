@@ -1,6 +1,6 @@
 # SDK 统一 Client 契约迁移指南
 
-> **当前目标版本：`v0.8.0-alpha.4`（2026-12-23，Host 协议 `kodax/2` revision 11，Node `>= 22.4.0`）**。Host 协议 v1、v1 客户端/Runtime 入口（`ensureKodaXClient` / `connectKodaXClient` / `createKodaXRuntime` / `createKodaXArtifactPort`）及 `@kodax-ai/kodax/experimental-memory` 已在 `0.8.0-alpha.1` 移除；直升迁移底线为 `>= v0.7.79`（S3），旧 0.7.x `@deprecated` 别名已清理（S4）。下文标“未发布”的各 `v0.8.0` 节均随 `0.8.0-alpha.1` 生效（保留原锚点以便历史链接兼容）。
+> **当前目标版本：`v0.8.0-alpha.5`（2026-12-23，Host 协议 `kodax/2` revision 11，Node `>= 22.4.0`）**。Host 协议 v1、v1 客户端/Runtime 入口（`ensureKodaXClient` / `connectKodaXClient` / `createKodaXRuntime` / `createKodaXArtifactPort`）及 `@kodax-ai/kodax/experimental-memory` 已在 `0.8.0-alpha.1` 移除；直升迁移底线为 `>= v0.7.79`（S3），旧 0.7.x `@deprecated` 别名已清理（S4）。下文标“未发布”的各 `v0.8.0` 节均随 `0.8.0-alpha.1` 生效（保留原锚点以便历史链接兼容）。
 
 升级到 `0.8.0-alpha.1` 时，已有的 A2A v1 配置可以继续使用，无需安装旧版 CLI、停机或运行迁移命令。Host、CLI 和 SDK 读取 `<KODAX_HOME>/integrations/a2a.json` 时会按 v1 规则校验，并在内存中转换为 v2。首次成功保存 A2A 配置变更时，KodaX 才将 v2 写回磁盘。如果共用该目录的旧 daemon 无法应用新配置，CLI 会提示先升级或重启该 daemon，再重试保存。
 

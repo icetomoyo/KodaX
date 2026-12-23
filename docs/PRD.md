@@ -4,7 +4,7 @@ The `v0.7.97` release is the stable release of the v0.7.97 line. Beyond rc.11 it
 
 > Last updated: 2026-12-23
 >
-> Current pre-release / development baseline: `@kodax-ai/kodax@0.8.0-alpha.4`
+> Current pre-release / development baseline: `@kodax-ai/kodax@0.8.0-alpha.5`
 > (public npm `latest` remains `@kodax-ai/kodax@0.7.97`). Host protocol v2
 > (`kodax/2`, revision 11) is the sole Host wire protocol (v1 removed in
 > `FEATURE_314`, with shared stdio bridge `FEATURE_341`, multimodal `host_tool`
@@ -22,7 +22,7 @@ The `v0.7.97` release is the stable release of the v0.7.97 line. Beyond rc.11 it
 > `crashOutcomeModel:2` remains. The unified Host cutover retired
 > `runtimeExitSettlement` and `settleKodaXRuntimeExit`; historical version
 > descriptions do not restore these APIs. See [current migration](SDK_MIGRATION.md)
-> and [v0.8.0-alpha.4 release preparation](release.md#v080-alpha4-release-preparation).
+> and [v0.8.0-alpha.5 release preparation](release.md#v080-alpha5-release-preparation).
 >
 > This document describes the current product. Historical pre-v0.7.43
 > chain/harness designs have been removed from this current PRD because they no

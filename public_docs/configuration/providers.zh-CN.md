@@ -25,6 +25,13 @@ KodaX 支持 16 个内置 LLM 提供商别名。每个提供商从专用环境�
 
 > 模型快照日期：2026-12-23。运行 `kodax setup --help` 获取最新列表。
 
+## 2026-12-23 模型目录刷新重点
+
+- **Anthropic**：新增 `claude-opus-5-6` 与 `claude-sonnet-5-6`（1M 上下文、128K 输出上限、默认 `medium` 强度，原生历史路径并支持 `schema_enforcement_failed` 停止原因重试与 strict 工具回退）；默认模型保持 `claude-sonnet-5-5`。
+- **OpenAI 与 Codex CLI**：新增 `gpt-6.3-astra`（1.05M 上下文、128K 输出上限、`low`..`max` 常开推理，272K 以上长上下文计费记为未知）；默认模型保持 `gpt-6.2-sol`。
+- **Qwen 与预设**：`qwen` 与 `qwen-token-plan` 新增 `qwen4-max`、`qwen4-35b-a3b`，`qwen-token-plan` 另补齐 `glm-5.4`、`kimi-k3.1-pro`、`deepseek-v4.1-flash-1214`；预设新增 `qwen-token-plan-individual-cn`（共 43 个预设）并将 Qwen Token Plan 网关更新为 `token-plan.maas.{qwencloudapi,qianwenaiapi}.com`。
+- **MiniMax、MiMo 与 Ark Coding**：`minimax-coding` 新增 `DeepSeek-Flash`（`videoInput: false`）；`mimo` / `mimo-coding` 新增 `mimo-v2.6-pro-ultraspeed`；`ark-coding` 新增 `glm-5.4`、`deepseek-v4.1-flash-1214`、`doubao-seed-2.1-pro`、`doubao-seed-2.1-lite` 与 `doubao-seed-evolving`。
+
 ## Kimi K3.2 Flash 与 K3.1 路由
 
 `kimi-code` 使用 `KIMI_CODE_API_KEY` 提供 `k3.2-flash`、`k3.1-pro` 和 `k3.1-pro-highspeed`；公开 `kimi` 使用单独的 `KIMI_API_KEY` 提供 `kimi-k3.2-flash`、`kimi-k3.1-pro` 和 `kimi-k3.1-pro-highspeed`。使用 `--model` 或 `/model` 选择具体模型 ID；现有提供商默认值保持 `k3-256k` 和 `kimi-k2.7-code`。
