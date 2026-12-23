@@ -34,7 +34,7 @@ const EMIT_RESULT_TOOL: KodaXToolDefinition = {
 };
 
 describe.skipIf(!RUN_INTEGRATION)('Kimi public API — real provider HTTP', () => {
-  it.each(['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'])('streams public K3.1 model %s', async (model) => {
+  it.each(['kimi-k3.2-flash', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'])('streams public K3.2/K3.1 model %s', async (model) => {
     const provider = resolveProvider('kimi');
     expect(provider.getAvailableModels()).toContain(model);
     const result = await provider.stream(
@@ -50,12 +50,12 @@ describe.skipIf(!RUN_INTEGRATION)('Kimi public API — real provider HTTP', () =
     ]));
   }, 60_000);
 
-  it('replays K3.1 reasoning_content and tool results through the public endpoint', async () => {
+  it.each(['kimi-k3.2-flash', 'kimi-k3.1-pro'])('replays %s reasoning_content and tool results through the public endpoint', async (model) => {
     const provider = resolveProvider('kimi');
     const prompt = 'Call emit_result with value "ok". After the tool result, reply with exactly: OK';
     const system = 'Use the provided tool before answering the user.';
     const reasoning = { enabled: true, effort: 'low' } as const;
-    const options = { modelOverride: 'kimi-k3.1-pro', maxOutputTokensOverride: 2_048, singleAttempt: true };
+    const options = { modelOverride: model, maxOutputTokensOverride: 2_048, singleAttempt: true };
     const result = await provider.stream(
       [{ role: 'user', content: prompt }], [EMIT_RESULT_TOOL], system,
       reasoning, options, AbortSignal.timeout(45_000),
@@ -217,7 +217,7 @@ describe.skipIf(!RUN_INTEGRATION)('Kimi public API — real provider HTTP', () =
 });
 
 describe.skipIf(!RUN_KIMI_CODE_INTEGRATION)('Kimi Code — real provider HTTP', () => {
-  it.each(['k3.1-pro', 'k3.1-pro-highspeed'])('streams K3.1 model %s with thinking enabled', async (model) => {
+  it.each(['k3.2-flash', 'k3.1-pro', 'k3.1-pro-highspeed'])('streams K3.2/K3.1 model %s with thinking enabled', async (model) => {
     const provider = resolveProvider('kimi-code');
     expect(provider.getAvailableModels()).toContain(model);
 
@@ -235,12 +235,12 @@ describe.skipIf(!RUN_KIMI_CODE_INTEGRATION)('Kimi Code — real provider HTTP', 
     ]));
   }, 60_000);
 
-  it('replays K3.1 thinking and tool results through the subscription endpoint', async () => {
+  it.each(['k3.2-flash', 'k3.1-pro'])('replays %s thinking and tool results through the subscription endpoint', async (model) => {
     const provider = resolveProvider('kimi-code');
     const prompt = 'Call emit_result with value "ok". After the tool result, reply with exactly: OK';
     const system = 'Use the provided tool before answering the user.';
     const reasoning = { enabled: true, effort: 'low' } as const;
-    const options = { modelOverride: 'k3.1-pro', maxOutputTokensOverride: 2_048, singleAttempt: true };
+    const options = { modelOverride: model, maxOutputTokensOverride: 2_048, singleAttempt: true };
     const result = await provider.stream(
       [{ role: 'user', content: prompt }], [EMIT_RESULT_TOOL], system,
       reasoning, options, AbortSignal.timeout(45_000),
@@ -263,6 +263,7 @@ describe.skipIf(!RUN_KIMI_CODE_INTEGRATION)('Kimi Code — real provider HTTP', 
     expect(provider.getModel()).toBe('k3-256k');
     expect(provider.getAvailableModels()).toEqual([
       'k3-256k',
+      'k3.2-flash',
       'k3.1-pro',
       'k3.1-pro-highspeed',
       'k3',

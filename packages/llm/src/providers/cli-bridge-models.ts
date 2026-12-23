@@ -7,6 +7,7 @@ const GEMINI_DEFAULT_FALLBACK = 'auto-gemini-3';
 
 // Codex rejects GPT-5.5 and GPT-5.3 Codex Spark for ChatGPT accounts.
 const CODEX_KNOWN_MODELS = [
+  'gpt-6.3-astra',
   'gpt-6.2-sol',
   'gpt-6.2-astra',
   'gpt-6.1-sol',

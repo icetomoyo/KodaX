@@ -62,14 +62,22 @@ const OFFICIAL_IMAGE_PROVIDERS = new Set(['anthropic', 'openai']);
 const SOURCE_BACKED_IMAGE_ROUTES = new Set([
   // Token Plan explicitly confirms image input; video entitlement is unverified.
   'mimo-coding/mimo-v2.6-pro',
+  'mimo-coding/mimo-v2.6-pro-ultraspeed',
   'mimo-coding/mimo-v2.6-flash',
-  // Ark Coding's 2026-10-28 OpenCode catalog explicitly lists image input.
+  // MiniMax M Plan hosts DeepSeek-Flash (DeepSeek V4.1 Flash 1214) with text + image.
+  'minimax-coding/deepseek-flash',
+  // Ark Coding catalog explicitly lists image input.
+  'ark-coding/glm-5.4',
+  'ark-coding/deepseek-v4.1-flash-1214',
   'ark-coding/deepseek-v4.1-flash',
   'ark-coding/deepseek-v4.1-flash-economy',
   'ark-coding/glm-5.3-flash',
   'ark-coding/kimi-k3.1-pro',
   'ark-coding/kimi-k3',
   'ark-coding/kimi-k2.8-preview',
+  'ark-coding/doubao-seed-2.1-pro',
+  'ark-coding/doubao-seed-2.1-lite',
+  'ark-coding/doubao-seed-evolving',
   'ark-coding/doubao-seed-2.0-code',
   'ark-coding/doubao-seed-2.0-pro',
   'ark-coding/kimi-k2.6',
@@ -81,29 +89,48 @@ const SOURCE_BACKED_IMAGE_ROUTES = new Set([
   // stay text-only here.
   'deepseek/deepseek-flash',
   'kimi-code/k3-256k',
+  'qwen-token-plan/qwen4-max',
+  'qwen-token-plan/qwen4-35b-a3b',
   'qwen-token-plan/qwen3.8-max',
   'qwen-token-plan/qwen3.8-flash',
   'qwen-token-plan/qwen3.7-plus',
+  'qwen-token-plan/glm-5.4',
+  'qwen-token-plan/kimi-k3.1-pro',
+  'qwen-token-plan/deepseek-v4.1-flash-1214',
   'qwen-token-plan/deepseek-v4.1-flash',
   'qwen-token-plan/qwen3.6-flash',
+  'qwen/qwen4-max',
+  'qwen/qwen4-35b-a3b',
+  'qwen/qwen3.8-max',
+  'qwen/qwen3.8-flash',
 ]);
 const SOURCE_BACKED_NATIVE_MEDIA_ROUTES = new Set([
   'minimax-coding/minimax-m4',
   'minimax-coding/minimax-m3.1-flash',
   'mimo/mimo-v2.6-pro',
+  'mimo/mimo-v2.6-pro-ultraspeed',
   'mimo/mimo-v2.6-flash',
+  'kimi-code/k3.2-flash',
+  'kimi-code/k3.1-pro',
+  'kimi-code/k3.1-pro-highspeed',
   'kimi-code/kimi-for-coding',
   'kimi-code/kimi-for-coding-highspeed',
   'kimi-code/k3',
+  'kimi/kimi-k3.2-flash',
+  'kimi/kimi-k3.1-pro',
+  'kimi/kimi-k3.1-pro-highspeed',
   'kimi/kimi-k3',
   'kimi/kimi-k2.5',
   'kimi/kimi-k2.6',
   'kimi/kimi-k2.7-code',
   'kimi/kimi-k2.7-code-highspeed',
   'minimax/minimax-m3',
-  // GLM-5.3 Flash (2026-08-26): first natively multimodal GLM (image,
-  // video, file input per docs.bigmodel.cn). Same route on the public
-  // API, CN Coding Plan, and the api.z.ai overseas mirror.
+  // GLM-5.4 & GLM-5.3 Flash: natively multimodal GLMs (image, video, file
+  // input per docs.bigmodel.cn). Same route on public API, CN Coding Plan,
+  // and api.z.ai overseas mirror.
+  'zai-coding/glm-5.4',
+  'zhipu-coding/glm-5.4',
+  'zhipu/glm-5.4',
   'zai-coding/glm-5.3-flash',
   'zhipu-coding/glm-5.3-flash',
   'zhipu/glm-5.3-flash',
@@ -182,6 +209,7 @@ function normalizeModel(provider: string, model: string | undefined): string | u
   if (!model) return undefined;
   const normalized = model.trim().toLowerCase();
   if (provider === 'kimi') {
+    if (normalized === 'k3.2-flash') return 'kimi-k3.2-flash';
     if (normalized === 'k2.5') return 'kimi-k2.5';
     if (normalized === 'k2.6') return 'kimi-k2.6';
     if (normalized === 'k2.7-code') return 'kimi-k2.7-code';

@@ -127,6 +127,7 @@ export function responseTools(tools: KodaXToolDefinition[], capabilities: KodaXT
   return { tools: wire, customProperties };
 }
 export function isToolConstraintRejection(status: number | undefined, message: string): boolean {
+  if (/schema_enforcement_failed/i.test(message)) return true;
   return (status === 400 || status === 422) && /strict|constrained|grammar|json.?schema/i.test(message)
     && /unsupported|not.support|exceed|too many|limit|invalid schema/i.test(message);
 }

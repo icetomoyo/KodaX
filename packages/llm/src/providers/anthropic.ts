@@ -6,7 +6,7 @@ import { applyAnthropicThinkingOptions, hasThinkingBinding, THINKING_BINDING_BET
 import { withCacheWritePartition } from './request-extensions.js';
 import { recordRejectedImage } from './rejected-image.js';
 import { requestEnvironment, hasRequestEnvironment, prepareProviderPayload, observePreparedProviderPayload, requestExtensionFetch, providerStreamEvent } from './request-extensions.js';
-import { anthropicTools, withoutPreferredToolConstraints } from './tool-constraints.js';
+import { anthropicTools, rememberToolConstraintRejection, withoutPreferredToolConstraints } from './tool-constraints.js';
 import { anthropicToolNames } from './anthropic-tool-names.js';
 import { createHash } from 'node:crypto';
 import { connectionAuthFetch } from './connection-auth.js';
@@ -432,7 +432,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
   }
 
   private isNativeHistoryModel(model?: string): boolean {
-    return this.getEffectiveProviderIdentity() === 'anthropic' && /^claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2)(?:-|$)/.test(model ?? this.config.model);
+    return this.getEffectiveProviderIdentity() === 'anthropic' && /^claude-(?:(?:opus|sonnet)-5-[56]|haiku-5-5|fable-5-2)(?:-|$)/.test(model ?? this.config.model);
   }
 
   // Like localRejectEfforts in base.ts: only an explicit 'none' may fail on an always-thinking model;
@@ -467,7 +467,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
 
   private applyNativeControls(params: Anthropic.Messages.MessageCreateParams, model: string, reasoning: KodaXNormalizedReasoningRequest, options?: KodaXProviderStreamOptions, suppressEffort = false): void {
     if (!this.isNativeHistoryModel(model)) {
-      if (options?.thinkingMode !== undefined) throw new KodaXProviderError('Thinking mode requires a native Claude 5.5 or Fable 5.2 model.', this.name, { retryable: false });
+      if (options?.thinkingMode !== undefined) throw new KodaXProviderError('Thinking mode requires a native Claude 5.5, 5.6, or Fable 5.2 model.', this.name, { retryable: false });
       return;
     }
     const mode = this.nativeThinkingMode(model, reasoning, options);
@@ -1526,6 +1526,17 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
         });
       }
 
+      if (stopReason === 'schema_enforcement_failed') {
+        if (!retryState.disablePreferredToolConstraints && tools.some(tool => tool.strict === 'prefer')) {
+          rememberToolConstraintRejection(this.name, model, streamOptions?.sessionId);
+        }
+        throw new KodaXProviderError(
+          'Claude output did not match a strict schema (schema_enforcement_failed); retry the request.',
+          this.name,
+          { failureCode: 'response_stream_error', stage: 'response_stream', retryable: true },
+        );
+      }
+
       // Finalize provisional truncation marks (immutably — never mutate the
       // streamed blocks). A salvaged input is only SAFE to execute when the
       // stream ended on a recognized CLEAN stop (`end_turn` / `tool_use` /
@@ -1810,6 +1821,18 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
         if (admitted) contentBlocks.push(admitted);
       }
 
+      const completeStopReason: string | undefined = (response as Anthropic.Messages.Message).stop_reason ?? undefined;
+      if (completeStopReason === 'schema_enforcement_failed') {
+        if (!retryState.disablePreferredToolConstraints && tools.some(tool => tool.strict === 'prefer')) {
+          rememberToolConstraintRejection(this.name, model, streamOptions?.sessionId);
+        }
+        throw new KodaXProviderError(
+          'Claude output did not match a strict schema (schema_enforcement_failed); retry the request.',
+          this.name,
+          { failureCode: 'response_stream_error', stage: 'response_stream', retryable: true },
+        );
+      }
+
       for (const block of thinkingBlocks) block.source = this.getGenerationSource(model);
       trackedOptions?.onReasoningResolved?.(resolution);
       return {
@@ -1822,7 +1845,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
         toolBlocks,
         thinkingBlocks,
         usage: normalizeAnthropicUsage((response as Anthropic.Messages.Message).usage),
-        stopReason: (response as Anthropic.Messages.Message).stop_reason ?? undefined,
+        stopReason: completeStopReason,
       };
     }, signal, streamOptions?.singleAttempt ? 1 : 3, streamOptions?.onRateLimit, streamOptions?.onRetryAfter, {
       model: streamOptions?.modelOverride ?? this.config.model,

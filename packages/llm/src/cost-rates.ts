@@ -27,6 +27,8 @@ export interface CostRate {
 // Estimates, not bills. Selected native routes rechecked 2026-11-01; see docs/LLM_INTEGRATION.md.
 export const DEFAULT_COST_RATES: Readonly<Record<string, Readonly<Record<string, CostRate>>>> = {
   anthropic: {
+    'claude-opus-5-6': { inputPer1M: 4, outputPer1M: 20, cacheReadPer1M: 0.2, cacheWritePer1M: 5, cacheWritePer1MByTtl: { '5m': 5, '1h': 8 } },
+    'claude-sonnet-5-6': { inputPer1M: 2, outputPer1M: 10, cacheReadPer1M: 0.1, cacheWritePer1M: 2.5, cacheWritePer1MByTtl: { '5m': 2.5, '1h': 4 } },
     'claude-fable-5-2': { inputPer1M: 8, outputPer1M: 40, cacheReadPer1M: 0.2, cacheWritePer1M: 10, cacheWritePer1MByTtl: { '5m': 10, '1h': 16 } },
     'claude-opus-5-5': { inputPer1M: 4, outputPer1M: 20, cacheReadPer1M: 0.2, cacheWritePer1M: 5, cacheWritePer1MByTtl: { '5m': 5, '1h': 8 } },
     'claude-sonnet-5-5': { inputPer1M: 2, outputPer1M: 10, cacheReadPer1M: 0.1, cacheWritePer1M: 2.5, cacheWritePer1MByTtl: { '5m': 2.5, '1h': 4 } },
@@ -79,7 +81,8 @@ export const DEFAULT_COST_RATES: Readonly<Record<string, Readonly<Record<string,
     // Higher-context/session and regional charges need more facts than token counts.
     'gpt-5.4': { inputPer1M: 2.5, outputPer1M: 15, cacheReadPer1M: 0.25, maxPricedInputTokens: 272_000 },
     'gpt-5.3-codex-spark': { inputPer1M: 10.0, outputPer1M: 40.0 },
-    // models.dev 2026-11-22. Above 272K input OpenAI bills a higher session tier; left unknown like GPT-5.4.
+    // models.dev 2026-12-23. Above 272K input OpenAI bills a higher session tier; left unknown like GPT-5.4.
+    'gpt-6.3-astra': { inputPer1M: 8, outputPer1M: 40, cacheReadPer1M: 0.4, cacheWritePer1M: 10, maxPricedInputTokens: 272_000 },
     'gpt-6.2-sol': { inputPer1M: 2, outputPer1M: 10, cacheReadPer1M: 0.1, cacheWritePer1M: 2.5, maxPricedInputTokens: 272_000 },
     'gpt-6.2-astra': { inputPer1M: 8, outputPer1M: 40, cacheReadPer1M: 0.4, cacheWritePer1M: 10, maxPricedInputTokens: 272_000 },
     'gpt-6.1-sol': { inputPer1M: 2, outputPer1M: 10, cacheReadPer1M: 0.1, cacheWritePer1M: 2.5, maxPricedInputTokens: 272_000 },
@@ -101,6 +104,10 @@ export const DEFAULT_COST_RATES: Readonly<Record<string, Readonly<Record<string,
     'deepseek-v4-pro': { inputPer1M: 0.66, outputPer1M: 1.98, cachePer1M: 0.022 },
   },
   kimi: {
+    // Domestic K3.2 Flash CNY prices (¥2 input / ¥8 output / ¥0.04 cache read / ¥2 5m write / ¥4 1h write),
+    // 2026-12-22, converted using this table's fixed 0.14 USD/CNY estimation convention.
+    'kimi-k3.2-flash': { inputPer1M: 0.28, outputPer1M: 1.12, cacheReadPer1M: 0.0056,
+      cacheWritePer1M: 0.28, cacheWritePer1MByTtl: { '5m': 0.28, '1h': 0.56 }, basis: 'estimate' },
     // Domestic K3.1 CNY prices, 2026-10-24, using this table's fixed 0.14 USD/CNY
     // estimation convention. Not official USD or live FX; user overrides win.
     'kimi-k3.1-pro': { inputPer1M: 1.82, outputPer1M: 9.52, cacheReadPer1M: 0.182,
@@ -117,7 +124,8 @@ export const DEFAULT_COST_RATES: Readonly<Record<string, Readonly<Record<string,
     'kimi-k2.5': { inputPer1M: 0.56, outputPer1M: 2.94, cachePer1M: 0.098 },
   },
   'kimi-code': {
-    // Subscription usage-value estimates (pi IMPLIED_COSTS), not membership bills.
+    // Subscription usage-value estimates (official USD / pi IMPLIED_COSTS), not membership bills.
+    'k3.2-flash': { inputPer1M: 0.3, outputPer1M: 1.2, cacheReadPer1M: 0.006, basis: 'nominal' },
     'k3.1-pro': { inputPer1M: 2, outputPer1M: 10, cacheReadPer1M: 0.2, basis: 'nominal' },
     'k3.1-pro-highspeed': { inputPer1M: 4, outputPer1M: 20, cacheReadPer1M: 0.2, basis: 'nominal' },
     // Kimi-for-Coding is a subscription endpoint — the per-token rate
@@ -131,23 +139,35 @@ export const DEFAULT_COST_RATES: Readonly<Record<string, Readonly<Record<string,
     'kimi-for-coding-highspeed': { inputPer1M: 0.015, outputPer1M: 0.045 },
   },
   qwen: {
+    'qwen4-max': { inputPer1M: 1.5, outputPer1M: 4.49, cacheReadPer1M: 0.075, cacheWritePer1M: 1.87, basis: 'estimate' },
+    'qwen4-35b-a3b': { inputPer1M: 0.06, outputPer1M: 0.36, cacheReadPer1M: 0.003, cacheWritePer1M: 0.075, basis: 'estimate' },
+    'qwen3.8-max': { inputPer1M: 1.78, outputPer1M: 5.33, cacheReadPer1M: 0.22, cacheWritePer1M: 2.22, basis: 'estimate' },
+    'qwen3.8-flash': { inputPer1M: 0.12, outputPer1M: 0.4, cacheReadPer1M: 0.015, cacheWritePer1M: 0.19, basis: 'estimate' },
     'qwen3.5-plus': { inputPer1M: 0.003, outputPer1M: 0.006 },
   },
   'qwen-token-plan': {
     // Token Plan is Credits-based rather than pay-per-token. These nominal
     // placeholders keep cost tracking non-zero; actual consumption lives in
     // the Alibaba Cloud subscription console.
+    'qwen4-max': { inputPer1M: 0.005, outputPer1M: 0.015 },
+    'qwen4-35b-a3b': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'qwen3.8-max': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'qwen3.8-flash': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'qwen3.7-max': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'qwen3.7-plus': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'qwen3.6-flash': { inputPer1M: 0.005, outputPer1M: 0.015 },
+    'glm-5.4': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'glm-5.3': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'glm-5.2': { inputPer1M: 0.005, outputPer1M: 0.015 },
+    'kimi-k3.1-pro': { inputPer1M: 0.005, outputPer1M: 0.015 },
+    'deepseek-v4.1-flash-1214': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'deepseek-v4.1-flash': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'deepseek-v4-pro': { inputPer1M: 0.005, outputPer1M: 0.015 },
   },
   zhipu: {
+    // Domestic GLM-5.4 CNY prices (¥8 input / ¥28 output / ¥2 cache read),
+    // converted using this table's fixed 0.14 USD/CNY estimation convention.
+    'glm-5.4': { inputPer1M: 1.12, outputPer1M: 3.92, cacheReadPer1M: 0.28, basis: 'estimate' },
     // GLM-5.3 public API pricing is not published yet; keep the existing
     // flagship nominal rate so pre-registered selections never look free.
     'glm-5.3': { inputPer1M: 0.05, outputPer1M: 0.1 },
@@ -179,6 +199,7 @@ export const DEFAULT_COST_RATES: Readonly<Record<string, Readonly<Record<string,
     // and per-token rates as zhipu-coding — both routes proxy to the
     // same upstream backend. Mirror keeps cost-tracker output
     // comparable when users split between the CN and overseas endpoint.
+    'glm-5.4': { inputPer1M: 0.05, outputPer1M: 0.1 },
     'glm-5.3': { inputPer1M: 0.05, outputPer1M: 0.1 },
     'glm-5.3-highspeed': { inputPer1M: 0.05, outputPer1M: 0.1 },
     'glm-5.3-flash': { inputPer1M: 0.15, outputPer1M: 0.5, cachePer1M: 0.03 },
@@ -191,12 +212,14 @@ export const DEFAULT_COST_RATES: Readonly<Record<string, Readonly<Record<string,
     // per-model prices.
     'MiniMax-M4': { inputPer1M: 0.01, outputPer1M: 0.03 },
     'MiniMax-M3.1-Flash': { inputPer1M: 0.01, outputPer1M: 0.03 },
+    'DeepSeek-Flash': { inputPer1M: 0.01, outputPer1M: 0.03 },
   },
   'mimo-coding': {
     // MiMo Token Plan is a flat-rate subscription — per-token rates here are
     // a nominal placeholder for cost-tracker accounting; real-world cost is
     // the monthly fee plus request-quota.
     'mimo-v2.6-pro': { inputPer1M: 0.01, outputPer1M: 0.03 },
+    'mimo-v2.6-pro-ultraspeed': { inputPer1M: 0.01, outputPer1M: 0.03 },
     'mimo-v2.6-flash': { inputPer1M: 0.01, outputPer1M: 0.03 },
     // Retained only for historical usage accounting; V2.5 is retired.
     'mimo-v2.5-pro': { inputPer1M: 0.01, outputPer1M: 0.03 },
@@ -209,6 +232,7 @@ export const DEFAULT_COST_RATES: Readonly<Record<string, Readonly<Record<string,
     // mirror mimo-coding so cost-tracker output is non-zero until the
     // user supplies real CNY rates via `~/.kodax/config.json`.
     'mimo-v2.6-pro': { inputPer1M: 0.01, outputPer1M: 0.03 },
+    'mimo-v2.6-pro-ultraspeed': { inputPer1M: 0.01, outputPer1M: 0.03 },
     'mimo-v2.6-flash': { inputPer1M: 0.01, outputPer1M: 0.03 },
     'mimo-v2.5-pro': { inputPer1M: 0.01, outputPer1M: 0.03 },
     'mimo-v2.5': { inputPer1M: 0.01, outputPer1M: 0.03 },
@@ -227,6 +251,7 @@ export const DEFAULT_COST_RATES: Readonly<Record<string, Readonly<Record<string,
     // 2026-08-15: GLM-5.3 added and promoted to default. Live probe of the
     // Coding Plan wire: glm-5.3 returns HTTP 200; glm-latest and glm-5.2
     // both currently resolve upstream to glm-5.3 as well.
+    'glm-5.4': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'glm-5.3': { inputPer1M: 0.005, outputPer1M: 0.015 },
     // 2026-10-28 catalog additions retain nominal subscription accounting;
     // these placeholders do not represent model-specific AFP deductions.
@@ -234,6 +259,7 @@ export const DEFAULT_COST_RATES: Readonly<Record<string, Readonly<Record<string,
     'kimi-k3.1-pro': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'kimi-k3': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'kimi-k2.8-preview': { inputPer1M: 0.005, outputPer1M: 0.015 },
+    'deepseek-v4.1-flash-1214': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'deepseek-v4.1-flash': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'deepseek-v4.1-flash-economy': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'glm-5.2': { inputPer1M: 0.005, outputPer1M: 0.015 },
@@ -243,6 +269,9 @@ export const DEFAULT_COST_RATES: Readonly<Record<string, Readonly<Record<string,
     'MiniMax-M2.7': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'deepseek-v4-pro': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'deepseek-v4-flash': { inputPer1M: 0.005, outputPer1M: 0.015 },
+    'doubao-seed-2.1-pro': { inputPer1M: 0.005, outputPer1M: 0.015 },
+    'doubao-seed-2.1-lite': { inputPer1M: 0.005, outputPer1M: 0.015 },
+    'doubao-seed-evolving': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'doubao-seed-2.0-code': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'doubao-seed-2.0-pro': { inputPer1M: 0.005, outputPer1M: 0.015 },
     'doubao-seed-2.0-lite': { inputPer1M: 0.005, outputPer1M: 0.015 },

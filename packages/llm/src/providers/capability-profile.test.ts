@@ -127,10 +127,11 @@ describe('provider capability profiles', () => {
   });
 
   it('exposes the current MiniMax coding model lineup in snapshot metadata', () => {
-    // M Plan lists only M4 and M3.1 Flash; M3.1 Flash stays the default.
+    // M Plan lists M3.1 Flash, M4, and DeepSeek-Flash; M3.1 Flash stays the default.
     expect(getProviderModels('minimax-coding')).toEqual([
       'MiniMax-M3.1-Flash',
       'MiniMax-M4',
+      'DeepSeek-Flash',
     ]);
 
     expect(

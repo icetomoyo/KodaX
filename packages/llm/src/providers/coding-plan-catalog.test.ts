@@ -118,8 +118,8 @@ function captureRequests() {
 describe('MiMo V2.6 documented coding and public routes (2026-10-28)', () => {
   it.each(['mimo-coding', 'mimo'])('%s replaces retired V2.5 names and publishes exact limits', (provider) => {
     expect(getProvider(provider).getModel()).toBe('mimo-v2.6-pro');
-    expect(getProviderModels(provider)).toEqual(['mimo-v2.6-pro', 'mimo-v2.6-flash']);
-    for (const model of ['mimo-v2.6-pro', 'mimo-v2.6-flash']) {
+    expect(getProviderModels(provider)).toEqual(['mimo-v2.6-pro', 'mimo-v2.6-pro-ultraspeed', 'mimo-v2.6-flash']);
+    for (const model of ['mimo-v2.6-pro', 'mimo-v2.6-pro-ultraspeed', 'mimo-v2.6-flash']) {
       expect(getModelCapabilities(provider, model)).toMatchObject({
         contextWindow: 1_048_576, maxOutputTokens: 131_072, reasoningCapability: 'native-toggle',
         reasoningProfile: { effortStrategy: 'provider-toggle', supportsDisabledThinking: true },
@@ -163,14 +163,20 @@ describe('MiniMax M3.1 Flash documented M Plan route (2026-10-28)', () => {
     expect(getCostRate('minimax-coding', 'MiniMax-M3.1-Flash')).toBeDefined();
   });
 
-  it('lists only the M Plan models, with M4 capped at its 262,144-token output limit', () => {
-    expect(getProviderModels('minimax-coding')).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M4']);
+  it('lists the M Plan models, with M4 capped at 262,144 and DeepSeek-Flash text+image only', () => {
+    expect(getProviderModels('minimax-coding')).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M4', 'DeepSeek-Flash']);
     expect(getModelCapabilities('minimax-coding', 'MiniMax-M4')).toMatchObject({
       contextWindow: 1_000_000, maxOutputTokens: 131_072, outputTokenLimit: 262_144, reasoningCapability: 'native-effort',
       reasoningProfile: { effortStrategy: 'anthropic-output-effort', defaultEffort: 'max',
         supportsDisabledThinking: false, localRejectEfforts: ['none'] },
     });
+    expect(getModelCapabilities('minimax-coding', 'DeepSeek-Flash')).toMatchObject({
+      contextWindow: 1_000_000, maxOutputTokens: 131_072, outputTokenLimit: 393_216, videoInput: false,
+      reasoningCapability: 'native-effort',
+      reasoningProfile: { effortStrategy: 'anthropic-output-effort', defaultEffort: 'high', supportsDisabledThinking: true },
+    });
     expect(getCostRate('minimax-coding', 'MiniMax-M4')).toBeDefined();
+    expect(getCostRate('minimax-coding', 'DeepSeek-Flash')).toBeDefined();
     const provider = getProvider('minimax-coding');
     expect(provider.getEffectiveMaxOutputTokens('MiniMax-M4', 400_000)).toBe(262_144);
     expect(provider.getEffectiveMaxOutputTokens('MiniMax-M3.1-Flash', 400_000)).toBe(400_000);

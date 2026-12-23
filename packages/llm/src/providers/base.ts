@@ -1228,6 +1228,10 @@ export abstract class KodaXBaseProvider {
             continue;
           }
         }
+        if (canRetryAttempt && e instanceof KodaXProviderError && e.metadata?.retryable === true
+          && /schema_enforcement_failed/i.test(e.message)) {
+          continue;
+        }
         if (status === 408 || status === 409 || (status !== undefined && status >= 500)
           || (status !== 429 && shouldRetry === 'true' && !this.isContextOverflowError(e))) {
           if (!canRetryAttempt) {

@@ -183,6 +183,11 @@ describe('built-in provider model capabilities (no API key required)', () => {
     expect(getModelCapabilities('openai', 'gpt-6.2-sol')).toMatchObject({
       contextWindow: 1_050_000, maxOutputTokens: 32768, outputTokenLimit: 128000,
     });
+    expect(getModelCapabilities('openai', 'gpt-6.3-astra')).toMatchObject({
+      contextWindow: 1_050_000, maxOutputTokens: 32768, outputTokenLimit: 128000,
+    });
+    expect(efforts('gpt-6.3-astra')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(getModelCapabilities('openai', 'gpt-6.3-astra')?.reasoningProfile?.supportsDisabledThinking).toBe(false);
     // GPT-6.2/6.1 Sol and the Astra models cannot turn reasoning off.
     expect(efforts('gpt-6.2-sol')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
     expect(getModelCapabilities('openai', 'gpt-6.2-astra')?.reasoningProfile?.supportsDisabledThinking).toBe(false);
@@ -210,17 +215,18 @@ describe('built-in provider model capabilities (no API key required)', () => {
     }
   });
 
-  it('registers glm-5.4 on zhipu-coding only, with the GLM-5.3 Flash shape', () => {
-    const caps = getModelCapabilities('zhipu-coding', 'glm-5.4');
-    expect(caps?.contextWindow).toBe(1_000_000);
-    expect(caps?.maxOutputTokens).toBe(131_072);
-    expect(caps?.reasoningCapability).toBe('native-effort');
-    expect(caps?.reasoningProfile).toMatchObject({
-      reasoningPreset: 'zai-glm-5.3',
-      defaultEffort: 'max',
-      supportsDisabledThinking: false,
-    });
-    expect(getProviderModelDescriptors('zai-coding').map((m) => m.id)).not.toContain('glm-5.4');
+  it('registers glm-5.4 across zhipu, zhipu-coding, and zai-coding with the GLM-5.3 effort shape', () => {
+    for (const provider of ['zhipu', 'zhipu-coding', 'zai-coding'] as const) {
+      const caps = getModelCapabilities(provider, 'glm-5.4');
+      expect(caps?.contextWindow, `${provider} ctx`).toBe(1_000_000);
+      expect(caps?.maxOutputTokens, `${provider} maxOut`).toBe(131_072);
+      expect(caps?.reasoningCapability, `${provider} reasoning`).toBe('native-effort');
+      expect(caps?.reasoningProfile, `${provider} profile`).toMatchObject({
+        reasoningPreset: 'zai-glm-5.3',
+        defaultEffort: 'max',
+        supportsDisabledThinking: false,
+      });
+    }
   });
 
   it('registers glm-5.3-highspeed with the GLM-5.3 shape on both Coding Plan routes', () => {
@@ -290,6 +296,8 @@ describe('built-in provider model capabilities (no API key required)', () => {
     expect(descriptors[0]?.id).toBe('claude-sonnet-5-5'); // default
     expect(descriptors.map((d) => d.id)).toEqual([
       'claude-sonnet-5-5',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
       'claude-fable-5-2',
       'claude-opus-5-5',
       'claude-haiku-5-5',
@@ -301,6 +309,14 @@ describe('built-in provider model capabilities (no API key required)', () => {
       'claude-haiku-4-5',
       'claude-sonnet-4-6',
     ]);
+  });
+
+  it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])('declares %s as always-thinking native-adaptive with medium default effort', model => {
+    const caps = getModelCapabilities('anthropic', model);
+    expect(caps).toMatchObject({ contextWindow: 1_000_000, maxOutputTokens: 64000, outputTokenLimit: 128000, reasoningCapability: 'native-adaptive' });
+    expect(caps?.reasoningProfile).toMatchObject({ defaultEffort: 'medium', supportsThinkingBlockBinding: true });
+    expect(caps?.reasoningProfile?.supportedEfforts?.map(e => e.value)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(caps?.reasoningProfile?.supportsDisabledThinking).toBeUndefined();
   });
 
   it('declares Fable 5.2 as always-thinking with a high default effort', () => {
@@ -348,7 +364,7 @@ describe('built-in provider model capabilities (no API key required)', () => {
     expect(haiku?.isDefault).toBe(false);
     // Spot-check the current MiniMax M Plan lineup.
     const minimaxModels = list.filter((c) => c.provider === 'minimax-coding').map((c) => c.model);
-    expect(minimaxModels).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M4']);
+    expect(minimaxModels).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M4', 'DeepSeek-Flash']);
   });
 
   it('NO API key needed — env vars stay unset throughout (refuted Space hypothesis)', () => {

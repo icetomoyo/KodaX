@@ -13,6 +13,9 @@ it('prices the default OpenAI route and keeps unrepresented long-context charges
 });
 
 it('prices GPT-6.x cache writes and keeps their long-context band unknown', () => {
+  const astra63 = getCostRate('openai', 'gpt-6.3-astra')!;
+  expect(astra63).toMatchObject({ inputPer1M: 8, outputPer1M: 40, cacheReadPer1M: 0.4, cacheWritePer1M: 10 });
+  expect(calculateCostWithCacheLifetimes(astra63, 272_001, 0, 0, 0, undefined)).toBeNull();
   const sol = getCostRate('openai', 'gpt-6.2-sol')!;
   expect(sol).toMatchObject({ inputPer1M: 2, outputPer1M: 10, cacheReadPer1M: 0.1, cacheWritePer1M: 2.5 });
   expect(calculateCostWithCacheLifetimes(sol, 272_001, 0, 0, 0, undefined)).toBeNull();
@@ -35,6 +38,8 @@ it('prices Claude cache writes using their actual lifetime', () => {
 });
 
 it('selects the Haiku 5.5 price band before subtracting cache writes', () => {
+  expect(getCostRate('anthropic', 'claude-opus-5-6')).toMatchObject({ inputPer1M: 4, outputPer1M: 20, cacheReadPer1M: 0.2, cacheWritePer1M: 5, cacheWritePer1MByTtl: { '5m': 5, '1h': 8 } });
+  expect(getCostRate('anthropic', 'claude-sonnet-5-6')).toMatchObject({ inputPer1M: 2, outputPer1M: 10, cacheReadPer1M: 0.1, cacheWritePer1M: 2.5, cacheWritePer1MByTtl: { '5m': 2.5, '1h': 4 } });
   expect(getCostRate('anthropic', 'claude-opus-5-5')?.cacheReadPer1M).toBe(0.2);
   expect(getCostRate('anthropic', 'claude-sonnet-5-5')?.cacheReadPer1M).toBe(0.1);
   expect(getCostRate('anthropic', 'claude-fable-5-2')).toEqual({ inputPer1M: 8, outputPer1M: 40, cacheReadPer1M: 0.2,
@@ -47,6 +52,12 @@ it('selects the Haiku 5.5 price band before subtracting cache writes', () => {
 });
 
 it('keeps new Kimi API estimates separate from Coding subscription accounting', () => {
+  expect(getCostRate('kimi', 'kimi-k3.2-flash')).toMatchObject({
+    inputPer1M: 0.28, outputPer1M: 1.12, cacheReadPer1M: 0.0056, cacheWritePer1M: 0.28,
+    cacheWritePer1MByTtl: { '5m': 0.28, '1h': 0.56 }, basis: 'estimate',
+  });
+  expect(getCostRate('kimi-code', 'k3.2-flash')).toMatchObject({ inputPer1M: 0.3, outputPer1M: 1.2, cacheReadPer1M: 0.006, basis: 'nominal' });
+  expect(getCostRate('kimi', 'k3.2-flash')).toBeUndefined();
   expect(getCostRate('kimi', 'kimi-k3.1-pro')).toMatchObject({ inputPer1M: 1.82, outputPer1M: 9.52, basis: 'estimate' });
   expect(getCostRate('kimi-code', 'k3.1-pro')).toMatchObject({ inputPer1M: 2, outputPer1M: 10, basis: 'nominal' });
   expect(getCostRate('kimi', 'k3.1-pro')).toBeUndefined();
@@ -114,9 +125,10 @@ describe('cost-rates', () => {
       expect(rate?.outputPer1M).toBeGreaterThan(0);
     });
 
-    it('should price every routed Kimi model, including public K3', () => {
+    it('should price every routed Kimi model, including public K3.2 Flash and K3', () => {
       const kimi = DEFAULT_COST_RATES.kimi;
       expect(Object.keys(kimi)).toEqual([
+        'kimi-k3.2-flash',
         'kimi-k3.1-pro',
         'kimi-k3.1-pro-highspeed',
         'kimi-k3',
@@ -145,6 +157,7 @@ describe('cost-rates', () => {
     it('should track every Kimi Code subscription route without zero-cost fallthrough', () => {
       const kimiCode = DEFAULT_COST_RATES['kimi-code'];
       expect(Object.keys(kimiCode)).toEqual([
+        'k3.2-flash',
         'k3.1-pro',
         'k3.1-pro-highspeed',
         'kimi-for-coding',

@@ -46,6 +46,13 @@ describe('getModelInputCapabilities', () => {
   });
 
   it('supports documented Kimi model aliases', () => {
+    expect(getModelInputCapabilities({ provider: 'kimi', model: 'kimi-k3.2-flash' }).image.status).toBe('supported');
+    expect(getModelInputCapabilities({ provider: 'kimi', model: 'kimi-k3.2-flash' }).video.status).toBe('provider-native-unwired');
+    expect(getModelInputCapabilities({ provider: 'kimi', model: 'k3.2-flash' }).image.status).toBe('supported');
+    expect(getModelInputCapabilities({ provider: 'kimi-code', model: 'k3.2-flash' }).image.status).toBe('supported');
+    expect(getModelInputCapabilities({ provider: 'kimi-code', model: 'k3.2-flash' }).video.status).toBe('provider-native-unwired');
+    expect(getModelInputCapabilities({ provider: 'minimax-coding', model: 'DeepSeek-Flash' }).image.status).toBe('supported');
+    expect(getModelInputCapabilities({ provider: 'minimax-coding', model: 'DeepSeek-Flash' }).video.status).toBe('unsupported');
     expect(getModelInputCapabilities({ provider: 'kimi', model: 'kimi-k3' }).image.status).toBe('supported');
     expect(getModelInputCapabilities({ provider: 'kimi', model: 'kimi-k3' }).video.status).toBe('provider-native-unwired');
     expect(getModelInputCapabilities({ provider: 'kimi', model: 'k2.6' }).image.status).toBe('supported');

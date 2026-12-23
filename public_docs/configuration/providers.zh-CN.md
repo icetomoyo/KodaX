@@ -23,11 +23,13 @@ KodaX 支持 16 个内置 LLM 提供商别名。每个提供商从专用环境�
 | `gemini-cli` | `GEMINI_API_KEY` | 否 | CLI 桥接默认值 |
 | `codex-cli` | `OPENAI_API_KEY` | 否 | CLI 桥接默认值 |
 
-> 模型快照日期：2026-08-26。运行 `kodax setup --help` 获取最新列表。
+> 模型快照日期：2026-12-23。运行 `kodax setup --help` 获取最新列表。
 
-## Kimi K3.1 路由
+## Kimi K3.2 Flash 与 K3.1 路由
 
-`kimi-code` 使用 `KIMI_CODE_API_KEY` 提供 `k3.1-pro` 和 `k3.1-pro-highspeed`；公开 `kimi` 使用单独的 `KIMI_API_KEY` 提供 `kimi-k3.1-pro` 和 `kimi-k3.1-pro-highspeed`。使用 `--model` 或 `/model` 选择具体模型 ID；现有提供商默认值保持 `k3-256k` 和 `kimi-k2.7-code`。
+`kimi-code` 使用 `KIMI_CODE_API_KEY` 提供 `k3.2-flash`、`k3.1-pro` 和 `k3.1-pro-highspeed`；公开 `kimi` 使用单独的 `KIMI_API_KEY` 提供 `kimi-k3.2-flash`、`kimi-k3.1-pro` 和 `kimi-k3.1-pro-highspeed`。使用 `--model` 或 `/model` 选择具体模型 ID；现有提供商默认值保持 `k3-256k` 和 `kimi-k2.7-code`。
+
+K3.2 Flash（`k3.2-flash` / `kimi-k3.2-flash`）拥有 1,048,576 token 上下文窗口与 1,048,576 token 服务输出上限，支持图片输入（原生视频待实测后开启），思考始终开启，支持 `low` / `high` / `max` 三档强度且默认为 `high`（显式 `none`/`off` 在本地拒绝）。公开 `kimi` 按官方人民币价（¥2/¥8/¥0.04 及 5m ¥2 / 1h ¥4 写缓存）依固定 0.14 折算；`kimi-code` 按官方美元参考价记名义用量估算。2026-12-23 实测：`kimi-code/k3.2-flash` 的流式思考、`low`/`high`/`max` 三档强度、图片输入以及多轮 thinking + 工具回执回放均通过；公开 `kimi` `/v1/models` 已确认返回 `kimi-k3.2-flash`（该测试账号因余额不足在生成接口返回 HTTP 429）。
 
 K3.1 始终开启思考：支持的强度为 `low`、`high` 和 `max`，默认为 `max`。KodaX 将 `medium` 映射到 `high`，将 `xhigh`/`ultra` 映射到 `max`，将 `minimal`/`minimum`/`light` 映射到 `low`；显式 `none`/`off` 在发送请求前被拒绝。切换到较旧模型时请开启新会话。最大上下文为 1,048,576 tokens。KodaX 对公开 K3.1 默认请求最多 131,072 输出 tokens，除非显式覆盖。
 
@@ -37,7 +39,7 @@ K3.1 始终开启思考：支持的强度为 `low`、`high` 和 `max`，默认�
 
 `glm-5.3-flash`（2026-08-26 发布）在 `zhipu`、`zhipu-coding` 和 `zai-coding` 上可用。它是第一个原生多模态 GLM——图像输入（通过 `@路径` 或剪贴板粘贴）与原生视频输入（`@video.mp4` 或 `read("video.mp4")`，2026-12-09 实测通过）均开箱即用；拥有 1M 上下文窗口，无法关闭思考（与 `glm-5.3` 相同的强度映射），定价为 GLM-5.3 的十分之一。
 
-`zhipu-coding` 另提供 `glm-5.4`（2026-11-23 上线 Coding Plan，暂无官方文档）。KodaX 沿用 `glm-5.3-flash` 的上下文、输出上限和强度映射。图像输入尚未通过实测，暂不开启。默认模型仍为 `glm-5.3`，可通过 `--model glm-5.4` 或 `/model` 选择。
+`glm-5.4` 现已在 `zhipu`、`zhipu-coding`、`zai-coding`、`qwen-token-plan` 与 `ark-coding` 上提供（1M 上下文，智谱/Z.AI/Qwen Token Plan 131,072 输出上限、Ark Coding 128,000 输出上限，思考始终开启且沿用 `glm-5.3` 强度映射，支持图像输入；原生视频待实测后开启）。默认模型保持 `glm-5` / `glm-5.3`，可通过 `--model glm-5.4` 或 `/model` 选择。
 
 KodaX 逐字发送两个上游模型 ID：`glm-5.3` 和 `glm-5.2`。不要附加 `[1m]`；上下文窗口属于本地能力元数据，不属于 wire 模型名称。GLM-5.3 无法关闭思考，`off`/`none` 映射到 `low`。
 

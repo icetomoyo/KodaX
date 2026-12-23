@@ -150,12 +150,17 @@ describe('provider registry', () => {
     expect(tokenPlan.getModel()).toBe('qwen3.8-max');
     expect(tokenPlan.getAvailableModels()).toEqual([
       'qwen3.8-max',
+      'qwen4-max',
+      'qwen4-35b-a3b',
       'qwen3.8-flash',
       'qwen3.7-max',
       'qwen3.7-plus',
       'qwen3.6-flash',
+      'glm-5.4',
       'glm-5.3',
       'glm-5.2',
+      'kimi-k3.1-pro',
+      'deepseek-v4.1-flash-1214',
       'deepseek-v4.1-flash',
       'deepseek-v4-pro',
     ]);
@@ -163,6 +168,12 @@ describe('provider registry', () => {
     for (const model of tokenPlan.getAvailableModels()) {
       expect(tokenPlan.getEffectiveContextWindow(model)).toBe(1_000_000);
     }
+
+    expect(tokenPlan.getEffectiveMaxOutputTokens('qwen4-max')).toBe(131_072);
+    expect(tokenPlan.getEffectiveMaxOutputTokens('qwen4-35b-a3b')).toBe(131_072);
+    expect(tokenPlan.getEffectiveMaxOutputTokens('glm-5.4')).toBe(131_072);
+    expect(tokenPlan.getEffectiveMaxOutputTokens('kimi-k3.1-pro')).toBe(131_072);
+    expect(tokenPlan.getEffectiveMaxOutputTokens('deepseek-v4.1-flash-1214')).toBe(64_000);
 
     expect(tokenPlan.getEffectiveMaxOutputTokens('qwen3.8-max')).toBe(131_072);
     expect(tokenPlan.getEffectiveMaxOutputTokens('qwen3.8-flash')).toBe(131_072);
@@ -229,6 +240,7 @@ describe('provider registry', () => {
     expect(kimiCode.getModel()).toBe('k3-256k');
     expect(kimiCode.getAvailableModels()).toEqual([
       'k3-256k',
+      'k3.2-flash',
       'k3.1-pro',
       'k3.1-pro-highspeed',
       'k3',
@@ -255,6 +267,7 @@ describe('provider registry', () => {
     const models = ark.getAvailableModels();
     expect(models).toEqual([
       'glm-5.3',
+      'glm-5.4',
       'glm-5.3-flash',
       'kimi-k3.1-pro',
       'kimi-k3',
@@ -264,10 +277,14 @@ describe('provider registry', () => {
       'kimi-k2.6',
       'MiniMax-M3',
       'MiniMax-M2.7',
+      'deepseek-v4.1-flash-1214',
       'deepseek-v4.1-flash',
       'deepseek-v4.1-flash-economy',
       'deepseek-v4-pro',
       'deepseek-v4-flash',
+      'doubao-seed-2.1-pro',
+      'doubao-seed-2.1-lite',
+      'doubao-seed-evolving',
       'doubao-seed-2.0-code',
       'doubao-seed-2.0-pro',
       'doubao-seed-2.0-lite',
@@ -391,6 +408,7 @@ describe('provider registry', () => {
     expect(kimi.getModel()).toBe('kimi-k2.7-code');
     expect(kimi.getAvailableModels()).toEqual([
       'kimi-k2.7-code',
+      'kimi-k3.2-flash',
       'kimi-k3.1-pro',
       'kimi-k3.1-pro-highspeed',
       'kimi-k3',
@@ -468,7 +486,7 @@ describe('provider registry', () => {
     expect(zai.name).toBe('zai-coding');
     expect(zai.getModel()).toBe('glm-5.3');
     expect(zai.getWireModel()).toBe('glm-5.3');
-    expect(zai.getAvailableModels()).toEqual(['glm-5.3', 'glm-5.3-highspeed', 'glm-5.3-flash', 'glm-5.2', 'glm-5-turbo', 'glm-4.7']);
+    expect(zai.getAvailableModels()).toEqual(['glm-5.3', 'glm-5.4', 'glm-5.3-highspeed', 'glm-5.3-flash', 'glm-5.2', 'glm-5-turbo', 'glm-4.7']);
     expect(zai.getEffectiveContextWindow('glm-5.2')).toBe(1_000_000);
     expect(zai.getEffectiveMaxOutputTokens('glm-5.2')).toBe(131_072);
     expect(zai.getEffectiveContextWindow('glm-5.3')).toBe(1_000_000);

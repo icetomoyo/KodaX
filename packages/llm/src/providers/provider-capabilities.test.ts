@@ -133,6 +133,7 @@ describe('FEATURE_198 — provider-capabilities loader', () => {
 
     it('codex-cli offers models a ChatGPT-account Codex accepts', () => {
       const known = getCodexCliKnownModels();
+      expect(known).toContain('gpt-6.3-astra');
       expect(known).toContain('gpt-6.2-sol');
       // Codex rejects Spark for ChatGPT accounts ("not supported when using Codex with a ChatGPT account").
       expect(known).not.toContain('gpt-5.3-codex-spark');
@@ -196,6 +197,11 @@ describe('FEATURE_198 — provider-capabilities loader', () => {
       expect(a.maxOutputTokens).toBe(64000);
       expect(a.thinkingBudgetCap).toBe(28000);
       expect(a.models).toEqual([
+        ...['opus', 'sonnet'].map(family => expect.objectContaining({
+          id: `claude-${family}-5-6`, displayName: `${family[0]!.toUpperCase()}${family.slice(1)} 5.6`,
+          contextWindow: 1000000, outputTokenLimit: 128000, reasoningCapability: 'native-adaptive',
+          reasoningProfile: expect.objectContaining({ defaultEffort: 'medium' }),
+        })),
         expect.objectContaining({
           id: 'claude-fable-5-2', displayName: 'Fable 5.2', contextWindow: 1000000, outputTokenLimit: 128000,
           reasoningCapability: 'native-adaptive', reasoningProfile: expect.objectContaining({ defaultEffort: 'high' }),
@@ -303,6 +309,7 @@ describe('FEATURE_198 — provider-capabilities loader', () => {
       expect(k.maxOutputTokens).toBe(32000);
       expect(k.contextWindow).toBe(262_144);
       expect(k.models?.map((model) => model.id)).toEqual([
+        'k3.2-flash',
         'k3.1-pro',
         'k3.1-pro-highspeed',
         'k3',
@@ -347,6 +354,7 @@ describe('FEATURE_198 — provider-capabilities loader', () => {
         localRejectEfforts: ['none', 'minimal'],
       }));
       expect(k.models?.map((model) => model.id)).toEqual([
+        'kimi-k3.2-flash',
         'kimi-k3.1-pro',
         'kimi-k3.1-pro-highspeed',
         'kimi-k3',
@@ -455,10 +463,10 @@ describe('FEATURE_198 — provider-capabilities loader', () => {
       }));
     });
 
-    it('zai-coding defaults to GLM-5.3 while retaining GLM-5.2', () => {
+    it('zai-coding defaults to GLM-5.3 while retaining GLM-5.2 and listing GLM-5.4', () => {
       const z = getProviderSnapshots()['zai-coding'];
       expect(z.model).toBe('glm-5.3');
-      expect(z.models?.map((m) => m.id)).toEqual(['glm-5.3', 'glm-5.3-highspeed', 'glm-5.3-flash', 'glm-5.2', 'glm-5-turbo', 'glm-4.7']);
+      expect(z.models?.map((m) => m.id)).toEqual(['glm-5.4', 'glm-5.3', 'glm-5.3-highspeed', 'glm-5.3-flash', 'glm-5.2', 'glm-5-turbo', 'glm-4.7']);
       expect(z.reasoningProfile).toMatchObject({
         reasoningPreset: 'zai-glm-5.3',
         supportsDisabledThinking: false,

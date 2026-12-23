@@ -132,7 +132,7 @@ it.each(['stream', 'complete'] as const)('keeps actual wire/image/suffix across 
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-it.each(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'])('validates native thinking controls before %s dispatch', async modelOverride => {
+it.each(['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'])('validates native thinking controls before %s dispatch', async modelOverride => {
   vi.stubEnv('ANTHROPIC_API_KEY', 'offline-fixture');
   const fetch = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json({ content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn' })); vi.stubGlobal('fetch', fetch);
   const provider = getProvider('anthropic'), messages: KodaXMessage[] = [{ role: 'user', content: 'hello' }];
@@ -148,6 +148,8 @@ it.each(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fab
 });
 
 it.each([
+  ['claude-opus-5-6', { type: 'adaptive' }, 'medium'],
+  ['claude-sonnet-5-6', { type: 'adaptive' }, 'medium'],
   ['claude-sonnet-5-5', { type: 'adaptive' }, 'high'],
   ['claude-fable-5-2', { type: 'adaptive' }, 'high'],
   ['claude-haiku-5-5', { type: 'disabled' }, 'medium'],
@@ -267,4 +269,37 @@ it.each(['claude-sonnet-5-5', 'claude-haiku-5-5'])('keeps admitted images when %
     expect(JSON.stringify(requests[1]?.messages)).not.toContain('old reasoning');
     expect(next.nativeHistory?.parent).toBeUndefined(); expect(next.nativeHistory?.baseline).toBeDefined();
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+it.each(['stream', 'complete'] as const)('retries Claude 5.6 schema_enforcement_failed in %s and relaxes preferred strict tools', async method => {
+  vi.stubEnv('ANTHROPIC_API_KEY', 'offline-fixture');
+  const sent: Record<string, unknown>[] = [];
+  vi.stubGlobal('fetch', async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    sent.push(body);
+    const failed = sent.length === 1;
+    if (body.stream) {
+      const events = [
+        { type: 'message_start', message: { usage: { input_tokens: 1, output_tokens: 0 } } },
+        ...(failed ? [] : [
+          { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'recovered' } },
+          { type: 'content_block_stop', index: 0 },
+        ]),
+        { type: 'message_delta', delta: { stop_reason: failed ? 'schema_enforcement_failed' : 'end_turn' }, usage: { output_tokens: 1 } },
+        { type: 'message_stop' },
+      ];
+      return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+    }
+    return Response.json(failed
+      ? { content: [], stop_reason: 'schema_enforcement_failed', usage: { input_tokens: 1, output_tokens: 0 } }
+      : { content: [{ type: 'text', text: 'recovered' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } });
+  });
+  const tools: KodaXToolDefinition[] = [{ name: 'read', description: 'read', strict: 'prefer', input_schema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } }];
+  const result = await getProvider('anthropic')[method]([{ role: 'user', content: 'hello' }], tools, '', { effort: 'medium' },
+    { modelOverride: 'claude-sonnet-5-6', maxOutputTokensOverride: 4096, sessionId: `claude56-${method}` });
+  expect(sent).toHaveLength(2);
+  expect((sent[0]?.tools as Array<{ strict?: boolean }>)[0]?.strict).toBe(true);
+  expect((sent[1]?.tools as Array<{ strict?: boolean }>)[0]?.strict).toBeUndefined();
+  expect(result.textBlocks).toEqual([{ type: 'text', text: 'recovered' }]);
 });

@@ -24,7 +24,7 @@ import { getProvider } from '@kodax-ai/llm';
 
 ## 内置 Provider Alias
 
-Capability 数据的单一来源是 `src/providers/provider-capabilities.json`（当前更新时间：2026-08-15）。
+Capability 数据的单一来源是 `src/providers/provider-capabilities.json`（当前更新时间：2026-12-23）。
 
 | Alias | Environment variable | Reasoning | Default model |
 |---|---|---|---|
@@ -44,6 +44,14 @@ Capability 数据的单一来源是 `src/providers/provider-capabilities.json`�
 | `ark-coding` | `ARK_CODING_API_KEY` | Yes | `glm-5.3` |
 | `gemini-cli` | `GEMINI_API_KEY` | No | CLI bridge default |
 | `codex-cli` | `OPENAI_API_KEY` | No | CLI bridge default |
+
+2026-12-23 模型快照重点（对齐 Pi `e11309f658` 并补齐 Kimi K3.2 Flash 与国内/Coding Plan 目录）：
+
+- Anthropic 新增 `claude-opus-5-6` / `claude-sonnet-5-6`（1M context、128K 输出上限，默认 effort 为 `medium`，走与 5.5 相同的原生历史与 preserved thinking 路径，支持 `schema_enforcement_failed` 停止原因重试与 strict tool 回退）；默认模型保持 `claude-sonnet-5-5`。
+- OpenAI 新增 `gpt-6.3-astra`（1.05M context、128K 输出上限，effort low–max、不可关闭推理，$8/$40、272K 以上长上下文档未知），Codex CLI 已知模型同步加入 `gpt-6.3-astra`；默认模型保持 `gpt-6.2-sol`。
+- Provider presets 补齐 Pi 的 `qwen-token-plan-individual-cn`（共 43 个预设），并更新 Qwen Token Plan 预设网关地址为 `token-plan.maas.{qwencloudapi,qianwenaiapi}.com`。
+- Kimi 新增 `kimi-k3.2-flash`（公开 `kimi`，1M 上下文、131K 默认输出 / 1M 服务上限）与 `k3.2-flash`（`kimi-code`，1M 上下文 / 1M 服务上限），思考始终开启，effort `low`/`high`/`max` 默认 `high`。
+- Qwen / Qwen Token Plan 新增 `qwen4-max`、`qwen4-35b-a3b`（及 `qwen-token-plan` 上的 `glm-5.4`、`kimi-k3.1-pro`、`deepseek-v4.1-flash-1214`）；Zhipu / Z.AI Coding 补齐 `glm-5.4`；MiniMax Coding 补齐 M Plan 的 `DeepSeek-Flash`（纯文本+图像、`videoInput: false`）；MiMo / MiMo Coding 补齐 `mimo-v2.6-pro-ultraspeed`；Ark Coding 补齐 `glm-5.4`、`deepseek-v4.1-flash-1214` 与 `doubao-seed-2.1-pro` / `doubao-seed-2.1-lite` / `doubao-seed-evolving`。
 
 2026-08-15 模型快照重点：
 

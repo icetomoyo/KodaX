@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-11-01",
+  "updatedAt": "2026-12-23",
   "providers": {
     "anthropic": {
       "apiKeyEnv": "ANTHROPIC_API_KEY",
@@ -8,6 +8,26 @@
       "cacheCapabilities": { "dialect": "anthropic", "shortTtl": "5m", "longTtl": "1h", "locations": ["system", "tools", "messages"], "maxCheckpoints": 4 },
       "model": "claude-sonnet-5-5",
       "models": [
+        {
+          "id": "claude-opus-5-6", "displayName": "Opus 5.6", "contextWindow": 1000000, "outputTokenLimit": 128000,
+          "reasoningCapability": "native-adaptive",
+          "reasoningProfile": {
+            "reasoningPreset": "claude-adaptive-xhigh", "effortStrategy": "anthropic-output-effort", "thinkingStrategy": "anthropic-adaptive",
+            "defaultEffort": "medium", "supportsThinkingDisplay": true, "supportsThinkingBlockBinding": true,
+            "supportsReasoningEffort": true, "supportsAdaptiveThinking": true,
+            "supportedEfforts": [{ "value": "low" }, { "value": "medium", "isDefault": true }, { "value": "high" }, { "value": "xhigh" }, { "value": "max" }]
+          }
+        },
+        {
+          "id": "claude-sonnet-5-6", "displayName": "Sonnet 5.6", "contextWindow": 1000000, "outputTokenLimit": 128000,
+          "reasoningCapability": "native-adaptive",
+          "reasoningProfile": {
+            "reasoningPreset": "claude-adaptive-xhigh", "effortStrategy": "anthropic-output-effort", "thinkingStrategy": "anthropic-adaptive",
+            "defaultEffort": "medium", "supportsThinkingDisplay": true, "supportsThinkingBlockBinding": true,
+            "supportsReasoningEffort": true, "supportsAdaptiveThinking": true,
+            "supportedEfforts": [{ "value": "low" }, { "value": "medium", "isDefault": true }, { "value": "high" }, { "value": "xhigh" }, { "value": "max" }]
+          }
+        },
         {
           "id": "claude-fable-5-2", "displayName": "Fable 5.2", "contextWindow": 1000000, "outputTokenLimit": 128000,
           "reasoningCapability": "native-adaptive",
@@ -202,6 +222,14 @@
         { "id": "gpt-5.4", "displayName": "GPT-5.4", "contextWindow": 1050000, "outputTokenLimit": 128000 },
         { "id": "gpt-5.3-codex-spark", "displayName": "GPT-5.3 Codex Spark" },
         {
+          "id": "gpt-6.3-astra", "displayName": "GPT-6.3 Astra", "contextWindow": 1050000, "outputTokenLimit": 128000,
+          "reasoningProfile": {
+            "reasoningPreset": "openai-chat-reasoning", "effortStrategy": "openai-chat-effort", "defaultEffort": "medium", "supportsDisabledThinking": false,
+            "supportsReasoningEffort": true, "supportsReasoningSummary": true, "supportsEncryptedReasoningReplay": true,
+            "supportedEfforts": [{ "value": "low" }, { "value": "medium", "isDefault": true }, { "value": "high" }, { "value": "xhigh" }, { "value": "max" }]
+          }
+        },
+        {
           "id": "gpt-6.2-sol", "displayName": "GPT-6.2 Sol", "contextWindow": 1050000, "outputTokenLimit": 128000,
           "reasoningProfile": {
             "reasoningPreset": "openai-chat-reasoning", "effortStrategy": "openai-chat-effort", "defaultEffort": "medium", "supportsDisabledThinking": false,
@@ -379,6 +407,47 @@
       "apiKeyEnv": "KIMI_API_KEY",
       "model": "kimi-k2.7-code",
       "models": [
+        {
+          "id": "kimi-k3.2-flash",
+          "displayName": "Kimi K3.2 Flash",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 131072,
+          "outputTokenLimit": 1048576,
+          "reasoningCapability": "native-effort",
+          "reasoningProfile": {
+            "reasoningPreset": "kimi-k3.1",
+            "effortStrategy": "provider-toggle",
+            "defaultEffort": "high",
+            "supportedEfforts": [
+              {
+                "value": "low",
+                "description": "Low thinking effort"
+              },
+              {
+                "value": "high",
+                "description": "High thinking effort",
+                "isDefault": true
+              },
+              {
+                "value": "max",
+                "description": "Maximum thinking effort"
+              }
+            ],
+            "effortAliases": {
+              "minimal": "low",
+              "minimum": "low",
+              "light": "low",
+              "medium": "high",
+              "xhigh": "max",
+              "ultra": "max"
+            },
+            "localRejectEfforts": [
+              "none"
+            ],
+            "supportsReasoningEffort": true,
+            "supportsDisabledThinking": false
+          }
+        },
         {
           "id": "kimi-k3.1-pro",
           "displayName": "Kimi K3.1 Pro",
@@ -559,6 +628,46 @@
       "model": "k3-256k",
       "models": [
         {
+          "id": "k3.2-flash",
+          "displayName": "Kimi K3.2 Flash",
+          "contextWindow": 1048576,
+          "outputTokenLimit": 1048576,
+          "reasoningCapability": "native-effort",
+          "reasoningProfile": {
+            "reasoningPreset": "kimi-k3.1",
+            "effortStrategy": "provider-toggle",
+            "defaultEffort": "high",
+            "supportedEfforts": [
+              {
+                "value": "low",
+                "description": "Low thinking effort"
+              },
+              {
+                "value": "high",
+                "description": "High thinking effort",
+                "isDefault": true
+              },
+              {
+                "value": "max",
+                "description": "Maximum thinking effort"
+              }
+            ],
+            "effortAliases": {
+              "minimal": "low",
+              "minimum": "low",
+              "light": "low",
+              "medium": "high",
+              "xhigh": "max",
+              "ultra": "max"
+            },
+            "localRejectEfforts": [
+              "none"
+            ],
+            "supportsReasoningEffort": true,
+            "supportsDisabledThinking": false
+          }
+        },
+        {
           "id": "k3.1-pro",
           "displayName": "Kimi K3.1 Pro",
           "contextWindow": 1048576,
@@ -731,6 +840,34 @@
     "qwen": {
       "apiKeyEnv": "QWEN_API_KEY",
       "model": "qwen3.5-plus",
+      "models": [
+        {
+          "id": "qwen4-max",
+          "displayName": "Qwen 4 Max",
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072,
+          "outputTokenLimit": 262144
+        },
+        {
+          "id": "qwen4-35b-a3b",
+          "displayName": "Qwen 4 35B-A3B",
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072,
+          "outputTokenLimit": 262144
+        },
+        {
+          "id": "qwen3.8-max",
+          "displayName": "Qwen 3.8 Max",
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072
+        },
+        {
+          "id": "qwen3.8-flash",
+          "displayName": "Qwen 3.8 Flash",
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072
+        }
+      ],
       "reasoningCapability": "native-budget",
       "reasoningProfile": {
         "reasoningPreset": "qwen-hybrid-thinking",
@@ -767,6 +904,66 @@
       "apiKeyEnv": "QWEN_TOKEN_API_KEY",
       "model": "qwen3.8-max",
       "models": [
+        {
+          "id": "qwen4-max",
+          "displayName": "Qwen 4 Max",
+          "outputTokenLimit": 262144,
+          "reasoningProfile": {
+            "reasoningPreset": "qwen-hybrid-thinking",
+            "effortStrategy": "provider-budget",
+            "thinkingStrategy": "provider-budget",
+            "defaultEffort": "medium",
+            "supportedEfforts": [
+              { "value": "none", "description": "Disable thinking" },
+              { "value": "minimal", "description": "Disable thinking", "isUserVisible": false },
+              { "value": "low", "description": "Light thinking budget" },
+              { "value": "medium", "description": "Balanced thinking budget", "isDefault": true },
+              { "value": "high", "description": "High thinking budget" },
+              { "value": "xhigh", "description": "Very high thinking budget" },
+              { "value": "max", "description": "Maximum thinking budget" }
+            ],
+            "budgetByEffort": {
+              "low": 6000,
+              "medium": 10000,
+              "high": 16000,
+              "xhigh": 24000,
+              "max": 32000
+            },
+            "disabledEfforts": ["none", "minimal"],
+            "supportsManualThinkingBudget": true,
+            "supportsDisabledThinking": true
+          }
+        },
+        {
+          "id": "qwen4-35b-a3b",
+          "displayName": "Qwen 4 35B-A3B",
+          "outputTokenLimit": 262144,
+          "reasoningProfile": {
+            "reasoningPreset": "qwen-hybrid-thinking",
+            "effortStrategy": "provider-budget",
+            "thinkingStrategy": "provider-budget",
+            "defaultEffort": "medium",
+            "supportedEfforts": [
+              { "value": "none", "description": "Disable thinking" },
+              { "value": "minimal", "description": "Disable thinking", "isUserVisible": false },
+              { "value": "low", "description": "Light thinking budget" },
+              { "value": "medium", "description": "Balanced thinking budget", "isDefault": true },
+              { "value": "high", "description": "High thinking budget" },
+              { "value": "xhigh", "description": "Very high thinking budget" },
+              { "value": "max", "description": "Maximum thinking budget" }
+            ],
+            "budgetByEffort": {
+              "low": 6000,
+              "medium": 10000,
+              "high": 16000,
+              "xhigh": 24000,
+              "max": 32000
+            },
+            "disabledEfforts": ["none", "minimal"],
+            "supportsManualThinkingBudget": true,
+            "supportsDisabledThinking": true
+          }
+        },
         {
           "id": "qwen3.8-flash",
           "displayName": "Qwen 3.8 Flash",
@@ -863,6 +1060,19 @@
           }
         },
         {
+          "id": "glm-5.4", "displayName": "GLM-5.4", "imagePixelCap": 6100000, "maxOutputTokens": 131072, "reasoningCapability": "native-effort",
+          "reasoningProfile": {
+            "effortStrategy": "anthropic-reasoning-effort", "defaultEffort": "max",
+            "supportedEfforts": [
+              { "value": "low", "description": "GLM low reasoning" },
+              { "value": "high", "description": "GLM high reasoning" },
+              { "value": "max", "description": "GLM maximum reasoning", "isDefault": true }
+            ],
+            "effortAliases": { "minimal": "low", "medium": "high", "xhigh": "max" },
+            "localRejectEfforts": ["none"], "supportsReasoningEffort": true, "supportsDisabledThinking": false
+          }
+        },
+        {
           "id": "glm-5.3", "displayName": "GLM-5.3", "imagePixelCap": 6100000, "maxOutputTokens": 131072, "reasoningCapability": "native-effort",
           "reasoningProfile": {
             "effortStrategy": "anthropic-reasoning-effort", "defaultEffort": "max",
@@ -903,6 +1113,40 @@
             "disabledEfforts": ["none", "minimal"],
             "supportsReasoningEffort": true,
             "supportsDisabledThinking": true
+          }
+        },
+        {
+          "id": "kimi-k3.1-pro", "displayName": "Kimi K3.1 Pro", "maxOutputTokens": 131072, "outputTokenLimit": 1048576, "reasoningCapability": "native-effort",
+          "reasoningProfile": {
+            "effortStrategy": "anthropic-reasoning-effort", "thinkingStrategy": "provider-toggle", "defaultEffort": "high",
+            "supportedEfforts": [
+              { "value": "none", "description": "Disable thinking" },
+              { "value": "minimal", "description": "Disable thinking", "isUserVisible": false },
+              { "value": "low", "description": "Low thinking effort" },
+              { "value": "medium", "description": "Medium thinking effort" },
+              { "value": "high", "description": "High thinking effort", "isDefault": true },
+              { "value": "xhigh", "description": "Alias to max" },
+              { "value": "max", "description": "Maximum thinking effort" }
+            ],
+            "effortAliases": { "xhigh": "max", "ultra": "max" },
+            "disabledEfforts": ["none", "minimal"], "supportsReasoningEffort": true, "supportsDisabledThinking": true
+          }
+        },
+        {
+          "id": "deepseek-v4.1-flash-1214", "displayName": "DeepSeek V4.1 Flash 1214", "maxOutputTokens": 64000, "outputTokenLimit": 384000, "reasoningCapability": "native-effort",
+          "reasoningProfile": {
+            "effortStrategy": "anthropic-reasoning-effort", "thinkingStrategy": "provider-toggle", "defaultEffort": "high",
+            "supportedEfforts": [
+              { "value": "none", "description": "Disable thinking" },
+              { "value": "minimal", "description": "Disable thinking", "isUserVisible": false },
+              { "value": "low", "description": "DeepSeek low reasoning" },
+              { "value": "medium", "description": "Alias to high" },
+              { "value": "high", "description": "DeepSeek high reasoning", "isDefault": true },
+              { "value": "xhigh", "description": "Alias to max" },
+              { "value": "max", "description": "DeepSeek max reasoning" }
+            ],
+            "effortAliases": { "medium": "high", "xhigh": "max" },
+            "disabledEfforts": ["none", "minimal"], "supportsReasoningEffort": true, "supportsDisabledThinking": true
           }
         },
         {
@@ -986,6 +1230,41 @@
       "apiKeyEnv": "ZHIPU_API_KEY",
       "model": "glm-5",
       "models": [
+        {
+          "id": "glm-5.4",
+          "displayName": "GLM-5.4",
+          "imagePixelCap": 6100000,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072,
+          "reasoningCapability": "native-effort",
+          "reasoningProfile": {
+            "reasoningPreset": "zai-glm-5.3",
+            "effortStrategy": "openai-chat-effort",
+            "thinkingStrategy": "provider-toggle",
+            "defaultEffort": "max",
+            "supportedEfforts": [
+              { "value": "none", "description": "Maps to low reasoning" },
+              { "value": "minimal", "description": "Alias to low", "isUserVisible": false },
+              { "value": "low", "description": "GLM low reasoning" },
+              { "value": "medium", "description": "Alias to high" },
+              { "value": "high", "description": "GLM high reasoning" },
+              { "value": "xhigh", "description": "Alias to max" },
+              { "value": "max", "description": "GLM maximum reasoning", "isDefault": true }
+            ],
+            "effortAliases": {
+              "none": "low",
+              "minimal": "low",
+              "minimum": "low",
+              "light": "low",
+              "medium": "high",
+              "xhigh": "max",
+              "ultra": "max"
+            },
+            "disabledEfforts": ["none"],
+            "supportsReasoningEffort": true,
+            "supportsDisabledThinking": false
+          }
+        },
         {
           "id": "glm-5.3",
           "displayName": "GLM-5.3",
@@ -1377,6 +1656,41 @@
       "model": "glm-5.3",
       "models": [
         {
+          "id": "glm-5.4",
+          "displayName": "GLM-5.4",
+          "imagePixelCap": 6100000,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072,
+          "reasoningCapability": "native-effort",
+          "reasoningProfile": {
+            "reasoningPreset": "zai-glm-5.3",
+            "effortStrategy": "openai-chat-effort",
+            "thinkingStrategy": "provider-toggle",
+            "defaultEffort": "max",
+            "supportedEfforts": [
+              { "value": "none", "description": "Maps to low reasoning" },
+              { "value": "minimal", "description": "Alias to low", "isUserVisible": false },
+              { "value": "low", "description": "GLM low reasoning" },
+              { "value": "medium", "description": "Alias to high" },
+              { "value": "high", "description": "GLM high reasoning" },
+              { "value": "xhigh", "description": "Alias to max" },
+              { "value": "max", "description": "GLM maximum reasoning", "isDefault": true }
+            ],
+            "effortAliases": {
+              "none": "low",
+              "minimal": "low",
+              "minimum": "low",
+              "light": "low",
+              "medium": "high",
+              "xhigh": "max",
+              "ultra": "max"
+            },
+            "disabledEfforts": ["none"],
+            "supportsReasoningEffort": true,
+            "supportsDisabledThinking": false
+          }
+        },
+        {
           "id": "glm-5.3",
           "displayName": "GLM-5.3",
           "imagePixelCap": 6100000,
@@ -1602,6 +1916,35 @@
           "id": "MiniMax-M4",
           "displayName": "MiniMax M4",
           "outputTokenLimit": 262144
+        },
+        {
+          "id": "DeepSeek-Flash",
+          "displayName": "DeepSeek V4.1 Flash 1214",
+          "videoInput": false,
+          "outputTokenLimit": 393216,
+          "reasoningCapability": "native-effort",
+          "reasoningProfile": {
+            "reasoningPreset": "deepseek-v4-anthropic",
+            "effortStrategy": "anthropic-output-effort",
+            "thinkingStrategy": "provider-toggle",
+            "defaultEffort": "high",
+            "supportedEfforts": [
+              { "value": "none", "description": "Disable thinking" },
+              { "value": "minimal", "description": "Disable thinking", "isUserVisible": false },
+              { "value": "low", "description": "DeepSeek low reasoning" },
+              { "value": "medium", "description": "Alias to high" },
+              { "value": "high", "description": "DeepSeek high reasoning", "isDefault": true },
+              { "value": "xhigh", "description": "Alias to max" },
+              { "value": "max", "description": "DeepSeek max reasoning" }
+            ],
+            "effortAliases": {
+              "medium": "high",
+              "xhigh": "max"
+            },
+            "disabledEfforts": ["none", "minimal"],
+            "supportsReasoningEffort": true,
+            "supportsDisabledThinking": true
+          }
         }
       ],
       "reasoningCapability": "native-effort",
@@ -1638,6 +1981,10 @@
       "model": "mimo-v2.6-pro",
       "models": [
         {
+          "id": "mimo-v2.6-pro-ultraspeed",
+          "displayName": "MiMo V2.6 Pro UltraSpeed"
+        },
+        {
           "id": "mimo-v2.6-flash",
           "displayName": "MiMo V2.6 Flash"
         }
@@ -1668,6 +2015,10 @@
       "apiKeyEnv": "MIMO_API_KEY",
       "model": "mimo-v2.6-pro",
       "models": [
+        {
+          "id": "mimo-v2.6-pro-ultraspeed",
+          "displayName": "MiMo V2.6 Pro UltraSpeed"
+        },
         {
           "id": "mimo-v2.6-flash",
           "displayName": "MiMo V2.6 Flash"
@@ -1700,6 +2051,42 @@
       "apiKeyEnv": "ARK_CODING_API_KEY",
       "model": "glm-5.3",
       "models": [
+        {
+          "id": "glm-5.4",
+          "displayName": "GLM-5.4",
+          "imagePixelCap": 6100000,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 128000,
+          "outputTokenLimit": 131072,
+          "reasoningCapability": "native-effort",
+          "reasoningProfile": {
+            "reasoningPreset": "zai-glm-5.3",
+            "effortStrategy": "openai-chat-effort",
+            "thinkingStrategy": "provider-toggle",
+            "defaultEffort": "max",
+            "supportedEfforts": [
+              { "value": "none", "description": "Maps to low reasoning" },
+              { "value": "minimal", "description": "Alias to low", "isUserVisible": false },
+              { "value": "low", "description": "GLM low reasoning" },
+              { "value": "medium", "description": "Alias to high" },
+              { "value": "high", "description": "GLM high reasoning" },
+              { "value": "xhigh", "description": "Alias to max" },
+              { "value": "max", "description": "GLM maximum reasoning", "isDefault": true }
+            ],
+            "effortAliases": {
+              "none": "low",
+              "minimal": "low",
+              "minimum": "low",
+              "light": "low",
+              "medium": "high",
+              "xhigh": "max",
+              "ultra": "max"
+            },
+            "disabledEfforts": ["none"],
+            "supportsReasoningEffort": true,
+            "supportsDisabledThinking": false
+          }
+        },
         {
           "id": "glm-5.3",
           "displayName": "GLM-5.3",
@@ -2034,6 +2421,50 @@
           }
         },
         {
+          "id": "deepseek-v4.1-flash-1214",
+          "displayName": "DeepSeek V4.1 Flash 1214",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 128000,
+          "outputTokenLimit": 393216,
+          "reasoningCapability": "native-effort",
+          "reasoningProfile": {
+            "reasoningPreset": "deepseek-v4-anthropic",
+            "effortStrategy": "anthropic-output-effort",
+            "thinkingStrategy": "anthropic-adaptive",
+            "defaultEffort": "high",
+            "supportedEfforts": [
+              {
+                "value": "none",
+                "description": "Disable thinking"
+              },
+              {
+                "value": "low",
+                "description": "Low reasoning"
+              },
+              {
+                "value": "high",
+                "description": "High reasoning",
+                "isDefault": true
+              },
+              {
+                "value": "max",
+                "description": "Maximum reasoning"
+              }
+            ],
+            "effortAliases": {
+              "minimal": "low",
+              "medium": "high",
+              "xhigh": "high",
+              "ultra": "max"
+            },
+            "disabledEfforts": [
+              "none"
+            ],
+            "supportsReasoningEffort": true,
+            "supportsDisabledThinking": true
+          }
+        },
+        {
           "id": "deepseek-v4.1-flash",
           "displayName": "DeepSeek V4.1 Flash",
           "contextWindow": 1024000,
@@ -2180,6 +2611,33 @@
             "supportsReasoningEffort": true,
             "supportsDisabledThinking": true
           }
+        },
+        {
+          "id": "doubao-seed-2.1-pro",
+          "displayName": "Doubao Seed 2.1 Pro",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 128000,
+          "outputTokenLimit": 262144,
+          "reasoningCapability": "prompt-only",
+          "reasoningProfile": { "reasoningPreset": "none", "effortStrategy": "prompt-only" }
+        },
+        {
+          "id": "doubao-seed-2.1-lite",
+          "displayName": "Doubao Seed 2.1 Lite",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 128000,
+          "outputTokenLimit": 262144,
+          "reasoningCapability": "prompt-only",
+          "reasoningProfile": { "reasoningPreset": "none", "effortStrategy": "prompt-only" }
+        },
+        {
+          "id": "doubao-seed-evolving",
+          "displayName": "Doubao Seed Evolving",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 128000,
+          "outputTokenLimit": 262144,
+          "reasoningCapability": "prompt-only",
+          "reasoningProfile": { "reasoningPreset": "none", "effortStrategy": "prompt-only" }
         },
         {
           "id": "doubao-seed-2.0-code",

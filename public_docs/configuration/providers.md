@@ -30,15 +30,30 @@ provider's authentication behavior is unchanged.
 | `gemini-cli` | `GEMINI_API_KEY` | No | CLI bridge default |
 | `codex-cli` | `OPENAI_API_KEY` | No | CLI bridge default |
 
-> Model snapshot date: 2026-08-26. Run `kodax setup --help` for the latest list.
+> Model snapshot date: 2026-12-23. Run `kodax setup --help` for the latest list.
 
-## Kimi K3.1 routes
+## Kimi K3.2 Flash and K3.1 routes
 
-`kimi-code` offers `k3.1-pro` and `k3.1-pro-highspeed` using
-`KIMI_CODE_API_KEY`. Public `kimi` offers `kimi-k3.1-pro` and
-`kimi-k3.1-pro-highspeed` using the separate `KIMI_API_KEY`.
+`kimi-code` offers `k3.2-flash`, `k3.1-pro`, and `k3.1-pro-highspeed` using
+`KIMI_CODE_API_KEY`. Public `kimi` offers `kimi-k3.2-flash`, `kimi-k3.1-pro`,
+and `kimi-k3.1-pro-highspeed` using the separate `KIMI_API_KEY`.
 Select the exact model ID with `--model` or `/model`; the existing provider
 defaults remain `k3-256k` and `kimi-k2.7-code`.
+
+K3.2 Flash (`k3.2-flash` / `kimi-k3.2-flash`) has a 1,048,576-token context
+window and 1,048,576-token service output ceiling, native image input
+(video remains unwired until live-verified), and always-on thinking with
+`low` / `high` / `max` efforts defaulting to `high` (`none` / `off` is
+rejected locally). Public CNY estimates use the table's 0.14 USD/CNY
+convention ($0.28 input / $1.12 output / $0.0056 cached read / $0.28 5m
+write / $0.56 1h write per 1M); `kimi-code` uses nominal USD usage-value
+estimates ($0.30 / $1.20 / $0.006).
+
+Verification on 2026-12-23: `kimi-code/k3.2-flash` passed live streaming,
+`low` / `high` / `max` effort requests, image input, and multi-turn thinking +
+tool-result replay. Public `kimi` `/v1/models` confirmed `kimi-k3.2-flash` is
+advertised live; public generation returned HTTP 429 due to insufficient
+balance on the test account.
 
 K3.1 always thinks: supported efforts are `low`, `high`, and `max`, with
 `max` as the default. KodaX maps `medium` to `high`, `xhigh`/`ultra` to
@@ -128,10 +143,12 @@ cannot disable thinking (same effort mapping as `glm-5.3`), and is priced at
 1/10 of GLM-5.3 ($0.15 input / $0.50 output per million tokens, $0.03 cached
 input). On the GLM Coding Plan it comes with 3x plan quota.
 
-`zhipu-coding` also lists `glm-5.4` (on the Coding Plan since 2026-11-23, not
-yet officially documented). KodaX gives it the `glm-5.3-flash` limits and effort
-mapping. Image input is not enabled yet because it has not passed a live check.
-The default stays `glm-5.3`; select it with `--model glm-5.4` or `/model`.
+`glm-5.4` is available across `zhipu`, `zhipu-coding`, `zai-coding`,
+`qwen-token-plan`, and `ark-coding` (1M context, 131,072 max output on
+Zhipu/Z.AI/Qwen Token Plan and 128,000 on Ark Coding, always-on thinking
+with the `glm-5.3` effort mapping, and native image input; native video
+stays unwired until live-verified). Defaults stay `glm-5` / `glm-5.3`;
+select it with `--model glm-5.4` or `/model`.
 
 KodaX sends both upstream model IDs verbatim: `glm-5.3` and `glm-5.2`. Do not
 append `[1m]`; the context window belongs to local capability metadata, not the

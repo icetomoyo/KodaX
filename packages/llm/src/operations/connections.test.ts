@@ -9,6 +9,6 @@ it('makes classifier-only and image/deferred factory routes reachable without re
   expect(createProviderOperationConnection('openrouter', { name: 'decider', model: 'jev-test', api: 'typesafe-system-one' }).dialect).toBe('openrouter-system-one');
   expect(createProviderOperationConnection('openai', { name: 'jobs', model: 'job-test', api: 'openai-background-responses', accountScope: 'registration-1' })).toMatchObject({
     apiKeyEnv: 'OPENAI_API_KEY', accountScope: 'registration-1' });
-  expect(listProviderPresets()).toHaveLength(42);
+  expect(listProviderPresets()).toHaveLength(43);
   expect(() => createProviderOperationConnection('openai-codex', { name: 'jobs', model: 'job-test', api: 'openai-background-responses', accountScope: 'account' })).toThrow();
 });
