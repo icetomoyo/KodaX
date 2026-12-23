@@ -127,7 +127,7 @@ for (const service of ['mistral', 'radius']) {
         : new Response('data: {"type":"start"}\n\ndata: {"type":"text_start","contentIndex":0}\n\ndata: {"type":"text_delta","contentIndex":0,"delta":"ok"}\n\ndata: {"type":"text_end","contentIndex":0,"content":"ok"}\n\ndata: {"type":"done","reason":"stop"}\n\n');
     };
     t.after(() => { globalThis.fetch = previous; });
-    assert.equal(listProviderPresets().length, 42);
+    assert.equal(listProviderPresets().length, 43);
     const connection = createProviderConnection(service, { name: `published-${service}`, model: 'fixture' });
     const scope = createProviderCredentialLeaseScope({ allowedProviders: [connection.name], async acquire() { acquisitions++; return 'published-native-key'; } });
     try {
