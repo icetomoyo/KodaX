@@ -11,6 +11,10 @@ import { TASK_PANEL_MIN_TERMINAL_WIDTH } from "../themes/layout.js";
 
 export type TaskPanelStatus = "running" | "done" | "failed" | "stopped";
 
+/** Default number of earlier completed todos expanded before folding the rest. */
+export const DEFAULT_VISIBLE_COMPLETED_TODOS = 3;
+/** Default number of finished subagents expanded before folding the rest. */
+export const DEFAULT_VISIBLE_FINISHED_AGENTS = 3;
 /** Default number of finished background shells expanded before folding the rest. */
 export const DEFAULT_VISIBLE_FINISHED_SHELLS = 3;
 
@@ -48,6 +52,20 @@ export interface TaskPanelShellRow {
   readonly outputFile: string;
 }
 
+export interface TaskPanelTodoFoldRow {
+  readonly kind: "todo_fold";
+  readonly id: "completed_todos_toggle";
+  readonly expanded: boolean;
+  readonly hiddenCount: number;
+}
+
+export interface TaskPanelAgentFoldRow {
+  readonly kind: "agent_fold";
+  readonly id: "finished_agents_toggle";
+  readonly expanded: boolean;
+  readonly hiddenCount: number;
+}
+
 export interface TaskPanelShellFoldRow {
   readonly kind: "shell_fold";
   readonly id: "finished_shells_toggle";
@@ -55,11 +73,24 @@ export interface TaskPanelShellFoldRow {
   readonly hiddenCount: number;
 }
 
-export type TaskPanelRow = TaskPanelTodoRow | TaskPanelAgentRow | TaskPanelShellRow | TaskPanelShellFoldRow;
+export type TaskPanelRow =
+  | TaskPanelTodoRow
+  | TaskPanelTodoFoldRow
+  | TaskPanelAgentRow
+  | TaskPanelAgentFoldRow
+  | TaskPanelShellRow
+  | TaskPanelShellFoldRow;
 
 export interface TaskPanelModel {
   readonly todos: readonly TaskPanelTodoRow[];
+  readonly visibleTodos: readonly TaskPanelTodoRow[];
+  readonly completedTodoCount: number;
+  readonly todoFoldRow?: TaskPanelTodoFoldRow;
   readonly agents: readonly TaskPanelAgentRow[];
+  readonly runningAgents: readonly TaskPanelAgentRow[];
+  readonly visibleFinishedAgents: readonly TaskPanelAgentRow[];
+  readonly finishedAgentCount: number;
+  readonly agentFoldRow?: TaskPanelAgentFoldRow;
   readonly shells: readonly TaskPanelShellRow[];
   readonly runningShells: readonly TaskPanelShellRow[];
   readonly visibleFinishedShells: readonly TaskPanelShellRow[];
@@ -78,6 +109,8 @@ export function buildTaskPanelModel(input: {
   readonly agents: readonly ClientTaskAgent[];
   readonly backgroundShells: readonly ClientBackgroundShell[];
   readonly dismissedShellIds?: ReadonlySet<string>;
+  readonly completedTodosExpanded?: boolean;
+  readonly finishedAgentsExpanded?: boolean;
   readonly finishedShellsExpanded?: boolean;
   readonly now?: number;
 }): TaskPanelModel {
@@ -91,11 +124,31 @@ export function buildTaskPanelModel(input: {
     status: item.status,
     ...(item.activeForm ? { activeForm: item.activeForm } : {}),
   }));
+  const completedTodoIds = todos.filter(item => item.status === "completed").map(item => item.id);
+  const completedTodoCount = completedTodoIds.length;
+  const todosExpanded = input.completedTodosExpanded === true;
+  const hiddenCompletedTodoCount = todosExpanded
+    ? 0
+    : Math.max(0, completedTodoCount - DEFAULT_VISIBLE_COMPLETED_TODOS);
+  const hiddenCompletedTodoIds = hiddenCompletedTodoCount > 0
+    ? new Set(completedTodoIds.slice(0, hiddenCompletedTodoCount))
+    : undefined;
+  const visibleTodos = hiddenCompletedTodoIds
+    ? todos.filter(item => !hiddenCompletedTodoIds.has(item.id))
+    : todos;
+  const todoFoldRow: TaskPanelTodoFoldRow | undefined = completedTodoCount > DEFAULT_VISIBLE_COMPLETED_TODOS
+    ? {
+        kind: "todo_fold",
+        id: "completed_todos_toggle",
+        expanded: todosExpanded,
+        hiddenCount: hiddenCompletedTodoCount,
+      }
+    : undefined;
 
   const sortedAgents = [...input.agents].sort((a, b) => {
     if (a.state === "running" && b.state !== "running") return -1;
     if (a.state !== "running" && b.state === "running") return 1;
-    return b.startedAt - a.startedAt;
+    return (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt);
   });
   const agents: TaskPanelAgentRow[] = sortedAgents.map(agent => ({
     kind: "agent",
@@ -108,6 +161,20 @@ export function buildTaskPanelModel(input: {
     ...(agent.turnId ? { turnId: agent.turnId } : {}),
     ...(agent.summary ? { summary: agent.summary.replace(/\s+/g, " ").trim() } : {}),
   }));
+  const runningAgentsList = agents.filter(agent => agent.state === "running");
+  const finishedAgentsList = agents.filter(agent => agent.state !== "running");
+  const agentsExpanded = input.finishedAgentsExpanded === true;
+  const visibleFinishedAgents = agentsExpanded || finishedAgentsList.length <= DEFAULT_VISIBLE_FINISHED_AGENTS
+    ? finishedAgentsList
+    : finishedAgentsList.slice(0, DEFAULT_VISIBLE_FINISHED_AGENTS);
+  const agentFoldRow: TaskPanelAgentFoldRow | undefined = finishedAgentsList.length > DEFAULT_VISIBLE_FINISHED_AGENTS
+    ? {
+        kind: "agent_fold",
+        id: "finished_agents_toggle",
+        expanded: agentsExpanded,
+        hiddenCount: finishedAgentsList.length - visibleFinishedAgents.length,
+      }
+    : undefined;
 
   const visibleRawShells = input.dismissedShellIds?.size
     ? input.backgroundShells.filter(shell => (shell.status ?? "running") === "running" || !input.dismissedShellIds!.has(shell.id))
@@ -150,15 +217,17 @@ export function buildTaskPanelModel(input: {
     : undefined;
 
   const rows: TaskPanelRow[] = [
-    ...todos,
-    ...agents,
+    ...(todoFoldRow ? [todoFoldRow] : []),
+    ...visibleTodos,
+    ...runningAgentsList,
+    ...visibleFinishedAgents,
+    ...(agentFoldRow ? [agentFoldRow] : []),
     ...runningShells,
     ...visibleFinishedShells,
     ...(shellFoldRow ? [shellFoldRow] : []),
   ];
-  const completedTodos = todos.filter(item => item.status === "completed").length;
-  const todoStats = todos.length > 0 ? { completed: completedTodos, total: todos.length } : undefined;
-  const runningAgents = agents.filter(agent => agent.state === "running").length;
+  const todoStats = todos.length > 0 ? { completed: completedTodoCount, total: todos.length } : undefined;
+  const runningAgents = runningAgentsList.length;
   const runningShellCount = runningShells.length;
   const runningCount = runningAgents + runningShellCount + todos.filter(item => item.status === "in_progress").length;
 
@@ -169,7 +238,14 @@ export function buildTaskPanelModel(input: {
 
   return {
     todos,
+    visibleTodos,
+    completedTodoCount,
+    ...(todoFoldRow ? { todoFoldRow } : {}),
     agents,
+    runningAgents: runningAgentsList,
+    visibleFinishedAgents,
+    finishedAgentCount: finishedAgentsList.length,
+    ...(agentFoldRow ? { agentFoldRow } : {}),
     shells,
     runningShells,
     visibleFinishedShells,

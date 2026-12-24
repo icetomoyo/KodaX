@@ -104,10 +104,9 @@ const TaskPanelRows: React.FC<{
   readonly onClearFinishedShells?: () => void;
 }> = ({ model, focused, selectedIndex, maxLines, onActivateRow, onClearFinishedShells }) => {
   const theme = useTheme();
-  const agentStart = model.todos.length;
-  const shellStart = agentStart + model.agents.length;
   const isSelected = (index: number): boolean => focused && index === selectedIndex;
   const lines: PanelLine[] = [];
+  let nextRowIndex = 0;
   const section = (key: string, label: string, count: React.ReactNode, action?: React.ReactNode): void => {
     lines.push({ key: `${key}-gap`, node: <Text> </Text> });
     lines.push({
@@ -125,10 +124,35 @@ const TaskPanelRows: React.FC<{
       ),
     });
   };
+  const pushFoldRow = (key: string, label: string): void => {
+    const rowIndex = nextRowIndex++;
+    const selected = isSelected(rowIndex);
+    lines.push({
+      key,
+      rowIndex,
+      node: (
+        <Text wrap="truncate">
+          <Text color={theme.colors.focus}>{selected ? `${SYMBOLS.selected} ` : "  "}</Text>
+          <Text color={selected ? theme.colors.hi : theme.colors.dim} bold={selected} dimColor={!selected && !theme.colors.dim}>
+            {label}
+          </Text>
+        </Text>
+      ),
+    });
+  };
 
   if (model.todos.length > 0) {
     section("todo", "Tasks", `${model.todoStats?.completed ?? 0}/${model.todoStats?.total ?? model.todos.length}`);
-    model.todos.forEach((item, rowIndex) => {
+    if (model.todoFoldRow) {
+      pushFoldRow(
+        "todo-completed-fold",
+        model.todoFoldRow.expanded
+          ? "▾ Hide earlier completed"
+          : `▸ +${model.todoFoldRow.hiddenCount} earlier completed`,
+      );
+    }
+    model.visibleTodos.forEach((item) => {
+      const rowIndex = nextRowIndex++;
       const selected = isSelected(rowIndex);
       const icon = item.status === "completed" ? "✓" : item.status === "in_progress" ? "●" : "□";
       const iconColor = item.status === "in_progress" ? theme.colors.text : theme.colors.dim;
@@ -157,8 +181,8 @@ const TaskPanelRows: React.FC<{
 
   if (model.agents.length > 0) {
     section("agent", "Subagents", model.agents.length);
-    model.agents.forEach((agent, idx) => {
-      const rowIndex = agentStart + idx;
+    const pushAgentRow = (agent: (typeof model.agents)[number]): void => {
+      const rowIndex = nextRowIndex++;
       const selected = isSelected(rowIndex);
       const iconColor = agent.state === "failed"
         ? theme.colors.error
@@ -204,7 +228,30 @@ const TaskPanelRows: React.FC<{
           ),
         });
       }
-    });
+    };
+
+    model.runningAgents.forEach(pushAgentRow);
+    if (model.visibleFinishedAgents.length > 0) {
+      if (model.runningAgents.length > 0) {
+        lines.push({
+          key: "agent-finished-header",
+          node: (
+            <Text color={theme.colors.faint} wrap="truncate">
+              {"  "}Finished {model.finishedAgentCount}
+            </Text>
+          ),
+        });
+      }
+      model.visibleFinishedAgents.forEach(pushAgentRow);
+      if (model.agentFoldRow) {
+        pushFoldRow(
+          "agent-finished-fold",
+          model.agentFoldRow.expanded
+            ? "▾ Hide finished"
+            : `▸ +${model.agentFoldRow.hiddenCount} more finished`,
+        );
+      }
+    }
   }
 
   if (model.shells.length > 0) {
@@ -215,7 +262,8 @@ const TaskPanelRows: React.FC<{
     ) : undefined;
     section("shell", "Background", model.shells.length, clearAction);
 
-    const pushShellRow = (shell: (typeof model.shells)[number], rowIndex: number): void => {
+    const pushShellRow = (shell: (typeof model.shells)[number]): void => {
+      const rowIndex = nextRowIndex++;
       const selected = isSelected(rowIndex);
       const isRunning = shell.status === "running";
       const iconColor = shell.status === "failed"
@@ -271,7 +319,7 @@ const TaskPanelRows: React.FC<{
       });
     };
 
-    model.runningShells.forEach((shell, idx) => pushShellRow(shell, shellStart + idx));
+    model.runningShells.forEach(pushShellRow);
 
     if (model.visibleFinishedShells.length > 0) {
       if (model.runningShells.length > 0) {
@@ -284,27 +332,15 @@ const TaskPanelRows: React.FC<{
           ),
         });
       }
-      const finishedStart = shellStart + model.runningShells.length;
-      model.visibleFinishedShells.forEach((shell, idx) => pushShellRow(shell, finishedStart + idx));
+      model.visibleFinishedShells.forEach(pushShellRow);
 
       if (model.shellFoldRow) {
-        const foldRowIndex = finishedStart + model.visibleFinishedShells.length;
-        const selected = isSelected(foldRowIndex);
-        const foldLabel = model.shellFoldRow.expanded
-          ? "▾ Hide finished"
-          : `▸ +${model.shellFoldRow.hiddenCount} more finished`;
-        lines.push({
-          key: "shell-finished-fold",
-          rowIndex: foldRowIndex,
-          node: (
-            <Text wrap="truncate">
-              <Text color={theme.colors.focus}>{selected ? `${SYMBOLS.selected} ` : "  "}</Text>
-              <Text color={selected ? theme.colors.hi : theme.colors.dim} bold={selected} dimColor={!selected && !theme.colors.dim}>
-                {foldLabel}
-              </Text>
-            </Text>
-          ),
-        });
+        pushFoldRow(
+          "shell-finished-fold",
+          model.shellFoldRow.expanded
+            ? "▾ Hide finished"
+            : `▸ +${model.shellFoldRow.hiddenCount} more finished`,
+        );
       }
     }
   }

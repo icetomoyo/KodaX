@@ -336,4 +336,103 @@ describe("task-panel-model", () => {
       currentOffset: 20,
     })).toBe(5);
   });
+
+  it("folds finished subagents past 3 by default while keeping all running subagents visible", () => {
+    const running = (name: string, startedAt: number) => ({
+      path: `/root/${name}`, taskName: name, state: "running" as const, startedAt, turnId: `t-${name}`,
+    });
+    const done = (name: string, endedAt: number) => ({
+      path: `/root/${name}`, taskName: name, state: "done" as const, startedAt: endedAt - 1000, endedAt, summary: `done ${name}`,
+    });
+    const agents = [
+      running("r1", 100),
+      running("r2", 200),
+      done("d1", 10),
+      done("d2", 20),
+      done("d3", 30),
+      done("d4", 40),
+      done("d5", 50),
+    ];
+
+    const collapsed = buildTaskPanelModel({ todos: [], agents, backgroundShells: [] });
+    expect(collapsed.runningAgents.map(a => a.taskName)).toEqual(["r2", "r1"]);
+    expect(collapsed.visibleFinishedAgents.map(a => a.taskName)).toEqual(["d5", "d4", "d3"]);
+    expect(collapsed.finishedAgentCount).toBe(5);
+    expect(collapsed.agentFoldRow).toEqual({
+      kind: "agent_fold",
+      id: "finished_agents_toggle",
+      expanded: false,
+      hiddenCount: 2,
+    });
+    expect(collapsed.rows.map(r => r.id)).toEqual([
+      "/root/r2",
+      "/root/r1",
+      "/root/d5",
+      "/root/d4",
+      "/root/d3",
+      "finished_agents_toggle",
+    ]);
+    // Header total still reflects all 7 subagents.
+    expect(collapsed.agents).toHaveLength(7);
+    expect(collapsed.summaryText).toContain("Agents 2/7");
+
+    const expanded = buildTaskPanelModel({
+      todos: [],
+      agents,
+      backgroundShells: [],
+      finishedAgentsExpanded: true,
+    });
+    expect(expanded.visibleFinishedAgents.map(a => a.taskName)).toEqual(["d5", "d4", "d3", "d2", "d1"]);
+    expect(expanded.agentFoldRow).toEqual({
+      kind: "agent_fold",
+      id: "finished_agents_toggle",
+      expanded: true,
+      hiddenCount: 0,
+    });
+  });
+
+  it("folds earlier completed todos past 3 while keeping recent completed and all active/pending todos visible", () => {
+    const todos = [
+      { id: "1", subject: "step 1", status: "completed" as const },
+      { id: "2", subject: "step 2", status: "completed" as const },
+      { id: "3", subject: "step 3", status: "completed" as const },
+      { id: "4", subject: "step 4", status: "completed" as const },
+      { id: "5", subject: "step 5", status: "completed" as const },
+      { id: "6", subject: "step 6", status: "in_progress" as const },
+      { id: "7", subject: "step 7", status: "pending" as const },
+    ];
+
+    const collapsed = buildTaskPanelModel({ todos, agents: [], backgroundShells: [] });
+    expect(collapsed.completedTodoCount).toBe(5);
+    expect(collapsed.visibleTodos.map(t => t.id)).toEqual(["3", "4", "5", "6", "7"]);
+    expect(collapsed.todoFoldRow).toEqual({
+      kind: "todo_fold",
+      id: "completed_todos_toggle",
+      expanded: false,
+      hiddenCount: 2,
+    });
+    expect(collapsed.rows.map(r => r.id)).toEqual([
+      "completed_todos_toggle",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+    ]);
+    expect(collapsed.todoStats).toEqual({ completed: 5, total: 7 });
+
+    const expanded = buildTaskPanelModel({
+      todos,
+      agents: [],
+      backgroundShells: [],
+      completedTodosExpanded: true,
+    });
+    expect(expanded.visibleTodos.map(t => t.id)).toEqual(["1", "2", "3", "4", "5", "6", "7"]);
+    expect(expanded.todoFoldRow).toEqual({
+      kind: "todo_fold",
+      id: "completed_todos_toggle",
+      expanded: true,
+      hiddenCount: 0,
+    });
+  });
 });

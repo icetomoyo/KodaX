@@ -288,4 +288,90 @@ describe("TaskPanel and ShellOutputOverlay", () => {
     expect(visible).not.toContain("]8;;");
     expect(out).toContain("\x1b]8;");
   });
+
+  it("folds earlier completed todos and finished subagents while preserving aligned row indices", async () => {
+    const model = buildTaskPanelModel({
+      todos: [
+        { id: "t1", subject: "old-step-1", status: "completed" },
+        { id: "t2", subject: "old-step-2", status: "completed" },
+        { id: "t3", subject: "done-step-3", status: "completed" },
+        { id: "t4", subject: "done-step-4", status: "completed" },
+        { id: "t5", subject: "done-step-5", status: "completed" },
+        { id: "t6", subject: "active-step-6", status: "in_progress" },
+      ],
+      agents: [
+        { path: "/root/live", taskName: "live-agent", state: "running", startedAt: 5000, turnId: "turn-1" },
+        { path: "/root/a1", taskName: "old-agent-1", state: "done", startedAt: 100, endedAt: 1000 },
+        { path: "/root/a2", taskName: "done-agent-2", state: "done", startedAt: 200, endedAt: 2000 },
+        { path: "/root/a3", taskName: "done-agent-3", state: "done", startedAt: 300, endedAt: 3000 },
+        { path: "/root/a4", taskName: "done-agent-4", state: "done", startedAt: 400, endedAt: 4000 },
+      ],
+      backgroundShells: [],
+      now: 10_000,
+    });
+
+    const registry = createPointerRegionRegistry();
+    const onActivateRow = vi.fn();
+    const chunks: string[] = [];
+    const stdout = Object.assign(new EventEmitter(), {
+      columns: 40,
+      rows: 26,
+      isTTY: true,
+      write: (chunk: string) => {
+        chunks.push(chunk);
+        return true;
+      },
+    }) as unknown as NodeJS.WriteStream;
+    const stdin = Object.assign(new EventEmitter(), {
+      isTTY: true,
+      setRawMode: () => {},
+      ref: () => {},
+      unref: () => {},
+      read: () => null,
+    }) as unknown as NodeJS.ReadStream;
+
+    const instance = renderTui(
+      <PointerRegionProvider value={registry}>
+        <TaskPanel
+          model={model}
+          focused={false}
+          selectedIndex={0}
+          width={36}
+          height={24}
+          onActivateRow={onActivateRow}
+        />
+      </PointerRegionProvider>,
+      { stdout, stdin, debug: true },
+    );
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const lines = chunks.join("").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n");
+      const plain = lines.join("\n");
+      expect(plain).toContain("Tasks 5/6");
+      expect(plain).toContain("▸ +2 earlier completed");
+      expect(plain).not.toContain("old-step-1");
+      expect(plain).toContain("done-step-5");
+      expect(plain).toContain("active-step-6");
+      expect(plain).toContain("Subagents 5");
+      expect(plain).toContain("live-agent");
+      expect(plain).toContain("Finished 4");
+      expect(plain).toContain("done-agent-4");
+      expect(plain).not.toContain("old-agent-1");
+      expect(plain).toContain("▸ +1 more finished");
+
+      const todoFoldRow = lines.findIndex((line) => line.includes("+2 earlier completed"));
+      expect(todoFoldRow).toBeGreaterThanOrEqual(0);
+      registry.targetAt(todoFoldRow + 1, lines[todoFoldRow]!.indexOf("+2 earlier completed") + 1)?.();
+      expect(onActivateRow).toHaveBeenCalledWith(0);
+
+      const agentFoldRow = lines.findIndex((line) => line.includes("+1 more finished"));
+      expect(agentFoldRow).toBeGreaterThanOrEqual(0);
+      const expectedAgentFoldIndex = model.rows.findIndex((r) => r.kind === "agent_fold");
+      registry.targetAt(agentFoldRow + 1, lines[agentFoldRow]!.indexOf("+1 more finished") + 1)?.();
+      expect(onActivateRow).toHaveBeenCalledWith(expectedAgentFoldIndex);
+    } finally {
+      instance.unmount();
+    }
+  });
 });

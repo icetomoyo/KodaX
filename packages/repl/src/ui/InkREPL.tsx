@@ -2388,6 +2388,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const [taskAgentsRefreshNonce, setTaskAgentsRefreshNonce] = useState(0);
   const [panelSelection, setPanelSelection] = useState<TaskPanelSelection>({ index: 0 });
   const [dismissedShellIds, setDismissedShellIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [completedTodosExpanded, setCompletedTodosExpanded] = useState(false);
+  const [finishedAgentsExpanded, setFinishedAgentsExpanded] = useState(false);
   const [finishedShellsExpanded, setFinishedShellsExpanded] = useState(false);
   const [taskOverlayOpen, setTaskOverlayOpen] = useState(false);
   const [shellOutputViewer, setShellOutputViewer] = useState<{
@@ -2417,6 +2419,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     setTaskAgents([]);
     setPanelSelection({ index: 0 });
     setDismissedShellIds(new Set());
+    setCompletedTodosExpanded(false);
+    setFinishedAgentsExpanded(false);
     setFinishedShellsExpanded(false);
     setTaskOverlayOpen(false);
     setShellOutputViewer(null);
@@ -2594,9 +2598,11 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       agents: taskAgents,
       backgroundShells: clientView?.backgroundShells ?? [],
       dismissedShellIds,
+      completedTodosExpanded,
+      finishedAgentsExpanded,
       finishedShellsExpanded,
     }),
-    [todoItems, taskAgents, clientView?.backgroundShells, dismissedShellIds, finishedShellsExpanded],
+    [todoItems, taskAgents, clientView?.backgroundShells, dismissedShellIds, completedTodosExpanded, finishedAgentsExpanded, finishedShellsExpanded],
   );
   const panelSelectedIndex = resolveTaskPanelSelection(taskPanelModel.rows, panelSelection);
   const showTaskPanel = !isTranscriptMode && shouldShowRightTaskPanel({
@@ -3601,7 +3607,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const composerLabel = useMemo(() => buildComposerLabel(shellStatus), [shellStatus]);
   const runMeterText = useMemo(() => buildRunMeter(shellStatus), [shellStatus]);
   const selectedPanelRow: TaskPanelRow | undefined = taskPanelModel.rows[panelSelectedIndex];
-  const panelSelectedToggleable = selectedPanelRow?.kind === "shell_fold";
+  const panelSelectedToggleable = selectedPanelRow?.kind === "todo_fold"
+    || selectedPanelRow?.kind === "agent_fold"
+    || selectedPanelRow?.kind === "shell_fold";
   const panelSelectedOpenable = selectedPanelRow?.kind === "shell" || selectedPanelRow?.kind === "agent";
   const panelSelectedStoppable = (selectedPanelRow?.kind === "shell" && selectedPanelRow.status === "running")
     || (selectedPanelRow?.kind === "agent" && selectedPanelRow.state === "running");
@@ -5895,6 +5903,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
 
   const openTaskPanelRow = useCallback((row: TaskPanelRow | undefined) => {
     if (!row) return;
+    if (row.kind === "todo_fold") {
+      setCompletedTodosExpanded((prev) => !prev);
+      return;
+    }
+    if (row.kind === "agent_fold") {
+      setFinishedAgentsExpanded((prev) => !prev);
+      return;
+    }
     if (row.kind === "shell_fold") {
       setFinishedShellsExpanded((prev) => !prev);
       return;
@@ -9027,6 +9043,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     setTodoItems([]);
     getActivePasteStore()?.reset();
     setDismissedShellIds(new Set());
+    setCompletedTodosExpanded(false);
+    setFinishedAgentsExpanded(false);
     setFinishedShellsExpanded(false);
     setSessionId(id);
     teamModeHandle?.writer.update({ sessionId: id });
@@ -9083,6 +9101,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     clearUIHistory();
     setTodoItems([]);
     setDismissedShellIds(new Set());
+    setCompletedTodosExpanded(false);
+    setFinishedAgentsExpanded(false);
     setFinishedShellsExpanded(false);
     getActivePasteStore()?.reset();
     setSessionId(nextSessionId);
