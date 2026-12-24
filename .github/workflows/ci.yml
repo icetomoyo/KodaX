@@ -156,6 +156,7 @@ jobs:
           KODAX_UNIX_GATE_HOME="$home_dir" node --input-type=module <<'NODE'
           import path from 'node:path';
           import { readFile } from 'node:fs/promises';
+          import manifest from '@kodax-ai/kodax/package.json' with { type: 'json' };
           import { ensureKodaXHostClient, createRequestId } from '@kodax-ai/kodax/client';
           import { getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '@kodax-ai/kodax/runtime';
 
@@ -172,12 +173,12 @@ jobs:
           try {
             first = await ensureKodaXHostClient({
               homeDir,
-              client: { name: 'ci-unix-a', version: '0.8.0-alpha.5' },
+              client: { name: 'ci-unix-a', version: manifest.version },
             });
             owner = getKodaXRuntimeOwnerState({ homeDir }).owner;
             second = await ensureKodaXHostClient({
               homeDir,
-              client: { name: 'ci-unix-b', version: '0.8.0-alpha.5' },
+              client: { name: 'ci-unix-b', version: manifest.version },
             });
 
             const { session } = await first.call('session.create', {
