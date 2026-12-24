@@ -1202,15 +1202,21 @@ fn preserve_metadata(
     source: &File,
     metadata: &fs::Metadata,
 ) -> Result<(), TextTransactionError> {
-    if unsafe { libc::fchown(file.as_raw_fd(), metadata.uid(), metadata.gid()) } != 0 {
-        return Err(metadata_error(
-            "cannot preserve trusted text ownership",
-            std::io::Error::last_os_error(),
-        ));
+    let destination_metadata = file
+        .metadata()
+        .map_err(|error| metadata_error("cannot inspect replacement text metadata", error))?;
+    if destination_metadata.uid() != metadata.uid() || destination_metadata.gid() != metadata.gid()
+    {
+        if unsafe { libc::fchown(file.as_raw_fd(), metadata.uid(), metadata.gid()) } != 0 {
+            return Err(metadata_error(
+                "cannot preserve trusted text ownership",
+                std::io::Error::last_os_error(),
+            ));
+        }
     }
+    copy_extended_acl(source, file)?;
     file.set_permissions(fs::Permissions::from_mode(metadata.mode() & 0o7777))
         .map_err(|error| metadata_error("cannot preserve trusted text permissions", error))?;
-    copy_extended_acl(source, file)?;
     copy_extended_attributes(source, file)?;
     copy_platform_flags(source, file)?;
     let observed = file
@@ -1229,13 +1235,53 @@ fn preserve_metadata(
 }
 
 #[cfg(target_os = "linux")]
-fn copy_extended_acl(_source: &File, _destination: &File) -> Result<(), TextTransactionError> {
+fn copy_extended_acl(source: &File, destination: &File) -> Result<(), TextTransactionError> {
+    // When a parent directory has a default POSIX ACL (`system.posix_acl_default`),
+    // the newly created temporary file inherits `system.posix_acl_access` even if
+    // the existing source file had none. Clear that inherited ACL before applying
+    // the source permissions so replacement matches the source exactly.
+    let name = c"system.posix_acl_access";
+    if !has_linux_xattr(destination, name)? || has_linux_xattr(source, name)? {
+        return Ok(());
+    }
+    if unsafe { libc::fremovexattr(destination.as_raw_fd(), name.as_ptr()) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ENODATA) {
+            return Err(metadata_error(
+                "cannot clear inherited trusted text POSIX ACL",
+                error,
+            ));
+        }
+    }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn has_linux_xattr(file: &File, name: &std::ffi::CStr) -> Result<bool, TextTransactionError> {
+    let size = unsafe { libc::fgetxattr(file.as_raw_fd(), name.as_ptr(), std::ptr::null_mut(), 0) };
+    if size >= 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ENODATA) || xattr_is_unsupported(&error) {
+        return Ok(false);
+    }
+    Err(metadata_error(
+        "cannot inspect trusted text extended attribute",
+        error,
+    ))
 }
 
 #[cfg(target_os = "macos")]
 fn copy_extended_acl(source: &File, destination: &File) -> Result<(), TextTransactionError> {
-    if unsafe {
+    let source_acl = extended_acl_text(source)?;
+    let destination_acl = extended_acl_text(destination)?;
+    if source_acl == destination_acl {
+        return Ok(());
+    }
+    if source_acl.is_empty() {
+        clear_extended_acl(destination)?;
+    } else if unsafe {
         libc::fcopyfile(
             source.as_raw_fd(),
             destination.as_raw_fd(),
@@ -1259,6 +1305,34 @@ fn copy_extended_acl(source: &File, destination: &File) -> Result<(), TextTransa
 }
 
 #[cfg(target_os = "macos")]
+fn clear_extended_acl(file: &File) -> Result<(), TextTransactionError> {
+    const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
+    unsafe extern "C" {
+        fn acl_init(count: c_int) -> *mut c_void;
+        fn acl_set_fd_np(fd: c_int, acl: *mut c_void, acl_type: c_int) -> c_int;
+        fn acl_free(object: *mut c_void) -> c_int;
+    }
+
+    let empty = unsafe { acl_init(0) };
+    if empty.is_null() {
+        return Err(metadata_error(
+            "cannot allocate empty trusted text extended ACL",
+            std::io::Error::last_os_error(),
+        ));
+    }
+    let status = unsafe { acl_set_fd_np(file.as_raw_fd(), empty, ACL_TYPE_EXTENDED) };
+    let error = (status != 0).then(std::io::Error::last_os_error);
+    unsafe { acl_free(empty) };
+    if let Some(error) = error {
+        return Err(metadata_error(
+            "cannot clear inherited trusted text extended ACL",
+            error,
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn extended_acl_text(file: &File) -> Result<Vec<u8>, TextTransactionError> {
     const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
     unsafe extern "C" {
@@ -1270,7 +1344,11 @@ fn extended_acl_text(file: &File) -> Result<Vec<u8>, TextTransactionError> {
     let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
     if acl.is_null() {
         let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ENOENT) {
+        let code = error.raw_os_error();
+        if code == Some(libc::ENOENT)
+            || code == Some(libc::ENOTSUP)
+            || code == Some(libc::EOPNOTSUPP)
+        {
             return Ok(Vec::new());
         }
         return Err(metadata_error(
@@ -1370,6 +1448,31 @@ fn copy_extended_attributes(source: &File, destination: &File) -> Result<(), Tex
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn is_kernel_managed_xattr(name: &[u8]) -> bool {
+    // Kernel LSM and integrity attributes under `security.*` (e.g. `security.kysec`
+    // on Kylin, `security.selinux`, `security.ima`, `security.evm`,
+    // `security.apparmor`, `security.SMACK64*`) are assigned and maintained by the
+    // kernel for each inode/content and cannot be arbitrarily copied by ordinary
+    // processes. `security.capability` remains fail-closed because file capabilities
+    // are explicit privilege grants.
+    name.starts_with(b"security.") && name != b"security.capability"
+}
+
+#[cfg(target_os = "macos")]
+fn is_kernel_managed_xattr(name: &[u8]) -> bool {
+    // `com.apple.decmpfs` stores transparent compression payloads bound to the old
+    // inode, and `com.apple.rootless` is a SIP kernel-managed attribute.
+    matches!(name, b"com.apple.decmpfs" | b"com.apple.rootless")
+}
+
+fn xattr_is_unsupported(error: &std::io::Error) -> bool {
+    let Some(code) = error.raw_os_error() else {
+        return false;
+    };
+    code == libc::EOPNOTSUPP || code == libc::ENOTSUP || code == libc::ENOSYS
+}
+
 fn list_extended_attributes(file: &File) -> Result<Vec<Vec<u8>>, TextTransactionError> {
     let size = platform_flistxattr(file.as_raw_fd(), std::ptr::null_mut(), 0)?;
     if size > MAX_XATTR_BYTES {
@@ -1392,7 +1495,7 @@ fn list_extended_attributes(file: &File) -> Result<Vec<Vec<u8>>, TextTransaction
     bytes.truncate(observed);
     let mut names = bytes
         .split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty())
+        .filter(|name| !name.is_empty() && !is_kernel_managed_xattr(name))
         .map(ToOwned::to_owned)
         .collect::<Vec<_>>();
     names.sort();
@@ -1437,13 +1540,14 @@ fn write_extended_attribute(
     name: &[u8],
     value: &[u8],
 ) -> Result<(), TextTransactionError> {
+    let label = String::from_utf8_lossy(name);
     let name = CString::new(name).map_err(|_| {
         TextTransactionError::new(
             TextTransactionErrorCode::MetadataPreservation,
             "trusted text extended attribute name contains NUL",
         )
     })?;
-    platform_fsetxattr(file.as_raw_fd(), name.as_ptr(), value)
+    platform_fsetxattr(file.as_raw_fd(), name.as_ptr(), value, &label)
 }
 
 #[cfg(target_os = "linux")]
@@ -1452,10 +1556,23 @@ fn platform_flistxattr(
     buffer: *mut libc::c_char,
     size: usize,
 ) -> Result<usize, TextTransactionError> {
-    syscall_size(
-        unsafe { libc::flistxattr(fd, buffer, size) },
-        "cannot list trusted text extended attributes",
-    )
+    let result = unsafe { libc::flistxattr(fd, buffer, size) };
+    if result < 0 {
+        let error = std::io::Error::last_os_error();
+        if xattr_is_unsupported(&error) {
+            return Ok(0);
+        }
+        return Err(metadata_error(
+            "cannot list trusted text extended attributes",
+            error,
+        ));
+    }
+    usize::try_from(result).map_err(|_| {
+        TextTransactionError::new(
+            TextTransactionErrorCode::MetadataPreservation,
+            "trusted text metadata size is invalid",
+        )
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -1464,10 +1581,23 @@ fn platform_flistxattr(
     buffer: *mut libc::c_char,
     size: usize,
 ) -> Result<usize, TextTransactionError> {
-    syscall_size(
-        unsafe { libc::flistxattr(fd, buffer, size, 0) },
-        "cannot list trusted text extended attributes",
-    )
+    let result = unsafe { libc::flistxattr(fd, buffer, size, 0) };
+    if result < 0 {
+        let error = std::io::Error::last_os_error();
+        if xattr_is_unsupported(&error) {
+            return Ok(0);
+        }
+        return Err(metadata_error(
+            "cannot list trusted text extended attributes",
+            error,
+        ));
+    }
+    usize::try_from(result).map_err(|_| {
+        TextTransactionError::new(
+            TextTransactionErrorCode::MetadataPreservation,
+            "trusted text metadata size is invalid",
+        )
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -1501,10 +1631,11 @@ fn platform_fsetxattr(
     fd: RawFd,
     name: *const libc::c_char,
     value: &[u8],
+    label: &str,
 ) -> Result<(), TextTransactionError> {
     syscall_zero(
         unsafe { libc::fsetxattr(fd, name, value.as_ptr().cast(), value.len(), 0) },
-        "cannot preserve trusted text extended attribute",
+        &format!("cannot preserve trusted text extended attribute '{label}'"),
     )
 }
 
@@ -1513,10 +1644,11 @@ fn platform_fsetxattr(
     fd: RawFd,
     name: *const libc::c_char,
     value: &[u8],
+    label: &str,
 ) -> Result<(), TextTransactionError> {
     syscall_zero(
         unsafe { libc::fsetxattr(fd, name, value.as_ptr().cast(), value.len(), 0, 0) },
-        "cannot preserve trusted text extended attribute",
+        &format!("cannot preserve trusted text extended attribute '{label}'"),
     )
 }
 
@@ -1553,9 +1685,16 @@ fn copy_platform_flags(source: &File, destination: &File) -> Result<(), TextTran
             ));
         }
     };
-    let destination_flags = linux_file_flags(destination)
-        .map_err(|error| metadata_error("cannot inspect replacement text file flags", error))?
-        & FS_FL_USER_MODIFIABLE;
+    let destination_flags = match linux_file_flags(destination) {
+        Ok(flags) => flags & FS_FL_USER_MODIFIABLE,
+        Err(error) if linux_flags_are_unsupported(&error) && source_flags == 0 => return Ok(()),
+        Err(error) => {
+            return Err(metadata_error(
+                "cannot inspect replacement text file flags",
+                error,
+            ));
+        }
+    };
     if destination_flags != source_flags {
         if unsafe {
             libc::ioctl(
@@ -1598,26 +1737,43 @@ fn linux_flags_are_unsupported(error: &std::io::Error) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+const MACOS_NON_COPYABLE_FLAGS: u32 = 0x0000_0020 // UF_COMPRESSED
+    | 0x0080_0000 // SF_FIRMLINK
+    | 0x4000_0000; // SF_DATALESS
+
+#[cfg(target_os = "macos")]
+fn copyable_macos_flags(flags: u32) -> u32 {
+    flags & !MACOS_NON_COPYABLE_FLAGS
+}
+
+#[cfg(target_os = "macos")]
 fn copy_platform_flags(source: &File, destination: &File) -> Result<(), TextTransactionError> {
     use std::os::macos::fs::MetadataExt as MacMetadataExt;
 
-    let source_flags = MacMetadataExt::st_flags(
+    let expected_flags = copyable_macos_flags(MacMetadataExt::st_flags(
         &source
             .metadata()
             .map_err(|error| metadata_error("cannot inspect trusted text file flags", error))?,
-    );
-    if unsafe { libc::fchflags(destination.as_raw_fd(), source_flags) } != 0 {
+    ));
+    let destination_flags = copyable_macos_flags(MacMetadataExt::st_flags(
+        &destination
+            .metadata()
+            .map_err(|error| metadata_error("cannot inspect replacement text file flags", error))?,
+    ));
+    if destination_flags != expected_flags
+        && unsafe { libc::fchflags(destination.as_raw_fd(), expected_flags) } != 0
+    {
         return Err(metadata_error(
             "cannot preserve trusted text file flags",
             std::io::Error::last_os_error(),
         ));
     }
-    let observed = MacMetadataExt::st_flags(
+    let observed = copyable_macos_flags(MacMetadataExt::st_flags(
         &destination
             .metadata()
             .map_err(|error| metadata_error("cannot verify trusted text file flags", error))?,
-    );
-    if observed != source_flags {
+    ));
+    if observed != expected_flags {
         return Err(TextTransactionError::new(
             TextTransactionErrorCode::MetadataPreservation,
             "trusted text file flags changed during replacement",
@@ -2186,5 +2342,213 @@ mod tests {
             normalized_namespace_name("Caf\u{e9}.md", false, true),
             normalized_namespace_name("Cafe\u{301}.md", false, true),
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn kernel_managed_xattr_classification_skips_lsm_labels_but_keeps_capabilities_and_user() {
+        assert!(is_kernel_managed_xattr(b"security.kysec"));
+        assert!(is_kernel_managed_xattr(b"security.selinux"));
+        assert!(is_kernel_managed_xattr(b"security.ima"));
+        assert!(is_kernel_managed_xattr(b"security.evm"));
+        assert!(is_kernel_managed_xattr(b"security.apparmor"));
+        assert!(is_kernel_managed_xattr(b"security.SMACK64"));
+        assert!(!is_kernel_managed_xattr(b"security.capability"));
+        assert!(!is_kernel_managed_xattr(b"user.kodax_test"));
+        assert!(!is_kernel_managed_xattr(b"system.posix_acl_access"));
+        assert!(!is_kernel_managed_xattr(b"trusted.custom"));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sample_posix_acl_bytes() -> Vec<u8> {
+        let mut acl = Vec::with_capacity(4 + 5 * 8);
+        acl.extend_from_slice(&2u32.to_le_bytes()); // POSIX_ACL_XATTR_VERSION
+        for (tag, perm, id) in [
+            (0x01u16, 6u16, u32::MAX), // ACL_USER_OBJ (rw-)
+            (0x02u16, 6u16, 65_534u32), // ACL_USER nobody (rw-)
+            (0x04u16, 4u16, u32::MAX), // ACL_GROUP_OBJ (r--)
+            (0x10u16, 6u16, u32::MAX), // ACL_MASK (rw-)
+            (0x20u16, 4u16, u32::MAX), // ACL_OTHER (r--)
+        ] {
+            acl.extend_from_slice(&tag.to_le_bytes());
+            acl.extend_from_slice(&perm.to_le_bytes());
+            acl.extend_from_slice(&id.to_le_bytes());
+        }
+        acl
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn atomic_replace_preserves_user_xattr_and_handles_posix_acl_inheritance() {
+        let directory = tempdir().unwrap();
+        let state = private_tempdir();
+        let plain_target = directory.path().join("plain.md");
+        fs::write(&plain_target, "before").unwrap();
+        fs::set_permissions(&plain_target, fs::Permissions::from_mode(0o640)).unwrap();
+
+        // Set a user.* xattr on plain_target (skip if this filesystem disables xattrs).
+        let plain_file = File::open(&plain_target).unwrap();
+        let user_set = unsafe {
+            libc::fsetxattr(
+                plain_file.as_raw_fd(),
+                c"user.kodax_test".as_ptr(),
+                b"kept".as_ptr().cast(),
+                4,
+                0,
+            )
+        };
+        if user_set != 0 {
+            let err = std::io::Error::last_os_error();
+            if xattr_is_unsupported(&err) {
+                return;
+            }
+            panic!("unexpected fsetxattr(user.kodax_test) failure: {err}");
+        }
+        drop(plain_file);
+
+        // Attach a default POSIX ACL on the directory AFTER plain_target exists,
+        // so newly created temp files inherit `system.posix_acl_access` while
+        // plain_target itself has none.
+        let acl_bytes = sample_posix_acl_bytes();
+        let dir_file = File::open(directory.path()).unwrap();
+        let default_acl_set = unsafe {
+            libc::fsetxattr(
+                dir_file.as_raw_fd(),
+                c"system.posix_acl_default".as_ptr(),
+                acl_bytes.as_ptr().cast(),
+                acl_bytes.len(),
+                0,
+            )
+        };
+        let acl_supported = default_acl_set == 0;
+        if !acl_supported {
+            let err = std::io::Error::last_os_error();
+            assert!(
+                xattr_is_unsupported(&err),
+                "unexpected fsetxattr(system.posix_acl_default) failure: {err}"
+            );
+        }
+        drop(dir_file);
+
+        let root = TrustedRoot::open(
+            directory.path().to_str().unwrap(),
+            state.path().to_str().unwrap(),
+        )
+        .unwrap();
+        let snapshot = root.snapshot(plain_target.to_str().unwrap()).unwrap();
+        assert!(matches!(
+            root.commit(
+                plain_target.to_str().unwrap(),
+                &snapshot.revision,
+                "after",
+                false,
+                5_000,
+            )
+            .unwrap(),
+            CommitOutcome::Written(_)
+        ));
+        let replaced = File::open(&plain_target).unwrap();
+        assert_eq!(
+            read_extended_attribute(&replaced, b"user.kodax_test").unwrap(),
+            b"kept"
+        );
+        assert_eq!(replaced.metadata().unwrap().mode() & 0o7777, 0o640);
+        if acl_supported {
+            assert!(!has_linux_xattr(&replaced, c"system.posix_acl_access").unwrap());
+
+            // A file that DOES carry an explicit POSIX ACL must keep it across replacement.
+            let acl_target = directory.path().join("explicit-acl.md");
+            fs::write(&acl_target, "before-acl").unwrap();
+            let acl_file = File::open(&acl_target).unwrap();
+            assert_eq!(
+                unsafe {
+                    libc::fsetxattr(
+                        acl_file.as_raw_fd(),
+                        c"system.posix_acl_access".as_ptr(),
+                        acl_bytes.as_ptr().cast(),
+                        acl_bytes.len(),
+                        0,
+                    )
+                },
+                0
+            );
+            let expected_acl =
+                read_extended_attribute(&acl_file, b"system.posix_acl_access").unwrap();
+            drop(acl_file);
+
+            let acl_snapshot = root.snapshot(acl_target.to_str().unwrap()).unwrap();
+            assert!(matches!(
+                root.commit(
+                    acl_target.to_str().unwrap(),
+                    &acl_snapshot.revision,
+                    "after-acl",
+                    false,
+                    5_000,
+                )
+                .unwrap(),
+                CommitOutcome::Written(_)
+            ));
+            let replaced_acl = File::open(&acl_target).unwrap();
+            assert_eq!(
+                read_extended_attribute(&replaced_acl, b"system.posix_acl_access").unwrap(),
+                expected_acl
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn kernel_managed_macos_xattr_and_flags_classification() {
+        assert!(is_kernel_managed_xattr(b"com.apple.decmpfs"));
+        assert!(is_kernel_managed_xattr(b"com.apple.rootless"));
+        assert!(!is_kernel_managed_xattr(b"user.kodax_test"));
+        assert!(!is_kernel_managed_xattr(b"com.apple.quarantine"));
+        assert_eq!(
+            copyable_macos_flags(0x0000_0020 | 0x0000_8000 | 0x4000_0000),
+            0x0000_8000
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn atomic_replace_clears_inherited_extended_acl() {
+        use std::process::Command;
+
+        let directory = tempdir().unwrap();
+        let state = private_tempdir();
+        let target = directory.path().join("no-acl.md");
+        fs::write(&target, "before").unwrap();
+        assert!(
+            Command::new("chmod")
+                .args([
+                    "+a",
+                    "everyone allow read,file_inherit",
+                    directory.path().to_str().unwrap(),
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(extended_acl_text(&File::open(&target).unwrap()).unwrap().is_empty());
+
+        let root = TrustedRoot::open(
+            directory.path().to_str().unwrap(),
+            state.path().to_str().unwrap(),
+        )
+        .unwrap();
+        let snapshot = root.snapshot(target.to_str().unwrap()).unwrap();
+        assert!(matches!(
+            root.commit(
+                target.to_str().unwrap(),
+                &snapshot.revision,
+                "after",
+                false,
+                5_000,
+            )
+            .unwrap(),
+            CommitOutcome::Written(_)
+        ));
+        assert!(extended_acl_text(&File::open(&target).unwrap()).unwrap().is_empty());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "after");
     }
 }
