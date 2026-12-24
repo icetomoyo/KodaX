@@ -124,7 +124,8 @@ describe('FEATURE_335 8-case taste eval fixtures (Layer 1)', () => {
     expect(goodP2.correct).toBe(true);
   });
 
-  it('detects V1 static HTML signals and validates V2 bugfix + fidelity guard (with browser if available)', async () => {
+  // The three V2 variants each launch Chromium. Allow for all three starts on a shared runner.
+  it('detects V1 static HTML signals and validates V2 bugfix + fidelity guard (with browser if available)', { timeout: 90_000 }, async () => {
     const root = await makeTmpDir('kodax-f335-visual-');
 
     // V1 static signal diagnostics
