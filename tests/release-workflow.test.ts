@@ -520,7 +520,7 @@ describe('GitHub release workflow', () => {
       expect.objectContaining({ target: 'linux-x64', runner: 'ubuntu-24.04', smoke: true }),
       expect.objectContaining({ target: 'linux-arm64', runner: 'ubuntu-24.04-arm', smoke: true }),
       expect.objectContaining({ target: 'darwin-x64', runner: 'macos-15-intel', smoke: true }),
-      expect.objectContaining({ target: 'darwin-arm64', runner: 'macos-15', smoke: true }),
+      expect.objectContaining({ target: 'darwin-arm64', runner: 'macos-26', smoke: true }),
     ]));
     expect(build?.steps?.some((step) => step.name === 'Install Linux ARM64 linker')).toBe(false);
     expect(build?.steps?.find(
@@ -542,7 +542,7 @@ describe('GitHub release workflow', () => {
     expect(include).toEqual(expect.arrayContaining([
       expect.objectContaining({ target: 'linux-arm64', runner: 'ubuntu-24.04-arm' }),
       expect.objectContaining({ target: 'darwin-x64', runner: 'macos-15-intel' }),
-      expect.objectContaining({ target: 'darwin-arm64', runner: 'macos-15' }),
+      expect.objectContaining({ target: 'darwin-arm64', runner: 'macos-26' }),
     ]));
     const realPosix = nativePlatforms?.steps?.find(
       (step) => step.name === 'Real POSIX per-command sandbox concurrency gate',

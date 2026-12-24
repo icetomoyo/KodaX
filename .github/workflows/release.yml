@@ -74,7 +74,7 @@ jobs:
             archive: tar.gz
             smoke: true
           - target: darwin-arm64
-            runner: macos-15
+            runner: macos-26
             native_arch: arm64
             native_dir: darwin-arm64
             archive: tar.gz
