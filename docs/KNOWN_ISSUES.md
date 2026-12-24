@@ -3958,6 +3958,14 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 ## Changelog
 
+### 2026-12-24 — v0.8.0-alpha.6 published
+
+- Release run [51590785346](https://github.com/icetomoyo/KodaX/actions/runs/51590785346)
+  completed all 22 jobs successfully at `754d6fd8e`. It published the GitHub
+  pre-release with 17 assets and npm `alpha` with SLSA provenance. The temporary
+  macOS ARM64 runners passed their two jobs and deregistered. The only job
+  rerun on the publishing commit was the Windows packaged Electron gate.
+
 ### 2026-12-24: v0.8.0-alpha.6 release preparation
 
 - Unix trusted-text transactions now preserve copyable metadata and the original

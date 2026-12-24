@@ -136,6 +136,12 @@ on one commit.
 
 ## v0.8.0-alpha.6 release preparation
 
+Release run [51590785346](https://github.com/icetomoyo/KodaX/actions/runs/51590785346)
+tagged commit `754d6fd8e` as `v0.8.0-alpha.6`. It published the GitHub pre-release
+with 17 assets and `@kodax-ai/kodax@0.8.0-alpha.6` under npm's `alpha` dist-tag.
+All 22 jobs finished successfully. The npm job verified SLSA provenance, registry
+signatures, and the CLI and SDK in a clean install. Public npm `latest` is `0.7.97`.
+
 The sixth `v0.8.0` pre-release uses Host protocol `kodax/2` revision 11.
 The root package, six workspaces, lockfile, user guides, `kodax_manual` and
 feature-design submodule target `0.8.0-alpha.6`.
@@ -153,6 +159,16 @@ x64, macOS arm64 and the Colima Linux arm64 VM. The targeted REPL and native
 binding suites passed on all three, including the new Unix metadata tests on
 their respective OSes. Real POSIX sandbox gates passed on macOS and Linux, and
 the Linux release addon met the glibc 2.17 ABI floor.
+
+GitHub cancelled earlier hosted macOS ARM64 jobs before allocating a runner.
+The publishing run used two single-job workers in an isolated ARM64 macOS VM
+for those checks. Both passed and deregistered. An earlier Linux fast job hit
+the 30-second limit on the visual fixture test, which launches Chromium three
+times. The Linux VM reproduced the timeout with delayed browser startup and
+passed with the test-specific 90-second budget (`e96f911cc`). The publishing run
+reran only the Windows packaged Electron job after a Host exit check failed on
+its first attempt. The case, its related source tests and the full bundle suite
+passed locally before the rerun.
 
 Dispatch `release.yml` on `main` with `target=all` and
 `release_tag=v0.8.0-alpha.6`. The run requires Full CI, five checked platform
