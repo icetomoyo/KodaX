@@ -48,6 +48,12 @@ inserts a newline.
 | `/changelog` | View release notes for the current version |
 | `?` | Show all shortcuts and current provider/model/session info |
 
+The Task Panel keeps active and pending todos, the latest three completed
+todos, and all running subagents visible. Select an expand row to see earlier
+completed todos or additional finished subagents. The context meter shows usage
+against the auto-compaction threshold. In a wide terminal, the top bar also
+shows the model's larger context window.
+
 ## Run a one-shot CLI task
 
 ```bash

@@ -37,6 +37,8 @@ Linux 还需要内核和宿主安全策略允许非特权用户命名空间。Ko
 
 在 Windows、Linux 和 macOS 上，Runtime 的 `write`、`edit`、`multi_edit`、`insert_after_anchor` 和 `undo` 是受信的 KodaX 宿主操作，不进入 ASRT、工作区 Session、原生 Shell 运行器或沙箱辅助程序。宿主使用文件级内核锁、加锁重读、修订/内容 CAS、刷新的同目录临时文件和原子替换来授权最终规范的本地路径。符号链接/重解析目标、远程文件系统和敏感的 KodaX/Git 控制位置会失败关闭。这些工具受宿主策略约束，不作为 OS Token 沙箱写入操作通告。
 
+Unix 原子替换保留文件所有者、权限模式、可复制的扩展属性、ACL 和用户可修改的文件标志。无法保留时，事务拒绝提交。Linux 文件系统负责管理新文件的 `security.kysec`、`security.selinux` 等安全标签，KodaX 保留 `security.capability`。macOS 文件系统负责管理内核扩展属性和 `UF_COMPRESSED` 等存储标志。如果原文件没有 ACL，KodaX 会清除替换文件继承的 ACL。
+
 隔离的 Skill Script 执行使用 native protocol 10，仅支持 POSIX。由于该路由需要每命令 `denyRead`，而 Windows 沙箱不支持此策略，因此 Windows 不可用。
 
 ## SDK 沙箱

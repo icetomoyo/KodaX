@@ -2,7 +2,7 @@
 
 Documentation for KodaX users, product-client integrators and trusted Host developers.
 
-This pre-release tree (`v0.8.0-alpha.5` on `main`) runs Host protocol
+This pre-release tree (`v0.8.0-alpha.6` on `main`) runs Host protocol
 v2 exclusively (`kodax/2`, revision `11`; v1 removed in `FEATURE_314`) across
 five core workspace packages (`@kodax-ai/host` extracted in `FEATURE_322`,
 Node `>= 22.4.0`), with shared local Host stdio bridging (`kodax host connect --stdio`,
@@ -25,6 +25,10 @@ video input (ADR-108), guest-only Script cell deadlines with session-scoped
 `session.goal.update`, and npm 12 supply-chain security with OIDC Trusted
 Publishing (`FEATURE_262`). It includes all `v0.7.97` stable fixes (`v0.7.97`
 remains public npm `latest`).
+
+`v0.8.0-alpha.6` improves Unix text replacement and REPL live updates.
+The Task Panel folds finished items, and the context meter shows usage against
+the auto-compaction threshold. Host protocol `kodax/2` remains at revision 11.
 
 `v0.8.0-alpha.5` keeps Host protocol `kodax/2` at revision 11, refreshes the
 model catalogs and presets (Claude 5.6 with `schema_enforcement_failed`

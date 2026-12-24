@@ -8,6 +8,32 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [0.8.0-alpha.6] - 2026-12-24
+
+Sixth pre-release of the `v0.8.0` line. Host protocol `kodax/2` remains at
+revision 11. Install with `npm install -g @kodax-ai/kodax@alpha`.
+
+### Added
+
+- The Task Panel keeps active and pending todos, running subagents, and the
+  latest three completed todos visible. Earlier completed todos and finished
+  subagents beyond the visible three can be expanded independently.
+
+### Fixed
+
+- Unix trusted-text replacement preserves copyable metadata and the original
+  ACL. Linux leaves kernel-managed security labels to the filesystem while
+  preserving `security.capability`, user attributes, and POSIX ACLs. macOS
+  leaves kernel-managed attributes and storage flags to the filesystem. A
+  replacement of a file without an ACL clears any ACL it inherited.
+- The REPL keeps subagent status current after the 150-item history window
+  fills. Live durations and follow mode stay current in task, child-agent and
+  shell-output views. Side chat updates when its history window is full.
+- The context meter and warning colors use the effective auto-compaction
+  threshold. A wide top bar also shows the model's larger physical window.
+
+---
+
 ## [0.8.0-alpha.5] - 2026-12-23
 
 Fifth pre-release of the `v0.8.0` line (Host protocol remains `kodax/2`

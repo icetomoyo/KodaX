@@ -183,8 +183,12 @@ may read those roots but cannot write them; standalone SDK policy may deny
 reads explicitly. Symlinked Agent Home state fails closed for mutation. File presence
 does not mean the lock is held. Process death releases either lock
 automatically and no PID/ticket recovery protocol is required. Unix atomic
-replacement preserves ownership, mode, extended attributes, Linux
-user-modifiable inode flags, and macOS extended ACL/file flags or fails closed.
+replacement preserves ownership, mode, copyable extended attributes, ACLs,
+and user-modifiable file flags or fails closed. On Linux, the filesystem
+manages security labels such as `security.kysec` and `security.selinux` on
+the replacement, and KodaX preserves `security.capability`. On macOS, the
+filesystem manages attributes and storage flags such as `UF_COMPRESSED`.
+When the original has no ACL, KodaX clears the replacement's inherited ACL.
 On Windows, replacing a file left by an older sandbox identity makes the new
 file trusted-host-owned while retaining its ordered effective ACE policy. The
 filesystem may canonicalize DACL protection/inheritance control at the atomic

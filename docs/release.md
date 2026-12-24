@@ -129,6 +129,32 @@ on one commit.
   refused. All CI and Release `npm ci` steps run with `--ignore-scripts` and
   root `package.json#allowScripts` explicitly denies `esbuild` and `fsevents`.
 
+## v0.8.0-alpha.6 release preparation
+
+The sixth `v0.8.0` pre-release uses Host protocol `kodax/2` revision 11.
+The root package, six workspaces, lockfile, user guides, `kodax_manual` and
+feature-design submodule target `0.8.0-alpha.6`.
+
+- `5d213e761` fixes Unix trusted-text replacement on files with kernel-managed
+  attributes and preserves copyable metadata and ACLs. A plain file stays free
+  of inherited ACLs after replacement.
+- `3882f2289` updates long-session subagent and side-chat refresh, live timers,
+  output following, and the context meter's auto-compaction denominator.
+- `395163c51` makes earlier completed todos and additional finished subagents
+  expandable in the Task Panel.
+
+Local preflight covered `npm run build` and `npm run test:native` on Windows
+x64, macOS arm64 and the Colima Linux arm64 VM. The targeted REPL and native
+binding suites passed on all three, including the new Unix metadata tests on
+their respective OSes. Real POSIX sandbox gates passed on macOS and Linux, and
+the Linux release addon met the glibc 2.17 ABI floor.
+
+Dispatch `release.yml` on `main` with `target=all` and
+`release_tag=v0.8.0-alpha.6`. The run requires Full CI, five checked platform
+archives and the universal npm package before it creates the version tag and
+GitHub pre-release. `publish-npm` then publishes the same tarball to npm
+with dist-tag `alpha`, followed by provenance and clean consumer checks.
+
 ## v0.8.0-alpha.5 release preparation
 
 Release state: `0.8.0-alpha.5` is the fifth pre-release of the `v0.8.0` line on

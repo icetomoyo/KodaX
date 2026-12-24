@@ -5,7 +5,7 @@
 > daemons are retired. Internal Runtime and independent libraries remain. See
 > [migration and ownership limits](SDK_MIGRATION.md#统一-host-sdk-收口随-v0797-alpha12-发布).
 
-Last updated: 2026-12-23. Current development / pre-release tree: `0.8.0-alpha.5`
+Last updated: 2026-12-24. Current development / pre-release tree: `0.8.0-alpha.6`
 (`kodax/2` revision 11, v1 removed in `FEATURE_314`, `@kodax-ai/host` workspace
 in `FEATURE_322`, notes-only memory in `FEATURE_309`, ACP in `FEATURE_340`,
 shared stdio bridge / multimodal `host_tool` / protocol contract & fixtures /
@@ -370,8 +370,12 @@ state, process death releases ownership,
 Its mode-`0700` Agent Home state root contains content-addressed artifact state;
 the addon is loaded from a verified descriptor, and sandboxed shell policy
 denies writes to both artifact and coordination roots. Unix replacement
-preserves owner, mode, extended attributes, Linux inode flags, and macOS
-extended ACL/file flags or fails closed.
+preserves owner, mode, copyable extended attributes, ACLs, and user-modifiable
+file flags or fails closed. Linux skips kernel-managed `security.*` attributes
+while retaining `security.capability`, `user.*`, `trusted.*`, and POSIX ACLs.
+macOS leaves kernel-managed attributes and storage flags such as `UF_COMPRESSED`
+to the filesystem. Both platforms clear inherited ACLs on replacements when
+the original had no ACL.
 On Windows, commit holds a target delete/write reservation across the locked
 final reread, revision CAS, and `FileRenameInformationEx` commit. POSIX rename
 semantics keep compatible readers open while preventing a non-delete-sharing

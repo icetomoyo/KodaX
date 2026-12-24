@@ -3958,6 +3958,14 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 ## Changelog
 
+### 2026-12-24: v0.8.0-alpha.6 release preparation
+
+- Unix trusted-text transactions now preserve copyable metadata and the original
+  ACL, including on replacement of a plain file in a directory with an inheritable
+  ACL (`5d213e761`). REPL fixes cover the long-session subagent refresh, live
+  timer and follow behavior, context meter threshold, and Task Panel folding
+  (`3882f2289`, `395163c51`). Host protocol stays at revision 11.
+
 ### 2026-12-23: v0.8.0-alpha.5 published
 
 - Release run `51350914691` published tag `v0.8.0-alpha.5` at `9a5ca106c`, the GitHub pre-release (17 assets including Host protocol v2 rev11 contract/conformance) and `@kodax-ai/kodax@0.8.0-alpha.5` on npm (dist-tag `alpha`, with SLSA provenance; public npm `latest` stays `@kodax-ai/kodax@0.7.97`). Earlier dispatch `51344931541` (`60f101dc4`) passed every Windows job, `build (win-x64/linux-x64/linux-arm64/darwin-x64)`, `fast` (Node 22 & 24), `system (node 22)`, and `npm 12 gate`, and caught a real Linux inotify debounce bug in `watchSessionsPosix` (`packages/host/src/runtime/session-settings-fastpath.test.ts:196`, fixed in `32ee4bb5e`). On `51350914691`, all 17 executed CI/build jobs passed on the first attempt with zero test failures; the two `darwin-arm64` jobs failed hosted `macos-15` runner acquisition on attempts 1–2 and passed on attempt 3, after which `Build universal npm package`, `Publish GitHub Release`, and `Publish npm package (OIDC)` all succeeded (22/22 `success`).

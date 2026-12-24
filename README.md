@@ -433,6 +433,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contributor setup, architecture walkt
 
 ## Release notes
 
+The `v0.8.0-alpha.6` pre-release is available through `npm i -g @kodax-ai/kodax@alpha` and the [GitHub pre-release](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-alpha.6).
+
 Per-release changes are in [CHANGELOG.md](CHANGELOG.md). SDK integrators upgrading across releases should follow the [SDK migration guide](docs/SDK_MIGRATION.md).
 
 ---

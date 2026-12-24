@@ -1,6 +1,6 @@
 # 远程访问自己的 Host
 
-> 预发布（`v0.8.0-alpha.5`）。设备配对随 v2 Host 协议（`kodax/2`，revision 11）提供，而且需要一个 Web UI 才能打开：KodaX Space 会提供。
+> 预发布（`v0.8.0-alpha.6`）。设备配对随 v2 Host 协议（`kodax/2`，revision 11）提供，而且需要一个 Web UI 才能打开：KodaX Space 会提供。
 
 你可以从手机或另一台电脑的浏览器访问自己电脑上的 KodaX Host：网页由你的 Host 提供，手机用一个链接配对一次就行。不需要账号，也不经过我们的服务器。平台给很多用户运行 Host 的情况，看[运行 KodaX Host](host.zh-CN.md)。
 

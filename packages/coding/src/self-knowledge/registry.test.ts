@@ -946,7 +946,7 @@ describe('FEATURE_218 manual registry', () => {
     expect(sessions).toContain('includeTemporary: true');
     expect(compaction).toContain('boundCompactMemorySeed');
     expect(sdk).toContain('@kodax-ai/host');
-    expect(sdk).toContain('v0.8.0-alpha.5');
+    expect(sdk).toContain('v0.8.0-alpha.6');
     expect(sdk).toContain('revision 8');
     expect(sdk).toContain('protocol/contract.json');
     expect(sdk).toContain('protocol/conformance.json');
@@ -1036,5 +1036,15 @@ describe('FEATURE_218 manual registry', () => {
     expect(topic('sdk')).toContain('`loadMetadataRequired` fast path');
     expect(topic('sdk')).toContain('`StableFileIdentity`');
     expect(topic('sdk')).toContain('Windows `watchSessions` polling asynchronously');
+  });
+
+  it('documents Unix replacement metadata and the Task Panel in v0.8.0-alpha.6', () => {
+    const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
+
+    expect(topic('sandbox')).toContain('`security.capability`');
+    expect(topic('sandbox')).toContain('inherited ACLs are cleared when the original had none');
+    expect(topic('commands')).toContain('three most recent completed todos');
+    expect(topic('commands')).toContain('finished child Agents');
+    expect(topic('compaction')).toContain('effective auto-compaction trigger');
   });
 });

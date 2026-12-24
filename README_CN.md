@@ -431,6 +431,8 @@ npm run build:binary:all      # 全部 5 个目标
 
 ## 发布说明
 
+可通过 `npm i -g @kodax-ai/kodax@alpha` 安装 `v0.8.0-alpha.6`，也可下载 [GitHub 预发布版](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-alpha.6)。
+
 每个版本的改动见 [CHANGELOG.md](CHANGELOG.md)。跨版本升级的 SDK 集成者请遵循 [SDK 迁移指南](docs/SDK_MIGRATION.md)。
 
 ---
