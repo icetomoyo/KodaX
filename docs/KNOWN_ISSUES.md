@@ -1,6 +1,6 @@
 # Known Issues
 
-_Last Updated: 2026-12-07_
+_Last Updated: 2026-12-22_
 
 ---
 
@@ -46,6 +46,89 @@ This predates the child contract projection; the eval uses raw per-call usage,
 not the duplicated child summary. It does not establish duplicate Goal charging.
 No production accounting change is claimed here. See the
 [recorded scope and evidence](test-guides/FEATURE_TOKEN_EFFICIENCY_v0.7.97_TEST_GUIDE.md#最终生产child独立smoke).
+
+## Issue 5: Every overwrite of an existing file fails on Kylin KySec with "cannot preserve trusted text extended attribute"
+
+- Priority: High
+- Status: Resolved
+- Introduced: the Unix trusted text transaction (native text transaction module)
+- Created / Resolved: 2026-12-22 / 2026-12-22
+- Fixed: `v0.7.97-bugfix`
+- Reported by: KodaX Space deployment on Kylin V10 SP1
+
+### Original Problem
+
+The atomic replace preserves the target's extended attributes on the
+temporary inode before the rename, including the `security.*` namespace.
+That namespace is owned by the LSM, not by the file: KySec labels every file
+(`security.ksip`), and `fsetxattr` on it fails with EPERM even for a
+trusted-marked process. The preservation pass treated the failure as fatal,
+so the first write to a path (no old attributes to restore) succeeded and
+every later write, edit or multiedit aborted the whole transaction with
+"cannot preserve trusted text extended attribute".
+
+Skipping the attribute is not sufficient by itself: an atomic replace gives
+the new inode the writer's label, so editing a KySec-trusted script such as
+`~/.bashrc` would downgrade it to `unknown` and KySec would refuse to
+execute it. Measured on Kylin V10 SP1: an in-place modification of a
+trusted file keeps its label, a temp+rename replace loses it, and
+user-space cannot restore it.
+
+The same class of failure exists on SELinux, SMACK and IMA/EVM systems,
+whose `security.*` labels are likewise kernel-managed; most Linux
+filesystems carry no `security.*` attribute, so the path never fired there.
+
+### Resolution
+
+ADR-105. `security.*` attributes are excluded from the preservation pass
+entirely — they can be neither copied nor verified. Before the rename the
+commit compares the `security.*` name/value pairs of the target and the
+temporary file: matching labels keep the atomic replace unchanged. When
+they differ, the commit keeps the atomic replace and restores the KySec
+`exectl` mark through `kysec_set` — the secadm-marked helper that relabels
+files without elevation on permissive Kylin systems — validated by an
+idempotent same-value probe before the rename and proven by re-reading the
+mark after it. A restore that still fails surfaces as `CommittedUncertain`
+(content committed, mark unrestored, reported explicitly). When no restore
+is possible (no `kysec_set`, a denied probe, non-Kylin labels, or
+unrestorable kid/protect fields), the whole write is refused with an
+explicit error, so the agent can choose an in-place fallback itself instead
+of silently losing crash atomicity inside the transaction. `user.*` and the
+other user-space namespaces still round-trip, and a mismatch there stays
+fatal.
+
+Files changed:
+
+- `native/windows-text-transaction/src/unix_transaction.rs`: the
+  `security.*` filter, the label comparison, the `kysec_set` restore plan
+  (validation, probe, restore, verification) and the refused-write error.
+- `native/windows-text-transaction/tests/unix_transaction.rs`: the
+  regression tests below.
+
+Tests:
+
+- `overwrite_commit_succeeds_when_security_labels_are_unwritable`: the
+  reported failure, reproduced on Kylin and fixed; skips where the
+  filesystem applies no unwritable `security.*` labels.
+- `overwrite_preserves_existing_security_attributes`: labels survive an
+  overwrite unchanged.
+- `overwrite_keeps_kysec_trusted_scripts_executable`: a KySec `trusted`
+  script stays trusted and executable after an edit, and the replace stays
+  atomic (the inode changes); runs without elevation on permissive Kylin,
+  skips elsewhere.
+- `overwrite_preserves_user_extended_attributes`: `user.*` attributes still
+  survive.
+- Unit: the filter keeps every non-`security.*` namespace; the security
+  comparison never sees `user.*`; the restore validation accepts only a
+  restorable ksip mark; a refused restore fails the whole write with the
+  target untouched; on Kylin, the restore keeps the replace atomic and the
+  script executable, and an injected restore failure surfaces as
+  `CommittedUncertain`.
+
+Validated on Kylin V10 SP1 (KySec enforcing): the full native suite passes
+(`cargo test --locked --no-default-features`), and a packaged hot-fix binary
+passed a live overwrite plus trusted-script smoke. See
+`docs/test-guides/ISSUE_5_v0.7.97-bugfix_REGRESSION_GUIDE.md`.
 
 ## Issue 482: Automatic compaction sends its summary instruction only through the ephemeral suffix
 

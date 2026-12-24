@@ -32,6 +32,9 @@ const NAMESPACE_CONVERGENCE_ATTEMPTS: usize = 16;
 thread_local! {
     static FAIL_NEXT_DIRECTORY_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_NEXT_TEMPORARY_CLEANUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FORCE_LABEL_MISMATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FORCE_RELABEL_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FORCE_RELABEL_EXECUTE_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -47,6 +50,21 @@ fn take_fail_next_directory_sync() -> bool {
 #[cfg(test)]
 fn take_fail_next_temporary_cleanup() -> bool {
     FAIL_NEXT_TEMPORARY_CLEANUP.with(|flag| flag.replace(false))
+}
+
+#[cfg(test)]
+fn take_force_label_mismatch() -> bool {
+    FORCE_LABEL_MISMATCH.with(|flag| flag.replace(false))
+}
+
+#[cfg(test)]
+fn take_force_relabel_refused() -> bool {
+    FORCE_RELABEL_REFUSED.with(|flag| flag.replace(false))
+}
+
+#[cfg(test)]
+fn take_force_relabel_execute_error() -> bool {
+    FORCE_RELABEL_EXECUTE_ERROR.with(|flag| flag.replace(false))
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -519,6 +537,33 @@ impl TrustedRoot {
             };
             temp.write_all(content.as_bytes())
                 .map_err(|error| io_error("cannot write text transaction temporary file", error))?;
+            // The LSM labels every new inode from the writer's context and
+            // forbids user-space writes to security.* (fsetxattr is EPERM).
+            // When the replacement would carry different labels than the
+            // target — on Kylin, losing exectl=trusted would break scripts
+            // like ~/.bashrc — plan to restore the mark with kysec_set after
+            // the atomic rename. With no restore available the write is
+            // refused outright, so the caller can retry with in-place tools
+            // at its own risk instead of unknowingly losing either guarantee
+            // (ADR-105).
+            let mut relabel_plan = None;
+            if let Some((existing, _)) = &existing_metadata {
+                let before_security = security_attributes(existing)?;
+                let temp_security = security_attributes(&temp)?;
+                let labels_match = {
+                    let matched = before_security == temp_security;
+                    #[cfg(test)]
+                    let matched = matched && !take_force_label_mismatch();
+                    matched
+                };
+                if !labels_match {
+                    relabel_plan = Some(plan_kysec_relabel(
+                        &before_security,
+                        &temp_security,
+                        &canonical_text,
+                    )?);
+                }
+            }
             if let Some((existing, metadata)) = &existing_metadata {
                 preserve_metadata(&temp, existing, metadata)?;
             }
@@ -556,6 +601,17 @@ impl TrustedRoot {
             };
             renameat(parent.as_raw_fd(), &temporary, &leaf)?;
             committed_receipt = Some(receipt.clone());
+            if let Some(plan) = &relabel_plan {
+                if let Err(relabel_error) = plan.execute(parent.as_raw_fd(), &leaf) {
+                    return Ok(CommitOutcome::CommittedUncertain {
+                        receipt,
+                        message: format!(
+                            "atomic replacement committed but the LSM security label could not be restored: {}",
+                            relabel_error.message
+                        ),
+                    });
+                }
+            }
             if let Err(location_error) = self.ensure_parent_location(&relative, parent) {
                 match rollback_after_parent_escape(
                     parent,
@@ -1295,6 +1351,152 @@ fn extended_acl_text(file: &File) -> Result<Vec<u8>, TextTransactionError> {
     Ok(bytes)
 }
 
+/// A verified plan to restore the target's KySec `exectl` mark after an
+/// atomic replace (ADR-105). KySec forbids user-space `fsetxattr` on
+/// `security.*`, but the `kysec_set` helper carries the secadm mark and can
+/// relabel files for the caller without elevation on permissive systems.
+struct KysecRelabelPlan {
+    path: String,
+    exectl: String,
+}
+
+impl KysecRelabelPlan {
+    /// Restores the mark on the renamed target and proves it by re-reading
+    /// the attribute: `kysec_set` exits 0 even for per-file failures.
+    fn execute(&self, parent: RawFd, leaf: &str) -> Result<(), TextTransactionError> {
+        #[cfg(test)]
+        if take_force_relabel_execute_error() {
+            return Err(TextTransactionError::new(
+                TextTransactionErrorCode::MetadataPreservation,
+                "security label restore failed (injected)",
+            ));
+        }
+        run_kysec_set(&self.path, &self.exectl)?;
+        let file = openat_file(parent, leaf)?.ok_or_else(|| {
+            TextTransactionError::new(
+                TextTransactionErrorCode::MetadataPreservation,
+                "replaced text target disappeared during the security label restore",
+            )
+        })?;
+        let fields = ksip_fields(&security_attributes(&file)?).ok_or_else(|| {
+            TextTransactionError::new(
+                TextTransactionErrorCode::MetadataPreservation,
+                "replaced text target lost its security.ksip mark during the restore",
+            )
+        })?;
+        if fields[2] != self.exectl {
+            return Err(TextTransactionError::new(
+                TextTransactionErrorCode::MetadataPreservation,
+                format!(
+                    "security label restore left exectl={} instead of {}",
+                    fields[2], self.exectl
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Parses the four colon-separated fields of a single `security.ksip` mark:
+/// kid, protect, exectl, userid.
+fn ksip_fields(attributes: &SecurityAttributes) -> Option<Vec<String>> {
+    let ksip = b"security.ksip".as_slice();
+    if attributes.len() != 1 || attributes[0].0 != ksip {
+        return None;
+    }
+    let text = String::from_utf8(attributes[0].1.clone()).ok()?;
+    let fields: Vec<String> = text.split(':').map(str::to_owned).collect();
+    (fields.len() == 4).then_some(fields)
+}
+
+fn kysec_relabel_refused(reason: &str) -> TextTransactionError {
+    TextTransactionError::new(
+        TextTransactionErrorCode::MetadataPreservation,
+        format!(
+            "atomic replacement would change the target's LSM security labels and they cannot be restored ({reason}); the write was refused"
+        ),
+    )
+}
+
+/// Returns the exectl mark to restore, or refuses the write. `kysec_set` can
+/// only restore the exectl field; the kid/protect fields must survive the
+/// replacement unchanged (in practice they are `none`), and the userid field
+/// follows the file owner.
+fn validate_kysec_relabelable(
+    before: &SecurityAttributes,
+    after: &SecurityAttributes,
+) -> Result<String, TextTransactionError> {
+    let before_fields = ksip_fields(before).ok_or_else(|| {
+        kysec_relabel_refused("the target's labels are not a single four-field security.ksip mark")
+    })?;
+    let after_fields = ksip_fields(after).ok_or_else(|| {
+        kysec_relabel_refused(
+            "the replacement's labels are not a single four-field security.ksip mark",
+        )
+    })?;
+    if before_fields[..2] != after_fields[..2] {
+        return Err(kysec_relabel_refused(
+            "the kysec kid/protect fields cannot be restored",
+        ));
+    }
+    Ok(before_fields[2].clone())
+}
+
+/// Probes the relabel permission with the target's current mark: a same-value
+/// `kysec_set` is idempotent, and re-reading the mark afterwards proves the
+/// helper really worked (it exits 0 even on per-file failures).
+fn plan_kysec_relabel(
+    before: &SecurityAttributes,
+    after: &SecurityAttributes,
+    canonical_path: &str,
+) -> Result<KysecRelabelPlan, TextTransactionError> {
+    let exectl = validate_kysec_relabelable(before, after)?;
+    #[cfg(test)]
+    if take_force_relabel_refused() {
+        return Err(kysec_relabel_refused(
+            "the probe was refused by a test hook",
+        ));
+    }
+    run_kysec_set(canonical_path, &exectl).map_err(|error| {
+        kysec_relabel_refused(&format!("kysec_set is unavailable: {}", error.message))
+    })?;
+    let probed = open_path_no_follow(Path::new(canonical_path), libc::O_RDONLY)?;
+    match ksip_fields(&security_attributes(&probed)?) {
+        Some(fields) if fields[2] == exectl => Ok(KysecRelabelPlan {
+            path: canonical_path.to_owned(),
+            exectl,
+        }),
+        _ => Err(kysec_relabel_refused("the kysec_set probe did not stick")),
+    }
+}
+
+fn run_kysec_set(path: &str, exectl: &str) -> Result<(), TextTransactionError> {
+    let helper = if Path::new("/usr/sbin/kysec_set").exists() {
+        "/usr/sbin/kysec_set"
+    } else {
+        "kysec_set"
+    };
+    let output = std::process::Command::new(helper)
+        .args(["-n", "exectl", "-v", exectl, path])
+        .output()
+        .map_err(|error| {
+            io_error(
+                "cannot run kysec_set to manage the LSM security label",
+                error,
+            )
+        })?;
+    if !output.status.success() {
+        return Err(TextTransactionError::new(
+            TextTransactionErrorCode::MetadataPreservation,
+            format!(
+                "kysec_set could not set exectl={exectl}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn rollback_after_parent_escape(
     parent: &File,
     leaf: &str,
@@ -1333,7 +1535,7 @@ fn rollback_after_parent_escape(
 }
 
 fn copy_extended_attributes(source: &File, destination: &File) -> Result<(), TextTransactionError> {
-    let names = list_extended_attributes(source)?;
+    let names = preservable_extended_attributes(list_extended_attributes(source)?);
     let mut total = 0usize;
     for name in names {
         let value = read_extended_attribute(source, &name)?;
@@ -1351,8 +1553,8 @@ fn copy_extended_attributes(source: &File, destination: &File) -> Result<(), Tex
         }
         write_extended_attribute(destination, &name, &value)?;
     }
-    let source_names = list_extended_attributes(source)?;
-    let destination_names = list_extended_attributes(destination)?;
+    let source_names = preservable_extended_attributes(list_extended_attributes(source)?);
+    let destination_names = preservable_extended_attributes(list_extended_attributes(destination)?);
     if source_names != destination_names {
         return Err(TextTransactionError::new(
             TextTransactionErrorCode::MetadataPreservation,
@@ -1368,6 +1570,36 @@ fn copy_extended_attributes(source: &File, destination: &File) -> Result<(), Tex
         }
     }
     Ok(())
+}
+
+/// `security.*` attributes belong to the LSM (SELinux, Kylin KySec, SMACK,
+/// ...), not to the file payload. The kernel labels every new inode from
+/// policy and forbids user-space writes to them (`fsetxattr` is EPERM even
+/// for trusted processes), so they can be neither copied nor verified. Every
+/// other namespace (`user.*`, `trusted.*`, POSIX ACLs) still round-trips and
+/// a mismatch there stays fatal.
+fn preservable_extended_attributes(names: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    names
+        .into_iter()
+        .filter(|name| !name.starts_with(b"security."))
+        .collect()
+}
+
+/// Reads the LSM-managed `security.*` attributes of one file as sorted
+/// name/value pairs. The commit path compares these between the target and
+/// its temporary replacement: an atomic replace is only used when the labels
+/// would survive it.
+type SecurityAttributes = Vec<(Vec<u8>, Vec<u8>)>;
+
+fn security_attributes(file: &File) -> Result<SecurityAttributes, TextTransactionError> {
+    let mut attributes = Vec::new();
+    for name in list_extended_attributes(file)? {
+        if name.starts_with(b"security.") {
+            let value = read_extended_attribute(file, &name)?;
+            attributes.push((name, value));
+        }
+    }
+    Ok(attributes)
 }
 
 fn list_extended_attributes(file: &File) -> Result<Vec<Vec<u8>>, TextTransactionError> {
@@ -2186,5 +2418,209 @@ mod tests {
             normalized_namespace_name("Caf\u{e9}.md", false, true),
             normalized_namespace_name("Cafe\u{301}.md", false, true),
         );
+    }
+
+    #[test]
+    fn lsm_managed_attributes_are_excluded_from_preservation() {
+        let names = vec![
+            b"security.ksip".to_vec(),
+            b"user.comment".to_vec(),
+            b"security.selinux".to_vec(),
+            b"trusted.overlay.opaque".to_vec(),
+        ];
+        assert_eq!(
+            preservable_extended_attributes(names),
+            vec![b"user.comment".to_vec(), b"trusted.overlay.opaque".to_vec()]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn security_attributes_only_cover_the_lsm_namespace() {
+        let directory = tempdir().unwrap();
+        let target = directory.path().join("attrs.md");
+        fs::write(&target, "payload").unwrap();
+        let file = File::open(&target).unwrap();
+        // A user.* attribute must not leak into the security comparison.
+        let name = c"user.kodax_tx_unit";
+        unsafe {
+            libc::fsetxattr(file.as_raw_fd(), name.as_ptr(), b"v".as_ptr().cast(), 1, 0);
+        }
+        let attributes = security_attributes(&file).unwrap();
+        assert!(
+            attributes
+                .iter()
+                .all(|(name, _)| name.starts_with(b"security."))
+        );
+    }
+
+    #[test]
+    fn kysec_relabel_validation_accepts_only_restorable_marks() {
+        let ksip = |value: &str| vec![(b"security.ksip".to_vec(), value.as_bytes().to_vec())];
+        assert_eq!(
+            validate_kysec_relabelable(
+                &ksip("none:none:trusted:999"),
+                &ksip("none:none:unknown:16787215"),
+            )
+            .unwrap(),
+            "trusted"
+        );
+        // kid/protect cannot be restored, so a change there refuses the write.
+        assert!(
+            validate_kysec_relabelable(&ksip("kid:none:trusted:9"), &ksip("none:none:unknown:9"))
+                .is_err()
+        );
+        // Anything but a single four-field security.ksip mark refuses too.
+        let selinux = vec![(b"security.selinux".to_vec(), b"context".to_vec())];
+        assert!(validate_kysec_relabelable(&selinux, &selinux).is_err());
+        assert!(validate_kysec_relabelable(&ksip("none:trusted"), &ksip("none:unknown")).is_err());
+    }
+
+    #[test]
+    fn refused_relabel_fails_the_whole_write() {
+        let directory = tempdir().unwrap();
+        let state = private_tempdir();
+        let target = directory.path().join("labeled.md");
+        fs::write(&target, "before").unwrap();
+        let root = TrustedRoot::open(
+            directory.path().to_str().unwrap(),
+            state.path().to_str().unwrap(),
+        )
+        .unwrap();
+        let snapshot = root.snapshot(target.to_str().unwrap()).unwrap();
+        FORCE_LABEL_MISMATCH.with(|flag| flag.set(true));
+        FORCE_RELABEL_REFUSED.with(|flag| flag.set(true));
+        let error = root
+            .commit(
+                target.to_str().unwrap(),
+                &snapshot.revision,
+                "after",
+                false,
+                5_000,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, TextTransactionErrorCode::MetadataPreservation);
+        assert!(error.message.contains("the write was refused"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "before");
+        assert_eq!(
+            fs::read_dir(directory.path())
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".kodax-tx-")
+                })
+                .count(),
+            0
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn kysec_relabel_keeps_the_atomic_replace_and_restores_the_mark() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        if !Path::new("/usr/sbin/kysec_set").exists() {
+            eprintln!("skipping: kysec_set is unavailable");
+            return;
+        }
+        let directory = tempdir().unwrap();
+        let state = private_tempdir();
+        let target = directory.path().join("trusted.sh");
+        fs::write(&target, "#!/bin/sh\necho before\n").unwrap();
+        run_kysec_set(target.to_str().unwrap(), "trusted").unwrap();
+        let marked = ksip_fields(&security_attributes(&File::open(&target).unwrap()).unwrap())
+            .is_some_and(|fields| fields[2] == "trusted");
+        if !marked {
+            eprintln!("skipping: kysec_set could not mark the target trusted");
+            return;
+        }
+        let inode_before = fs::metadata(&target).unwrap().ino();
+        let root = TrustedRoot::open(
+            directory.path().to_str().unwrap(),
+            state.path().to_str().unwrap(),
+        )
+        .unwrap();
+        let snapshot = root.snapshot(target.to_str().unwrap()).unwrap();
+        // Force the relabel branch even when this test process itself
+        // creates trusted-labeled temporary files.
+        FORCE_LABEL_MISMATCH.with(|flag| flag.set(true));
+        let outcome = root
+            .commit(
+                target.to_str().unwrap(),
+                &snapshot.revision,
+                "#!/bin/sh\necho after\n",
+                false,
+                5_000,
+            )
+            .unwrap();
+        let CommitOutcome::Written(receipt) = outcome else {
+            panic!("kysec relabel commit did not succeed");
+        };
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "#!/bin/sh\necho after\n"
+        );
+        // The replace stayed atomic (new inode) and the mark was restored.
+        assert_ne!(fs::metadata(&target).unwrap().ino(), inode_before);
+        assert_eq!(
+            root.snapshot(target.to_str().unwrap()).unwrap().revision,
+            receipt.post_revision
+        );
+        let fields = ksip_fields(&security_attributes(&File::open(&target).unwrap()).unwrap())
+            .expect("security.ksip mark missing after the relabel");
+        assert_eq!(fields[2], "trusted");
+        let output = std::process::Command::new("sh")
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "restored script must run");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "after\n");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn relabel_failure_after_rename_reports_committed_uncertain() {
+        if !Path::new("/usr/sbin/kysec_set").exists() {
+            eprintln!("skipping: kysec_set is unavailable");
+            return;
+        }
+        let directory = tempdir().unwrap();
+        let state = private_tempdir();
+        let target = directory.path().join("trusted.sh");
+        fs::write(&target, "before").unwrap();
+        run_kysec_set(target.to_str().unwrap(), "trusted").unwrap();
+        let marked = ksip_fields(&security_attributes(&File::open(&target).unwrap()).unwrap())
+            .is_some_and(|fields| fields[2] == "trusted");
+        if !marked {
+            eprintln!("skipping: kysec_set could not mark the target trusted");
+            return;
+        }
+        let root = TrustedRoot::open(
+            directory.path().to_str().unwrap(),
+            state.path().to_str().unwrap(),
+        )
+        .unwrap();
+        let snapshot = root.snapshot(target.to_str().unwrap()).unwrap();
+        FORCE_LABEL_MISMATCH.with(|flag| flag.set(true));
+        FORCE_RELABEL_EXECUTE_ERROR.with(|flag| flag.set(true));
+        let outcome = root
+            .commit(
+                target.to_str().unwrap(),
+                &snapshot.revision,
+                "after",
+                false,
+                5_000,
+            )
+            .unwrap();
+        let CommitOutcome::CommittedUncertain { receipt, message } = outcome else {
+            panic!("a failed label restore must surface as committed-uncertain");
+        };
+        assert!(message.contains("could not be restored"));
+        assert!(receipt.post_revision.starts_with("present:"));
+        assert_eq!(receipt.pre_revision, snapshot.revision);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "after");
     }
 }

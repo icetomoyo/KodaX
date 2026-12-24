@@ -8810,3 +8810,84 @@ every retry failed the same way.
 - **Prewarm the cache from the installer.** Host startup no longer needs
   the cache. The sandbox copy is made when setup or a sandboxed command
   first needs it, and its failure then carries one of the codes above.
+
+## ADR-105: LSM Security Labels Are Never Copied; Label-Mismatched Targets Get an Atomic Replace Plus a kysec_set Restore, or the Write Is Refused
+
+**Status**: Accepted (2026-12-22; amended 2026-12-23 after the relabel
+experiments). Issue 5.
+
+**Context**: The trusted Unix text transaction replaces a file by writing a
+temporary inode, preserving metadata and renaming it over the target. The
+preservation pass copied every extended attribute, including the
+`security.*` namespace. That namespace belongs to the LSM, not to the file:
+the kernel labels each new inode from policy, and `fsetxattr` on
+`security.*` fails with EPERM even for privileged-marked processes. On Kylin
+KySec every file is labeled (`security.ksip`), so the first write to a path
+succeeded and every later write or edit aborted with "cannot preserve
+trusted text extended attribute". Merely skipping the failing attribute is
+not enough: an atomic replace gives the new inode the writer's label, so
+editing a KySec-trusted script such as `~/.bashrc` would silently downgrade
+it to `unknown`, and KySec would refuse to execute it.
+
+A second measured fact shapes the design: `/usr/sbin/kysec_set` carries the
+`secadm` mark, so on permissive Kylin systems it relabels files for any
+caller without elevation — the user does not need sudo to restore a mark —
+while on hardened systems the same call is denied. The exectl field
+restores byte-identically (the userid field follows the file owner, not the
+caller); the kid/protect fields cannot be restored at all; and `kysec_set`
+exits 0 even when a per-file change fails, so every restore must be proven
+by re-reading the mark.
+
+**Decision**:
+
+- `security.*` attributes are never copied and never verified; they are
+  excluded from the preservation pass. The other namespaces (`user.*`,
+  `trusted.*`, POSIX ACLs) still round-trip, and a mismatch there stays
+  fatal.
+- Before the rename, the commit compares the `security.*` name/value pairs
+  of the target and the temporary file. When they match — the common case
+  on SELinux systems and for a KySec-trusted KodaX — the atomic replace
+  proceeds unchanged.
+- When they differ, the commit keeps the atomic replace and plans a mark
+  restore through `kysec_set`, validated up front: only a single four-field
+  `security.ksip` mark whose kid/protect fields survive the replace is
+  eligible, and an idempotent same-value probe must stick (proven by
+  re-reading the mark). After the rename, the plan restores the exectl
+  field and verifies it by re-reading. A restore that still fails surfaces
+  as `CommittedUncertain`: the content is committed, the mark is not
+  restored, and the caller is told exactly that.
+- When no restore is possible — no `kysec_set`, a denied probe, non-Kylin
+  labels, or unrestorable kid/protect fields — the whole write is refused
+  with an explicit error before anything is renamed. The agent can then
+  choose an in-place fallback (`cat`, shell redirection) itself, with the
+  degradation visible instead of hidden inside the transaction.
+
+**Consequences**:
+
+- Overwrites on Kylin KySec succeed with both guarantees: crash atomicity
+  from the replace, and the original mark from the restore. A trusted
+  script such as `~/.bashrc` stays trusted and executable.
+- The only residual window is between the rename and the restore
+  (milliseconds), during which the new inode carries the writer's mark.
+- A restored mark's userid field follows the file owner; an admin-scoped
+  mark (`trusted:999`) becomes an owner-scoped one (`trusted:<owner>`).
+  KySec permits this, and it matches the on-site workflow that motivated
+  the fix. kid/protect marks are never touched: targets carrying them are
+  refused rather than silently stripped.
+- On hardened Kylin systems where `kysec_set` is denied, and on non-Kylin
+  LSM setups whose labels would change, the write fails loudly instead of
+  degrading.
+
+**Rejected alternatives**:
+
+- **Rewrite the existing inode in place when labels mismatch.** It keeps
+  the mark, but it silently drops crash atomicity for exactly the files the
+  user cares about, and it duplicates what the agent can already do through
+  the shell when it knowingly accepts that risk. Superseded by the
+  replace+restore plan above.
+- **Skip `security.*` and always replace.** Overwrites would work, but a
+  trusted script edited by an untrusted-context process loses its mark and
+  becomes non-executable; on Kylin this breaks `~/.bashrc`.
+- **Degrade on any EPERM/EACCES/ENOTSUP during attribute restore.** Hides
+  real preservation failures in the namespaces user-space owns, and still
+  loses labels on replace.

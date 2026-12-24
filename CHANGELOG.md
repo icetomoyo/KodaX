@@ -6,6 +6,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- On Kylin KySec — and any LSM that labels files with `security.*` extended
+  attributes — the first write to a file succeeded and every later write or
+  edit failed with `cannot preserve trusted text extended attribute` (Issue
+  5). The trusted text transaction no longer copies the kernel-owned
+  `security.*` namespace; when an atomic replace would change the labels, the
+  commit restores the KySec `exectl` mark with `kysec_set` after the rename,
+  so a KySec-trusted script such as `~/.bashrc` keeps its mark and stays
+  executable while the replace stays atomic; when no restore is possible the
+  write is refused with an explicit error instead of degrading silently
+  (ADR-105).
+
 ## [0.7.97] - 2026-12-09
 
 Stable release of the v0.7.97 line, finalizing the alpha, beta and rc

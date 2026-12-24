@@ -310,3 +310,254 @@ fn different_slots_do_not_wait_and_dead_owner_releases_the_lock() {
     assert!(first_worker.wait().unwrap().success());
     assert_eq!(fs::read_to_string(first_result).unwrap(), "written");
 }
+
+#[cfg(target_os = "linux")]
+fn security_attributes(path: &std::path::Path) -> Vec<(Vec<u8>, Vec<u8>)> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let size = unsafe { libc::llistxattr(c_path.as_ptr(), std::ptr::null_mut(), 0) };
+    if size <= 0 {
+        return Vec::new();
+    }
+    let mut buffer = vec![0u8; size as usize];
+    let observed =
+        unsafe { libc::llistxattr(c_path.as_ptr(), buffer.as_mut_ptr().cast(), buffer.len()) };
+    assert!(observed >= 0 && observed as usize <= buffer.len());
+    buffer.truncate(observed as usize);
+    let mut result = Vec::new();
+    for name in buffer
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        if !name.starts_with(b"security.") {
+            continue;
+        }
+        let c_name = std::ffi::CString::new(name).unwrap();
+        let value_size =
+            unsafe { libc::lgetxattr(c_path.as_ptr(), c_name.as_ptr(), std::ptr::null_mut(), 0) };
+        if value_size < 0 {
+            continue;
+        }
+        let mut value = vec![0u8; value_size as usize];
+        let value_observed = unsafe {
+            libc::lgetxattr(
+                c_path.as_ptr(),
+                c_name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            )
+        };
+        if value_observed < 0 {
+            continue;
+        }
+        value.truncate(value_observed as usize);
+        result.push((name.to_vec(), value));
+    }
+    result.sort();
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn has_unwritable_security_attributes(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    security_attributes(path).iter().any(|(name, value)| {
+        let c_name = std::ffi::CString::new(name.as_slice()).unwrap();
+        let written = unsafe {
+            libc::lsetxattr(
+                c_path.as_ptr(),
+                c_name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        };
+        if written == 0 {
+            return false;
+        }
+        matches!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::EPERM | libc::EACCES)
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn user_attribute(path: &std::path::Path, name: &[u8]) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let c_name = std::ffi::CString::new(name).unwrap();
+    let size =
+        unsafe { libc::lgetxattr(c_path.as_ptr(), c_name.as_ptr(), std::ptr::null_mut(), 0) };
+    if size < 0 {
+        return None;
+    }
+    let mut value = vec![0u8; size as usize];
+    let observed = unsafe {
+        libc::lgetxattr(
+            c_path.as_ptr(),
+            c_name.as_ptr(),
+            value.as_mut_ptr().cast(),
+            value.len(),
+        )
+    };
+    if observed < 0 {
+        return None;
+    }
+    value.truncate(observed as usize);
+    Some(value)
+}
+
+#[cfg(target_os = "linux")]
+fn set_user_attribute(path: &std::path::Path, name: &[u8], value: &[u8]) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let c_name = std::ffi::CString::new(name).unwrap();
+    let rc = unsafe {
+        libc::lsetxattr(
+            c_path.as_ptr(),
+            c_name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    rc == 0
+}
+
+// Regression for the Kylin KySec failure: when the LSM auto-labels every file
+// with an unwritable `security.*` attribute, overwriting an existing file must
+// still commit. Run with TMPDIR on a KySec-labeled filesystem to exercise it.
+#[cfg(target_os = "linux")]
+#[test]
+fn overwrite_commit_succeeds_when_security_labels_are_unwritable() {
+    let workspace = tempdir().unwrap();
+    let state = private_tempdir();
+    let target = workspace.path().join("labeled.md");
+    fs::write(&target, "before").unwrap();
+    if !has_unwritable_security_attributes(&target) {
+        eprintln!("skipping: filesystem does not apply unwritable security.* labels");
+        return;
+    }
+    let root = TrustedRoot::open(&text(workspace.path()), &text(state.path())).unwrap();
+    let snapshot = root.snapshot(&text(&target)).unwrap();
+    let outcome = root
+        .commit(&text(&target), &snapshot.revision, "after", false, 5_000)
+        .unwrap();
+    assert!(
+        matches!(outcome, CommitOutcome::Written(_)),
+        "overwrite must commit despite unwritable LSM labels"
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "after");
+}
+
+// The replacement must carry the SAME security.* attributes as the original:
+// matching labels survive the atomic replace; when the LSM would label the
+// replacement differently, the commit rewrites the existing inode in place so
+// trust (e.g. KySec exectl=trusted on ~/.bashrc) is never lost.
+#[cfg(target_os = "linux")]
+#[test]
+fn overwrite_preserves_existing_security_attributes() {
+    let workspace = tempdir().unwrap();
+    let state = private_tempdir();
+    let target = workspace.path().join("labeled.md");
+    fs::write(&target, "before").unwrap();
+    let labels_before = security_attributes(&target);
+    let root = TrustedRoot::open(&text(workspace.path()), &text(state.path())).unwrap();
+    let snapshot = root.snapshot(&text(&target)).unwrap();
+    assert!(matches!(
+        root.commit(&text(&target), &snapshot.revision, "after", false, 5_000)
+            .unwrap(),
+        CommitOutcome::Written(_)
+    ));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "after");
+    assert_eq!(
+        security_attributes(&target),
+        labels_before,
+        "replacement must keep the original security.* labels"
+    );
+}
+
+// The ~/.bashrc scenario: a KySec-trusted script must stay trusted (and
+// executable) after an overwrite. Requires root for kysec_set; skips elsewhere.
+#[cfg(target_os = "linux")]
+#[test]
+fn overwrite_keeps_kysec_trusted_scripts_executable() {
+    let workspace = tempdir().unwrap();
+    let state = private_tempdir();
+    let target = workspace.path().join("trusted-script.sh");
+    fs::write(&target, "#!/bin/sh\necho before\n").unwrap();
+    let marked = Command::new("kysec_set")
+        .args(["-n", "exectl", "-v", "trusted"])
+        .arg(&target)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !marked || !ksip_label_is(&target, "trusted") {
+        eprintln!("skipping: kysec_set requires root");
+        return;
+    }
+    let root = TrustedRoot::open(&text(workspace.path()), &text(state.path())).unwrap();
+    let snapshot = root.snapshot(&text(&target)).unwrap();
+    let inode_before = std::fs::metadata(&target).unwrap().ino();
+    assert!(matches!(
+        root.commit(
+            &text(&target),
+            &snapshot.revision,
+            "#!/bin/sh\necho after\n",
+            false,
+            5_000,
+        )
+        .unwrap(),
+        CommitOutcome::Written(_)
+    ));
+    assert!(
+        ksip_label_is(&target, "trusted"),
+        "trusted label must survive the overwrite"
+    );
+    assert_ne!(
+        std::fs::metadata(&target).unwrap().ino(),
+        inode_before,
+        "the replace must stay atomic while kysec_set restores the mark"
+    );
+    let output = Command::new("sh").arg(&target).output().unwrap();
+    assert!(
+        output.status.success(),
+        "trusted script must stay executable"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "after\n");
+}
+
+// Only security.* is exempt: user.* attributes must still survive replacement.
+#[cfg(target_os = "linux")]
+#[test]
+fn overwrite_preserves_user_extended_attributes() {
+    let workspace = tempdir().unwrap();
+    let state = private_tempdir();
+    let target = workspace.path().join("attrs.md");
+    fs::write(&target, "before").unwrap();
+    if !set_user_attribute(&target, b"user.kodax_tx_test", b"kept") {
+        eprintln!("skipping: user.* extended attributes unsupported here");
+        return;
+    }
+    let root = TrustedRoot::open(&text(workspace.path()), &text(state.path())).unwrap();
+    let snapshot = root.snapshot(&text(&target)).unwrap();
+    assert!(matches!(
+        root.commit(&text(&target), &snapshot.revision, "after", false, 5_000)
+            .unwrap(),
+        CommitOutcome::Written(_)
+    ));
+    assert_eq!(
+        user_attribute(&target, b"user.kodax_tx_test").as_deref(),
+        Some(&b"kept"[..]),
+        "user.* extended attributes must survive replacement"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn ksip_label_is(path: &std::path::Path, expected: &str) -> bool {
+    security_attributes(path).iter().any(|(name, value)| {
+        name.as_slice() == b"security.ksip"
+            && String::from_utf8_lossy(value).split(':').nth(2) == Some(expected)
+    })
+}
