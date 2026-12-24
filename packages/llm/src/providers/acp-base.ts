@@ -245,8 +245,7 @@ export abstract class KodaXAcpProvider extends KodaXBaseProvider {
      * file-include syntax in their prompt grammar. Default implementation
      * returns `null`, which makes the prompt flatten path drop image blocks
      * silently (preserving the pre-FEATURE_134 behavior for CLIs that do
-     * not accept image input — Codex CLI's `codex exec --json --full-auto`
-     * mode currently has no image attachment surface).
+     * not accept image input through the bridge, such as the current Codex CLI adapter).
      *
      * Subclasses that DO accept image input should override and return a
      * single-token string the CLI will resolve to file content — for

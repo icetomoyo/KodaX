@@ -66,7 +66,7 @@ export class CodexCLIExecutor extends CLIExecutor {
     constructor(config?: Partial<CLIExecutorConfig> & { model?: string }) {
         super({
             command: 'codex',
-            baseArgs: ['exec', '--json', '--full-auto'],
+            baseArgs: ['exec', '--json', '--sandbox', 'workspace-write'],
             timeout: 300000,
             ...config,
         });
@@ -82,24 +82,12 @@ export class CodexCLIExecutor extends CLIExecutor {
         const modelArgs = options.model ? ['-m', options.model] : [];
         const effortArgs = buildReasoningEffortArgs(options.reasoningEffort);
 
-        // Codex CLI shapes:
-        //   first prompt: codex exec --json --full-auto "prompt"
-        //   resume flow:  codex exec resume <session_id> "prompt" --json --full-auto
-        // Note that `resume` is a subcommand of `exec`, so flags must follow it.
-
+        // Exec options must precede the resume subcommand.
+        const args = [...this.config.baseArgs, ...modelArgs, ...effortArgs];
         if (options.sessionId) {
-            // Resume an existing Codex session.
-            return [
-                'exec', 'resume', options.sessionId,
-                ...modelArgs,
-                ...effortArgs,
-                options.prompt,
-                ...this.config.baseArgs.filter(a => a !== 'exec'), // `exec` was inserted manually above.
-            ];
+            args.push('resume', options.sessionId);
         }
-
-        // Fresh execution.
-        return [...this.config.baseArgs, ...modelArgs, ...effortArgs, options.prompt];
+        return [...args, options.prompt];
     }
 
     protected parseLine(line: string): CLIEvent | null {
