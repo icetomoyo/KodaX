@@ -29,6 +29,8 @@ export interface TaskPanelAgentRow {
   readonly taskName: string;
   readonly state: TaskPanelStatus;
   readonly duration: string;
+  /** Epoch ms for live running-duration ticks; omitted for finished rows or fixed-clock snapshots. */
+  readonly liveStartedAt?: number;
   readonly turnId?: string;
   readonly summary?: string;
 }
@@ -40,6 +42,8 @@ export interface TaskPanelShellRow {
   readonly monitor: boolean;
   readonly status: TaskPanelStatus;
   readonly duration: string;
+  /** Epoch ms for live running-duration ticks; omitted for finished rows or fixed-clock snapshots. */
+  readonly liveStartedAt?: number;
   readonly exitCode?: number;
   readonly outputFile: string;
 }
@@ -78,6 +82,7 @@ export function buildTaskPanelModel(input: {
   readonly now?: number;
 }): TaskPanelModel {
   const now = input.now ?? Date.now();
+  const isLiveClock = input.now === undefined;
 
   const todos: TaskPanelTodoRow[] = input.todos.map(item => ({
     kind: "todo",
@@ -99,6 +104,7 @@ export function buildTaskPanelModel(input: {
     taskName: agent.taskName,
     state: agent.state,
     duration: formatActivityDuration((agent.endedAt ?? now) - agent.startedAt),
+    ...(isLiveClock && agent.state === "running" ? { liveStartedAt: agent.startedAt } : {}),
     ...(agent.turnId ? { turnId: agent.turnId } : {}),
     ...(agent.summary ? { summary: agent.summary.replace(/\s+/g, " ").trim() } : {}),
   }));
@@ -122,6 +128,7 @@ export function buildTaskPanelModel(input: {
       monitor: shell.monitor === true,
       status,
       duration: formatActivityDuration((shell.endedAt ?? now) - shell.startedAt),
+      ...(isLiveClock && status === "running" ? { liveStartedAt: shell.startedAt } : {}),
       ...(shell.exitCode !== undefined ? { exitCode: shell.exitCode } : {}),
       outputFile: shell.outputFile,
     };
@@ -204,6 +211,74 @@ export function moveTaskPanelSelection(
   if (rows.length === 0) return { index: 0 };
   const index = Math.max(0, Math.min(rows.length - 1, resolveTaskPanelSelection(rows, selection) + delta));
   return { key: taskPanelRowKey(rows[index]!), index };
+}
+
+/**
+ * Sticky-bottom scroll offset for live viewers (subagent conversation and
+ * background shell output): follows newly appended lines when the user was
+ * already at the bottom, and preserves manual scrollback otherwise.
+ */
+export function nextStickyScrollOffset(input: {
+  readonly hadContent: boolean;
+  readonly prevTotal: number;
+  readonly nextTotal: number;
+  readonly viewportRows: number;
+  readonly currentOffset: number;
+}): number {
+  const prevMax = Math.max(0, input.prevTotal - input.viewportRows);
+  const nextMax = Math.max(0, input.nextTotal - input.viewportRows);
+  if (!input.hadContent || input.currentOffset >= prevMax) {
+    return nextMax;
+  }
+  return Math.max(0, Math.min(input.currentOffset, nextMax));
+}
+
+const SUBAGENT_ACTIVITY_TOOLS: ReadonlySet<string> = new Set([
+  "spawn_agent",
+  "wait_agent",
+  "send_input",
+  "close_agent",
+  "interrupt_agent",
+  "resume_agent",
+  "run_workflow",
+]);
+
+/**
+ * Stable signature of signals that can change the Host `actor.tree` view.
+ *
+ * Unlike `clientView.items.length` (which plateaus at SESSION_VIEW_ITEM_LIMIT = 150
+ * on long sessions) and `clientView.runs.length` (constant within one Run), this
+ * tracks live child-activity membership/status, subagent-management tool calls,
+ * and active Run identity/phase — triggering `actor.tree` immediately when
+ * subagents start or finish while avoiding redundant RPCs on ordinary tool calls.
+ */
+export function buildTaskAgentsRefreshKey(input: {
+  readonly childActivities?: ReadonlyArray<{ readonly id: string; readonly status?: string }>;
+  readonly items?: ReadonlyArray<{
+    readonly id: string;
+    readonly tool?: { readonly name: string; readonly status?: string };
+  }>;
+  readonly runs?: ReadonlyArray<{ readonly runId: string; readonly phase: string }>;
+}): string {
+  const childPart = (input.childActivities ?? [])
+    .map((child) => `${child.id}:${child.status ?? "running"}`)
+    .sort()
+    .join(",");
+
+  let subagentToolCount = 0;
+  let lastSubagentTool = "";
+  for (const item of input.items ?? []) {
+    if (item.tool && SUBAGENT_ACTIVITY_TOOLS.has(item.tool.name)) {
+      subagentToolCount += 1;
+      lastSubagentTool = `${item.id}:${item.tool.name}:${item.tool.status ?? ""}`;
+    }
+  }
+
+  const runs = input.runs ?? [];
+  const lastRun = runs.at(-1);
+  const runPart = lastRun ? `${runs.length}:${lastRun.runId}:${lastRun.phase}` : "0";
+
+  return `${runPart}|${childPart}|${subagentToolCount}:${lastSubagentTool}`;
 }
 
 export function shouldShowRightTaskPanel(options: {

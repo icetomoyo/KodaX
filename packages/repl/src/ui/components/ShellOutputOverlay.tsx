@@ -7,7 +7,8 @@ import { pathToFileURL } from "node:url";
 import { Text } from "../tui.js";
 import { LINK_END, link } from "../../tui/substrate/ink/osc.js";
 import { useTheme } from "../themes/index.js";
-import { tildePath } from "../view-models/shell-chrome.js";
+import { formatActivityDuration, tildePath } from "../view-models/shell-chrome.js";
+import { Spinner, useSharedSpinnerTick } from "./LoadingIndicator.js";
 import { OverlayFrame, overlayBodyRows } from "./OverlayFrame.js";
 import type { ShellOutputPreview, TaskPanelShellRow } from "./task-panel-model.js";
 
@@ -32,6 +33,11 @@ function wrapOsc8FileLink(filePath: string, label: string): string {
     return label;
   }
 }
+
+const LiveShellDuration: React.FC<{ readonly startedAt: number }> = ({ startedAt }) => {
+  useSharedSpinnerTick(true);
+  return <>{formatActivityDuration(Date.now() - startedAt)}</>;
+};
 
 export const ShellOutputOverlay: React.FC<ShellOutputOverlayProps> = ({
   shell,
@@ -61,7 +67,13 @@ export const ShellOutputOverlay: React.FC<ShellOutputOverlayProps> = ({
       subject={shell.monitor ? `[monitor] ${shell.command}` : shell.command}
       status={(
         <Text color={statusColor}>
-          {shell.status} · {shell.duration}
+          {shell.status === "running" ? <><Spinner color={theme.colors.text} /> </> : null}
+          {shell.status} ·{" "}
+          {shell.liveStartedAt !== undefined ? (
+            <LiveShellDuration startedAt={shell.liveStartedAt} />
+          ) : (
+            shell.duration
+          )}
           {shell.status === "failed" && shell.exitCode !== undefined ? ` · exit ${shell.exitCode}` : ""}
         </Text>
       )}

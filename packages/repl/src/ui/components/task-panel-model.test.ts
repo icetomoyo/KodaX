@@ -4,8 +4,10 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { TASK_PANEL_MIN_TERMINAL_WIDTH, TASK_PANEL_WIDTH } from "../themes/layout.js";
 import {
+  buildTaskAgentsRefreshKey,
   buildTaskPanelModel,
   moveTaskPanelSelection,
+  nextStickyScrollOffset,
   readShellOutputPreview,
   resolveTaskPanelSelection,
   shouldShowRightTaskPanel,
@@ -202,5 +204,136 @@ describe("task-panel-model", () => {
     expect(model.visibleFinishedShells).toEqual([]);
     expect(model.finishedShellCount).toBe(0);
     expect(model.rows.map(r => r.id)).toEqual(["r1"]);
+  });
+
+  it("buildTaskAgentsRefreshKey changes when subagents start or finish even on capped 150-item windows", () => {
+    const cappedBase = Array.from({ length: 150 }, (_, index) => ({
+      id: `item-${index}`,
+      tool: index === 0 ? { name: "spawn_agent", status: "completed" } : { name: "bash", status: "completed" },
+    }));
+    const runs = [{ runId: "run-5", phase: "running" }];
+
+    const beforeSpawn = buildTaskAgentsRefreshKey({
+      childActivities: [],
+      items: cappedBase,
+      runs,
+    });
+
+    // Adding an ordinary bash tool that evicts an older item must not trigger an actor.tree refresh.
+    const afterOrdinaryTool = buildTaskAgentsRefreshKey({
+      childActivities: [],
+      items: [
+        ...cappedBase.slice(2),
+        { id: "item-150", tool: { name: "bash", status: "completed" } },
+        { id: "item-151", tool: { name: "read", status: "completed" } },
+      ],
+      runs,
+    });
+    expect(afterOrdinaryTool).not.toBe(beforeSpawn); // evicted the only old spawn_agent at index 0
+
+    const steadyItems = Array.from({ length: 150 }, (_, index) => ({
+      id: `steady-${index}`,
+      tool: { name: "bash", status: "completed" },
+    }));
+    const steadyBefore = buildTaskAgentsRefreshKey({ childActivities: [], items: steadyItems, runs });
+    const steadyAfter = buildTaskAgentsRefreshKey({
+      childActivities: [],
+      items: [...steadyItems.slice(1), { id: "steady-150", tool: { name: "read", status: "completed" } }],
+      runs,
+    });
+    expect(steadyAfter).toBe(steadyBefore);
+
+    // Spawning a subagent on a capped 150-item window changes the key immediately.
+    const afterSpawn = buildTaskAgentsRefreshKey({
+      childActivities: [],
+      items: [...steadyItems.slice(1), { id: "steady-150", tool: { name: "spawn_agent", status: "completed" } }],
+      runs,
+    });
+    expect(afterSpawn).not.toBe(steadyBefore);
+
+    // Child activity appearing and completing both change the key; streaming detail churn does not.
+    const withChildRunning = buildTaskAgentsRefreshKey({
+      childActivities: [{ id: "child:/root/review-spec-a5", status: "running" }],
+      items: [...steadyItems.slice(1), { id: "steady-150", tool: { name: "wait_agent", status: "running" } }],
+      runs,
+    });
+    const withChildStillRunning = buildTaskAgentsRefreshKey({
+      childActivities: [{ id: "child:/root/review-spec-a5", status: "running" }],
+      items: [...steadyItems.slice(1), { id: "steady-150", tool: { name: "wait_agent", status: "running" } }],
+      runs,
+    });
+    expect(withChildStillRunning).toBe(withChildRunning);
+
+    const afterChildFinished = buildTaskAgentsRefreshKey({
+      childActivities: [],
+      items: [...steadyItems.slice(1), { id: "steady-150", tool: { name: "wait_agent", status: "running" } }],
+      runs,
+    });
+    expect(afterChildFinished).not.toBe(withChildRunning);
+  });
+
+  it("populates liveStartedAt for running rows only when no deterministic clock is passed", () => {
+    const deterministic = buildTaskPanelModel({
+      todos: [],
+      agents: [{ path: "/root/a", taskName: "a", state: "running", startedAt: 5000 }],
+      backgroundShells: [{ id: "s1", command: "dev", outputFile: "/tmp/s1", startedAt: 6000, status: "running" }],
+      now: 10_000,
+    });
+    expect(deterministic.agents[0]?.liveStartedAt).toBeUndefined();
+    expect(deterministic.shells[0]?.liveStartedAt).toBeUndefined();
+
+    const live = buildTaskPanelModel({
+      todos: [],
+      agents: [
+        { path: "/root/a", taskName: "a", state: "running", startedAt: 5000 },
+        { path: "/root/b", taskName: "b", state: "done", startedAt: 4000, endedAt: 8000 },
+      ],
+      backgroundShells: [
+        { id: "s1", command: "dev", outputFile: "/tmp/s1", startedAt: 6000, status: "running" },
+        { id: "s2", command: "done", outputFile: "/tmp/s2", startedAt: 4000, endedAt: 7000, status: "done" },
+      ],
+    });
+    expect(live.agents[0]?.liveStartedAt).toBe(5000);
+    expect(live.agents[1]?.liveStartedAt).toBeUndefined();
+    expect(live.shells[0]?.liveStartedAt).toBe(6000);
+    expect(live.shells[1]?.liveStartedAt).toBeUndefined();
+  });
+
+  it("nextStickyScrollOffset follows new tail lines only when the viewer was already at the bottom", () => {
+    // First load always jumps to the bottom.
+    expect(nextStickyScrollOffset({
+      hadContent: false,
+      prevTotal: 0,
+      nextTotal: 40,
+      viewportRows: 10,
+      currentOffset: 0,
+    })).toBe(30);
+
+    // Already at bottom (30 === 40 - 10): follows growth to 55 -> offset 45.
+    expect(nextStickyScrollOffset({
+      hadContent: true,
+      prevTotal: 40,
+      nextTotal: 55,
+      viewportRows: 10,
+      currentOffset: 30,
+    })).toBe(45);
+
+    // User scrolled up to offset 12: keeps position while new lines arrive.
+    expect(nextStickyScrollOffset({
+      hadContent: true,
+      prevTotal: 40,
+      nextTotal: 55,
+      viewportRows: 10,
+      currentOffset: 12,
+    })).toBe(12);
+
+    // Clamps when content shrinks below the previous scroll offset.
+    expect(nextStickyScrollOffset({
+      hadContent: true,
+      prevTotal: 40,
+      nextTotal: 15,
+      viewportRows: 10,
+      currentOffset: 20,
+    })).toBe(5);
   });
 });

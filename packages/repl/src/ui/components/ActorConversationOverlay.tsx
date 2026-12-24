@@ -7,7 +7,7 @@
 import React from "react";
 import { Text } from "../tui.js";
 import { useTheme } from "../themes/index.js";
-import { Spinner } from "./LoadingIndicator.js";
+import { Spinner, useSharedSpinnerTick } from "./LoadingIndicator.js";
 import { OverlayFrame, overlayBodyRows } from "./OverlayFrame.js";
 import { formatActivityDuration } from "../view-models/shell-chrome.js";
 import type { ClientActorView } from "../client-plane.js";
@@ -92,6 +92,11 @@ export function actorConversationBodyRows(height: number): number {
   return overlayBodyRows(height, 1);
 }
 
+const LiveActorDuration: React.FC<{ readonly createdAt: number }> = ({ createdAt }) => {
+  useSharedSpinnerTick(true);
+  return <>{formatActivityDuration(Date.now() - createdAt)}</>;
+};
+
 export const ActorConversationOverlay: React.FC<ActorConversationOverlayProps> = ({
   actorPath,
   taskName,
@@ -115,8 +120,8 @@ export const ActorConversationOverlay: React.FC<ActorConversationOverlayProps> =
     : status === "running"
       ? theme.colors.text
       : theme.colors.dim;
-  const duration = view
-    ? formatActivityDuration((status === "running" ? Date.now() : view.actor.updatedAt) - view.actor.createdAt)
+  const staticDuration = view && status !== "running"
+    ? formatActivityDuration(view.actor.updatedAt - view.actor.createdAt)
     : undefined;
 
   return (
@@ -127,7 +132,9 @@ export const ActorConversationOverlay: React.FC<ActorConversationOverlayProps> =
         <Text color={statusColor}>
           {status === "running" ? <><Spinner color={theme.colors.text} /> </> : null}
           {status}
-          {duration ? ` · ${duration}` : ""}
+          {view && status === "running" ? (
+            <> · <LiveActorDuration createdAt={view.actor.createdAt} /></>
+          ) : staticDuration ? ` · ${staticDuration}` : ""}
         </Text>
       )}
       width={width}

@@ -61,4 +61,27 @@ describe("ActorConversationOverlay", () => {
     expect(frame).toContain("Find A* pathfinding helpers");
     expect(frame).toContain("Found 2 grid A* implementations.");
   });
+
+  it("renders a live spinner and duration while the subagent is running", () => {
+    const runningView: ClientActorView = {
+      ...SAMPLE_VIEW,
+      actor: { ...SAMPLE_VIEW.actor, state: "running", createdAt: Date.now() - 12_000 },
+      status: "running",
+    };
+    const { lastFrame, unmount } = render(
+      <KeypressProvider>
+        <ActorConversationOverlay
+          actorPath="/root/explorer-1"
+          taskName="explorer"
+          view={runningView}
+          scrollOffset={0}
+          width={90}
+          height={20}
+        />
+      </KeypressProvider>,
+    );
+    const frame = lastFrame() ?? "";
+    expect(frame).toMatch(/running · 1\ds/);
+    unmount();
+  });
 });

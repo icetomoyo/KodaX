@@ -65,9 +65,10 @@ export function undeliveredSideReports(items: readonly ClientViewItem[]): number
     !i.text.startsWith('To parent (delivered')).length;
 }
 
-/** Changes whenever the side conversation grows, including text streaming into an existing item. */
+/** Changes whenever the side conversation grows, including sliding-window updates and text streaming. */
 export function sideSignature(view: ClientSessionView): string {
-  return view.items.length + ':' + view.items.reduce((total, item) => total + item.text.length, 0);
+  const lastId = view.items.at(-1)?.id ?? '';
+  return `${view.items.length}:${lastId}:${view.items.reduce((total, item) => total + item.text.length, 0)}`;
 }
 
 /** Parent-footer status for a side chat that is not on screen; never part of the parent transcript. */

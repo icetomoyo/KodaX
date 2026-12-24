@@ -84,8 +84,10 @@ import {
   sessionListHints,
 } from "./components/session-list-model.js";
 import {
+  buildTaskAgentsRefreshKey,
   buildTaskPanelModel,
   moveTaskPanelSelection,
+  nextStickyScrollOffset,
   readShellOutputPreview,
   resolveTaskPanelSelection,
   shouldShowRightTaskPanel,
@@ -2383,6 +2385,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const [diffViewerStartFile, setDiffViewerStartFile] = useState(0);
   const [changelogSection, setChangelogSection] = useState<ChangelogSection | null>(null);
   const [taskAgents, setTaskAgents] = useState<readonly ClientTaskAgent[]>([]);
+  const [taskAgentsRefreshNonce, setTaskAgentsRefreshNonce] = useState(0);
   const [panelSelection, setPanelSelection] = useState<TaskPanelSelection>({ index: 0 });
   const [dismissedShellIds, setDismissedShellIds] = useState<ReadonlySet<string>>(() => new Set());
   const [finishedShellsExpanded, setFinishedShellsExpanded] = useState(false);
@@ -2552,6 +2555,15 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     });
   }, [sessionListModel.rows.length]);
 
+  const taskAgentsRefreshKey = useMemo(
+    () => buildTaskAgentsRefreshKey({
+      childActivities: childActivityRecords,
+      items: clientView?.items,
+      runs: clientView?.runs,
+    }),
+    [childActivityRecords, clientView?.items, clientView?.runs],
+  );
+
   // Refresh child subagents from Host actor.tree for the Task Panel (FEATURE_324 U12).
   useEffect(() => {
     const listAgents = options.clientPlane?.listTaskAgents;
@@ -2571,8 +2583,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     options.clientPlane,
     pushClientPlaneNotice,
     context.sessionId,
-    clientView?.items.length,
-    clientView?.runs.length,
+    taskAgentsRefreshKey,
+    taskAgentsRefreshNonce,
     isLoading,
     taskOverlayOpen,
   ]);
@@ -5785,8 +5797,14 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
           const { rows, width } = actorViewportRef.current;
           const bodyRows = actorConversationBodyRows(rows);
           const lines = buildActorConversationLines(view, Math.max(24, width - 4));
-          const maxOffset = Math.max(0, lines.length - bodyRows);
-          const nextOffset = prev.view === null ? maxOffset : Math.min(prev.scrollOffset, maxOffset);
+          const prevLines = prev.view ? buildActorConversationLines(prev.view, Math.max(24, width - 4)) : [];
+          const nextOffset = nextStickyScrollOffset({
+            hadContent: prev.view !== null,
+            prevTotal: prevLines.length,
+            nextTotal: lines.length,
+            viewportRows: bodyRows,
+            currentOffset: prev.scrollOffset,
+          });
           return { ...prev, view, error: undefined, scrollOffset: nextOffset };
         });
       },
@@ -5816,6 +5834,51 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       closeSubscription?.();
     };
   }, [activeActorPath, options.clientPlane, context.sessionId]);
+
+  // Keep the open ShellOutputOverlay synced with live shell status and tail output.
+  const activeShellViewerRow = useMemo(
+    () => shellOutputViewer
+      ? (taskPanelModel.shells.find((shell) => shell.id === shellOutputViewer.shell.id) ?? shellOutputViewer.shell)
+      : undefined,
+    [shellOutputViewer, taskPanelModel.shells],
+  );
+  const activeShellViewerId = activeShellViewerRow?.id;
+  const activeShellViewerFile = activeShellViewerRow?.outputFile;
+  const activeShellViewerStatus = activeShellViewerRow?.status;
+  const prevShellViewerRunningRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!activeShellViewerId || !activeShellViewerFile) {
+      prevShellViewerRunningRef.current = undefined;
+      return;
+    }
+    const refreshTail = (): void => {
+      const refreshed = readShellOutputPreview(activeShellViewerFile);
+      setShellOutputViewer((prev) => {
+        if (!prev || prev.shell.id !== activeShellViewerId) return prev;
+        const bodyRows = shellOutputBodyRows(actorViewportRef.current.rows);
+        const prevTotal = prev.preview.exists ? prev.preview.lines.length : 0;
+        const nextTotal = refreshed.exists ? refreshed.lines.length : 0;
+        const nextOffset = nextStickyScrollOffset({
+          hadContent: prev.preview.exists && prevTotal > 0,
+          prevTotal,
+          nextTotal,
+          viewportRows: bodyRows,
+          currentOffset: prev.scrollOffset,
+        });
+        return { ...prev, preview: refreshed, scrollOffset: nextOffset };
+      });
+    };
+    if (activeShellViewerStatus !== "running") {
+      if (prevShellViewerRunningRef.current === activeShellViewerId) {
+        prevShellViewerRunningRef.current = undefined;
+        refreshTail();
+      }
+      return;
+    }
+    prevShellViewerRunningRef.current = activeShellViewerId;
+    const timer = setInterval(refreshTail, 1000);
+    return () => clearInterval(timer);
+  }, [activeShellViewerId, activeShellViewerFile, activeShellViewerStatus]);
 
   const clearFinishedShells = useCallback(() => {
     const finishedIds = (clientView?.backgroundShells ?? [])
@@ -5857,7 +5920,9 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
   const stopBackgroundTask = useCallback((task: ClientBackgroundItem) => {
     const stopBackground = options.clientPlane?.stopBackground;
     if (!stopBackground) return;
-    void stopBackground(context.sessionId, task).catch((error: unknown) => {
+    void stopBackground(context.sessionId, task).then(() => {
+      if (task.kind === "agent") setTaskAgentsRefreshNonce((prev) => prev + 1);
+    }).catch((error: unknown) => {
       pushClientPlaneNotice(`stop-${task.id}`, `Could not stop ${task.label}: ${error instanceof Error ? error.message : String(error)}`);
     });
   }, [options.clientPlane, context.sessionId, pushClientPlaneNotice]);
@@ -6396,7 +6461,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
       { key: "↑↓", label: "scroll" },
       { key: "r", label: "refresh" },
       { key: "c", label: "copy path" },
-      ...(shellOutputViewer?.shell.status === "running" ? [{ key: "x", label: "stop" }] : []),
+      ...(activeShellViewerRow?.status === "running" ? [{ key: "x", label: "stop" }] : []),
       { key: "Esc", label: "back" },
     ],
     otherwise: (key) => {
@@ -6430,8 +6495,8 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
         });
         return true;
       }
-      if (key.sequence === "x" && !key.ctrl && !key.meta && shellOutputViewer.shell.status === "running") {
-        stopTaskPanelRow(shellOutputViewer.shell);
+      if (key.sequence === "x" && !key.ctrl && !key.meta && activeShellViewerRow?.status === "running") {
+        stopTaskPanelRow(activeShellViewerRow);
         return true;
       }
       return true;
@@ -11604,7 +11669,7 @@ const InkREPLInner: React.FC<InkREPLProps> = ({
     />
   ) : shellOutputViewer ? (
     <ShellOutputOverlay
-      shell={shellOutputViewer.shell}
+      shell={activeShellViewerRow ?? shellOutputViewer.shell}
       preview={shellOutputViewer.preview}
       scrollOffset={shellOutputViewer.scrollOffset}
       width={terminalWidth}

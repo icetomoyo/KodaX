@@ -7,8 +7,8 @@
 import React from "react";
 import { Box, ClickTarget, Text } from "../tui.js";
 import { SYMBOLS, TASK_PANEL_WIDTH, useTheme } from "../themes/index.js";
-import { Spinner } from "./LoadingIndicator.js";
-import { truncateTopBarTitle } from "../view-models/shell-chrome.js";
+import { Spinner, useSharedSpinnerTick } from "./LoadingIndicator.js";
+import { formatActivityDuration, truncateTopBarTitle } from "../view-models/shell-chrome.js";
 import { OverlayFrame, overlayBodyRows } from "./OverlayFrame.js";
 import {
   type TaskPanelModel,
@@ -47,6 +47,25 @@ function statusSymbol(status: TaskPanelStatus): string {
       return "■";
   }
 }
+
+/**
+ * Isolated live elapsed-time leaf for running panel rows. Subscribes only to the
+ * shared spinner clock so `InkREPL` and `TaskPanel` do not re-render on ticks.
+ */
+const LiveRowDuration: React.FC<{
+  readonly startedAt: number;
+  readonly color?: string;
+  readonly dimColor?: boolean;
+  readonly suffix?: string;
+}> = ({ startedAt, color, dimColor, suffix = "" }) => {
+  useSharedSpinnerTick(true);
+  return (
+    <Text color={color} dimColor={dimColor}>
+      {formatActivityDuration(Date.now() - startedAt)}
+      {suffix}
+    </Text>
+  );
+};
 
 interface PanelLine {
   readonly key: string;
@@ -165,7 +184,11 @@ const TaskPanelRows: React.FC<{
               </Text>
             </Box>
             <Box flexShrink={0} marginLeft={1}>
-              <Text color={theme.colors.dim}>{agent.duration}</Text>
+              {agent.liveStartedAt !== undefined ? (
+                <LiveRowDuration startedAt={agent.liveStartedAt} color={theme.colors.dim} />
+              ) : (
+                <Text color={theme.colors.dim}>{agent.duration}</Text>
+              )}
             </Box>
           </Box>
         ),
@@ -230,10 +253,18 @@ const TaskPanelRows: React.FC<{
               </Text>
             </Box>
             <Box flexShrink={0} marginLeft={1}>
-              <Text color={durationColor} dimColor={!selected && !isRunning && shell.status !== "failed" && !theme.colors.dim}>
-                {shell.duration}
-                {shell.status === "failed" && shell.exitCode !== undefined ? ` exit ${shell.exitCode}` : ""}
-              </Text>
+              {shell.liveStartedAt !== undefined ? (
+                <LiveRowDuration
+                  startedAt={shell.liveStartedAt}
+                  color={durationColor}
+                  dimColor={!selected && !isRunning && shell.status !== "failed" && !theme.colors.dim}
+                />
+              ) : (
+                <Text color={durationColor} dimColor={!selected && !isRunning && shell.status !== "failed" && !theme.colors.dim}>
+                  {shell.duration}
+                  {shell.status === "failed" && shell.exitCode !== undefined ? ` exit ${shell.exitCode}` : ""}
+                </Text>
+              )}
             </Box>
           </Box>
         ),

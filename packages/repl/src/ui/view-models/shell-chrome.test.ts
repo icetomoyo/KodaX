@@ -39,20 +39,40 @@ describe("formatShellTokens", () => {
 });
 
 describe("buildContextUsageView", () => {
-  it("shows the window when a budget is known", () => {
-    expect(buildContextUsageView(status(usage(41_000)))).toEqual({ current: "41k", window: "1.0M", worker: false });
+  it("uses the auto-compaction trigger as the primary denominator and exposes the physical window", () => {
+    expect(buildContextUsageView(status(usage(41_000)))).toEqual({
+      current: "41k",
+      window: "750k",
+      maxWindow: "1.0M",
+      worker: false,
+    });
   });
 
-  it("sets warning and critical tones at 70% and 90% context utilization", () => {
-    expect(buildContextUsageView(status(usage(720_000)))).toEqual({
-      current: "720k",
-      window: "1.0M",
+  it("uses a custom absolute triggerTokens threshold as denominator when smaller than the percent trigger", () => {
+    expect(buildContextUsageView(status(usage(46_000, {
+      effectiveTriggerTokens: undefined,
+      triggerTokens: 160_000,
+    })))).toEqual({
+      current: "46k",
+      window: "160k",
+      maxWindow: "1.0M",
+      worker: false,
+    });
+  });
+
+  it("sets warning and critical tones at 70% and 90% of the auto-compaction trigger", () => {
+    // 70% of 750k = 525k; 90% of 750k = 675k.
+    expect(buildContextUsageView(status(usage(530_000)))).toEqual({
+      current: "530k",
+      window: "750k",
+      maxWindow: "1.0M",
       worker: false,
       tone: "warning",
     });
-    expect(buildContextUsageView(status(usage(910_000)))).toEqual({
-      current: "910k",
-      window: "1.0M",
+    expect(buildContextUsageView(status(usage(680_000)))).toEqual({
+      current: "680k",
+      window: "750k",
+      maxWindow: "1.0M",
       worker: false,
       tone: "critical",
     });
@@ -70,7 +90,9 @@ describe("buildContextUsageView", () => {
     expect(shouldOmitTopBarTitleForStickyHeader("Auth refactor", undefined)).toBe(false);
   });
 
-  it("marks a live worker's own window", () => {
+  it("marks a live worker's own window and omits maxWindow when trigger is not smaller", () => {
+    expect(buildContextUsageView(status(usage(9_000, { scope: "worker", contextWindow: 32_000, effectiveTriggerTokens: 24_000 }))))
+      .toEqual({ current: "9.0k", window: "24k", maxWindow: "32k", worker: true });
     expect(buildContextUsageView(status(usage(9_000, { scope: "worker", contextWindow: 32_000 }))))
       .toEqual({ current: "9.0k", window: "32k", worker: true });
   });

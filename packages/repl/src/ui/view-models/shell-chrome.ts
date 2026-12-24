@@ -23,31 +23,53 @@ export function formatShellTokens(count: number): string {
 
 export interface ContextUsageView {
   current: string;
-  /** Absent when no budget matches the scope the tokens belong to. */
+  /** Primary denominator: effective auto-compaction trigger (falls back to physical window). */
   window?: string;
+  /** Physical model context window when larger than the auto-compaction trigger. */
+  maxWindow?: string;
   /** The tokens are a live worker's, in its own window. */
   worker: boolean;
-  /** Set when context usage reaches warning (>=70%) or critical (>=90%) share of the window. */
+  /** Set when context usage reaches warning (>=70%) or critical (>=90%) share of the effective budget. */
   tone?: "warning" | "critical";
 }
 
 const CONTEXT_WARNING_RATIO = 0.7;
 const CONTEXT_CRITICAL_RATIO = 0.9;
 
+function resolveContextTriggerTokens(
+  usage: NonNullable<ShellStatus["contextUsage"]>,
+): number {
+  const trigger = usage.effectiveTriggerTokens ?? resolveCompactionThresholdTokens(
+    usage.contextWindow,
+    usage.triggerPercent,
+    usage.reservedResponseTokens,
+    usage.triggerTokens,
+  );
+  if (trigger > 0 && trigger < usage.contextWindow) return trigger;
+  return usage.contextWindow;
+}
+
 export function buildContextUsageView(
   status: Pick<ShellStatus, "contextUsage" | "contextTokens">,
 ): ContextUsageView | undefined {
   const usage = status.contextUsage;
   if (usage && usage.contextWindow > 0) {
-    const ratio = usage.currentTokens / usage.contextWindow;
+    const budget = resolveContextTriggerTokens(usage);
+    const ratio = usage.currentTokens / budget;
     const tone: ContextUsageView["tone"] = ratio >= CONTEXT_CRITICAL_RATIO
       ? "critical"
       : ratio >= CONTEXT_WARNING_RATIO
         ? "warning"
         : undefined;
+    const windowLabel = formatShellTokens(budget);
+    const physicalLabel = formatShellTokens(usage.contextWindow);
+    const maxWindow = budget < usage.contextWindow && physicalLabel !== windowLabel
+      ? physicalLabel
+      : undefined;
     return {
       current: formatShellTokens(usage.currentTokens),
-      window: formatShellTokens(usage.contextWindow),
+      window: windowLabel,
+      ...(maxWindow ? { maxWindow } : {}),
       worker: usage.scope === "worker",
       ...(tone ? { tone } : {}),
     };

@@ -1,7 +1,7 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "ink-testing-library";
-import { ActivityLine, HintLine } from "./ShellChrome.js";
+import { ActivityLine, HintLine, TopBar } from "./ShellChrome.js";
 import { KeypressProvider, useKeyLayer } from "../contexts/KeypressContext.js";
 import type { KeyLayer } from "../shortcuts/key-layers.js";
 
@@ -130,5 +130,42 @@ describe("HintLine", () => {
     expect(lastFrame()).toContain("Enter:collapse │ Ctrl+E:collapse │ Esc:back");
     rerender(view(false));
     expect((lastFrame() ?? "").trim()).toBe("Enter:send │ ?:shortcuts");
+  });
+
+  it("keeps HintLine context usage compact without the physical max suffix", () => {
+    const { lastFrame } = render(
+      <KeypressProvider>
+        <Layer layer={{ scope: "global", hints: [{ key: "Enter", label: "send" }] }} />
+        <HintLine usage={{ current: "46k", window: "750k", maxWindow: "1.0M", worker: false }} />
+      </KeypressProvider>,
+    );
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("46k / 750k");
+    expect(frame).not.toContain("1.0M max");
+  });
+});
+
+describe("TopBar", () => {
+  it("shows the physical max anchor beside the auto-compact budget in wide mode and folds it when compact summary is shown", () => {
+    const wide = render(
+      <TopBar
+        title="Review"
+        cwd="~/repo"
+        usage={{ current: "46k", window: "750k", maxWindow: "1.0M", worker: true }}
+      />,
+    );
+    expect(wide.lastFrame() ?? "").toContain("worker 46k / 750k · 1.0M max");
+
+    const narrow = render(
+      <TopBar
+        title="Review"
+        cwd="~/repo"
+        summary="Tasks 1/3"
+        usage={{ current: "46k", window: "750k", maxWindow: "1.0M", worker: true }}
+      />,
+    );
+    const narrowFrame = narrow.lastFrame() ?? "";
+    expect(narrowFrame).toContain("worker 46k / 750k");
+    expect(narrowFrame).not.toContain("1.0M max");
   });
 });

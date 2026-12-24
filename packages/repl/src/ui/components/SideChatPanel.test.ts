@@ -73,6 +73,9 @@ describe('sideMarker', () => {
     expect(sideMarker(view(reply), sideSignature(view(reply)))).toBeUndefined();
     const grown = [reply[0]!, { ...reply[1]!, text: 'a much longer answer' }];
     expect(sideMarker(view(grown), sideSignature(view(reply)))).toContain('new reply');
+    // Same item count and same total character count, but a new tail item id (e.g. full 150-item window eviction).
+    const slid = [reply[0]!, { id: 'a-new', type: 'assistant', text: 'a' } as ClientViewItem];
+    expect(sideMarker(view(slid), sideSignature(view(reply)))).toContain('new reply');
   });
 });
 

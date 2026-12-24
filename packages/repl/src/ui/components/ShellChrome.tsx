@@ -15,7 +15,10 @@ import {
 
 const SEPARATOR = HINT_SEPARATOR;
 
-export const ContextUsage: React.FC<{ usage: ContextUsageView }> = ({ usage }) => {
+export const ContextUsage: React.FC<{ usage: ContextUsageView; compact?: boolean }> = ({
+  usage,
+  compact = false,
+}) => {
   const theme = useTheme();
   const currentColor = usage.tone === "critical"
     ? (theme.colors.warningStrong ?? theme.colors.warning)
@@ -27,6 +30,7 @@ export const ContextUsage: React.FC<{ usage: ContextUsageView }> = ({ usage }) =
       {usage.worker ? <Text color={theme.colors.dim}>worker </Text> : null}
       <Text color={currentColor} bold>{usage.current}</Text>
       {usage.window ? <Text color={theme.colors.dim}> / {usage.window}</Text> : null}
+      {!compact && usage.maxWindow ? <Text color={theme.colors.faint}> · {usage.maxWindow} max</Text> : null}
     </Text>
   );
 };
@@ -85,7 +89,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       {usage ? (
         <Box flexShrink={0} marginLeft={1}>
           {otherPendingSessions > 0 || summary ? <Text color={theme.colors.dim}>{SEPARATOR}</Text> : null}
-          <ContextUsage usage={usage} />
+          <ContextUsage usage={usage} compact={Boolean(summary)} />
         </Box>
       ) : null}
     </Box>
@@ -135,7 +139,7 @@ export const HintLine: React.FC<HintLineProps> = ({ label, notice, usage, flash 
           ))}
         </Text>
       </ClickTarget>
-      {usage ? <Box flexShrink={0} marginLeft={1}><ContextUsage usage={usage} /></Box> : null}
+      {usage ? <Box flexShrink={0} marginLeft={1}><ContextUsage usage={usage} compact /></Box> : null}
     </Box>
   );
 };
