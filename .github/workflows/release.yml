@@ -32,6 +32,11 @@ on:
         required: false
         default: ''
         type: string
+      self_hosted_darwin_arm64:
+        description: 'Route macOS ARM64 jobs to an isolated, temporary release runner'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -40,10 +45,12 @@ jobs:
   ci:
     name: Full CI
     uses: ./.github/workflows/ci.yml
+    with:
+      self_hosted_darwin_arm64: ${{ github.event_name == 'workflow_dispatch' && inputs.self_hosted_darwin_arm64 }}
 
   build:
     name: build (${{ matrix.target }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.target == 'darwin-arm64' && github.event_name == 'workflow_dispatch' && inputs.self_hosted_darwin_arm64 && 'kodax-release-darwin-arm64' || matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false

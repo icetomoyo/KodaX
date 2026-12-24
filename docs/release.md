@@ -85,6 +85,11 @@ on one commit.
   tokens or bypass-2FA GATs.
 - If a job fails, re-run failed jobs on the same run; the publish job runs
   when they pass. A source or workflow fix needs a new commit and dispatch.
+- If GitHub cannot allocate hosted macOS ARM64 capacity, an authorized isolated
+  ARM64 macOS VM can run the two native jobs. Register ephemeral workers with
+  `--no-default-labels --labels kodax-release-darwin-arm64` and dispatch with
+  `self_hosted_darwin_arm64=true`. The GitHub Release and npm jobs run on
+  hosted Ubuntu. Stop the VM and remove any remaining registration when done.
 - Dispatch without `release_tag` for a candidate-only run. Pushing a `v*` tag
   still publishes as before.
 - The portable and system Windows source tiers each run as two vitest file

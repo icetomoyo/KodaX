@@ -23,6 +23,7 @@ interface WorkflowJob {
   readonly 'timeout-minutes'?: number;
   readonly name?: string;
   readonly 'runs-on'?: string;
+  readonly with?: Readonly<Record<string, unknown>>;
   readonly strategy?: {
     readonly matrix?: {
       readonly include?: readonly Readonly<Record<string, unknown>>[];
@@ -530,6 +531,28 @@ describe('GitHub release workflow', () => {
       env: { KODAX_REAL_POSIX_SANDBOX: '1' },
       run: expect.stringContaining('feature-295-posix-shell-policy.test.ts'),
     });
+  });
+
+  it('routes only macOS ARM64 checks to the temporary runner on explicit release dispatch', () => {
+    const release = parse(readFileSync(resolve('.github/workflows/release.yml'), 'utf8')) as ReleaseWorkflow;
+    const ci = parse(readFileSync(resolve('.github/workflows/ci.yml'), 'utf8')) as ReleaseWorkflow;
+    const optIn = "github.event_name == 'workflow_dispatch' && inputs.self_hosted_darwin_arm64";
+
+    expect(release.on?.workflow_dispatch).toMatchObject({
+      inputs: { self_hosted_darwin_arm64: { type: 'boolean', default: false } },
+    });
+    expect(ci.on?.workflow_call).toMatchObject({
+      inputs: { self_hosted_darwin_arm64: { type: 'boolean', default: false } },
+    });
+    expect(release.jobs?.ci?.with?.self_hosted_darwin_arm64).toBe(`\${{ ${optIn} }}`);
+    expect(release.jobs?.build?.['runs-on']).toBe(
+      `\${{ matrix.target == 'darwin-arm64' && ${optIn} && 'kodax-release-darwin-arm64' || matrix.runner }}`,
+    );
+    expect(ci.jobs?.['trusted-text-native-platforms']?.['runs-on']).toBe(
+      "${{ matrix.target == 'darwin-arm64' && inputs.self_hosted_darwin_arm64 && 'kodax-release-darwin-arm64' || matrix.runner }}",
+    );
+    expect(release.jobs?.release?.['runs-on']).toBe('ubuntu-latest');
+    expect(release.jobs?.['publish-npm']?.['runs-on']).toBe('ubuntu-latest');
   });
 
   it('uses native Linux ARM64 and both macOS architectures in CI', () => {

@@ -15,6 +15,10 @@ name: CI
 # surface at tag/release time. Do not add push or pull_request.
 on:
   workflow_call:
+    inputs:
+      self_hosted_darwin_arm64:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 # Cancel superseded runs on the same ref to save CI minutes.
@@ -510,7 +514,7 @@ jobs:
 
   trusted-text-native-platforms:
     name: trusted text and POSIX sandbox (${{ matrix.target }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.target == 'darwin-arm64' && inputs.self_hosted_darwin_arm64 && 'kodax-release-darwin-arm64' || matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
