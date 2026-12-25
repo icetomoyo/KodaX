@@ -12,7 +12,7 @@ import type { HostCloseReason } from '../host-protocol/close.js';
 import type { HostIncident } from '../host-protocol/codec.js';
 import {
   HOST_TOOL_IMAGE_TYPES, HostProtocolError, hostRpcNotification, MAX_HOST_TOOL_IMAGE_BLOCKS, MAX_HOST_TOOL_IMAGE_BYTES, newHostIncident,
-  requireEphemeralMedia, requireHostToolBlocks, requireHostToolSerialScope,
+  requireEphemeralMedia, requireHostToolBlocks, requireHostToolSerialScope, requireProviderAttemptsBudget,
 } from '../host-protocol/codec.js';
 import { requireLeaseAnswer } from '../host-protocol/lease-answer.js';
 import type { HostLeaseCancel, HostLeaseRequest } from '../host-protocol/lease.js';
@@ -275,6 +275,9 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     return { session: await toSession(session, caller), phase: status.phase, runId: status.runId };
   },
   'session.create': async ({ requestId, project, projectRoot, policy, _meta, ...facts }, caller) => {
+    if (policy?.budget?.maxProviderAttempts !== undefined) {
+      requireProviderAttemptsBudget(caller.revision);
+    }
     const projectPath = await namedProject(caller, project, projectRoot) ?? await defaultProject(caller);
     // Nobody is assumed to be watching a Session a backend creates, so its Runs do not wait for a person unless it says so.
     const wanted = caller.service ? { interactions: 'reject', ...policy } : policy;
@@ -288,6 +291,9 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     engine('session.mcpServers.update', ({ runtime }) => runtime.sessions.updateMcpServers(sessionId, mcpServers)),
   'session.policy.get': async ({ sessionId }, caller) => ({ policy: toPolicy((await loadSession(caller, sessionId)).policy) }),
   'session.policy.update': async ({ sessionId, policy, ifPrompt }, caller) => {
+    if (policy.budget?.maxProviderAttempts !== undefined) {
+      requireProviderAttemptsBudget(caller.revision);
+    }
     const wanted = caller.service && ifPrompt === undefined ? { interactions: 'reject', ...policy } : policy;
     const session = await caller.engine('session.policy.update', async ({ runtime }, { reverseBridge, leaseHolder }) => {
       await admittedSide(runtime, sessionId);
@@ -783,6 +789,9 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     const hasPromptEphemeralImages = prompt?.ephemeral?.some((entry) => (entry.images?.length ?? 0) > 0) === true;
     if (hasPromptEphemeralImages) {
       requireEphemeralMedia(caller.revision);
+    }
+    if (budget?.maxProviderAttempts !== undefined) {
+      requireProviderAttemptsBudget(caller.revision);
     }
     if (skill !== undefined && delivery !== undefined && delivery !== 'immediate') {
       throw new HostProtocolError('invalid_params', 'Skill submissions only support immediate delivery.', {

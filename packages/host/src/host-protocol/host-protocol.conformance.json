@@ -1,6 +1,6 @@
 {
   "protocol": "kodax/2",
-  "revision": 12,
+  "revision": 13,
   "codec": [
     {
       "name": "string id",
@@ -646,6 +646,33 @@
       "revision": 11,
       "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"eph_img_rev11","sessionId":"session1","text":"What is on screen?","prompt":{"ephemeral":[{"key":"screen","images":[{"blobId":"be_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}}},
       "expected": "ephemeral_media_unsupported"
+    },
+    {
+      "name": "input.submit budget.maxProviderAttempts accepted on rev 13",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"budget_attempts_1","sessionId":"session1","text":"Check status","budget":{"maxProviderAttempts":2}}},
+      "expected": "accept"
+    },
+    {
+      "name": "input.submit budget.maxProviderAttempts rejects 0",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"budget_attempts_bad","sessionId":"session1","text":"Check status","budget":{"maxProviderAttempts":0}}},
+      "expected": "reject"
+    },
+    {
+      "name": "rev 12 rejects input.submit budget.maxProviderAttempts",
+      "revision": 12,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"budget_attempts_rev12","sessionId":"session1","text":"Check status","budget":{"maxProviderAttempts":1}}},
+      "expected": "provider_attempts_budget_unsupported"
+    },
+    {
+      "name": "rev 12 rejects session.create policy.budget.maxProviderAttempts",
+      "revision": 12,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"session.create","params":{"requestId":"sess_budget_rev12","policy":{"budget":{"maxProviderAttempts":1}}}},
+      "expected": "provider_attempts_budget_unsupported"
+    },
+    {
+      "name": "view.patch activity.providerRetry accepted on rev 13",
+      "frame": {"jsonrpc":"2.0","method":"view.patch","params":{"subscriptionId":"sub1","epoch":"e1","seq":2,"ops":[{"op":"set","key":"activity","value":{"runId":"run1","state":"waiting_model","retryAt":1700000001000,"providerRetry":{"attempt":1,"maxAttempts":3,"delayMs":1000,"errorClass":"rate_limit","httpStatus":429,"retryAfterMs":1000}}}]}},
+      "expected": "accept"
     }
   ]
 }

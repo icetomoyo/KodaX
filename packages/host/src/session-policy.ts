@@ -25,7 +25,7 @@ import { createExecutionToolPolicy, intersectExecutionToolCeilings } from './exe
 import type { RuntimeKodaXOptions } from './embedded-runtime.js';
 
 const PROFILE_FIELDS = ['surface', 'id', 'version', 'name', 'instructions'] as const;
-const BUDGET_NUMBER_FIELDS = ['maxIter', 'maxDurationMs', 'maxTokens'] as const;
+const BUDGET_NUMBER_FIELDS = ['maxIter', 'maxProviderAttempts', 'maxDurationMs', 'maxTokens'] as const;
 const BUDGET_FIELDS = [...BUDGET_NUMBER_FIELDS, 'wrapUpOnLastIter'] as const;
 const LEASE_FIELDS = ['credential', 'hostTools', 'holder'] as const;
 const SKILL_EXECUTION_FIELDS = ['dynamicContext', 'hooks'] as const;
@@ -89,6 +89,7 @@ function parseBudget(value: unknown, what?: string): NonNullable<ClientSessionPo
   assertKnownFields(value, BUDGET_FIELDS, 'budget.', what);
   const budget: {
     maxIter?: number;
+    maxProviderAttempts?: number;
     maxDurationMs?: number;
     maxTokens?: number;
     wrapUpOnLastIter?: boolean;
@@ -393,6 +394,7 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
   const allowPrivateNetwork = narrowFlag(options.context?.allowPrivateNetwork, policy.allowPrivateNetwork);
   const maxBashTimeoutSeconds = lower(policy.maxBashTimeoutSeconds, options.context?.maxBashTimeoutSeconds);
   const maxIter = lower(policy.budget?.maxIter, options.maxIter);
+  const maxProviderAttempts = lower(policy.budget?.maxProviderAttempts, options.maxProviderAttempts);
   const maxDurationMs = lower(policy.budget?.maxDurationMs, options.maxDurationMs);
   const maxTokens = lower(policy.budget?.maxTokens, options.maxTokens);
   const wrapUpOnLastIter = requireFlag(options.wrapUpOnLastIter, policy.budget?.wrapUpOnLastIter);
@@ -403,6 +405,7 @@ export function applySessionPolicy(options: RuntimeKodaXOptions, policy: ClientS
     ...options,
     ...(keepsWorkMode ? { workMode: resolveWorkMode(options), toolMode: resolveToolMode(options) } : {}),
     ...(maxIter === undefined ? {} : { maxIter }),
+    ...(maxProviderAttempts === undefined ? {} : { maxProviderAttempts }),
     ...(maxDurationMs === undefined ? {} : { maxDurationMs }),
     ...(maxTokens === undefined ? {} : { maxTokens }),
     ...(wrapUpOnLastIter === undefined ? {} : { wrapUpOnLastIter }),

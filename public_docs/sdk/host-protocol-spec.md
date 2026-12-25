@@ -1,6 +1,6 @@
 # Implementing a KodaX Host protocol v2 client
 
-These rules apply to `kodax/2` revision 12. For integration choices see the
+These rules apply to `kodax/2` revision 13. For integration choices see the
 [SDK overview](overview.md). For a TypeScript implementation see the
 [Host client guide](host-client.md). The generated
 [method reference](host-protocol-reference.md) lists the request and reply fields.
@@ -13,8 +13,8 @@ Verify each download with its `.sha256` file or the release `SHA256SUMS`.
 
 | npm export | Release asset |
 |---|---|
-| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev12.contract.json` |
-| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev12.conformance.json` |
+| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev13.contract.json` |
+| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev13.conformance.json` |
 
 Read the contract as a directory of JSON Schema 2020-12 fragments.
 `contractFormat` versions this directory independently of the wire revision.
@@ -401,30 +401,75 @@ rejects `prompt.ephemeral` first with `ephemeral_context_unsupported` (0 Runs).
   retrying the same `requestId` with the same intent still returns the existing
   receipt, reusing `requestId` with a swapped image still returns `conflict`
   (`request_id_reused`), and `input.get` does not touch blob storage.
-- **Wire projection, caching & provider isolation**: when a Run carries
-  ephemeral images, ephemeral entries are projected wire-only onto the **Run's
-  opening user turn** (strictly before later tool calls and tool results,
-  preserving chronological order without mutating canonical history), reusing
-  per-Run image preparation caching. On Anthropic, iteration 1 pins the cache
-  breakpoint before the opening turn (`runStart - 1`) to avoid cache-write
-  surcharges on single-turn Runs, advancing normally on tool iterations 2+.
-  Requests carrying `prompt.ephemeral` omit `nativeHistory` capture on
-  Anthropic native-history models and bypass `previous_response_id`
-  continuation on OpenAI Responses cached WebSockets without affecting normal
-  non-ephemeral turns.
-- **Capability rejection & safe downgrade (`ephemeral_media_unsupported`)**:
+- **Wire projection, anchor loss, caching & provider isolation**: image-bearing
+  `prompt.ephemeral` entries (each image paired with its own entry `text`
+  caption) are projected wire-only onto the **Run's opening user turn**
+  (strictly before later tool calls and tool results, preserving chronological
+  order without mutating canonical history), while independent text-only
+  entries stay on the `ephemeralSuffix` channel. If mid-Run history compaction
+  removes the Run's opening user turn, those turn-start images and their paired
+  captions are dropped (never re-projected onto synthetic checkpoints or later
+  steers), while independent text-only entries continue on `ephemeralSuffix`.
+  On Anthropic, iteration 1 pins the cache breakpoint before the opening turn
+  (`runStart - 1`, or `'none'` at index `0`) to avoid cache-write surcharges on
+  single-turn Runs, advancing normally on tool iterations 2+. Requests carrying
+  `prompt.ephemeral` omit `nativeHistory` capture on Anthropic native-history
+  models and bypass `previous_response_id` continuation on OpenAI Responses
+  cached WebSockets without affecting normal non-ephemeral turns.
+- **Capability rejection & safe downgrade (`ephemeral_media_unsupported` /
+  `ephemeral_context_unsupported`)**:
   - `input.submit` synchronously validates ephemeral media support against the
     Session's effective `(provider, model)` **before** starting any Run or
-    writing history. Unsupported routes (e.g. text-only models or ACP CLI
-    bridges) fail with `kodaxCode: 'invalid_state'`,
-    `reason: 'ephemeral_media_unsupported'`, `retryable: false` — guaranteeing
-    **0 Runs started, 0 history written, and an unconsumed `requestId`** so
-    clients can safely downgrade and resubmit under a new `requestId`.
+    writing history; when the request also carries standalone text-only
+    `prompt.ephemeral` entries, it synchronously validates native
+    `ephemeralSuffix` support as well. Unsupported routes fail with
+    `kodaxCode: 'invalid_state'`, `reason: 'ephemeral_media_unsupported'` (or
+    `'ephemeral_context_unsupported'`), `retryable: false` — guaranteeing **0
+    Runs started, 0 history written, and an unconsumed `requestId`** so clients
+    can safely downgrade and resubmit under a new `requestId`. (Pure text-only
+    `prompt.ephemeral` requests keep revision 10 execution-time fail-fast
+    compatibility.)
   - If a Session switches to an unsupported route while an `after_turn` input
     is queued, drain-time admission fails with
-    `input.admissionError = { code: 'ephemeral_media_unsupported', message }`
+    `input.admissionError = { code: 'ephemeral_media_unsupported' | 'ephemeral_context_unsupported', message }`
     (still 0 Runs / 0 history written; withdrawable for degraded resubmission).
   - If an already-started Run falls back or switches mid-Run to an unsupported
     route, the Run fails fast with `outcome.status = 'failed'` and
-    `failure.code = 'ephemeral_media_unsupported'`; because the user message is
-    already in history, clients must not blindly resubmit it as a new input.
+    `failure.code = 'ephemeral_media_unsupported'` (or
+    `'ephemeral_context_unsupported'`); because the user message is already in
+    history, clients must not blindly resubmit it as a new input.
+
+## Provider attempt budgets and retry observability (revision 13)
+
+Before sending `budget.maxProviderAttempts` on `session.create`,
+`session.policy.update`, or `input.submit`, check
+`handshake.protocol === 'kodax/2'` and `handshake.revision >= 13`. Genuine
+legacy Hosts built for revision 12 or earlier reject the unknown budget field
+via strict schema validation (`invalid_params`, 0 Runs). Revision 13+ Hosts
+negotiated down to revision 12 or earlier reject it with `invalid_params` and
+`data.reason: 'provider_attempts_budget_unsupported'` (0 Runs).
+
+- **Per-generation physical attempt ceiling (`budget.maxProviderAttempts`)**:
+  positive integer (`>= 1`) capping the total physical model-generation
+  requests issued for one logical model turn (including the initial request,
+  error retries, non-streaming fallbacks, empty-completion retries, L1
+  `max_tokens` escalations, L5 continuations, text-recovery diagnosis, and
+  context-overflow recovery re-entries). A normal tool turn resets the counter
+  for the next generation. Auxiliary calls outside the primary model sampling
+  loop (compaction summarization when budget permits compaction, post-Run
+  `next_step_suggestion`, background `memory_reflect`, and first-input title
+  generation) are not counted against `maxProviderAttempts`. On
+  `transport: 'auto'` OpenAI Responses WebSockets, a pre-dispatch WebSocket
+  handshake failure may fall back to the single HTTP generation request; once a
+  generation request has been dispatched, implicit resends are forbidden under
+  the budget. Where both `SessionPolicy.budget.maxProviderAttempts` and
+  `input.submit.budget.maxProviderAttempts` are set, the lower value holds;
+  omitting the field keeps existing retry and recovery defaults unchanged.
+- **Structured retry progress (`activity.providerRetry`)**: additive optional
+  object on `View.activity` (`{ attempt, maxAttempts, delayMs, errorClass,
+  httpStatus?, retryAfterMs? }`), populated together with `activity.retryAt`
+  only when a provider retry is actively scheduled (never emitted once the
+  retry policy or `maxProviderAttempts` has exhausted). Always satisfies
+  `1 <= attempt < maxAttempts` and is cleared alongside `retryAt` when the next
+  request segment begins, output/tool streaming starts, tools execute, or the
+  Run settles.

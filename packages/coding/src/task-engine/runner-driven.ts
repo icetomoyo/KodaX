@@ -141,6 +141,7 @@ import {
   resolveManagedWireTools,
 } from './_internal/managed-task/llm-adapter.js';
 import { clearLastSessionModelRequest } from '../agent-runtime/prompt-cache-warmer.js';
+import { createPhysicalAttemptBudget } from '../agent-runtime/provider-retry-policy.js';
 import {
   buildManagedTaskCompactionHook,
   resolveManagedTaskContextCapacity,
@@ -1826,6 +1827,7 @@ async function runManagedTaskViaRunnerInner(
   };
   const userInputDegradationCache = createUserInputDegradationCache();
   const rollingVideoRetentionState = createRollingVideoRetentionState();
+  const physicalAttemptBudget = createPhysicalAttemptBudget(options.maxProviderAttempts);
   const llm = buildRunnerLlmAdapter(
     options,
     adapterOverride,
@@ -1862,6 +1864,7 @@ async function runManagedTaskViaRunnerInner(
       isCircuitBreakerWrapUpTurn: () => wrapUpTurnRef.current?.kind === 'tool_wrap_up',
     },
     rollingVideoRetentionState,
+    physicalAttemptBudget,
   );
 
   // FEATURE_143 (v0.7.36) — `plan.promptOverlay` (routing-notes block:
@@ -2130,7 +2133,7 @@ async function runManagedTaskViaRunnerInner(
   });
   liveTurnController.markInitialInputDurable();
   const wireCompactionTools = resolveManagedWireTools(entryAgent, options);
-  const compactionHook = await buildManagedTaskCompactionHook(options, {
+  const baseCompactionHook = await buildManagedTaskCompactionHook(options, {
     executionContext: baseCtx,
     sessionId: resolvedSessionId,
     resolvedContextCapacity,
@@ -2178,6 +2181,14 @@ async function runManagedTaskViaRunnerInner(
       if (resolvedSessionId) clearLastSessionModelRequest(resolvedSessionId);
     },
   });
+  const compactionHook: typeof baseCompactionHook = baseCompactionHook
+    ? async (messages, overflowError) => {
+        if (overflowError !== undefined && physicalAttemptBudget.exhausted()) {
+          throw overflowError;
+        }
+        return baseCompactionHook(messages, overflowError);
+      }
+    : undefined;
   const toolResultBatchOptions = {
     ctx: baseCtx,
     contextWindow: resolvedContextCapacity.contextWindow,

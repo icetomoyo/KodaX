@@ -32,6 +32,7 @@ import {
   parseBareInlineSlashReferences,
   parseInlineSkillReferences,
   pinVerifiedSkillInvocation,
+  renderEphemeralContextSuffix,
   resolveProviderModelDescriptors,
   resolveSkillModelOverride,
 } from '@kodax-ai/coding';
@@ -465,6 +466,20 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
         { code: 'ephemeral_media_unsupported' as const },
       );
     }
+    // Mixed media + standalone text-only ephemeral entries also require native ephemeralSuffix
+    // so independent text references stay on the suffix channel instead of silently lowering into messages.
+    if (renderEphemeralContextSuffix(input.runOptions?.prompt) !== undefined) {
+      const supportsSuffix = typeof provider.supportsEphemeralSuffix === 'function'
+        && provider.supportsEphemeralSuffix();
+      if (!supportsSuffix) {
+        throw Object.assign(
+          new Error(
+            `Provider "${providerName}" does not support native ephemeralSuffix required by standalone text entries in prompt.ephemeral.`,
+          ),
+          { code: 'ephemeral_context_unsupported' as const },
+        );
+      }
+    }
   };
 
   const blockQueuedInput = (sessionId: string, inputId: string, error: unknown): boolean => {
@@ -472,7 +487,8 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
       : error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
     if (code !== 'execution_binding_unavailable' && code !== 'execution_binding_rejected'
       && code !== 'execution_binding_changed' && code !== 'default_skill_unavailable'
-      && code !== 'execution_mode_mismatch' && code !== 'ephemeral_media_unsupported') return false;
+      && code !== 'execution_mode_mismatch' && code !== 'ephemeral_context_unsupported'
+      && code !== 'ephemeral_media_unsupported') return false;
     productQueue.block(sessionId, inputId, { code, message: error instanceof Error ? error.message : 'Execution binding is unavailable.' });
     return true;
   };

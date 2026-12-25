@@ -2855,6 +2855,11 @@
                   "minimum": 1,
                   "maximum": 9007199254740991
                 },
+                "maxProviderAttempts": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
                 "maxDurationMs": {
                   "type": "integer",
                   "minimum": 1,
@@ -3634,6 +3639,11 @@
                   "minimum": 1,
                   "maximum": 9007199254740991
                 },
+                "maxProviderAttempts": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
                 "maxDurationMs": {
                   "type": "integer",
                   "minimum": 1,
@@ -4044,6 +4054,11 @@
               "type": "object",
               "properties": {
                 "maxIter": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "maxProviderAttempts": {
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 9007199254740991
@@ -4497,6 +4512,11 @@
               "type": "object",
               "properties": {
                 "maxIter": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "maxProviderAttempts": {
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 9007199254740991
@@ -11029,6 +11049,42 @@
                     "retryAt": {
                       "type": "number"
                     },
+                    "providerRetry": {
+                      "type": "object",
+                      "properties": {
+                        "attempt": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "maxAttempts": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "delayMs": {
+                          "type": "number"
+                        },
+                        "errorClass": {
+                          "type": "string"
+                        },
+                        "httpStatus": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "retryAfterMs": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "attempt",
+                        "maxAttempts",
+                        "delayMs",
+                        "errorClass"
+                      ],
+                      "additionalProperties": false
+                    },
                     "toolNames": {
                       "type": "array",
                       "items": {
@@ -13776,6 +13832,42 @@
                     "retryAt": {
                       "type": "number"
                     },
+                    "providerRetry": {
+                      "type": "object",
+                      "properties": {
+                        "attempt": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "maxAttempts": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "delayMs": {
+                          "type": "number"
+                        },
+                        "errorClass": {
+                          "type": "string"
+                        },
+                        "httpStatus": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "retryAfterMs": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "attempt",
+                        "maxAttempts",
+                        "delayMs",
+                        "errorClass"
+                      ],
+                      "additionalProperties": false
+                    },
                     "toolNames": {
                       "type": "array",
                       "items": {
@@ -16460,6 +16552,11 @@
           "type": "object",
           "properties": {
             "maxIter": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "maxProviderAttempts": {
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991

@@ -172,6 +172,15 @@ const ContextBudget = z.object({
 const Activity = z.object({
   state: z.string().optional(),
   retryAt: z.number().optional(),
+  /** Active provider retry status; present only while a retry is actually scheduled (`1 <= attempt < maxAttempts`). */
+  providerRetry: z.object({
+    attempt: z.int(),
+    maxAttempts: z.int(),
+    delayMs: z.number(),
+    errorClass: z.string(),
+    httpStatus: z.int().optional(),
+    retryAfterMs: z.number().optional(),
+  }).optional(),
   toolNames: z.array(z.string()).optional(),
   parallelCount: z.number().optional(),
   startedAt: z.number().optional(),

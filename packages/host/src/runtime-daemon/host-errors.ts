@@ -119,6 +119,7 @@ const ENGINE_FAILURE_CODES: Readonly<Record<string, HostErrorCode>> = {
   skill_evidence_mismatch: 'resync_required',
   skill_revision_changed: 'resync_required',
   skill_registration_changed: 'resync_required',
+  ephemeral_context_unsupported: 'invalid_state',
   ephemeral_media_unsupported: 'invalid_state',
 };
 

@@ -31,6 +31,7 @@ import {
 import {
   buildRunEphemeralObservationBlocks,
   projectRunStartEphemeralBlocks,
+  renderEphemeralContextSuffix,
 } from '../../../prompts/prompt-spec.js';
 import { getRegistryManagedAgentContext } from '../../../tools/model-tool-definition.js';
 import { usesManagedToolView } from '../../../tools/managed-tool-contract.js';
@@ -110,7 +111,13 @@ import {
   bucketProviderPayloadSize,
   estimateProviderPayloadBytes,
 } from '../../../agent-runtime/provider-payload.js';
-import { describeTransientProviderRetry } from '../../../agent-runtime/provider-retry-policy.js';
+import {
+  applyPhysicalBudgetToRecoveryDecision,
+  createPhysicalAttemptBudget,
+  describeTransientProviderRetry,
+  extractProviderHttpStatus,
+  type PhysicalAttemptBudget,
+} from '../../../agent-runtime/provider-retry-policy.js';
 import { emitResilienceDebug } from '../../../agent-runtime/resilience-debug.js';
 import {
   ProviderRecoveryCoordinator,
@@ -581,6 +588,7 @@ export function buildRunnerLlmAdapter(
     readonly isCircuitBreakerWrapUpTurn?: () => boolean;
   },
   rollingVideoRetentionState?: RollingVideoRetentionState,
+  physicalAttemptBudget?: PhysicalAttemptBudget,
 ): (messages: readonly KodaXMessage[], agent: Agent) => Promise<RunnerLlmResult> {
   // FEATURE_072 parity: the REPL's token-count indicator reads
   // `onIterationEnd` to refresh after each worker LLM turn. The iteration
@@ -610,7 +618,9 @@ export function buildRunnerLlmAdapter(
   };
 
   const options = baseOptions;
+  const physicalBudget = physicalAttemptBudget ?? createPhysicalAttemptBudget(baseOptions.maxProviderAttempts);
   const runEphemeralBlocks = buildRunEphemeralObservationBlocks(baseOptions.context?.prompt);
+  const hasRunEphemeralText = renderEphemeralContextSuffix(baseOptions.context?.prompt) !== undefined;
   const hasRunEphemeralContext = (baseOptions.context?.prompt?.ephemeral?.length ?? 0) > 0;
   let runAnchorUserMessage: KodaXMessage | undefined;
   let runAnchorCaptured = false;
@@ -931,7 +941,8 @@ export function buildRunnerLlmAdapter(
           attachRunnerRecoveryTranscript(error, recoveryTranscript);
           throw error;
         }
-      } else if (!supportsNativeEphemeralSuffix && hasRunEphemeralContext) {
+      }
+      if (hasRunEphemeralText && !supportsNativeEphemeralSuffix) {
         const error = Object.assign(
           new Error(
             `Provider "${providerName}" does not support native ephemeralSuffix required by prompt.ephemeral.`,
@@ -943,19 +954,14 @@ export function buildRunnerLlmAdapter(
       }
       if (!runAnchorCaptured && runEphemeralBlocks !== undefined) {
         runAnchorCaptured = true;
-        const anchorInputId = options.session?.inputId;
-        if (anchorInputId !== undefined) {
+        if (options.session?.inputId === undefined) {
           runAnchorUserMessage = [...transcript].reverse().find(
             (message) => message.role === 'user'
-              && (message.inputId === anchorInputId || message.inputIds?.includes(anchorInputId) === true),
+              && !message._synthetic
+              && !(Array.isArray(message.content) && message.content.length > 0
+                && message.content.every((block) => block.type === 'tool_result')),
           );
         }
-        runAnchorUserMessage ??= [...transcript].reverse().find(
-          (message) => message.role === 'user'
-            && !message._synthetic
-            && !(Array.isArray(message.content) && message.content.length > 0
-              && message.content.every((block) => block.type === 'tool_result')),
-        );
       }
       const nativeEphemeralSuffix = supportsNativeEphemeralSuffix
         ? ephemeralSuffix
@@ -973,10 +979,13 @@ export function buildRunnerLlmAdapter(
           lastEphemeralAnchorIndex = -1;
           return base;
         }
-        const projected = projectRunStartEphemeralBlocks(base, runEphemeralBlocks, {
-          inputId: options.session?.inputId,
-          fallbackMessage: runAnchorUserMessage,
-        });
+        const anchor = options.session?.inputId !== undefined
+          ? { inputId: options.session.inputId }
+          : {
+              fallbackMessage: runAnchorUserMessage,
+              ...(runAnchorUserMessage?.turnId !== undefined ? { turnId: runAnchorUserMessage.turnId } : {}),
+            };
+        const projected = projectRunStartEphemeralBlocks(base, runEphemeralBlocks, anchor);
         lastEphemeralAnchorIndex = projected.anchorIndex;
         return projected.messages;
       };
@@ -984,7 +993,7 @@ export function buildRunnerLlmAdapter(
         wireMessages: KodaXMessage[],
         effectiveOptions: KodaXProviderStreamOptions,
         credentialSignal: AbortSignal | undefined,
-      ) => runEphemeralBlocks !== undefined
+      ) => runEphemeralBlocks !== undefined && lastEphemeralAnchorIndex >= 0
         // Never retain ephemeral media wire paths in sessionRequests / prompt-cache warming.
         ? provider.stream(wireMessages, [...wireTools], system, providerReasoning, effectiveOptions, credentialSignal)
         : streamKeepingCacheWarm(provider, wireMessages, [...wireTools], system, providerReasoning, effectiveOptions, credentialSignal);
@@ -1359,6 +1368,7 @@ export function buildRunnerLlmAdapter(
         try {
           emitContextBudgetSnapshot(providerMessages, requestMaxOutputTokens);
           let cacheDiagnostic = beginPromptCacheDiagnostic(providerMessages, attempt);
+          physicalBudget.consume();
           raw = await callbackTracker.run(() => raceManagedProviderStop(withProviderRequestCredential(
             provider,
             'primary',
@@ -1369,7 +1379,7 @@ export function buildRunnerLlmAdapter(
                 onRequestPrepared: projection => { cacheDiagnostic = emitNativePromptCacheDiagnosticRequest(options.events, cacheDiagnostic, projection); },
                 onReasoningEffortRejected: event => onReasoningEffortRejected(event, requestMeta.providerRequestId),
                 onReasoningResolved: event => options.events?.onReasoningResolved?.({ ...event, ...requestMeta }),
-                ...(textRecoveryRetry ? { singleAttempt: true } : {}), signal: credentialSignal },
+                ...(physicalBudget.bounded || textRecoveryRetry ? { singleAttempt: true } : {}), signal: credentialSignal },
               credentialSignal,
             ),
           ), options.abortSignal, () => retryTimeoutController.abort(new Error('Run stopped'))));
@@ -1387,6 +1397,7 @@ export function buildRunnerLlmAdapter(
             && !hasEscalatedForCurrentAdapterCall
             && !process.env.KODAX_MAX_OUTPUT_TOKENS
             && requestMaxOutputTokens < KODAX_ESCALATED_MAX_OUTPUT_TOKENS
+            && physicalBudget.canConsume()
           ) {
             throwIfManagedProviderAborted(options.abortSignal, recoveryTranscript);
             hasEscalatedForCurrentAdapterCall = true;
@@ -1441,13 +1452,17 @@ export function buildRunnerLlmAdapter(
             && !runBudgetControls?.isCircuitBreakerWrapUpTurn?.()
             && classifyStopReason(raw.stopReason) !== 'truncated'
             && emptyCompletionRetries < KODAX_MAX_EMPTY_COMPLETION_RETRIES
+            && physicalBudget.canConsume()
             && !options.abortSignal?.aborted
           ) {
             emptyCompletionRetries += 1;
+            const emptyMax = physicalBudget.bounded
+              ? Math.min(KODAX_MAX_EMPTY_COMPLETION_RETRIES, emptyCompletionRetries + physicalBudget.remaining() - 1)
+              : KODAX_MAX_EMPTY_COMPLETION_RETRIES;
             options.events?.onRetry?.(
-              `Provider returned an empty turn, retrying ${emptyCompletionRetries}/${KODAX_MAX_EMPTY_COMPLETION_RETRIES}`,
+              `Provider returned an empty turn, retrying ${emptyCompletionRetries}/${emptyMax}`,
               emptyCompletionRetries,
-              KODAX_MAX_EMPTY_COMPLETION_RETRIES,
+              emptyMax,
             );
             if (hardTimer) clearTimeout(hardTimer);
             if (idleTimer) clearTimeout(idleTimer);
@@ -1497,13 +1512,21 @@ export function buildRunnerLlmAdapter(
           const classified = classifyResilienceError(error, failureStage);
           telemetryClassify(error, classified);
           const decision = recoveryCoordinator.decideRecoveryAction(error, classified, attempt);
-          telemetryDecision(decision, attempt);
+          const budgetDecision = applyPhysicalBudgetToRecoveryDecision({
+            decision,
+            errorAttempt: attempt,
+            policyMaxRetries: resilienceCfg.maxRetries,
+            physicalBudget,
+          });
+          telemetryDecision(decision, budgetDecision.attempt);
 
+          const httpStatus = extractProviderHttpStatus(error);
           options.events?.onProviderRecovery?.({
+            ...(httpStatus !== undefined ? { httpStatus } : {}),
             stage: decision.failureStage,
             errorClass: decision.reasonCode,
-            attempt,
-            maxAttempts: resilienceCfg.maxRetries,
+            attempt: budgetDecision.attempt,
+            maxAttempts: budgetDecision.maxAttempts,
             delayMs: decision.delayMs,
             recoveryAction: decision.action,
             ladderStep: decision.ladderStep,
@@ -1511,24 +1534,25 @@ export function buildRunnerLlmAdapter(
             serverRetryAfterMs: decision.serverRetryAfterMs,
           });
           // Dedicated rate-limit event so REPL can render a distinct 429
-          // banner (separate from the generic retry UI).
-          if (decision.reasonCode === 'rate_limit' && options.events) {
+          // banner (separate from the generic retry UI). Skip when budget
+          // exhausted the retry so clients never render a countdown that will not fire.
+          if (decision.reasonCode === 'rate_limit' && decision.action !== 'manual_continue' && options.events) {
             emitProviderRateLimit(
               options.events,
-              attempt,
-              resilienceCfg.maxRetries,
+              budgetDecision.attempt,
+              budgetDecision.maxAttempts,
               decision.delayMs,
             );
           }
           if (!options.events?.onProviderRecovery && decision.action !== 'manual_continue') {
             options.events?.onRetry?.(
-              `${describeTransientProviderRetry(error)} · retry ${attempt}/${resilienceCfg.maxRetries} in ${Math.round(decision.delayMs / 1000)}s`,
-              attempt,
-              resilienceCfg.maxRetries,
+              `${describeTransientProviderRetry(error)} · retry ${budgetDecision.attempt}/${budgetDecision.maxAttempts} in ${Math.round(decision.delayMs / 1000)}s`,
+              budgetDecision.attempt,
+              budgetDecision.maxAttempts,
             );
           }
 
-          if (decision.shouldUseNonStreaming && typeof provider.complete === 'function') {
+          if (decision.shouldUseNonStreaming && physicalBudget.canConsume() && typeof provider.complete === 'function') {
             throwIfManagedProviderAborted(options.abortSignal, recoveryTranscript);
             const fallbackTimeoutController = new AbortController();
             const fallbackSignal = options.abortSignal
@@ -1569,6 +1593,7 @@ export function buildRunnerLlmAdapter(
                 attempt,
                 'complete',
               );
+              physicalBudget.consume();
               raw = await fallbackCallbackTracker.run(() => withProviderRequestCredential(
                 provider,
                 'fallback',
@@ -1595,6 +1620,7 @@ export function buildRunnerLlmAdapter(
                       ? { messageCacheBreakpoint: ephemeralMessageCacheBreakpoint() }
                       : {}),
                     ...(runBudgetControls?.isWrapUpTurn?.() ? { toolChoice: 'none' as const } : {}),
+                    ...(physicalBudget.bounded ? { singleAttempt: true } : {}),
                     onTextDelta: (text: string) => {
                       boundaryTracker.markTextDelta(text);
                       const outText = outputTextFilter.push(text);
@@ -1626,6 +1652,10 @@ export function buildRunnerLlmAdapter(
                 error,
                 recoveryTranscript,
               );
+              if (physicalBudget.exhausted()) {
+                decision.action = 'manual_continue';
+                decision.delayMs = 0;
+              }
             } finally {
               clearTimeout(fallbackHardTimer);
             }
@@ -1637,7 +1667,7 @@ export function buildRunnerLlmAdapter(
           // `thinkingSanitizationUsed` latch inside the coordinator, so
           // it can fire at most once per request chain regardless of how
           // many normal retries already happened. v0.7.28.
-          if (decision.action === 'sanitize_thinking_and_retry') {
+          if (decision.action === 'sanitize_thinking_and_retry' && physicalBudget.canConsume()) {
             const recovery = recoveryCoordinator.executeRecovery(providerMessages, decision);
             telemetryRecovery(decision.action, recovery);
             providerMessages = recovery.messages;
@@ -1657,20 +1687,26 @@ export function buildRunnerLlmAdapter(
             continue;
           }
 
-          if (decision.action === 'manual_continue' || attempt >= resilienceCfg.maxRetries) {
+          if (decision.action === 'manual_continue' || attempt >= resilienceCfg.maxRetries || physicalBudget.exhausted()) {
             if (hardTimer) clearTimeout(hardTimer);
             if (idleTimer) clearTimeout(idleTimer);
-            const recovered = await tryTextRecovery({ state: textRecovery, error, messages: wireProviderMessages,
-              provider, system, model: activeModel, reasoning: providerReasoning, maxOutputTokens: requestMaxOutputTokens,
-              attempt, maxAttempts: resilienceCfg.maxRetries, timeoutMs: API_HARD_TIMEOUT_MS, signal: options.abortSignal,
-              hasPendingInputs: hasPendingRecoveryInput ?? options.events?.hasPendingInputs,
-              onStart: () => options.events?.onProviderRecovery?.({ stage: decision.failureStage, errorClass: decision.reasonCode,
-                attempt, maxAttempts: resilienceCfg.maxRetries, delayMs: 0, recoveryAction: 'text_diagnosis', ladderStep: 4, fallbackUsed: false }),
-              onUsage: recordRequestUsage,
-            });
+            const textUsedBefore = textRecovery.used;
+            // Text diagnosis calls the model to bisect rejected content and then retries once;
+            // skip when physical attempts are exhausted (or when a bounded budget lacks room).
+            const recovered = physicalBudget.canConsume()
+              && (!physicalBudget.bounded || physicalBudget.remaining() >= 2)
+              && await tryTextRecovery({ state: textRecovery, error, messages: wireProviderMessages,
+                provider, system, model: activeModel, reasoning: providerReasoning, maxOutputTokens: requestMaxOutputTokens,
+                attempt, maxAttempts: resilienceCfg.maxRetries, timeoutMs: API_HARD_TIMEOUT_MS, signal: options.abortSignal,
+                hasPendingInputs: hasPendingRecoveryInput ?? options.events?.hasPendingInputs,
+                onStart: () => options.events?.onProviderRecovery?.({ stage: decision.failureStage, errorClass: decision.reasonCode,
+                  attempt: budgetDecision.attempt, maxAttempts: budgetDecision.maxAttempts, delayMs: 0, recoveryAction: 'text_diagnosis', ladderStep: 4, fallbackUsed: false }),
+                onUsage: recordRequestUsage,
+              });
+            if (!textUsedBefore && textRecovery.used) physicalBudget.consume();
             // An image step needs no model call and changes each image once, so it keeps this retry slot
             // and the diagnostic stays available. The diagnostic itself consumes one more slot.
-            if (recovered) { attempt += textRecovery.used ? 1 : -1; textRecoveryRetry = textRecovery.used; nextRequestMode = 'replace'; continue; }
+            if (recovered && physicalBudget.canConsume()) { attempt += textRecovery.used ? 1 : -1; textRecoveryRetry = textRecovery.used; nextRequestMode = 'replace'; continue; }
             // Preserve the Runner transcript on the thrown error so the
             // outer wrapper's session-snapshot save can persist real history
             // instead of `[]`. Non-enumerable so JSON-serializing telemetry
@@ -1713,6 +1749,7 @@ export function buildRunnerLlmAdapter(
         && (raw.toolBlocks?.length ?? 0) === 0
         && (accumulatedText.trim().length > 0 || accumulatedThinking.length > 0)
         && l5Retries < KODAX_MAX_MAXTOKENS_RETRIES
+        && physicalBudget.canConsume()
         && !runBudgetControls?.isTokenBudgetExhausted?.()
         && !runBudgetControls?.isWrapUpTurn?.()
       ) {
@@ -1768,6 +1805,7 @@ export function buildRunnerLlmAdapter(
           attempt + l5Retries,
         );
         try {
+          physicalBudget.consume();
           raw = await contCallbackTracker.run(() => raceManagedProviderStop(withProviderRequestCredential(
             provider,
             'primary',
@@ -1776,6 +1814,7 @@ export function buildRunnerLlmAdapter(
               wireContinuationMessages,
               {
                 ...reasoningCache,
+                ...(physicalBudget.bounded ? { singleAttempt: true } : {}),
                 onRequestPrepared: projection => { cacheDiagnostic = emitNativePromptCacheDiagnosticRequest(options.events, cacheDiagnostic, projection); },
                 promptCacheKey,
                 onReasoningEffortRejected: event => onReasoningEffortRejected(event, continuationMeta.providerRequestId),
@@ -1857,7 +1896,7 @@ export function buildRunnerLlmAdapter(
         attachRunnerRecoveryTranscript(error, recoveryTranscript);
         throw error;
       }
-      if (l5Retries === KODAX_MAX_MAXTOKENS_RETRIES && truncated
+      if ((l5Retries === KODAX_MAX_MAXTOKENS_RETRIES || physicalBudget.exhausted()) && truncated
         && !raw.toolBlocks?.length && !runBudgetControls?.isTokenBudgetExhausted?.()) {
         notifyOutputLimit(options.events, l5Retries, true);
       }
@@ -2008,6 +2047,7 @@ export function buildRunnerLlmAdapter(
         };
       }
     }
+    physicalBudget.reset();
     return runnerResult;
     } finally {
       // Preserve an unfinished ordinary suffix when this generation exits.

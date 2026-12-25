@@ -210,9 +210,11 @@ import { BoundaryTrackerSession } from './boundary-tracker-session.js';
 import { withDurableCompactionPersistence } from './durable-compaction.js';
 import {
   buildResilienceSession,
+  createPhysicalAttemptBudget,
   translateAbortError,
   runRecoveryPipeline,
 } from './provider-retry-policy.js';
+import { KODAX_MAX_MAXTOKENS_RETRIES } from '../constants.js';
 import { executeNonStreamingFallback } from './non-streaming-fallback.js';
 import { guardEmptyAssistantContent } from './assistant-message-builder.js';
 import { checkAndRetryIncompleteTools } from './incomplete-tool-retry.js';
@@ -1281,8 +1283,10 @@ async function runSubstrateInContext(
     };
 
     await consumeSideMessages();
+    const physicalBudget = createPhysicalAttemptBudget(options.maxProviderAttempts);
     let hadPriorToolTurn = false;
     for (let iter = 0; iter < iterationLimit; iter++) {
+    if (turnState.maxTokensRetryCount === 0) physicalBudget.reset();
     if (runTokenBudget?.isExhausted()) {
       return await finalizeTokenLimitResult();
     }
@@ -1858,6 +1862,7 @@ async function runSubstrateInContext(
           });
           reportDescendantCallUsage = captureDescendantUsage();
           const requestWireMessages = appendSyntheticMemorySuffix(wireMessages);
+          physicalBudget.consume();
           result = await callbackTracker.run(() => withProviderRequestCredential(
             streamProvider,
             'primary',
@@ -1872,7 +1877,7 @@ async function runSubstrateInContext(
                 ...streamCallbacks,
                 ...reasoningCache,
                 onRequestPrepared: projection => { cacheDiagnostic = emitNativePromptCacheDiagnosticRequest(events, cacheDiagnostic, projection); },
-                ...(textRecoveryRetry ? { singleAttempt: true } : {}),
+                ...(physicalBudget.bounded || textRecoveryRetry ? { singleAttempt: true } : {}),
                 promptCacheKey,
                 onRetryAfter: wrappedRetryAfter,
                 modelOverride: turnState.currentModelOverride,
@@ -1904,7 +1909,7 @@ async function runSubstrateInContext(
               startedAt: boundarySession.snapshot().startedAt });
             throw error;
           }
-          if (error instanceof KodaXContextOverflowError && capacityRecoveryAttempts < 4 && !options.abortSignal?.aborted) {
+          if (error instanceof KodaXContextOverflowError && physicalBudget.canConsume() && capacityRecoveryAttempts < 4 && !options.abortSignal?.aborted) {
             capacityRecoveryAttempts += 1;
             error.requestInputReliefTokens = Math.max(0, estimateTokens(providerMessages) - estimateTokens(wireMessages));
             const rejected = createOverflowContextTokenSnapshot(providerMessages, error, contextWindow, contextTokenSnapshot);
@@ -1943,9 +1948,10 @@ async function runSubstrateInContext(
             events,
             resilienceCfg,
             recoveryCoordinator,
+            physicalBudget,
           });
 
-          if (decision.shouldUseNonStreaming) {
+          if (decision.shouldUseNonStreaming && physicalBudget.canConsume()) {
             const fallbackBytes = estimateProviderPayloadBytes(wireMessages, effectiveSystemPrompt);
             emitResilienceDebug('[resilience:fallback]', {
               provider: turnState.currentProviderName,
@@ -1983,6 +1989,7 @@ async function runSubstrateInContext(
             });
             reportDescendantCallUsage = captureDescendantUsage();
             const fallbackWireMessages = appendSyntheticMemorySuffix(wireMessages);
+            physicalBudget.consume();
             const fallbackOutcome = await executeNonStreamingFallback({
               events,
               streamProvider,
@@ -1996,6 +2003,7 @@ async function runSubstrateInContext(
               maxOutputTokensOverride: requestMaxOutputTokens,
               ephemeralSuffix: nativeEphemeralSuffix,
               ...(isWrapUpTurn ? { toolChoice: 'none' as const } : {}),
+              ...(physicalBudget.bounded ? { singleAttempt: true } : {}),
               hardTimeoutMs: API_HARD_TIMEOUT_MS,
               boundarySession,
               emitActiveExtensionEvent,
@@ -2034,6 +2042,10 @@ async function runSubstrateInContext(
             // will need a second runRecoveryPipeline pass — flagged in
             // P3.2 holistic review (deferred to integration testing).
             error = fallbackOutcome.error;
+            if (physicalBudget.exhausted()) {
+              decision.action = 'manual_continue';
+              decision.delayMs = 0;
+            }
           }
 
           // sanitize_thinking_and_retry is a single-shot history-mutation
@@ -2049,7 +2061,7 @@ async function runSubstrateInContext(
           // same provider stack and therefore see the same thinking-mode
           // errors. Per CLAUDE.md "abstract only after 3+ real cases",
           // 2 call sites stay duplicated. v0.7.28.
-          if (decision.action === 'sanitize_thinking_and_retry') {
+          if (decision.action === 'sanitize_thinking_and_retry' && physicalBudget.canConsume()) {
             const recovery = recoveryCoordinator.executeRecovery(providerMessages, decision);
             telemetryRecovery(decision.action, recovery);
             providerMessages = recovery.messages;
@@ -2061,30 +2073,36 @@ async function runSubstrateInContext(
             continue;
           }
 
-          if (decision.action === 'manual_continue' || attempt >= resilienceCfg.maxRetries) {
+          if (decision.action === 'manual_continue' || attempt >= resilienceCfg.maxRetries || physicalBudget.exhausted()) {
             streamTimers.clearAll();
             const usageBeforeRecovery = turnState.usageComplete;
             const reportRecoveryUsage = captureDescendantUsage();
-            const recovered = await tryTextRecovery({ state: textRecovery, error, messages: wireMessages,
-              provider: streamProvider, system: effectiveSystemPrompt, model: turnState.currentModelOverride,
-              reasoning: effectiveProviderReasoning, maxOutputTokens: requestMaxOutputTokens,
-              attempt, maxAttempts: resilienceCfg.maxRetries, timeoutMs: API_HARD_TIMEOUT_MS, signal: options.abortSignal,
-              hasPendingInputs: () => options.context?.interruptInput?.hasPendingInputs?.() === true
-                || hasQueuedFollowUp(events, messageQueueAgentId),
-              onStart: () => { turnState.usageComplete = false;
-                events.onProviderRecovery?.({ stage: decision.failureStage, errorClass: decision.reasonCode,
-                  attempt, maxAttempts: resilienceCfg.maxRetries, delayMs: 0, recoveryAction: 'text_diagnosis', ladderStep: 4, fallbackUsed: false }); },
-              onUsage: usage => { turnState.usageComplete = usageBeforeRecovery;
-                turnState.costTracker = recordUsage(turnState.costTracker, {
-                provider: turnState.currentProviderName, model: turnState.currentModelOverride ?? streamProvider.getModel(),
-                inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
-                cacheReadTokens: usage.cachedReadTokens, cacheWriteTokens: usage.cachedWriteTokens });
-                reportRecoveryUsage?.(usage);
-                runTokenUsageSink?.(usage); },
-            });
+            const textUsedBefore = textRecovery.used;
+            const recovered = physicalBudget.canConsume()
+              && (!physicalBudget.bounded || physicalBudget.remaining() >= 2)
+              && await tryTextRecovery({ state: textRecovery, error, messages: wireMessages,
+                provider: streamProvider, system: effectiveSystemPrompt, model: turnState.currentModelOverride,
+                reasoning: effectiveProviderReasoning, maxOutputTokens: requestMaxOutputTokens,
+                attempt, maxAttempts: resilienceCfg.maxRetries, timeoutMs: API_HARD_TIMEOUT_MS, signal: options.abortSignal,
+                hasPendingInputs: () => options.context?.interruptInput?.hasPendingInputs?.() === true
+                  || hasQueuedFollowUp(events, messageQueueAgentId),
+                onStart: () => { turnState.usageComplete = false;
+                  events.onProviderRecovery?.({ stage: decision.failureStage, errorClass: decision.reasonCode,
+                    attempt: physicalBudget.bounded ? physicalBudget.used : attempt,
+                    maxAttempts: physicalBudget.bounded ? physicalBudget.limit! : resilienceCfg.maxRetries,
+                    delayMs: 0, recoveryAction: 'text_diagnosis', ladderStep: 4, fallbackUsed: false }); },
+                onUsage: usage => { turnState.usageComplete = usageBeforeRecovery;
+                  turnState.costTracker = recordUsage(turnState.costTracker, {
+                  provider: turnState.currentProviderName, model: turnState.currentModelOverride ?? streamProvider.getModel(),
+                  inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+                  cacheReadTokens: usage.cachedReadTokens, cacheWriteTokens: usage.cachedWriteTokens });
+                  reportRecoveryUsage?.(usage);
+                  runTokenUsageSink?.(usage); },
+              });
+            if (!textUsedBefore && textRecovery.used) physicalBudget.consume();
             // An image step needs no model call and changes each image once, so it keeps this retry slot
             // and the diagnostic stays available. The diagnostic itself consumes one more slot.
-            if (recovered) { attempt += textRecovery.used ? 1 : -1; textRecoveryRetry = textRecovery.used; continue; }
+            if (recovered && physicalBudget.canConsume()) { attempt += textRecovery.used ? 1 : -1; textRecoveryRetry = textRecovery.used; continue; }
             messages = providerMessages;
             const boundary = boundarySession.snapshot();
             terminalExecutionFailure = buildProviderExecutionFailure({
@@ -2415,7 +2433,7 @@ async function runSubstrateInContext(
       const maxTokensOutcome = maybeContinueAfterMaxTokens({
         result,
         messages,
-        maxTokensRetryCount: turnState.maxTokensRetryCount,
+        maxTokensRetryCount: physicalBudget.exhausted() ? KODAX_MAX_MAXTOKENS_RETRIES : turnState.maxTokensRetryCount,
         completedTurnTokenSnapshot,
         events: activeProviderRequestId
           ? attributeProviderRequest(events, activeProviderRequestId)

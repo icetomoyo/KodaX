@@ -213,3 +213,25 @@ it('bypasses previous_response_id and clears continuation for ephemeral requests
   expect(JSON.parse(link.send.mock.calls[3]![0])).toMatchObject({ previous_response_id: 'r3', input: [{ role: 'user', content: 'normal-next' }] });
   lifetime.abort();
 });
+
+it('auto with singleAttempt allows pre-dispatch WS handshake fallback to 1 HTTP request and forbids post-dispatch resend', async () => {
+  const http = vi.fn(async () => new Response(`data: ${JSON.stringify(complete)}\n\n`, { headers: { 'content-type': 'text/event-stream' } }));
+  vi.stubGlobal('fetch', http);
+  const provider = createCustomProvider(config);
+
+  // 1. Pre-dispatch WS handshake failure (no generation frame sent yet): safely falls back to 1 HTTP generation request.
+  await runWithProviderCredential(config.name, 'fixture', () => provider.complete(
+    [{ role: 'user', content: 'hi' }], [], '', undefined,
+    { transport: 'auto', singleAttempt: true, webSocketFactory: async () => { throw new Error('upgrade unavailable'); } },
+  ));
+  expect(http).toHaveBeenCalledTimes(1);
+
+  // 2. Post-dispatch stream failure under singleAttempt: must NOT resend or fall back to HTTP.
+  const brokenLink = socket([{ type: 'response.created', response: { id: 'partial' } }]);
+  await expect(runWithProviderCredential(config.name, 'fixture', () => provider.stream(
+    [{ role: 'user', content: 'hi' }], [], '', undefined,
+    { transport: 'auto', singleAttempt: true, webSocketFactory: async () => brokenLink },
+  ))).rejects.toThrow(/WebSocket/);
+  expect(brokenLink.send).toHaveBeenCalledTimes(1);
+  expect(http).toHaveBeenCalledTimes(1);
+});

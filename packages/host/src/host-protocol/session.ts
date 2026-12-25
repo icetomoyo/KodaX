@@ -111,6 +111,11 @@ export const RunBudget = z.strictObject({
   /** The most model turns the Run may take. */
   maxIter: z.int().min(1).optional(),
   /**
+   * The most physical provider generation requests per logical model turn,
+   * including the first attempt (revision 13).
+   */
+  maxProviderAttempts: z.int().min(1).optional(),
+  /**
    * The longest the Run may work, in milliseconds, counted from when it starts
    * working and including time it waits for a person. The Host stops a Run
    * that reaches it; its outcome then has the code `time_limit`.

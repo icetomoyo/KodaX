@@ -1,6 +1,6 @@
 # 实现 KodaX Host 协议 v2 客户端
 
-本文适用于 `kodax/2` 修订版 12。选择接入方式见 [SDK 概览](overview.zh-CN.md)，
+本文适用于 `kodax/2` 修订版 13。选择接入方式见 [SDK 概览](overview.zh-CN.md)，
 TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的参数与结果见
 [自动生成的方法参考](host-protocol-reference.md)。
 
@@ -11,8 +11,8 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
 
 | npm 导出 | Release 文件 |
 |---|---|
-| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev12.contract.json` |
-| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev12.conformance.json` |
+| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev13.contract.json` |
+| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev13.conformance.json` |
 
 契约按用途组织 JSON Schema 2020-12 片段。`contractFormat` 表示文件结构版本，
 与线协议修订号独立。确认两份文件的 `protocol` 和 `revision` 相同。
@@ -327,22 +327,53 @@ Host 在交付前逐条核对普通 `after_turn` 输入的 Session 策略和私�
   解析临时 Blob 文件；因此 Run 结束且临时 Blob 删除后，同 `requestId` + 同意图重试仍
   返回既有收据，同 `requestId` + 换图仍返回 `conflict`（`request_id_reused`），
   `input.get` 亦不依赖 Blob 存储。
-- **线投影、缓存与 Provider 隔离**：当 Run 携带瞬态图片时，全部瞬态图文在发往模型的
-  wire 副本中成对投影于**本 Run 起始用户轮次**（不改 canonical 历史），确保初始画面
-  在时间线上严格先于后续工具调用与工具结果；单 Run 内复用图片预处理缓存避免重复编码；
-  Anthropic 首轮缓存断点停在 `runStart - 1`（避免无工具单轮写缓存溢价），第 2 轮工具
-  迭代起再推进断点。携带 `prompt.ephemeral` 的请求在 Anthropic 原生历史模型上跳过
-  `nativeHistory` 捕获，在 OpenAI Responses WebSocket 缓存模式下按次跳过
+- **线投影、锚点退场、缓存与 Provider 隔离**：携带 `images` 的 `prompt.ephemeral`
+  条目（图片与其同条目 `text` 图注成对）在发往模型的 wire 副本中投影于**本 Run 起始
+  用户轮次**（不改 canonical 历史，严格先于后续工具调用与工具结果），而不带图片的独立
+  纯文本条目继续走 `ephemeralSuffix` 尾挂通道。若 Run 中途发生历史压缩导致开场用户
+  轮次移出窗口，初始瞬态图片及其配套图注将同步丢弃（不再回挂至合成检查点或后续
+  `steer`），独立纯文本条目仍通过 `ephemeralSuffix` 保留。Anthropic 首轮缓存断点停
+  在 `runStart - 1`（索引为 `0` 时显式传 `'none'`），避免无工具单轮写缓存溢价，第 2
+  轮工具迭代起恢复正常断点。携带 `prompt.ephemeral` 的请求在 Anthropic 原生历史模型
+  上跳过 `nativeHistory` 捕获，在 OpenAI Responses WebSocket 缓存模式下按次跳过
   `previous_response_id` 续接与记录，不影响无瞬态参考的正常对话。
-- **能力不支持与安全降级（`ephemeral_media_unsupported`）**：
+- **能力不支持与安全降级（`ephemeral_media_unsupported` /
+  `ephemeral_context_unsupported`）**：
   - `input.submit` 在启动 Run 与写入历史**之前**按 Session 当前有效 `(provider, model)`
-    同步检查瞬态媒体能力；不支持（如纯文本模型或 ACP CLI Bridge）时返回 RPC 错误
-    （`kodaxCode: 'invalid_state'`，`reason: 'ephemeral_media_unsupported'`，
-    `retryable: false`），严格保证 **0 Run、0 历史写入、`requestId` 未被消费**，
-    客户端可安全降级并用新 `requestId` 重新提交。
+    同步检查瞬态媒体能力；当混合请求同时包含独立纯文本 `prompt.ephemeral` 条目时，
+    一并同步校验原生 `ephemeralSuffix` 能力。不支持时返回 RPC 错误（`kodaxCode:
+    'invalid_state'`，`reason: 'ephemeral_media_unsupported'` 或
+    `'ephemeral_context_unsupported'`，`retryable: false`），严格保证 **0 Run、0
+    历史写入、`requestId` 未被消费**，客户端可安全降级并用新 `requestId` 重提。（纯
+    文本 `prompt.ephemeral` 请求保持修订版 10 执行期 fail-fast 兼容行为。）
   - 若 `after_turn` 排队期间会话被切换至不支持的路由，出队准入失败并写入
-    `input.admissionError = { code: 'ephemeral_media_unsupported', message }`（仍为
-    0 Run / 0 历史写入），客户端可 `input.withdraw` 后降级重提。
-  - 若 Run 启动后在中途因回退或切模型遇到不支持路由，Run 以 `failed`
-    （`failure.code: 'ephemeral_media_unsupported'`）终结；此时用户消息已入历史，
-    客户端不可当作未受理请求盲目重发。
+    `input.admissionError = { code: 'ephemeral_media_unsupported' | 'ephemeral_context_unsupported', message }`
+    （仍为 0 Run / 0 历史写入），客户端可 `input.withdraw` 后降级重提。
+  - 若 Run 启动后在中途因回退或切模型遇到不支持路由，Run 以 `failed`（`failure.code:
+    'ephemeral_media_unsupported'` 或 `'ephemeral_context_unsupported'`）终结；此时
+    用户消息已入历史，客户端不可当作未受理请求盲目重发。
+
+## Provider 请求预算与重试可观测性（修订版 13）
+
+在 `session.create`、`session.policy.update` 或 `input.submit` 中传入
+`budget.maxProviderAttempts` 前，先检查 `handshake.protocol === 'kodax/2'` 与
+`handshake.revision >= 13`。真正的旧版 Host（修订版 12 及以下构建）按严格 Schema
+返回 `invalid_params` 且启动 0 个 Run；修订版 13+ Host 向下协商至修订版 12 及以下时，
+返回 `invalid_params` 并附带 `data.reason: 'provider_attempts_budget_unsupported'`
+（同样 0 个 Run）。
+
+- **单次逻辑生成的物理请求上限（`budget.maxProviderAttempts`）**：正整数（`>= 1`），
+  单调封顶单次逻辑模型采样发出的物理生成请求总数（含首次请求、错误退避重试、非流式
+  回退、HTTP 200 空回复重试、L1 `max_tokens` 升级、L5 截断续写、文本二分诊断以及
+  上下文溢出恢复重入）。正常工具执行完成后的下一次逻辑生成重新计数。主模型采样循环
+  之外的独立辅助模型调用（预算允许触发压缩时的压缩摘要调用、Run 结束后的
+  `next_step_suggestion`、后台 `memory_reflect`、首轮自动标题）不计入该上限。在
+  `transport: 'auto'` 的 OpenAI Responses WebSocket 路径下，尚未发送生成请求前的
+  WebSocket 握手失败仍允许安全回退为单次 HTTP 生成请求；生成请求一旦发出或状态不确
+  定时禁止隐式重发。`SessionPolicy.budget` 与 `input.submit.budget` 同时指定时取较小
+  值；省略该字段时既有重试与恢复行为完全不变。
+- **结构化重试状态（`activity.providerRetry`）**：`View.activity` 新增可选对象
+  `{ attempt, maxAttempts, delayMs, errorClass, httpStatus?, retryAfterMs? }`，仅在
+  确有重试被调度并等待执行时随 `activity.retryAt` 一起发布（策略或预算已耗尽时绝不
+  发布虚假倒计时），恒满足 `1 <= attempt < maxAttempts`，并在新请求段开始、开始生成、
+  工具执行或 Run 终结时随 `retryAt` 一并清空。

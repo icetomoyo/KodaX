@@ -667,7 +667,7 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
     onProviderRecovery(event, meta) {
       if (actorDurabilityFenced()) return;
       input.display.onProviderRecovery?.(event, meta);
-      onPhase("recovering");
+      if (event.recoveryAction !== 'manual_continue') onPhase("recovering");
       emit("provider.recovery", { event, meta }, meta);
       externalCallbacks()?.onProviderRecovery?.(event, meta);
     },

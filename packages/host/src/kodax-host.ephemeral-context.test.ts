@@ -218,7 +218,7 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     const { home, workspace, provider } = await setupHostWorkspace(providerName, { supportsEphemeralSuffix: true });
     const { client } = await openConnectedHost(home, providerName, 'feature-345-ephemeral-e2e');
 
-    expect(client.handshake.revision).toBe(12);
+    expect(client.handshake.revision).toBe(13);
 
     // 1. Session policy MUST reject prompt.ephemeral on session.create.
     await expect(client.call('session.create', {
@@ -1431,5 +1431,141 @@ describe('kodax/2 rev 12 run-scoped ephemeral multimodal observations', () => {
     await rm(failPath, { recursive: true, force: true });
     gate.release();
     expect((await clientA.call('run.wait', { runId: runA.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+  }, 60_000);
+
+  it('enforces dual capability checks for mixed media + standalone text ephemeral entries at admission, queued drain, and mid-Run switch', async () => {
+    const fullProviderName = 'rev13-full-ephemeral-provider';
+    const mediaOnlyProviderName = 'rev13-media-no-suffix-provider';
+    const { home, workspace, provider: fullProvider } = await setupHostWorkspace(fullProviderName, {
+      supportsEphemeralMedia: true,
+      supportsEphemeralSuffix: true,
+    });
+    const mediaOnlyProvider = new ScriptedEphemeralProvider(mediaOnlyProviderName, {
+      supportsEphemeralMedia: true,
+      supportsEphemeralSuffix: false,
+    });
+    const unregisterMediaOnly = registerModelProvider(mediaOnlyProviderName, () => mediaOnlyProvider);
+    cleanup.push(unregisterMediaOnly);
+
+    const gate = createGateToolExtension('hold_mixed_ephemeral', 'Hold turn to test queued and mid-run switches');
+    const gate2 = createGateToolExtension('hold_mixed_queue_drain', 'Hold plain run for queued mixed drain');
+    const { client } = await openConnectedHost(home, fullProviderName, 'rev13-mixed-dual-cap', {
+      extensions: [gate.extension, gate2.extension],
+    });
+
+    // 1. Direct admission on media-only (suffix=false) provider:
+    //    - Mixed media + standalone text entry -> rejected synchronously (0 Run / 0 history) with ephemeral_context_unsupported.
+    //    - Pure image+caption entry (no standalone text-only entry) -> succeeds!
+    const mediaOnlySession = await createDirectSession(client, workspace, mediaOnlyProviderName, {
+      tools: [], mcpServers: [], skills: [], prompt: { kodaxGuidance: 'omit' },
+    });
+    const blob1 = await uploadBlob(client, mediaOnlySession.id, SAMPLE_PNG_A, { ephemeral: true });
+    await expect(client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: mediaOnlySession.id,
+      text: 'Inspect mixed ephemeral',
+      prompt: {
+        ephemeral: [
+          { key: 'screen', text: 'Caption with image', images: [{ blobId: blob1.blobId }] },
+          { key: 'clock', text: '12:00 UTC' },
+        ],
+      },
+    })).rejects.toMatchObject({
+      kodaxCode: 'invalid_state',
+      reason: 'ephemeral_context_unsupported',
+      retryable: false,
+    });
+    expect((await client.call('run.list', { sessionId: mediaOnlySession.id })).items).toHaveLength(0);
+
+    const imageOnlySubmit = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: mediaOnlySession.id,
+      text: 'Inspect image + caption only',
+      prompt: {
+        ephemeral: [{ key: 'screen', text: 'Caption with image', images: [{ blobId: blob1.blobId }] }],
+      },
+    });
+    expect((await client.call('run.wait', { runId: imageOnlySubmit.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+    expect(mediaOnlyProvider.observedCalls).toHaveLength(1);
+    expect(mediaOnlyProvider.observedCalls[0]!.ephemeralSuffix).toBeUndefined();
+
+    // 2. Mid-Run switch on a Session starting on full provider -> switched to media-only (suffix=false):
+    const switchSession = await createDirectSession(client, workspace, fullProviderName, {
+      tools: ['hold_mixed_ephemeral'], mcpServers: [], skills: [], prompt: { kodaxGuidance: 'omit' },
+    });
+    const blob2 = await uploadBlob(client, switchSession.id, SAMPLE_PNG_A, { ephemeral: true });
+    fullProvider.queueCalls([{ type: 'tool_use', id: 'tc-mix-1', name: 'hold_mixed_ephemeral', input: {} }]);
+
+    const run1 = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: switchSession.id,
+      text: 'Run 1 mixed',
+      prompt: {
+        ephemeral: [
+          { key: 'screen', text: 'Run 1 caption', images: [{ blobId: blob2.blobId }] },
+          { key: 'clock', text: '12:01 UTC' },
+        ],
+      },
+    });
+    await gate.started;
+    // Iter 1 on full provider receives image+caption in messages AND standalone text in ephemeralSuffix.
+    expect(fullProvider.observedCalls[0]!.ephemeralSuffix).toContain('12:01 UTC');
+    expect(fullProvider.observedCalls[0]!.ephemeralSuffix).not.toContain('Run 1 caption');
+
+    // Switch Session to media-only (suffix=false) while Run 1 is mid-tool.
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: switchSession.id,
+      patch: { provider: mediaOnlyProviderName, model: mediaOnlyProviderName },
+    });
+    gate.release();
+
+    // Run 1 fails mid-Run with failure.code === 'ephemeral_context_unsupported'.
+    const waited = await client.call('run.wait', { runId: run1.input.runId!, timeoutMs: 20_000 });
+    expect(waited.run.outcome?.status).toBe('failed');
+    expect(waited.run.outcome?.failure?.code).toBe('ephemeral_context_unsupported');
+    expect((await client.call('run.get', { runId: run1.input.runId! })).run.outcome?.failure?.code).toBe('ephemeral_context_unsupported');
+
+    // 3. Queued drain: plain Run completes on full provider after Session switches to media-only (suffix=false) ->
+    //    queued mixed input blocks with admissionError.code === 'ephemeral_context_unsupported' (0 extra Runs).
+    const drainSession = await createDirectSession(client, workspace, fullProviderName, {
+      tools: ['hold_mixed_queue_drain'], mcpServers: [], skills: [], prompt: { kodaxGuidance: 'omit' },
+    });
+    const blob3 = await uploadBlob(client, drainSession.id, SAMPLE_PNG_B, { ephemeral: true });
+    fullProvider.queueCalls([{ type: 'tool_use', id: 'tc-mix-2', name: 'hold_mixed_queue_drain', input: {} }]);
+    const plainRun = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: drainSession.id,
+      text: 'Hold plain run',
+    });
+    await gate2.started;
+
+    const queuedId = createRequestId();
+    await client.call('input.submit', {
+      requestId: queuedId,
+      sessionId: drainSession.id,
+      text: 'Queued mixed',
+      delivery: 'after_turn',
+      prompt: {
+        ephemeral: [
+          { key: 'screen', images: [{ blobId: blob3.blobId }] },
+          { key: 'clock', text: '12:02 UTC' },
+        ],
+      },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: drainSession.id,
+      patch: { provider: mediaOnlyProviderName, model: mediaOnlyProviderName },
+    });
+    gate2.release();
+    expect((await client.call('run.wait', { runId: plainRun.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+
+    await vi.waitFor(async () => {
+      const got = await client.call('input.get', { sessionId: drainSession.id, inputId: queuedId });
+      expect(got.input.state).toBe('queued');
+      expect(got.input.admissionError?.code).toBe('ephemeral_context_unsupported');
+    }, { timeout: 10_000, interval: 50 });
+    await client.call('input.withdraw', { requestId: createRequestId(), sessionId: drainSession.id, inputId: queuedId });
   }, 60_000);
 });

@@ -5231,4 +5231,195 @@ describe('FEATURE_345 prompt.ephemeral provider capability fail-fast', () => {
       unregister();
     }
   });
+
+  it('enforces dual capability checks for mixed ephemeral media + standalone text entries', async () => {
+    const { KodaXBaseProvider, registerModelProvider } = await import('@kodax-ai/llm');
+    const providerName = 'rev13-media-yes-suffix-no-provider';
+    const observed: Array<{ messages: KodaXMessage[]; ephemeralSuffix?: string }> = [];
+
+    class MediaOnlyProvider extends KodaXBaseProvider {
+      readonly name = providerName;
+      readonly supportsThinking = false;
+      protected readonly config = {
+        apiKeyEnv: 'KODAX_REV13_DUAL_KEY',
+        model: providerName,
+        supportsThinking: false,
+      };
+      override supportsEphemeralSuffix(): boolean { return false; }
+      override supportsEphemeralMedia(): boolean { return true; }
+      async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+        const [messages, tools, , , streamOptions] = args;
+        if (tools.some((t) => t.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
+        observed.push({ messages: structuredClone(messages), ephemeralSuffix: streamOptions?.ephemeralSuffix?.content });
+        return { textBlocks: [{ type: 'text', text: 'ok' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+      }
+    }
+
+    vi.stubEnv('KODAX_REV13_DUAL_KEY', 'offline-test');
+    const unregister = registerModelProvider(providerName, () => new MediaOnlyProvider());
+    try {
+      const base = makeOptions();
+      // Mixed media + standalone text entry MUST fail fast with ephemeral_context_unsupported.
+      await expect(runManagedTaskViaRunner({
+        ...base,
+        provider: providerName,
+        context: {
+          ...base.context,
+          toolVisibilityPolicy: () => false,
+          prompt: {
+            ephemeral: [
+              { key: 'screen', text: 'Caption bound to image', images: [{ path: '/tmp/a.png', mediaType: 'image/png', sha256: 'e'.repeat(64) }] },
+              { key: 'env', text: 'Standalone text entry' },
+            ],
+          },
+        },
+      }, 'Check mixed.')).rejects.toMatchObject({ code: 'ephemeral_context_unsupported' });
+      expect(observed).toHaveLength(0);
+
+      // Pure image+caption entry (no standalone text-only entry) succeeds without ephemeralSuffix.
+      const ok = await runManagedTaskViaRunner({
+        ...base,
+        provider: providerName,
+        context: {
+          ...base.context,
+          toolVisibilityPolicy: () => false,
+          prompt: {
+            ephemeral: [
+              { key: 'screen', text: 'Caption bound to image', images: [{ path: '/tmp/a.png', mediaType: 'image/png', sha256: 'e'.repeat(64) }] },
+            ],
+          },
+        },
+      }, 'Check image-only.');
+      expect(ok.lastText).toBe('ok');
+      expect(observed).toHaveLength(1);
+      expect(observed[0]!.ephemeralSuffix).toBeUndefined();
+    } finally {
+      unregister();
+    }
+  });
+
+  it('enforces monotonic maxProviderAttempts across empty completions, L1/L5 truncation, overflow re-entry, and mixed recovery counts', async () => {
+    const { KodaXBaseProvider, KodaXContextOverflowError, KodaXProviderError, registerModelProvider } = await import('@kodax-ai/llm');
+    const providerName = 'rev13-physical-budget-provider';
+    let script: Array<() => Promise<KodaXStreamResult>> = [];
+    let streamCalls = 0;
+
+    class ScriptedBudgetProvider extends KodaXBaseProvider {
+      readonly name = providerName;
+      readonly supportsThinking = false;
+      protected readonly config = {
+        apiKeyEnv: 'KODAX_REV13_BUDGET_KEY',
+        model: providerName,
+        supportsThinking: false,
+      };
+      async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+        const [, tools] = args;
+        if (tools.some((t) => t.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
+        streamCalls += 1;
+        const next = script.shift();
+        if (!next) return { textBlocks: [{ type: 'text', text: 'done' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+        return next();
+      }
+    }
+
+    vi.stubEnv('KODAX_REV13_BUDGET_KEY', 'offline-test');
+    const unregister = registerModelProvider(providerName, () => new ScriptedBudgetProvider());
+    try {
+      const base = makeOptions();
+
+      // 1. maxProviderAttempts=1 on persistent HTTP 200 empty completion -> strictly 1 physical call (not 3).
+      streamCalls = 0;
+      script = [
+        async () => ({ textBlocks: [], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' }),
+        async () => ({ textBlocks: [{ type: 'text', text: 'should never run' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' }),
+      ];
+      await expect(runManagedTaskViaRunner({
+        ...base,
+        provider: providerName,
+        maxProviderAttempts: 1,
+        context: { ...base.context, toolVisibilityPolicy: () => false },
+      }, 'Empty turn check')).rejects.toThrow(/no user-visible text/i);
+      expect(streamCalls).toBe(1);
+
+      // 2. maxProviderAttempts=1 on max_tokens truncation (both L1 tool truncation and L5 text truncation) -> strictly 1 call.
+      streamCalls = 0;
+      script = [
+        async () => ({ textBlocks: [{ type: 'text', text: 'partial text' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'max_tokens' }),
+        async () => ({ textBlocks: [{ type: 'text', text: 'should never continue' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' }),
+      ];
+      const truncResult = await runManagedTaskViaRunner({
+        ...base,
+        provider: providerName,
+        maxProviderAttempts: 1,
+        context: { ...base.context, toolVisibilityPolicy: () => false },
+      }, 'Truncated L5 check');
+      expect(truncResult.lastText).toBe('partial text');
+      expect(streamCalls).toBe(1);
+
+      // 3. maxProviderAttempts=1 on KodaXContextOverflowError -> strictly 1 physical call, no compaction/re-entry.
+      streamCalls = 0;
+      script = [
+        async () => { throw new KodaXContextOverflowError({ providerLimit: 1000, observedInputTokens: 1200 }, providerName); },
+        async () => ({ textBlocks: [{ type: 'text', text: 'should never re-enter' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' }),
+      ];
+      await expect(runManagedTaskViaRunner({
+        ...base,
+        provider: providerName,
+        maxProviderAttempts: 1,
+        session: {
+          id: 'rev13-overflow-cap',
+          initialMessages: [
+            { role: 'user', content: 'old message '.repeat(200) },
+            { role: 'assistant', content: 'old reply '.repeat(200) },
+          ],
+        },
+        context: { ...base.context, toolVisibilityPolicy: () => false },
+      }, 'Overflow check')).rejects.toThrow();
+      expect(streamCalls).toBe(1);
+
+      // 4. Mixed recovery (empty retry + transient 500 error) under maxProviderAttempts=4:
+      // recovery events MUST satisfy 1 <= attempt < maxAttempts <= 4 when retrying,
+      // and when budget exhausts emit recoveryAction='manual_continue' with delayMs=0.
+      streamCalls = 0;
+      const recoveryEvents: Array<{ attempt: number; maxAttempts: number; recoveryAction: string; delayMs: number; httpStatus?: number }> = [];
+      script = [
+        async () => ({ textBlocks: [], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' }),
+        async () => { throw new KodaXProviderError('upstream 503', providerName, { httpStatus: 503, retryable: true }); },
+        async () => { throw new KodaXProviderError('upstream 503', providerName, { httpStatus: 503, retryable: true }); },
+        async () => { throw new KodaXProviderError('upstream 503', providerName, { httpStatus: 503, retryable: true }); },
+      ];
+      await expect(runManagedTaskViaRunner({
+        ...base,
+        provider: providerName,
+        maxProviderAttempts: 4,
+        context: { ...base.context, toolVisibilityPolicy: () => false },
+        events: {
+          ...base.events,
+          onProviderRecovery: (event) => {
+            recoveryEvents.push({
+              attempt: event.attempt,
+              maxAttempts: event.maxAttempts,
+              recoveryAction: event.recoveryAction,
+              delayMs: event.delayMs,
+              httpStatus: event.httpStatus,
+            });
+          },
+        },
+      }, 'Mixed recovery check')).rejects.toThrow(/upstream 503/);
+      expect(streamCalls).toBe(4);
+      const activeRetries = recoveryEvents.filter((e) => e.recoveryAction !== 'manual_continue');
+      expect(activeRetries.length).toBeGreaterThanOrEqual(1);
+      for (const ev of activeRetries) {
+        expect(ev.attempt).toBeGreaterThanOrEqual(1);
+        expect(ev.attempt).toBeLessThan(ev.maxAttempts);
+        expect(ev.maxAttempts).toBeLessThanOrEqual(4);
+        expect(ev.httpStatus).toBe(503);
+      }
+      const terminal = recoveryEvents.at(-1)!;
+      expect(terminal.recoveryAction).toBe('manual_continue');
+      expect(terminal.delayMs).toBe(0);
+    } finally {
+      unregister();
+    }
+  }, 60_000);
 });

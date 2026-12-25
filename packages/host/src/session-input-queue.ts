@@ -277,7 +277,7 @@ export class SessionInputQueue {
         || value.explicitSkill !== null)) throw conflict('Malformed plain Run boundary.');
       const error = value.admissionError;
       if (error !== undefined && (error === null || typeof error !== 'object'
-        || !['execution_binding_unavailable', 'execution_binding_rejected', 'execution_binding_changed', 'default_skill_unavailable', 'execution_mode_mismatch', 'ephemeral_media_unsupported'].includes(error.code)
+        || !['execution_binding_unavailable', 'execution_binding_rejected', 'execution_binding_changed', 'default_skill_unavailable', 'execution_mode_mismatch', 'ephemeral_context_unsupported', 'ephemeral_media_unsupported'].includes(error.code)
         || typeof error.message !== 'string' || error.message.length > 512)) throw conflict('Malformed queued admission error.');
       const key = this.key(value.input.sessionId, value.input.inputId);
       const valueDigest = value.intentDigest ?? inputIntentDigest(value.input);

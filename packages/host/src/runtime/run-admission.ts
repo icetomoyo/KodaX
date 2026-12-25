@@ -131,12 +131,14 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
     }
     if (input.options?.context?.prompt !== undefined) assertKodaXPromptSpec(input.options.context.prompt);
     if (
-      input.options?.maxDurationMs !== undefined
+      input.options?.maxProviderAttempts !== undefined
+      || input.options?.maxDurationMs !== undefined
       || input.options?.maxTokens !== undefined
       || input.options?.wrapUpOnLastIter !== undefined
     ) {
       parseRunOptions({
         budget: {
+          ...(input.options.maxProviderAttempts !== undefined ? { maxProviderAttempts: input.options.maxProviderAttempts } : {}),
           ...(input.options.maxDurationMs !== undefined ? { maxDurationMs: input.options.maxDurationMs } : {}),
           ...(input.options.maxTokens !== undefined ? { maxTokens: input.options.maxTokens } : {}),
           ...(input.options.wrapUpOnLastIter !== undefined ? { wrapUpOnLastIter: input.options.wrapUpOnLastIter } : {}),

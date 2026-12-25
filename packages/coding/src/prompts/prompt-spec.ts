@@ -244,13 +244,15 @@ export function renderApplicationRules(spec: KodaXPromptSpec | undefined): strin
 
 /**
  * Untrusted per-turn text-only reference entries rendered for `ephemeralSuffix`; never persisted.
- * When the Run carries ephemeral images, all ephemeral entries are projected together onto the
- * Run's opening user message via `buildRunEphemeralObservationBlocks` instead of tail-appending.
+ * Image-bearing entries are projected onto the Run's opening user turn via
+ * `buildRunEphemeralObservationBlocks` instead, so independent text references remain available
+ * even if mid-Run compaction drops the opening user turn and its image captions.
  */
 export function renderEphemeralContextSuffix(spec: KodaXPromptSpec | undefined): KodaXEphemeralSuffix | undefined {
   const entries = spec?.ephemeral;
-  if (!entries || entries.length === 0 || hasEphemeralMedia(spec)) return undefined;
+  if (!entries || entries.length === 0) return undefined;
   const rendered = entries
+    .filter((entry) => !entry.images || entry.images.length === 0)
     .filter((entry): entry is KodaXEphemeralContextEntry & { readonly text: string } => typeof entry.text === 'string' && entry.text.trim().length > 0)
     .map(({ key, text }) => `## Ephemeral reference: ${key}\n${staticText('application-context.ephemeral-reference')}\n${text.trim()}`);
   if (rendered.length === 0) return undefined;
@@ -258,9 +260,10 @@ export function renderEphemeralContextSuffix(spec: KodaXPromptSpec | undefined):
 }
 
 /**
- * Build stable wire-only turn-start observation blocks once per Run when `prompt.ephemeral`
- * contains images. Reusing the same `KodaXImageBlock` object instances across tool iterations
- * allows `withPreparedImageHistory` to prepare/scale each image at most once per Run.
+ * Build stable wire-only turn-start observation blocks once per Run for `prompt.ephemeral`
+ * entries that carry images (paired with their entry captions). Independent text-only entries
+ * stay on `renderEphemeralContextSuffix`. Reusing the same `KodaXImageBlock` object instances
+ * across tool iterations lets `withPreparedImageHistory` prepare each image at most once per Run.
  */
 export function buildRunEphemeralObservationBlocks(
   spec: KodaXPromptSpec | undefined,
@@ -271,11 +274,12 @@ export function buildRunEphemeralObservationBlocks(
     { type: 'text', text: staticText('application-context.ephemeral-observation') },
   ];
   for (const entry of entries) {
+    if (!entry.images || entry.images.length === 0) continue;
     const header = entry.text !== undefined
       ? `## Ephemeral observation: ${entry.key}\n${entry.text.trim()}`
       : `## Ephemeral observation: ${entry.key}`;
     blocks.push({ type: 'text', text: header });
-    for (const image of entry.images ?? []) {
+    for (const image of entry.images) {
       if (image.name !== undefined) {
         blocks.push({ type: 'text', text: `[Ephemeral image: ${image.name}]` });
       }
@@ -320,6 +324,9 @@ export function projectRunStartEphemeralBlocks(
         break;
       }
     }
+    // An explicit inputId is authoritative: if compaction removed the opening user turn,
+    // drop stale turn-start images rather than re-projecting onto checkpoints or later steers.
+    if (anchorIndex === -1) return { messages: [...messages], anchorIndex: -1 };
   }
   if (anchorIndex === -1 && anchor?.fallbackMessage !== undefined) {
     anchorIndex = messages.indexOf(anchor.fallbackMessage);
@@ -334,33 +341,18 @@ export function projectRunStartEphemeralBlocks(
     }
   }
   if (anchorIndex === -1) {
-    const hadExplicitAnchor = anchor?.inputId !== undefined
-      || anchor?.fallbackMessage !== undefined
-      || anchor?.turnId !== undefined;
+    // When an explicit Run-start anchor (fallbackMessage or turnId) disappeared (e.g. mid-Run
+    // compaction), drop the stale turn-start images instead of re-attaching them to checkpoints,
+    // synthetic messages, or later steers.
+    if (anchor?.fallbackMessage !== undefined || anchor?.turnId !== undefined) {
+      return { messages: [...messages], anchorIndex: -1 };
+    }
     const toolAssistantIndex = messages.findIndex(
       (candidate) => candidate.role === 'assistant'
         && Array.isArray(candidate.content)
         && candidate.content.some((block) => block.type === 'tool_use'),
     );
-    // When an explicit Run-start anchor disappeared (e.g. mid-Run compaction), never fall back
-    // to any non-synthetic user/steer turn: anchor on a leading synthetic checkpoint at index 0,
-    // otherwise prepend a synthetic observation at index 0.
-    if (hadExplicitAnchor) {
-      if (
-        messages[0] !== undefined
-        && messages[0].role === 'user'
-        && messages[0]._synthetic === true
-        && !isPureToolResultMessage(messages[0])
-      ) {
-        anchorIndex = 0;
-      } else {
-        const projected: KodaXMessage[] = [
-          { role: 'user', content: [...blocks], _synthetic: true, _source: 'ephemeral-observation' },
-          ...messages,
-        ];
-        return { messages: projected, anchorIndex: 0 };
-      }
-    } else if (toolAssistantIndex >= 0) {
+    if (toolAssistantIndex >= 0) {
       for (let i = toolAssistantIndex - 1; i >= 0; i -= 1) {
         const candidate = messages[i]!;
         if (candidate.role === 'user' && !isPureToolResultMessage(candidate)) {

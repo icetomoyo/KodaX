@@ -912,6 +912,8 @@ export interface KodaXEvents {
  * and current state of the retry ladder.
  */
 export interface ProviderRecoveryEvent {
+  /** HTTP status code returned by the provider, when available. */
+  httpStatus?: number;
   /** The failure stage when the error occurred. */
   stage: FailureStage;
   /** The classified error class. */
@@ -2385,6 +2387,8 @@ export interface KodaXOptions {
   /** Total concurrent Agent turns for one session, including the root. Defaults to 4. */
   maxConcurrentThreadsPerSession?: number;
   maxIter?: number;
+  /** Maximum physical provider generation requests per logical model turn (including the first attempt). */
+  maxProviderAttempts?: number;
   /** Maximum cumulative tokens (`inputTokens + outputTokens`, including child Agents) for this Run. */
   maxTokens?: number;
   /** When `true`, if this Run already executed tool calls and reaches its final `maxIter` turn, run that turn without tools to produce a final synthesis. */

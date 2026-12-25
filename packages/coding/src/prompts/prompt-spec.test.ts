@@ -196,12 +196,19 @@ describe('application context rendering', () => {
       ],
     };
     expect(hasEphemeralMedia(spec)).toBe(true);
-    // When images are present, tail suffix is suppressed so ephemeral entries are not duplicated.
-    expect(renderEphemeralContextSuffix(spec)).toBeUndefined();
+    // Independent text-only entries remain on ephemeralSuffix; image-bearing entries and their captions move to Run-start blocks.
+    const suffix = renderEphemeralContextSuffix(spec)?.content;
+    expect(suffix).toContain('12:00 UTC');
+    expect(suffix).not.toContain('Checkout page');
 
     const blocks = buildRunEphemeralObservationBlocks(spec);
     expect(blocks).toBeDefined();
+    expect(JSON.stringify(blocks)).toContain('Checkout page');
+    expect(JSON.stringify(blocks)).not.toContain('12:00 UTC');
     expect(blocks!.some((b) => b.type === 'image' && b.path === '/tmp/screen.png')).toBe(true);
+
+    // Pure image-bearing spec (no standalone text-only entries) produces undefined suffix.
+    expect(renderEphemeralContextSuffix({ ephemeral: [spec.ephemeral![0]!] })).toBeUndefined();
 
     const canonical: KodaXMessage[] = [
       { role: 'user', content: 'turn 1', inputId: 'in-1' },
@@ -218,86 +225,34 @@ describe('application context rendering', () => {
     expect((projected[2]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
     expect((projected[4]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(false);
 
-    // Mid-Run compaction removed original anchor: must anchor strictly BEFORE tool_use/tool_result
-    // (both with and without a later steer user message, and even when no leading user message exists).
-    const compactedNoSteer: KodaXMessage[] = [
-      { role: 'user', content: '[Compaction checkpoint summary]', _synthetic: true },
-      { role: 'assistant', content: [{ type: 'tool_use', id: 'tc-2', name: 'click', input: {} }] },
-      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tc-2', content: 'submitted' }] },
-    ];
-    const compactedRes1 = projectRunStartEphemeralBlocks(compactedNoSteer, blocks!, { inputId: 'in-compacted-away' });
-    expect(compactedRes1.anchorIndex).toBe(0);
-    expect(compactedRes1.messages).toHaveLength(3);
-    expect((compactedRes1.messages[0]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
-
-    const compactedWithSteer: KodaXMessage[] = [
-      ...compactedNoSteer,
-      { role: 'user', content: 'Actually pick option B instead', inputId: 'steer-1' },
-    ];
-    const compactedRes2 = projectRunStartEphemeralBlocks(compactedWithSteer, blocks!, { inputId: 'in-compacted-away' });
-    expect(compactedRes2.anchorIndex).toBe(0);
-    expect(compactedRes2.messages).toHaveLength(4);
-    expect((compactedRes2.messages[0]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
-    expect(compactedRes2.messages[3]!.content).toBe('Actually pick option B instead');
-
-    const assistantFirstCompacted: KodaXMessage[] = [
-      { role: 'assistant', content: [{ type: 'tool_use', id: 'tc-3', name: 'click', input: {} }] },
-      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tc-3', content: 'done' }] },
-    ];
-    const compactedRes3 = projectRunStartEphemeralBlocks(assistantFirstCompacted, blocks!, { inputId: 'in-compacted-away' });
-    expect(compactedRes3.anchorIndex).toBe(0);
-    expect(compactedRes3.messages).toHaveLength(3);
-    expect(compactedRes3.messages[0]!.role).toBe('user');
-    expect((compactedRes3.messages[0]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
-    expect(compactedRes3.messages[1]!.role).toBe('assistant');
-
-    // Compaction leaving ONLY [synthetic checkpoint, later user steer] with NO assistant message:
-    // must anchor on checkpoint index 0 rather than attaching initial screenshot onto the later steer.
-    const compactedCheckpointAndSteerOnly: KodaXMessage[] = [
-      { role: 'user', content: '[Compaction checkpoint summary]', _synthetic: true },
-      { role: 'user', content: 'Wait, check the other tab instead', inputId: 'steer-only-1' },
-    ];
-    const compactedRes4 = projectRunStartEphemeralBlocks(
-      compactedCheckpointAndSteerOnly,
-      blocks!,
-      { inputId: 'in-compacted-away' },
-    );
-    expect(compactedRes4.anchorIndex).toBe(0);
-    expect(compactedRes4.messages).toHaveLength(2);
-    expect((compactedRes4.messages[0]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
-    expect(compactedRes4.messages[1]!.content).toBe('Wait, check the other tab instead');
-
-    // Compaction leaving ONLY a later non-synthetic steer (no checkpoint, no assistant):
-    // must prepend a synthetic observation at index 0 rather than attaching onto the steer.
-    const compactedSteerOnly: KodaXMessage[] = [
-      { role: 'user', content: 'Only later steer remains', inputId: 'steer-only-2' },
-    ];
-    const compactedRes5 = projectRunStartEphemeralBlocks(
-      compactedSteerOnly,
-      blocks!,
-      { inputId: 'in-compacted-away' },
-    );
-    expect(compactedRes5.anchorIndex).toBe(0);
-    expect(compactedRes5.messages).toHaveLength(2);
-    expect((compactedRes5.messages[0]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
-    expect(compactedRes5.messages[1]!.content).toBe('Only later steer remains');
-
-    // Compaction leaving [synthetic checkpoint, user steer, assistant tool_use, tool_result]:
-    // must anchor on checkpoint index 0 rather than attaching onto index 1's steer message.
-    const compactedSteerBeforeTool: KodaXMessage[] = [
-      { role: 'user', content: '[Compaction checkpoint summary]', _synthetic: true },
-      { role: 'user', content: 'Mid-run steer before tool', inputId: 'steer-before-tool' },
-      { role: 'assistant', content: [{ type: 'tool_use', id: 'tc-4', name: 'click', input: {} }] },
-      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tc-4', content: 'ok' }] },
-    ];
-    const compactedRes6 = projectRunStartEphemeralBlocks(
-      compactedSteerBeforeTool,
-      blocks!,
-      { inputId: 'in-compacted-away' },
-    );
-    expect(compactedRes6.anchorIndex).toBe(0);
-    expect(compactedRes6.messages).toHaveLength(4);
-    expect((compactedRes6.messages[0]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
-    expect(compactedRes6.messages[1]!.content).toBe('Mid-run steer before tool');
+    // Mid-Run compaction removed the original opening input: drop stale turn-start images and paired
+    // captions rather than re-projecting onto checkpoints, synthetic messages, or later steers.
+    const checkpoint: KodaXMessage = { role: 'user', content: '[Compaction checkpoint summary]', _synthetic: true };
+    const steer: KodaXMessage = { role: 'user', content: 'Actually pick option B instead', inputId: 'steer-1', turnId: 'turn-shared' };
+    const tools = canonical.slice(3);
+    for (const remaining of [
+      [checkpoint, ...tools],
+      [checkpoint, ...tools, steer],
+      tools,
+      [checkpoint, steer],
+      [steer],
+      [checkpoint, steer, ...tools],
+    ]) {
+      const original = structuredClone(remaining);
+      expect(projectRunStartEphemeralBlocks(remaining, blocks!, { inputId: 'in-2' }))
+        .toEqual({ anchorIndex: -1, messages: original });
+    }
+    // Explicit inputId wins even if fallbackMessage/turnId point to a later steer.
+    expect(projectRunStartEphemeralBlocks([steer], blocks!, { inputId: 'in-2', turnId: 'turn-shared', fallbackMessage: steer }))
+      .toEqual({ anchorIndex: -1, messages: [steer] });
+    // Direct SDK call without inputId can still match a shallow-cloned opening message via turnId.
+    const openingOriginal: KodaXMessage = { role: 'user', content: 'open', turnId: 'turn-direct-1' };
+    const openingCloned: KodaXMessage = { ...openingOriginal, content: 'open (paged)' };
+    const directRes = projectRunStartEphemeralBlocks([openingCloned], blocks!, {
+      fallbackMessage: openingOriginal,
+      turnId: 'turn-direct-1',
+    });
+    expect(directRes.anchorIndex).toBe(0);
+    expect((directRes.messages[0]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
   });
 });

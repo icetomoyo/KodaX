@@ -9,7 +9,15 @@ export const HOST_PROTOCOL = 'kodax/2';
  * of the two sides' revisions, so raise it only together with the change that
  * needs it.
  */
-export const HOST_PROTOCOL_REVISION = 12;
+export const HOST_PROTOCOL_REVISION = 13;
+
+export function requireProviderAttemptsBudget(revision: number): void {
+  if (revision < 13) {
+    throw new HostProtocolError('invalid_params', 'budget.maxProviderAttempts requires protocol revision 13.', {
+      reason: 'provider_attempts_budget_unsupported',
+    });
+  }
+}
 
 export function requireEphemeralMedia(revision: number): void {
   if (revision < 12) {

@@ -287,7 +287,7 @@ export class SessionViewOwner {
       if (kind === 'thinking') openThinkingId = id;
       else endThinking();
       if (currentStream(meta)) {
-        activity({ state: 'generating', retryAt: undefined, streaming: kind === 'thinking' ? { kind, providerRequestId: meta.providerRequestId,
+        activity({ state: 'generating', retryAt: undefined, providerRetry: undefined, streaming: kind === 'thinking' ? { kind, providerRequestId: meta.providerRequestId,
           itemId: id, charCount: reduced.state.active.thinkingText.length } : undefined });
       }
     };
@@ -314,7 +314,7 @@ export class SessionViewOwner {
       const all = [...executing.values()];
       const leaves = all.filter(tool => tool.name !== 'script_exec');
       const active = leaves.length ? leaves : all;
-      activity({ state: active.length ? 'executing_tools' : 'preparing', streaming: undefined, retryAt: undefined,
+      activity({ state: active.length ? 'executing_tools' : 'preparing', streaming: undefined, retryAt: undefined, providerRetry: undefined,
         toolNames: active.length ? [...new Set(active.map(tool => tool.name))] : undefined,
         parallelCount: active.length || undefined, startedAt: active[0]?.startedAt });
     };
@@ -330,6 +330,28 @@ export class SessionViewOwner {
       getCostReport: costReport,
       ...notices,
       ...sessionActivityEvents(activity, notices),
+      onProviderRecovery(event, meta) {
+        notices.onProviderRecovery?.(event, meta);
+        if (!isPrimary(meta)) return;
+        if (event.recoveryAction === 'manual_continue') {
+          activity({ retryAt: undefined, providerRetry: undefined });
+          return;
+        }
+        const { attempt, maxAttempts, delayMs, errorClass, httpStatus, serverRetryAfterMs: retryAfterMs } = event;
+        activity({
+          state: 'waiting_model',
+          streaming: undefined,
+          retryAt: Date.now() + delayMs,
+          providerRetry: {
+            attempt,
+            maxAttempts,
+            delayMs,
+            errorClass,
+            ...(httpStatus !== undefined ? { httpStatus } : {}),
+            ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+          },
+        });
+      },
       onRetry(reason, attempt, max, meta) {
         notices.onRetry?.(reason, attempt, max, meta);
         if (isPrimary(meta)) activity({ state: 'waiting_model', streaming: undefined });
@@ -370,7 +392,7 @@ export class SessionViewOwner {
         if (current.active?.providerRequestId !== segment.providerRequestId) {
           toolInputTexts.clear(); startedTools.clear(); streamEnded = false;
           if (startsOutput || !outputId) segmentInputId = inputSource?.();
-          activity({ state: 'waiting_model', retryAt: undefined, streaming: undefined, reasoning: undefined });
+          activity({ state: 'waiting_model', retryAt: undefined, providerRetry: undefined, streaming: undefined, reasoning: undefined });
         }
         if (startsOutput && outputId) {
           // Any same-turn UI-only notices already buffered before this output
@@ -445,7 +467,7 @@ export class SessionViewOwner {
         const text = meta.toolId ? (toolInputTexts.get(meta.toolId) ?? '') + partialJson : undefined;
         if (meta.toolId && text !== undefined) toolInputTexts.set(meta.toolId, text);
         endThinking();
-        activity({ state: 'tool_input', retryAt: undefined, streaming: { kind: 'tool-input', providerRequestId: meta.providerRequestId, toolName,
+        activity({ state: 'tool_input', retryAt: undefined, providerRetry: undefined, streaming: { kind: 'tool-input', providerRequestId: meta.providerRequestId, toolName,
           ...(meta.toolId ? { callId: meta.toolId, charCount: text?.length } : {}) } });
       },
       onThinkingEnd: (text, meta) => {
@@ -470,7 +492,7 @@ export class SessionViewOwner {
         streamEnded = true;
         endThinking();
         toolInputTexts.clear(); startedTools.clear();
-        activity({ state: 'preparing', streaming: undefined, retryAt: undefined });
+        activity({ state: 'preparing', streaming: undefined, retryAt: undefined, providerRetry: undefined });
         this.checkpoint(sessionId);
       },
       onToolUseStart: (tool, meta) => {
@@ -851,7 +873,7 @@ export class SessionViewOwner {
       if (state.activityRunId && view.runs.some(run => run.runId === state.activityRunId && !STREAMING_RUN_PHASES.has(run.phase))) {
         state.toolInputTexts?.clear();
         if (state.activity) state.activity = { ...state.activity, streaming: undefined, state: undefined,
-          retryAt: undefined, toolNames: undefined, parallelCount: undefined, startedAt: undefined, elapsedMs: undefined };
+          retryAt: undefined, providerRetry: undefined, toolNames: undefined, parallelCount: undefined, startedAt: undefined, elapsedMs: undefined };
       }
       const streaming = state.activity?.streaming;
       if (state.activity && streaming?.kind === 'thinking') {

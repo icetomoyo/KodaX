@@ -238,6 +238,7 @@ export type RuntimeDaemonKodaXOptions = Pick<
   | "agentMode"
   | "workMode"
   | "maxIter"
+  | "maxProviderAttempts"
   | "maxTokens"
   | "wrapUpOnLastIter"
   | "toolInvocation"

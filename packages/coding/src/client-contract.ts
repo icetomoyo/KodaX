@@ -878,6 +878,15 @@ export interface ClientSessionActivity {
   readonly state?: 'accepted' | 'queued' | 'preparing' | 'waiting_model' | 'generating' | 'tool_input' | 'executing_tools';
   /** Epoch milliseconds. Clients can render a countdown without polling. */
   readonly retryAt?: number;
+  /** Present only while a provider retry is actively scheduled (`1 <= attempt < maxAttempts`). */
+  readonly providerRetry?: {
+    readonly attempt: number;
+    readonly maxAttempts: number;
+    readonly delayMs: number;
+    readonly errorClass: string;
+    readonly httpStatus?: number;
+    readonly retryAfterMs?: number;
+  };
   readonly toolNames?: readonly string[];
   readonly parallelCount?: number;
   readonly startedAt?: number;
@@ -1055,6 +1064,8 @@ export interface ClientSessionPolicy {
   readonly budget?: {
     /** The most model turns one Run may take. */
     readonly maxIter?: number;
+    /** The most physical provider generation requests per logical model turn (including the first attempt). */
+    readonly maxProviderAttempts?: number;
     /** The longest one Run may work, in milliseconds. The Host stops a Run that reaches it. */
     readonly maxDurationMs?: number;
     /** The most cumulative tokens (`inputTokens + outputTokens`, including child Agents) one Run may use. */
@@ -1208,6 +1219,7 @@ export interface ClientInputAdmissionError {
     | 'execution_binding_changed'
     | 'default_skill_unavailable'
     | 'execution_mode_mismatch'
+    | 'ephemeral_context_unsupported'
     | 'ephemeral_media_unsupported';
   readonly message: string;
 }

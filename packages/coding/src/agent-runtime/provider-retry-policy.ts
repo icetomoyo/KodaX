@@ -167,6 +167,93 @@ export async function translateAbortError(
   return error;
 }
 
+export interface PhysicalAttemptBudget {
+  readonly limit: number | undefined;
+  readonly bounded: boolean;
+  readonly used: number;
+  canConsume(): boolean;
+  consume(): number;
+  remaining(): number;
+  exhausted(): boolean;
+  reset(): void;
+}
+
+/**
+ * Monotonic per-logical-generation physical request counter.
+ * Never decrements on L1/empty/sanitize retries and survives overflow re-entry
+ * until the logical generation actually completes.
+ */
+export function createPhysicalAttemptBudget(limit?: number): PhysicalAttemptBudget {
+  const normalized = typeof limit === 'number' && Number.isInteger(limit) && limit >= 1
+    ? limit : undefined;
+  let used = 0;
+  return {
+    limit: normalized,
+    bounded: normalized !== undefined,
+    get used() { return used; },
+    canConsume() { return normalized === undefined || used < normalized; },
+    consume() { used += 1; return used; },
+    remaining() { return normalized === undefined ? Infinity : Math.max(0, normalized - used); },
+    exhausted() { return normalized !== undefined && used >= normalized; },
+    reset() { used = 0; },
+  };
+}
+
+export function extractProviderHttpStatus(error: unknown): number | undefined {
+  if (error === null || typeof error !== 'object') return undefined;
+  const meta = 'metadata' in error && error.metadata !== null && typeof error.metadata === 'object'
+    ? (error.metadata as { readonly httpStatus?: unknown }) : undefined;
+  if (typeof meta?.httpStatus === 'number' && Number.isInteger(meta.httpStatus)) return meta.httpStatus;
+  if ('status' in error && typeof error.status === 'number' && Number.isInteger(error.status)) return error.status;
+  return undefined;
+}
+
+/**
+ * Applies the physical attempt budget BEFORE emitting recovery events so an
+ * exhausted budget never publishes a retry countdown that will not execute,
+ * and reported `attempt < maxAttempts` stays exact across mixed recovery paths.
+ */
+export function applyPhysicalBudgetToRecoveryDecision(input: {
+  readonly decision: RecoveryDecision;
+  readonly errorAttempt: number;
+  readonly policyMaxRetries: number;
+  readonly physicalBudget?: PhysicalAttemptBudget;
+}): {
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  readonly exhaustedByBudget: boolean;
+} {
+  const { decision, errorAttempt, policyMaxRetries, physicalBudget } = input;
+  if (!physicalBudget?.bounded) {
+    return { attempt: errorAttempt, maxAttempts: policyMaxRetries, exhaustedByBudget: false };
+  }
+  const budgetRemaining = physicalBudget.remaining();
+  if (budgetRemaining <= 0) {
+    decision.action = 'manual_continue';
+    decision.shouldUseNonStreaming = false;
+    decision.delayMs = 0;
+    return { attempt: physicalBudget.used, maxAttempts: physicalBudget.limit!, exhaustedByBudget: true };
+  }
+  if (decision.action === 'manual_continue') {
+    return { attempt: physicalBudget.used, maxAttempts: physicalBudget.limit!, exhaustedByBudget: false };
+  }
+  const policyRemaining = decision.action === 'sanitize_thinking_and_retry'
+    ? 1
+    : Math.max(0, policyMaxRetries - errorAttempt);
+  const effectiveRemaining = Math.min(policyRemaining, budgetRemaining);
+  if (effectiveRemaining <= 0) {
+    decision.action = 'manual_continue';
+    decision.shouldUseNonStreaming = false;
+    decision.delayMs = 0;
+    return { attempt: physicalBudget.used, maxAttempts: physicalBudget.limit!, exhaustedByBudget: true };
+  }
+  return {
+    attempt: physicalBudget.used,
+    maxAttempts: physicalBudget.used + effectiveRemaining,
+    exhaustedByBudget: false,
+  };
+}
+
 // ── CAP-069 ──────────────────────────────────────────────────────────────
 
 export interface RecoveryPipelineInput {
@@ -176,6 +263,7 @@ export interface RecoveryPipelineInput {
   readonly events: KodaXEvents;
   readonly resilienceCfg: Required<ProviderResilienceConfig>;
   readonly recoveryCoordinator: ProviderRecoveryCoordinator;
+  readonly physicalBudget?: PhysicalAttemptBudget;
 }
 
 export interface RecoveryPipelineResult {
@@ -210,13 +298,21 @@ export function runRecoveryPipeline(
     classified,
     input.attempt,
   );
-  telemetryDecision(decision, input.attempt);
+  const budget = applyPhysicalBudgetToRecoveryDecision({
+    decision,
+    errorAttempt: input.attempt,
+    policyMaxRetries: input.resilienceCfg.maxRetries,
+    physicalBudget: input.physicalBudget,
+  });
+  telemetryDecision(decision, budget.attempt);
 
+  const httpStatus = extractProviderHttpStatus(input.error);
   input.events.onProviderRecovery?.({
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
     stage: decision.failureStage,
     errorClass: decision.reasonCode,
-    attempt: input.attempt,
-    maxAttempts: input.resilienceCfg.maxRetries,
+    attempt: budget.attempt,
+    maxAttempts: budget.maxAttempts,
     delayMs: decision.delayMs,
     recoveryAction: decision.action,
     ladderStep: decision.ladderStep,
@@ -226,9 +322,9 @@ export function runRecoveryPipeline(
 
   if (!input.events.onProviderRecovery && decision.action !== 'manual_continue') {
     input.events.onRetry?.(
-      `${describeTransientProviderRetry(input.error)} · retry ${input.attempt}/${input.resilienceCfg.maxRetries} in ${Math.round(decision.delayMs / 1000)}s`,
-      input.attempt,
-      input.resilienceCfg.maxRetries,
+      `${describeTransientProviderRetry(input.error)} · retry ${budget.attempt}/${budget.maxAttempts} in ${Math.round(decision.delayMs / 1000)}s`,
+      budget.attempt,
+      budget.maxAttempts,
     );
   }
 

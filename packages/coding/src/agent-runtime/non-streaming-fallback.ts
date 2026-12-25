@@ -76,6 +76,7 @@ export interface NonStreamingFallbackInput {
   readonly maxOutputTokensOverride?: number;
   readonly ephemeralSuffix?: KodaXEphemeralSuffix;
   readonly toolChoice?: 'none';
+  readonly singleAttempt?: boolean;
   readonly hardTimeoutMs: number;
   readonly boundarySession: BoundaryTrackerSession;
   readonly emitActiveExtensionEvent: ExtensionEventEmitter;
@@ -174,6 +175,7 @@ export async function executeNonStreamingFallback(
           requestTimeoutMs: input.hardTimeoutMs,
           ephemeralSuffix: input.ephemeralSuffix,
           ...(input.toolChoice !== undefined ? { toolChoice: input.toolChoice } : {}),
+          ...(input.singleAttempt ? { singleAttempt: true } : {}),
           signal: credentialSignal,
         },
         credentialSignal,

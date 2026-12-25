@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 
 import { HOST_CLOSE_CODES, hostLinkEnd } from './close.js';
-import { HOST_PROTOCOL, HOST_PROTOCOL_REVISION, hostProtocolErrorFrom, parseHostRpcFrame, requireEphemeralMedia, requireHostToolBlocks, requireHostToolSerialScope } from './codec.js';
+import { HOST_PROTOCOL, HOST_PROTOCOL_REVISION, hostProtocolErrorFrom, parseHostRpcFrame, requireEphemeralMedia, requireHostToolBlocks, requireHostToolSerialScope, requireProviderAttemptsBudget } from './codec.js';
 import { SERVER_NOTIFICATIONS } from './contract.js';
 import { requireLeaseAnswer } from './lease-answer.js';
 import { HOST_METHODS, type HostMethodRegistry } from './methods.js';
@@ -22,7 +22,7 @@ const fixtures: {
     frame: object;
     responseTo?: string;
     revision?: number;
-    expected: 'accept' | 'reject' | 'answer_required' | 'host_tool_blocks_unsupported' | 'host_tool_serial_scope_unsupported' | 'ephemeral_media_unsupported';
+    expected: 'accept' | 'reject' | 'answer_required' | 'host_tool_blocks_unsupported' | 'host_tool_serial_scope_unsupported' | 'ephemeral_media_unsupported' | 'provider_attempts_budget_unsupported';
   }[];
 } = JSON.parse(readFileSync(new URL('./host-protocol.conformance.json', import.meta.url), 'utf8'));
 
@@ -151,8 +151,30 @@ function verifyInputSubmitSample(params: unknown, { revision, expected }: (typeo
     if (hasImages) {
       requireEphemeralMedia(revision ?? fixtures.revision);
     }
+    if (result.data.budget?.maxProviderAttempts !== undefined) {
+      requireProviderAttemptsBudget(revision ?? fixtures.revision);
+    }
   };
-  if (expected === 'ephemeral_media_unsupported') {
+  if (expected === 'ephemeral_media_unsupported' || expected === 'provider_attempts_budget_unsupported') {
+    expect(check).toThrow(expect.objectContaining({ kodaxCode: 'invalid_params', reason: expected }));
+    return;
+  }
+  check();
+  expect(expected).toBe('accept');
+}
+
+function verifySessionBudgetSample(method: 'session.create' | 'session.policy.update', params: unknown, { revision, expected }: (typeof fixtures.wireSamples)[number]) {
+  const result = HOST_METHODS[method].params.safeParse(params);
+  if (!result.success) {
+    expect(expected).toBe('reject');
+    return;
+  }
+  const check = () => {
+    if (result.data.policy?.budget?.maxProviderAttempts !== undefined) {
+      requireProviderAttemptsBudget(revision ?? fixtures.revision);
+    }
+  };
+  if (expected === 'provider_attempts_budget_unsupported') {
     expect(check).toThrow(expect.objectContaining({ kodaxCode: 'invalid_params', reason: expected }));
     return;
   }
@@ -175,6 +197,7 @@ it.each(fixtures.wireSamples)('wire | $name', sample => {
     if (method === 'lease.complete') return verifyLeaseCompleteSample(params, sample);
     if (method === 'blob.begin') return verifyBlobBeginSample(params, sample);
     if (method === 'input.submit') return verifyInputSubmitSample(params, sample);
+    if (method === 'session.create' || method === 'session.policy.update') return verifySessionBudgetSample(method, params, sample);
     valid = methods[method]!.params.safeParse(params).success;
   } else {
     throw new Error('Wire samples must have a valid request, notification or success envelope.');
