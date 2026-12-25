@@ -16535,11 +16535,34 @@
                     "type": "string",
                     "maxLength": 16000,
                     "pattern": "\\S"
+                  },
+                  "images": {
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "blobId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024
+                        },
+                        "name": {
+                          "type": "string",
+                          "maxLength": 256,
+                          "pattern": "\\S"
+                        }
+                      },
+                      "required": [
+                        "blobId"
+                      ],
+                      "additionalProperties": false
+                    }
                   }
                 },
                 "required": [
-                  "key",
-                  "text"
+                  "key"
                 ],
                 "additionalProperties": false
               }
@@ -20283,6 +20306,9 @@
         "sha256": {
           "type": "string",
           "pattern": "^[a-f0-9]{64}$"
+        },
+        "ephemeral": {
+          "type": "boolean"
         },
         "_meta": {
           "type": "object",

@@ -172,6 +172,10 @@ export abstract class KodaXAcpProvider extends KodaXBaseProvider {
         return true;
     }
 
+    override supportsEphemeralMedia(): boolean {
+        return false;
+    }
+
     // CLI-backed ACP adapters do not require a real API key.
     override isConfigured(): boolean {
         return true;

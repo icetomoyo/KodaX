@@ -142,3 +142,37 @@ it.each([
   await maintenance.close();
   expect(close).toHaveBeenCalledTimes(1);
 });
+
+it('runs alwaysSweep (ephemeral blob sweep) on busy Hosts even when full maintenance is skipped', async () => {
+  vi.useFakeTimers();
+  const runOnce = vi.fn().mockResolvedValue({ scanned: 0, removed: 0 });
+  const close = vi.fn().mockResolvedValue(undefined);
+  vi.spyOn(daemonMaintenance, 'createRuntimeDaemonMaintenance').mockReturnValue({ runOnce, close });
+  const retain = vi.fn().mockResolvedValue({ examined: 0, removed: 0, retained: 0, passComplete: true });
+  vi.spyOn(homeRetention, 'createHomeRetention').mockReturnValue({ runOnce: retain });
+  const preflight = vi.fn(async (): Promise<RuntimeDaemonPreflight> => ({
+    runtimeId: 'Host', clientCount: 1, activeRuns: ['run-busy'], queuedRuns: [], activeWorkflows: [],
+    activeAgentTurns: [], pendingPermissions: [], pendingUserInputs: [],
+    blockers: ['active_runs'], canStop: false, pendingBackgroundWork: 1,
+  }));
+  const blobs = {
+    sweep: vi.fn().mockResolvedValue(0),
+    sweepEphemeral: vi.fn().mockResolvedValue(2),
+  };
+  const maintenance = startRuntimeDaemonHostMaintenance(
+    resolveRuntimeDaemonPaths('/fixture', 'coder'),
+    { runtimeId: 'Host', pid: process.pid, createdAt: '2026-11-06T00:00:00Z' },
+    { preflight },
+    vi.fn(),
+    blobs,
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  expect(blobs.sweepEphemeral).toHaveBeenCalledTimes(1);
+  expect(blobs.sweep).not.toHaveBeenCalled();
+  expect(runOnce).not.toHaveBeenCalled();
+  expect(retain).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(blobs.sweepEphemeral).toHaveBeenCalledTimes(2);
+  expect(blobs.sweep).not.toHaveBeenCalled();
+  await maintenance.close();
+});

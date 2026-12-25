@@ -134,6 +134,8 @@ export const RUNTIME_PROVIDER_ERROR_CODES: ReadonlySet<string> = new Set<Runtime
   "endpoint_not_found",
   "resource_not_found",
   "request_build_failed",
+  "ephemeral_context_unsupported",
+  "ephemeral_media_unsupported",
   "upstream_client_error",
   "upstream_server_error",
   "protocol_mismatch",
@@ -278,6 +280,10 @@ function classifyRuntimeFailureDetail(
       || skillCode === 'skill_registry_unavailable' || skillCode === 'skill_policy_restore_failed')) {
     const skill = new KodaXSkillInvocationError(skillCode, readStringErrorField(error, 'skillName') ?? 'unknown');
     return { failureKind: 'local_execution', stage: skill.stage, providerErrorCode: skill.code, skillName: skill.skillName };
+  }
+  if (readStringErrorField(error, 'source') === 'local'
+    && (skillCode === 'ephemeral_media_unsupported' || skillCode === 'ephemeral_context_unsupported')) {
+    return runtimeFailure("request", "request_build", skillCode);
   }
   if (error instanceof KodaXContextOverflowError) {
     return runtimeFailure("context_capacity", "transport", "context_capacity_exceeded");
@@ -700,6 +706,8 @@ function runtimeFailurePublicMessage(
     case "endpoint_not_found": return "The configured provider endpoint was not found.";
     case "resource_not_found": return "The requested provider resource was not found.";
     case "request_build_failed": return "Provider request construction failed.";
+    case "ephemeral_context_unsupported": return "The active provider does not support per-run ephemeral context.";
+    case "ephemeral_media_unsupported": return "The active provider or model does not support per-run ephemeral images.";
     case "upstream_client_error": return "Provider rejected the request.";
     case "upstream_server_error": return "Provider service failed to process the request.";
     case "protocol_mismatch": return "Provider protocol is incompatible.";

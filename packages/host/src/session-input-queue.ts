@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { MessageQueue, type QueuedMessage } from '@kodax-ai/agent';
-import type { ClientInputAcceptance, ClientInputAdmissionError, ClientQueuedInput, ClientSubmitInput } from '@kodax-ai/coding/client-contract';
+import type { ClientInputAcceptance, ClientInputAdmissionError, ClientQueuedInput, ClientSubmitInput, KodaXPromptSpec } from '@kodax-ai/coding/client-contract';
 import { currentProductExecution, productExecutionIntentKey, productExecutionRunKey, retainExecutionWorkMode, type ProductExecutionContext } from './product-execution-authorization.js';
 import { sameRequester, type RuntimeRequester } from './requester-identity.js';
 import { normalizeSkillTarget } from './runtime/skill-resolution-evidence.js';
@@ -95,6 +95,21 @@ export interface SessionInputState {
   readonly withdrawn: readonly WithdrawnSessionInput[];
 }
 
+/** Deterministic `be_<sha256>` IDs referenced by `prompt.ephemeral[].images`. */
+export function collectEphemeralBlobIds(prompt: KodaXPromptSpec | undefined): readonly string[] {
+  const entries = prompt?.ephemeral;
+  if (!entries || entries.length === 0) return [];
+  const ids = new Set<string>();
+  for (const entry of entries) {
+    for (const image of entry.images ?? []) {
+      if (typeof image.sha256 === 'string' && /^[a-f0-9]{64}$/.test(image.sha256)) {
+        ids.add(`be_${image.sha256}`);
+      }
+    }
+  }
+  return [...ids];
+}
+
 function normalizeDigestRunOptions(
   runOptions: ClientSubmitInput['runOptions'],
 ): ClientSubmitInput['runOptions'] {
@@ -104,7 +119,20 @@ function normalizeDigestRunOptions(
     ...runOptions,
     prompt: {
       ...runOptions.prompt,
-      ephemeral: ephemeral.map(({ key, text }) => ({ key, text })),
+      ephemeral: ephemeral.map(({ key, text, images }) => ({
+        key,
+        ...(text !== undefined ? { text } : {}),
+        ...(images !== undefined && images.length > 0
+          ? {
+              images: images.map(({ sha256, mediaType, name, path }) => ({
+                // Prefer content sha256 so unresolved and resolved blobs produce identical intent digests
+                // and idempotent retries still match after ephemeral blobs are deleted.
+                ...(sha256 !== undefined ? { sha256 } : { path, mediaType }),
+                ...(name !== undefined ? { name } : {}),
+              })),
+            }
+          : {}),
+      })) as NonNullable<KodaXPromptSpec['ephemeral']>,
     },
   };
 }
@@ -249,7 +277,7 @@ export class SessionInputQueue {
         || value.explicitSkill !== null)) throw conflict('Malformed plain Run boundary.');
       const error = value.admissionError;
       if (error !== undefined && (error === null || typeof error !== 'object'
-        || !['execution_binding_unavailable', 'execution_binding_rejected', 'execution_binding_changed', 'default_skill_unavailable', 'execution_mode_mismatch'].includes(error.code)
+        || !['execution_binding_unavailable', 'execution_binding_rejected', 'execution_binding_changed', 'default_skill_unavailable', 'execution_mode_mismatch', 'ephemeral_media_unsupported'].includes(error.code)
         || typeof error.message !== 'string' || error.message.length > 512)) throw conflict('Malformed queued admission error.');
       const key = this.key(value.input.sessionId, value.input.inputId);
       const valueDigest = value.intentDigest ?? inputIntentDigest(value.input);
@@ -615,6 +643,16 @@ export class SessionInputQueue {
     this.withdrawals.set(this.key(sessionId, inputId), receipt);
     this.changed(sessionId);
     return structuredClone(receipt.input);
+  }
+
+  referencedEphemeralBlobIds(sessionId: string): Set<string> {
+    const ids = new Set<string>();
+    for (const { input } of this.ordered(sessionId)) {
+      for (const blobId of collectEphemeralBlobIds(input.runOptions?.prompt)) {
+        ids.add(blobId);
+      }
+    }
+    return ids;
   }
 
   releaseSession(sessionId: string): void {

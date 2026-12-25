@@ -349,6 +349,8 @@ export interface RuntimeRunRecord {
   readonly agentContext?: AgentDispatchContext;
   readonly actorSession?: CodingActorSession;
   readonly admittedSessionContext?: RuntimeAdmittedSessionContext;
+  /** Run-scoped ephemeral image blob IDs (`be_<sha256>`) to release on settlement when unreferenced. */
+  readonly ephemeralBlobIds?: readonly string[];
   interruptInputOpen: boolean;
   pendingSideReport?: boolean;
   releaseAbortSignalSubscription?: () => void;

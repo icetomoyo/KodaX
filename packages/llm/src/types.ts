@@ -1134,6 +1134,12 @@ export interface KodaXProviderStreamOptions {
   /** Request-only tail context. Providers must not mutate persisted messages. */
   ephemeralSuffix?: KodaXEphemeralSuffix;
   /**
+   * True when this request carries run-scoped ephemeral context (text or media
+   * from `prompt.ephemeral`) that must never be persisted into provider-owned
+   * `nativeHistory` or server-side stateful continuation (`previous_response_id`).
+   */
+  containsEphemeralContext?: boolean;
+  /**
    * Opaque stable logical-context key used only for Provider cache routing.
    * Protocol adapters lower it only when their endpoint explicitly opts in.
    */

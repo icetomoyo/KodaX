@@ -40,6 +40,12 @@ export const BLOB_METHODS = {
       mediaType: MediaType,
       byteLength: z.int().positive(),
       sha256: Sha256,
+      /**
+       * When `true` (`kodax/2` revision 12), allocates an isolated run-scoped ephemeral
+       * image blob usable only via `input.submit.prompt.ephemeral[].images` and cleaned up
+       * after its referencing lifecycle ends (never enters durable session history).
+       */
+      ephemeral: z.boolean().optional(),
     }),
     result: hostResult({ blobId: z.string(), received: z.int() }),
   },

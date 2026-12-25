@@ -303,3 +303,56 @@ it.each(['stream', 'complete'] as const)('retries Claude 5.6 schema_enforcement_
   expect((sent[1]?.tools as Array<{ strict?: boolean }>)[0]?.strict).toBeUndefined();
   expect(result.textBlocks).toEqual([{ type: 'text', text: 'recovered' }]);
 });
+
+it.each(['stream', 'complete'] as const)('omits nativeHistory on %s when containsEphemeralContext is true so run-scoped ephemeral content never leaks', async method => {
+  vi.stubEnv('ANTHROPIC_API_KEY', 'offline-fixture');
+  const sent: Record<string, unknown>[] = [];
+  vi.stubGlobal('fetch', async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    sent.push(body);
+    if (body.stream) {
+      const events = [
+        { type: 'message_start', message: { usage: { input_tokens: 1, output_tokens: 0 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+        { type: 'message_stop' },
+      ];
+      return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+    }
+    return Response.json({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } });
+  });
+  const provider = getProvider('anthropic');
+  const baseOptions = { modelOverride: 'claude-opus-5-5', maxOutputTokensOverride: 4096 };
+  const turn1 = await provider[method]([{ role: 'user', content: 'turn-1' }], [], '', { effort: 'high' }, baseOptions);
+  expect(turn1.nativeHistory).toBeDefined();
+
+  const history: KodaXMessage[] = [
+    { role: 'user', content: 'turn-1' },
+    { role: 'assistant', content: turn1.contentBlocks!, nativeHistory: turn1.nativeHistory },
+    { role: 'user', content: 'turn-2' },
+  ];
+  const turn2Suffix = await provider[method](history, [], '', { effort: 'high' }, {
+    ...baseOptions,
+    ephemeralSuffix: { content: 'SECRET_EPHEMERAL_TEXT' },
+    containsEphemeralContext: true,
+  });
+  expect(turn2Suffix.nativeHistory).toBeUndefined();
+  expect(JSON.stringify(sent[1]?.messages)).toContain('SECRET_EPHEMERAL_TEXT');
+
+  const turn2Media = await provider[method](history, [], '', { effort: 'high' }, {
+    ...baseOptions,
+    containsEphemeralContext: true,
+  });
+  expect(turn2Media.nativeHistory).toBeUndefined();
+
+  // Subsequent normal turn must never replay SECRET_EPHEMERAL_TEXT and must resume nativeHistory cleanly.
+  const turn3 = await provider[method]([
+    ...history,
+    { role: 'assistant', content: turn2Suffix.contentBlocks! },
+    { role: 'user', content: 'turn-3' },
+  ], [], '', { effort: 'high' }, baseOptions);
+  expect(turn3.nativeHistory).toBeDefined();
+  expect(JSON.stringify(sent[3]?.messages)).not.toContain('SECRET_EPHEMERAL_TEXT');
+});

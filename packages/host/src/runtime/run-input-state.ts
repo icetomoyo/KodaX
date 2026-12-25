@@ -6,7 +6,7 @@ import type { RuntimeAutoModeGuardrailCacheEntry, RuntimeRunRecord } from './int
 import { statusFromRecord } from './run-state.js';
 import { createRuntimeSessionOperationGate } from './session-operations.js';
 import type { RuntimeSessionWakeService } from './types.js';
-import { getMessageQueue } from '@kodax-ai/agent';
+import { emitKodaXDiagnostic, getMessageQueue } from '@kodax-ai/agent';
 import { type AutoModeSharedState, type KodaXInterruptedRunEvidence } from '@kodax-ai/coding';
 import type { RuntimeRunServiceDeps } from './run-service-deps.js';
 import type { createRunRecordOwnership } from './run-record-ownership.js';
@@ -108,6 +108,45 @@ export async function createRunInputState(deps: Pick<RuntimeRunServiceDeps,
   const queueBySession = new Map<string, string[]>();
   const sessionStopGate = createRuntimeSessionOperationGate();
   const stoppingSessions = new Map<string, Set<string>>();
+  let ephemeralBlobRemover: ((sessionId: string, blobId: string) => Promise<boolean>) | undefined;
+  const isEphemeralBlobReferenced = (sessionId: string, blobId: string): boolean => {
+    const activeRunId = activeRunBySession.get(sessionId);
+    if (activeRunId !== undefined && deps.runs.get(activeRunId)?.ephemeralBlobIds?.includes(blobId) === true) {
+      return true;
+    }
+    return productQueue.referencedEphemeralBlobIds(sessionId).has(blobId);
+  };
+  const setEphemeralBlobRemover = (
+    remover: (sessionId: string, blobId: string) => Promise<boolean>,
+  ): void => {
+    ephemeralBlobRemover = remover;
+  };
+  const releaseUnusedEphemeralBlobs = (
+    sessionId: string,
+    candidateBlobIds: readonly string[] | undefined,
+  ): void => {
+    if (!ephemeralBlobRemover || !candidateBlobIds || candidateBlobIds.length === 0) return;
+    const remove = ephemeralBlobRemover;
+    for (const blobId of new Set(candidateBlobIds)) {
+      if (isEphemeralBlobReferenced(sessionId, blobId)) continue;
+      void remove(sessionId, blobId).catch((error: unknown) => {
+        const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+          ? error.code : undefined;
+        const errorName = error instanceof Error ? error.name : typeof error;
+        emitKodaXDiagnostic({
+          source: 'runtime.ephemeral-blobs',
+          level: 'warn',
+          message: 'Immediate ephemeral blob cleanup failed; deferred to scheduled sweep.',
+          detail: {
+            operation: 'remove_ephemeral',
+            sessionId,
+            ...(code !== undefined ? { code } : {}),
+            errorName,
+          },
+        });
+      });
+    }
+  };
   return {
     autoModeStates,
     autoModeGuardrails,
@@ -125,5 +164,8 @@ export async function createRunInputState(deps: Pick<RuntimeRunServiceDeps,
     sessionSchedules,
     sessionStopGate,
     releaseRootMailWatch,
+    isEphemeralBlobReferenced,
+    setEphemeralBlobRemover,
+    releaseUnusedEphemeralBlobs,
   };
 }

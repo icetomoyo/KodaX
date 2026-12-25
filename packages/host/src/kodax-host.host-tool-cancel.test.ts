@@ -530,7 +530,7 @@ describe('protocol revision 6/7 backward compatibility', () => {
   }
 
   it.each([6, 7])('accepts revision %i string results and keeps legacy defaults on a rev 11 Host', async (revision) => {
-    expect(HOST_PROTOCOL_REVISION).toBe(11);
+    expect(HOST_PROTOCOL_REVISION).toBe(12);
     const rootDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kodax-rev6-compat-')));
     cleanups.push(() => rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => undefined));
 

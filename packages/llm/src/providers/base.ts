@@ -468,6 +468,16 @@ export abstract class KodaXBaseProvider {
     return false;
   }
 
+  /**
+   * Whether this Provider and model can safely consume run-scoped ephemeral
+   * images without leaking them into external stateful session history or
+   * silently dropping them on text-only models.
+   */
+  supportsEphemeralMedia(modelOverride?: string): boolean {
+    const profile = this.getCapabilityProfile(modelOverride);
+    return profile.multimodalSupport !== 'none' && profile.transport !== 'cli-bridge';
+  }
+
   /** Whether this configured transport lowers `promptCacheKey` onto its wire. */
   usesPromptCacheAffinity(): boolean {
     return this.config.promptCacheAffinity === true;

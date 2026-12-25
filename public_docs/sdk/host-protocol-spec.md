@@ -1,6 +1,6 @@
 # Implementing a KodaX Host protocol v2 client
 
-These rules apply to `kodax/2` revision 11. For integration choices see the
+These rules apply to `kodax/2` revision 12. For integration choices see the
 [SDK overview](overview.md). For a TypeScript implementation see the
 [Host client guide](host-client.md). The generated
 [method reference](host-protocol-reference.md) lists the request and reply fields.
@@ -13,8 +13,8 @@ Verify each download with its `.sha256` file or the release `SHA256SUMS`.
 
 | npm export | Release asset |
 |---|---|
-| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev11.contract.json` |
-| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev11.conformance.json` |
+| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev12.contract.json` |
+| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev12.conformance.json` |
 
 Read the contract as a directory of JSON Schema 2020-12 fragments.
 `contractFormat` versions this directory independently of the wire revision.
@@ -32,12 +32,15 @@ in the four fixture arrays independently and compare with `expected`.
   parameters strictly and decode Host outputs tolerantly. `reject` means
   Host Zod validation failed, including checks absent from the generated
   JSON Schema: retention checks and `prompt.ephemeral` checks (duplicate
-  keys, `Managed Run Context` envelope markers, and the 16,000-character
-  aggregate length limit). After validation check for `answer_required`,
+  keys, `Managed Run Context` envelope markers, the 16,000-character
+  aggregate length limit, non-empty `text`/`images` requirement, and the
+  8-image per-Run limit). After validation check for `answer_required`,
   `host_tool_blocks_unsupported` (revisions below 8), rejection of
   `input.submit` with `skill` on revisions below 9, rejection of
-  `input.submit` with `prompt.ephemeral` on revisions below 10, and
-  `host_tool_serial_scope_unsupported` (revisions below 11). Use the row's
+  `input.submit` with `prompt.ephemeral` on revisions below 10,
+  `host_tool_serial_scope_unsupported` (revisions below 11), and
+  `ephemeral_media_unsupported` (`blob.begin({ ephemeral: true })` and
+  `prompt.ephemeral[].images` on revisions below 12). Use the row's
   `revision` when supplied. `accept` covers only these fixture checks.
   No live Session, blob store, credential or access check is implied.
 
@@ -354,3 +357,74 @@ Before sending `HostTool.serialScope` on `lease.register` or
   that cell or batch are halted with `SERIAL_SCOPE_HALTED` without invoking
   their handlers. Ordinary `isError: true` responses do not halt the scope, so
   in-cell fallback branching (`if (r.isError)`) continues to work.
+
+## Run-scoped ephemeral multimodal observations (revision 12)
+
+Before sending `ephemeral: true` on `blob.begin` or `images` on
+`input.submit.prompt.ephemeral`, check `handshake.protocol === 'kodax/2'` and
+`handshake.revision >= 12` (clients must always gate capability on the
+negotiated handshake revision rather than error `reason`). Genuine legacy Hosts
+built for revision 11 or earlier reject the unknown fields via strict schema
+validation with `invalid_params` and start no Run. On revision 12+ Hosts whose
+connection negotiated down to revision 10–11, both calls fail with
+`invalid_params` and `data.reason: 'ephemeral_media_unsupported'` (0 Runs); on
+a connection negotiated down to revision 9 or earlier, `blob.begin` with
+`ephemeral: true` returns `ephemeral_media_unsupported` while `input.submit`
+rejects `prompt.ephemeral` first with `ephemeral_context_unsupported` (0 Runs).
+
+- **Isolated ephemeral blobs (`blob.begin({ ephemeral: true })`)**: accepts
+  supported image types (`image/png`, `image/jpeg`, `image/webp`, `image/gif`,
+  up to 10 MiB each) into an isolated namespace and directory (`be_<sha256>`),
+  separate from durable session blobs (`b_<sha256>`) while preserving
+  SHA-256-based `blob.begin` idempotency. Cross-namespace use fails with
+  `invalid_params` (`ephemeral_blob_mismatch`).
+- **Extended `RunPromptSpec.ephemeral`**: entries accept
+  `{ key, text?, images?: [{ blobId, name? }] }` (at least one of `text` or
+  `images` is required), capped at 8 images total per Run (text remains capped
+  at 16 entries / 16,000 characters), keeping `restricted.prompt = 'trusted'`,
+  rejection on `SessionPolicy.prompt`, single-Run isolation, no batching, and
+  `delivery: 'steer'` rejection.
+- **Storage & cleanup contract**: ephemeral observations never enter durable
+  session history (canonical history, `history.read`, `kodax.visual`,
+  `session.fork`, `session.rewind`, compaction, child Agents, Workflows, or
+  `run.recover` checkpoints); temporary on-disk staging during transport/Run is
+  cleaned up after its lifecycle ends. On Run terminalization, `input.withdraw`,
+  `dropped`, Session deletion, and Host startup/shutdown, ephemeral blobs with
+  no remaining live Run or queued-input references in the Session are unlinked
+  immediately. Orphaned uploads (abandoned, committed-but-unsubmitted, or
+  rejected submissions) are reclaimed without requiring a Host restart after
+  `limits.unusedEphemeralBlobMs` (15 minutes), while sparing live references.
+- **Idempotency & lookup ordering**: `inputIntentDigest` hashes normalized
+  content `sha256` and optional `name` without reading disk files. The Host
+  checks idempotency and conflict **before** resolving ephemeral blob files for
+  a new `requestId`: after a Run ends and its ephemeral blobs are deleted,
+  retrying the same `requestId` with the same intent still returns the existing
+  receipt, reusing `requestId` with a swapped image still returns `conflict`
+  (`request_id_reused`), and `input.get` does not touch blob storage.
+- **Wire projection, caching & provider isolation**: when a Run carries
+  ephemeral images, ephemeral entries are projected wire-only onto the **Run's
+  opening user turn** (strictly before later tool calls and tool results,
+  preserving chronological order without mutating canonical history), reusing
+  per-Run image preparation caching. On Anthropic, iteration 1 pins the cache
+  breakpoint before the opening turn (`runStart - 1`) to avoid cache-write
+  surcharges on single-turn Runs, advancing normally on tool iterations 2+.
+  Requests carrying `prompt.ephemeral` omit `nativeHistory` capture on
+  Anthropic native-history models and bypass `previous_response_id`
+  continuation on OpenAI Responses cached WebSockets without affecting normal
+  non-ephemeral turns.
+- **Capability rejection & safe downgrade (`ephemeral_media_unsupported`)**:
+  - `input.submit` synchronously validates ephemeral media support against the
+    Session's effective `(provider, model)` **before** starting any Run or
+    writing history. Unsupported routes (e.g. text-only models or ACP CLI
+    bridges) fail with `kodaxCode: 'invalid_state'`,
+    `reason: 'ephemeral_media_unsupported'`, `retryable: false` — guaranteeing
+    **0 Runs started, 0 history written, and an unconsumed `requestId`** so
+    clients can safely downgrade and resubmit under a new `requestId`.
+  - If a Session switches to an unsupported route while an `after_turn` input
+    is queued, drain-time admission fails with
+    `input.admissionError = { code: 'ephemeral_media_unsupported', message }`
+    (still 0 Runs / 0 history written; withdrawable for degraded resubmission).
+  - If an already-started Run falls back or switches mid-Run to an unsupported
+    route, the Run fails fast with `outcome.status = 'failed'` and
+    `failure.code = 'ephemeral_media_unsupported'`; because the user message is
+    already in history, clients must not blindly resubmit it as a new input.

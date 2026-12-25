@@ -9,6 +9,8 @@ import { acquireResponsesSocket, responsesContinuationFrame, type ResponsesSocke
 interface Request {
   provider: string; url: string; headers: Record<string, string>; frame: Record<string, unknown>; scope: string;
   options?: KodaXProviderStreamOptions; signal?: AbortSignal;
+  /** False when the request carries ephemeral content that must never enter or read `previous_response_id` state. */
+  allowContinuation?: boolean;
   fallback?(): Promise<AsyncIterable<ResponseStreamEvent>>;
   validateCompleted(response: OpenAIResponse): readonly unknown[];
 }
@@ -44,9 +46,13 @@ async function* consume(input: Request, session: ResponsesSocketSession, frame: 
     if (event.type === 'response.completed') {
       if (!response || response.status !== 'completed' || response.error) throw failure(input.provider, 'returned an invalid completed response.');
       if (session.cached) {
-        const output = input.validateCompleted(response as unknown as OpenAIResponse);
-        session.continuation = typeof response.id === 'string' && response.id && Array.isArray(input.frame.input)
-          ? { responseId: response.id, body: structuredClone(input.frame), baseline: [...structuredClone(input.frame.input), ...output] } : undefined;
+        if (input.allowContinuation === false) {
+          session.continuation = undefined;
+        } else {
+          const output = input.validateCompleted(response as unknown as OpenAIResponse);
+          session.continuation = typeof response.id === 'string' && response.id && Array.isArray(input.frame.input)
+            ? { responseId: response.id, body: structuredClone(input.frame), baseline: [...structuredClone(input.frame.input), ...output] } : undefined;
+        }
       }
       progress.completed = true;
     }
@@ -67,7 +73,9 @@ export async function* responsesWebSocketEvents(input: Request): AsyncGenerator<
       throw failure(input.provider, `handshake failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     const progress: Progress = { started: false, completed: false };
-    const frame = attempt === 0 ? responsesContinuationFrame(session, input.frame) : input.frame;
+    const frame = attempt === 0 && input.allowContinuation !== false
+      ? responsesContinuationFrame(session, input.frame)
+      : input.frame;
     try { yield* consume(input, session, frame, progress); return; }
     catch (error) {
       input.signal?.throwIfAborted();

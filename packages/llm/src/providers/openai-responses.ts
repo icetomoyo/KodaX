@@ -49,9 +49,11 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     const { background: _background, ...body } = params;
     const frame = await prepareProviderPayload({ type: 'response.create', ...body }, 'root', false);
+    const allowContinuation = options?.containsEphemeralContext !== true;
     const { responsesWebSocketEvents } = await import('./responses-websocket.js');
     return responsesWebSocketEvents({ provider: this.name, url: url.href, headers: this.responseSocketHeaders(messages, options), frame,
       options, signal: requestOptions.signal, scope: this.getReasoningLearningScope(options?.modelOverride)!,
+      allowContinuation,
       validateCompleted: response => projectResponsesMessages([{ role: 'assistant', content: this.parseOutput(response,
         this.getGenerationSource(options?.modelOverride), customProperties) }], this.getGenerationSource(options?.modelOverride), () => [], { settleTrailing: false }),
       ...(options.transport === 'auto' ? { fallback: http } : {}) });

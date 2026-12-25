@@ -5,7 +5,8 @@ import { maxHttpMessagesBodyBytes } from '../host-server/listener.js';
 import { IDLE_TIMEOUT_MS } from '../host-server/serve.js';
 import { ROLE_PLANES, ROLE_REFUSALS } from '../runtime-daemon/access.js';
 import { MAX_ITEM_TEXT_LEN as ACTOR_ITEM_TEXT_UNITS } from '../runtime-daemon/host-actor-view.js';
-import { HOST_BLOB_LIMITS, UNUSED_BLOB_MS } from '../runtime-daemon/host-blobs.js';
+import { EPHEMERAL_CONTEXT_MAX_IMAGES } from '@kodax-ai/coding';
+import { HOST_BLOB_LIMITS, UNUSED_BLOB_MS, UNUSED_EPHEMERAL_BLOB_MS } from '../runtime-daemon/host-blobs.js';
 import {
   DEFAULT_HOST_TOOL_MAX_RESULT_BYTES, DEFAULT_REVERSE_CALL_TIMEOUT_MS, MAX_HOST_TOOL_INVOCATION_STATES,
 } from '../runtime-daemon/reverse-bridge.js';
@@ -61,6 +62,8 @@ function protocolLimits() {
     preInitializeFrameChars: PRE_INITIALIZE_FRAME_CHARS,
     ...HOST_BLOB_LIMITS,
     unusedBlobMs: UNUSED_BLOB_MS,
+    unusedEphemeralBlobMs: UNUSED_EPHEMERAL_BLOB_MS,
+    maxEphemeralImagesPerRun: EPHEMERAL_CONTEXT_MAX_IMAGES,
     sessionViewItemLimit: SESSION_VIEW_ITEM_LIMIT,
     defaultHostToolMaxResultBytes: DEFAULT_HOST_TOOL_MAX_RESULT_BYTES,
     defaultReverseCallTimeoutMs: DEFAULT_REVERSE_CALL_TIMEOUT_MS,

@@ -9,7 +9,15 @@ export const HOST_PROTOCOL = 'kodax/2';
  * of the two sides' revisions, so raise it only together with the change that
  * needs it.
  */
-export const HOST_PROTOCOL_REVISION = 11;
+export const HOST_PROTOCOL_REVISION = 12;
+
+export function requireEphemeralMedia(revision: number): void {
+  if (revision < 12) {
+    throw new HostProtocolError('invalid_params', 'Ephemeral blobs and prompt.ephemeral images require protocol revision 12.', {
+      reason: 'ephemeral_media_unsupported',
+    });
+  }
+}
 
 /** Allowed pattern for a Host tool `serialScope` isolation key (revision 11). */
 export const HOST_TOOL_SERIAL_SCOPE_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;

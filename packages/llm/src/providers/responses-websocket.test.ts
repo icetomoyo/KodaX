@@ -178,3 +178,38 @@ it('auto falls back only before dispatch and never replays an interrupted genera
     { transport: 'auto', webSocketFactory: async () => link }))).rejects.toThrow(/WebSocket/);
   expect(link.send).toHaveBeenCalledOnce(); expect(http).toHaveBeenCalledOnce(); expect(link.close).toHaveBeenCalledOnce();
 });
+
+it('bypasses previous_response_id and clears continuation for ephemeral requests while preserving it on normal turns', async () => {
+  const lifetime = new AbortController();
+  const done = (id: string) => ({ type: 'response.completed', response: { id, status: 'completed', output: [
+    { type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'ok' }] },
+  ] } });
+  const link = socket([done('r1'), done('r2'), done('r3'), done('r4')]);
+  const factory = vi.fn<KodaXResponsesSocketFactory>(async () => link);
+  const provider = createCustomProvider(config);
+  const options = { transport: 'websocket-cached' as const, sessionId: 'ephemeral-isolation', webSocketLifetime: lifetime.signal, webSocketFactory: factory };
+
+  // Normal turn 1 records continuation.
+  const first = await runWithProviderCredential(config.name, 'account-a', () => provider.complete(
+    [{ role: 'user', content: 'first' }], [], 'system', undefined, options));
+  // Turn 2 with containsEphemeralContext bypasses previous_response_id and clears continuation.
+  const second = await runWithProviderCredential(config.name, 'account-a', () => provider.complete(
+    [{ role: 'user', content: 'first' }, { role: 'assistant', content: first.contentBlocks! }, { role: 'user', content: 'ephemeral-turn' }],
+    [], 'system', undefined, { ...options, containsEphemeralContext: true }));
+  // Turn 3 (normal) must send full stateless input without previous_response_id (r2 was not stored as continuation).
+  const third = await runWithProviderCredential(config.name, 'account-a', () => provider.complete(
+    [{ role: 'user', content: 'first' }, { role: 'assistant', content: first.contentBlocks! }, { role: 'user', content: 'ephemeral-turn' },
+      { role: 'assistant', content: second.contentBlocks! }, { role: 'user', content: 'normal-after' }],
+    [], 'system', undefined, options));
+  // Turn 4 (normal) resumes incremental continuation from r3.
+  await runWithProviderCredential(config.name, 'account-a', () => provider.complete(
+    [{ role: 'user', content: 'first' }, { role: 'assistant', content: first.contentBlocks! }, { role: 'user', content: 'ephemeral-turn' },
+      { role: 'assistant', content: second.contentBlocks! }, { role: 'user', content: 'normal-after' },
+      { role: 'assistant', content: third.contentBlocks! }, { role: 'user', content: 'normal-next' }],
+    [], 'system', undefined, options));
+
+  expect(JSON.parse(link.send.mock.calls[1]![0])).not.toHaveProperty('previous_response_id');
+  expect(JSON.parse(link.send.mock.calls[2]![0])).not.toHaveProperty('previous_response_id');
+  expect(JSON.parse(link.send.mock.calls[3]![0])).toMatchObject({ previous_response_id: 'r3', input: [{ role: 'user', content: 'normal-next' }] });
+  lifetime.abort();
+});

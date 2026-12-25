@@ -2,11 +2,15 @@
  * Admission and rendering for `context.prompt`, the application prompt
  * customization of a managed Run. Rules and references render as Managed Run
  * Context sections, one per entry, so retention can diff them by key.
- * Ephemeral entries render into the per-turn `ephemeralSuffix` only.
+ * Ephemeral text-only entries render into the per-turn `ephemeralSuffix`;
+ * ephemeral runs with images project wire-only turn-start observation blocks
+ * onto the Run's opening user message so chronology stays accurate across tool loops.
  */
-import type { KodaXEphemeralSuffix } from '@kodax-ai/llm';
+import type { KodaXContentBlock, KodaXEphemeralSuffix, KodaXMessage } from '@kodax-ai/llm';
 import type {
   KodaXEphemeralContextEntry,
+  KodaXEphemeralImage,
+  KodaXEphemeralImageMediaType,
   KodaXPromptContextEntry,
   KodaXPromptSpec,
 } from '../execution-profile-contract.js';
@@ -18,6 +22,12 @@ export const PROMPT_SPEC_TEXT_LIMIT = 32_000;
 export const EPHEMERAL_CONTEXT_TEXT_LIMIT = 16_000;
 /** Maximum number of ephemeral reference entries per Run. */
 export const EPHEMERAL_CONTEXT_MAX_ENTRIES = 16;
+/** Maximum total ephemeral images across all entries in one Run. */
+export const EPHEMERAL_CONTEXT_MAX_IMAGES = 8;
+/** Supported media types for run-scoped ephemeral images. */
+export const EPHEMERAL_IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
+const EPHEMERAL_IMAGE_MEDIA_TYPE_SET: ReadonlySet<string> = new Set(EPHEMERAL_IMAGE_MEDIA_TYPES);
+const EPHEMERAL_SHA256_PATTERN = /^[a-f0-9]{64}$/;
 /** Valid key pattern for `context.prompt` entries (`context` and `ephemeral`). */
 export const PROMPT_SPEC_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 // Envelope trust is positional, but a forged marker inside an entry would still read as a boundary.
@@ -26,7 +36,8 @@ export const PROMPT_SPEC_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const PROMPT_SPEC_ENVELOPE_MARKER = /=+\s*(End\s+)?Managed\s+Run\s+Context\s*=+/i;
 const SPEC_FIELDS = new Set(['kodaxGuidance', 'context', 'ephemeral']);
 const ENTRY_FIELDS = new Set(['key', 'kind', 'text']);
-const EPHEMERAL_ENTRY_FIELDS = new Set(['key', 'text']);
+const EPHEMERAL_ENTRY_FIELDS = new Set(['key', 'text', 'images']);
+const EPHEMERAL_IMAGE_FIELDS = new Set(['path', 'mediaType', 'sha256', 'name']);
 const SECTION_PREFIX = { rule: 'app-rule:', reference: 'app-reference:' } as const;
 
 export interface AssertKodaXPromptSpecOptions {
@@ -78,15 +89,71 @@ function assertEntry(value: unknown, index: number, keys: Set<string>): KodaXPro
   return { key, kind, text };
 }
 
+function assertEphemeralImage(value: unknown, where: string): KodaXEphemeralImage {
+  if (!isRecord(value)) throw invalid(`${where} must be an object`);
+  assertKnownFields(value, EPHEMERAL_IMAGE_FIELDS, `${where}.`);
+  const { path: filePath, mediaType, sha256, name } = value;
+  if (typeof filePath !== 'string' || filePath.trim().length === 0) {
+    throw invalid(`${where}.path must be a nonempty string`);
+  }
+  if (typeof mediaType !== 'string' || !EPHEMERAL_IMAGE_MEDIA_TYPE_SET.has(mediaType)) {
+    throw invalid(`${where}.mediaType must be one of ${EPHEMERAL_IMAGE_MEDIA_TYPES.join(', ')}`);
+  }
+  if (sha256 !== undefined && (typeof sha256 !== 'string' || !EPHEMERAL_SHA256_PATTERN.test(sha256))) {
+    throw invalid(`${where}.sha256 must be a 64-character lowercase hex digest`);
+  }
+  if (name !== undefined) {
+    if (typeof name !== 'string' || name.trim().length === 0 || name.length > 256) {
+      throw invalid(`${where}.name must be a nonempty string up to 256 characters`);
+    }
+    if (PROMPT_SPEC_ENVELOPE_MARKER.test(name)) {
+      throw invalid(`${where}.name contains a Managed Run Context marker`);
+    }
+  }
+  return {
+    path: filePath,
+    mediaType: mediaType as KodaXEphemeralImageMediaType,
+    ...(sha256 !== undefined ? { sha256 } : {}),
+    ...(name !== undefined ? { name } : {}),
+  };
+}
+
 function assertEphemeralEntry(value: unknown, index: number, keys: Set<string>): KodaXEphemeralContextEntry {
-  const { key, text } = assertKeyedEntry(
-    value,
-    `ephemeral[${index}]`,
-    EPHEMERAL_ENTRY_FIELDS,
-    keys,
-    'duplicate ephemeral key',
-  );
-  return { key, text };
+  const where = `ephemeral[${index}]`;
+  if (!isRecord(value)) throw invalid(`${where} must be an object`);
+  assertKnownFields(value, EPHEMERAL_ENTRY_FIELDS, `${where}.`);
+  const { key, text, images } = value;
+  if (typeof key !== 'string' || !PROMPT_SPEC_KEY_PATTERN.test(key)) {
+    throw invalid(`${where}.key must match ${PROMPT_SPEC_KEY_PATTERN.source}`);
+  }
+  if (keys.has(key)) throw invalid(`duplicate ephemeral key ${key}`);
+  keys.add(key);
+  if (text !== undefined) {
+    if (typeof text !== 'string' || text.trim().length === 0) {
+      throw invalid(`${where}.text must be a nonempty string`);
+    }
+    if (PROMPT_SPEC_ENVELOPE_MARKER.test(text)) {
+      throw invalid(`${where}.text contains a Managed Run Context marker`);
+    }
+  }
+  let parsedImages: KodaXEphemeralImage[] | undefined;
+  if (images !== undefined) {
+    if (!Array.isArray(images) || images.length === 0) {
+      throw invalid(`${where}.images must be a nonempty array`);
+    }
+    if (images.length > EPHEMERAL_CONTEXT_MAX_IMAGES) {
+      throw invalid(`${where}.images has ${images.length} images; the limit is ${EPHEMERAL_CONTEXT_MAX_IMAGES}`);
+    }
+    parsedImages = images.map((img, imageIndex) => assertEphemeralImage(img, `${where}.images[${imageIndex}]`));
+  }
+  if (text === undefined && parsedImages === undefined) {
+    throw invalid(`${where} must include text, images, or both`);
+  }
+  return {
+    key,
+    ...(text !== undefined ? { text } : {}),
+    ...(parsedImages !== undefined ? { images: parsedImages } : {}),
+  };
 }
 
 /** Reject malformed specs at admission, so errors surface as request errors rather than at prompt build. */
@@ -115,11 +182,25 @@ export function assertKodaXPromptSpec(
       throw invalid(`ephemeral has ${ephemeral.length} entries; the limit is ${EPHEMERAL_CONTEXT_MAX_ENTRIES}`);
     }
     const keys = new Set<string>();
-    const total = ephemeral.reduce<number>((sum, entry, index) => sum + assertEphemeralEntry(entry, index, keys).text.length, 0);
-    if (total > EPHEMERAL_CONTEXT_TEXT_LIMIT) {
-      throw invalid(`ephemeral text totals ${total} characters; the limit is ${EPHEMERAL_CONTEXT_TEXT_LIMIT}`);
+    let totalText = 0;
+    let totalImages = 0;
+    for (let index = 0; index < ephemeral.length; index += 1) {
+      const parsed = assertEphemeralEntry(ephemeral[index], index, keys);
+      totalText += parsed.text?.length ?? 0;
+      totalImages += parsed.images?.length ?? 0;
+    }
+    if (totalText > EPHEMERAL_CONTEXT_TEXT_LIMIT) {
+      throw invalid(`ephemeral text totals ${totalText} characters; the limit is ${EPHEMERAL_CONTEXT_TEXT_LIMIT}`);
+    }
+    if (totalImages > EPHEMERAL_CONTEXT_MAX_IMAGES) {
+      throw invalid(`ephemeral images total ${totalImages}; the limit is ${EPHEMERAL_CONTEXT_MAX_IMAGES}`);
     }
   }
+}
+
+/** Whether a prompt spec carries any run-scoped ephemeral images. */
+export function hasEphemeralMedia(spec: KodaXPromptSpec | undefined): boolean {
+  return spec?.ephemeral?.some((entry) => (entry.images?.length ?? 0) > 0) === true;
 }
 
 /** The leaf executor has no Managed Run Context or tagged Worker sections to apply a spec to. */
@@ -161,15 +242,166 @@ export function renderApplicationRules(spec: KodaXPromptSpec | undefined): strin
   return rules.length > 0 ? rules.map(section => section.content).join('\n\n') : undefined;
 }
 
-/** Untrusted per-turn reference entries rendered for `ephemeralSuffix`; never persisted. */
+/**
+ * Untrusted per-turn text-only reference entries rendered for `ephemeralSuffix`; never persisted.
+ * When the Run carries ephemeral images, all ephemeral entries are projected together onto the
+ * Run's opening user message via `buildRunEphemeralObservationBlocks` instead of tail-appending.
+ */
 export function renderEphemeralContextSuffix(spec: KodaXPromptSpec | undefined): KodaXEphemeralSuffix | undefined {
   const entries = spec?.ephemeral;
-  if (!entries || entries.length === 0) return undefined;
-  return {
-    content: entries
-      .map(({ key, text }) => `## Ephemeral reference: ${key}\n${staticText('application-context.ephemeral-reference')}\n${text.trim()}`)
-      .join('\n\n'),
+  if (!entries || entries.length === 0 || hasEphemeralMedia(spec)) return undefined;
+  const rendered = entries
+    .filter((entry): entry is KodaXEphemeralContextEntry & { readonly text: string } => typeof entry.text === 'string' && entry.text.trim().length > 0)
+    .map(({ key, text }) => `## Ephemeral reference: ${key}\n${staticText('application-context.ephemeral-reference')}\n${text.trim()}`);
+  if (rendered.length === 0) return undefined;
+  return { content: rendered.join('\n\n') };
+}
+
+/**
+ * Build stable wire-only turn-start observation blocks once per Run when `prompt.ephemeral`
+ * contains images. Reusing the same `KodaXImageBlock` object instances across tool iterations
+ * allows `withPreparedImageHistory` to prepare/scale each image at most once per Run.
+ */
+export function buildRunEphemeralObservationBlocks(
+  spec: KodaXPromptSpec | undefined,
+): readonly KodaXContentBlock[] | undefined {
+  const entries = spec?.ephemeral;
+  if (!entries || entries.length === 0 || !hasEphemeralMedia(spec)) return undefined;
+  const blocks: KodaXContentBlock[] = [
+    { type: 'text', text: staticText('application-context.ephemeral-observation') },
+  ];
+  for (const entry of entries) {
+    const header = entry.text !== undefined
+      ? `## Ephemeral observation: ${entry.key}\n${entry.text.trim()}`
+      : `## Ephemeral observation: ${entry.key}`;
+    blocks.push({ type: 'text', text: header });
+    for (const image of entry.images ?? []) {
+      if (image.name !== undefined) {
+        blocks.push({ type: 'text', text: `[Ephemeral image: ${image.name}]` });
+      }
+      blocks.push({
+        type: 'image',
+        path: image.path,
+        mediaType: image.mediaType,
+      });
+    }
+  }
+  return blocks;
+}
+
+function isPureToolResultMessage(message: KodaXMessage): boolean {
+  return message.role === 'user'
+    && Array.isArray(message.content)
+    && message.content.length > 0
+    && message.content.every((block) => block.type === 'tool_result');
+}
+
+function matchesAnchorInputId(message: KodaXMessage, inputId: string): boolean {
+  return message.role === 'user'
+    && (message.inputId === inputId || message.inputIds?.includes(inputId) === true);
+}
+
+/**
+ * Pure immutable wire projection attaching turn-start ephemeral observation blocks onto
+ * the Run's opening user message so initial screenshots strictly precede later tool calls
+ * and tool results. Never mutates canonical messages.
+ */
+export function projectRunStartEphemeralBlocks(
+  messages: readonly KodaXMessage[],
+  blocks: readonly KodaXContentBlock[],
+  anchor?: { readonly inputId?: string; readonly turnId?: string; readonly fallbackMessage?: KodaXMessage },
+): { readonly messages: KodaXMessage[]; readonly anchorIndex: number } {
+  if (blocks.length === 0) return { messages: [...messages], anchorIndex: -1 };
+  let anchorIndex = -1;
+  if (anchor?.inputId !== undefined) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (matchesAnchorInputId(messages[i]!, anchor.inputId)) {
+        anchorIndex = i;
+        break;
+      }
+    }
+  }
+  if (anchorIndex === -1 && anchor?.fallbackMessage !== undefined) {
+    anchorIndex = messages.indexOf(anchor.fallbackMessage);
+  }
+  if (anchorIndex === -1 && anchor?.turnId !== undefined) {
+    for (let i = 0; i < messages.length; i += 1) {
+      const candidate = messages[i]!;
+      if (candidate.role === 'user' && candidate.turnId === anchor.turnId && !candidate._synthetic && !isPureToolResultMessage(candidate)) {
+        anchorIndex = i;
+        break;
+      }
+    }
+  }
+  if (anchorIndex === -1) {
+    const hadExplicitAnchor = anchor?.inputId !== undefined
+      || anchor?.fallbackMessage !== undefined
+      || anchor?.turnId !== undefined;
+    const toolAssistantIndex = messages.findIndex(
+      (candidate) => candidate.role === 'assistant'
+        && Array.isArray(candidate.content)
+        && candidate.content.some((block) => block.type === 'tool_use'),
+    );
+    // When an explicit Run-start anchor disappeared (e.g. mid-Run compaction), never fall back
+    // to any non-synthetic user/steer turn: anchor on a leading synthetic checkpoint at index 0,
+    // otherwise prepend a synthetic observation at index 0.
+    if (hadExplicitAnchor) {
+      if (
+        messages[0] !== undefined
+        && messages[0].role === 'user'
+        && messages[0]._synthetic === true
+        && !isPureToolResultMessage(messages[0])
+      ) {
+        anchorIndex = 0;
+      } else {
+        const projected: KodaXMessage[] = [
+          { role: 'user', content: [...blocks], _synthetic: true, _source: 'ephemeral-observation' },
+          ...messages,
+        ];
+        return { messages: projected, anchorIndex: 0 };
+      }
+    } else if (toolAssistantIndex >= 0) {
+      for (let i = toolAssistantIndex - 1; i >= 0; i -= 1) {
+        const candidate = messages[i]!;
+        if (candidate.role === 'user' && !isPureToolResultMessage(candidate)) {
+          anchorIndex = i;
+          break;
+        }
+      }
+      if (anchorIndex === -1) {
+        const projected: KodaXMessage[] = [
+          { role: 'user', content: [...blocks], _synthetic: true, _source: 'ephemeral-observation' },
+          ...messages,
+        ];
+        return { messages: projected, anchorIndex: 0 };
+      }
+    } else {
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const candidate = messages[i]!;
+        if (candidate.role === 'user' && !candidate._synthetic && !isPureToolResultMessage(candidate)) {
+          anchorIndex = i;
+          break;
+        }
+      }
+    }
+  }
+  if (anchorIndex === -1) {
+    const projected: KodaXMessage[] = [
+      ...messages,
+      { role: 'user', content: [...blocks], _synthetic: true, _source: 'ephemeral-observation' },
+    ];
+    return { messages: projected, anchorIndex: projected.length - 1 };
+  }
+  const target = messages[anchorIndex]!;
+  const existingBlocks: readonly KodaXContentBlock[] = typeof target.content === 'string'
+    ? (target.content.length > 0 ? [{ type: 'text', text: target.content }] : [])
+    : target.content;
+  const projected = messages.slice();
+  projected[anchorIndex] = {
+    ...target,
+    content: [...existingBlocks, ...blocks],
   };
+  return { messages: projected, anchorIndex };
 }
 
 /** Retirement label for a retained application section id; undefined for other ids. */

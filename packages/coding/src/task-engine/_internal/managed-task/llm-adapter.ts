@@ -28,6 +28,10 @@ import {
   withEffectivePermissionContext,
   type PermissionContextToolSummary,
 } from '../../../prompts/effective-permissions.js';
+import {
+  buildRunEphemeralObservationBlocks,
+  projectRunStartEphemeralBlocks,
+} from '../../../prompts/prompt-spec.js';
 import { getRegistryManagedAgentContext } from '../../../tools/model-tool-definition.js';
 import { usesManagedToolView } from '../../../tools/managed-tool-contract.js';
 import { projectToolSearchResultParameters } from '../../../tools/tool-search-model-result.js';
@@ -606,6 +610,10 @@ export function buildRunnerLlmAdapter(
   };
 
   const options = baseOptions;
+  const runEphemeralBlocks = buildRunEphemeralObservationBlocks(baseOptions.context?.prompt);
+  const hasRunEphemeralContext = (baseOptions.context?.prompt?.ephemeral?.length ?? 0) > 0;
+  let runAnchorUserMessage: KodaXMessage | undefined;
+  let runAnchorCaptured = false;
   // Cost tracker — one per session; `recordUsage` is called after every
   // provider.stream usage payload. REPL /cost reads through
   // `events.getCostReport.current`.
@@ -907,27 +915,84 @@ export function buildRunnerLlmAdapter(
       const supportsNativeEphemeralSuffix =
         typeof provider.supportsEphemeralSuffix === 'function'
         && provider.supportsEphemeralSuffix();
-      if (!supportsNativeEphemeralSuffix && (options.context?.prompt?.ephemeral?.length ?? 0) > 0) {
+      if (runEphemeralBlocks !== undefined) {
+        const supportsEphemeralMedia =
+          typeof provider.supportsEphemeralMedia === 'function'
+            ? provider.supportsEphemeralMedia(activeModel)
+            : provider.getCapabilityProfile(activeModel).multimodalSupport !== 'none'
+              && provider.getCapabilityProfile(activeModel).transport !== 'cli-bridge';
+        if (!supportsEphemeralMedia) {
+          const error = Object.assign(
+            new Error(
+              `Provider "${providerName}" / model "${activeModel ?? provider.getModel()}" does not support ephemeral media required by prompt.ephemeral.`,
+            ),
+            { code: 'ephemeral_media_unsupported' as const, source: 'local' as const },
+          );
+          attachRunnerRecoveryTranscript(error, recoveryTranscript);
+          throw error;
+        }
+      } else if (!supportsNativeEphemeralSuffix && hasRunEphemeralContext) {
         const error = Object.assign(
           new Error(
             `Provider "${providerName}" does not support native ephemeralSuffix required by prompt.ephemeral.`,
           ),
-          { code: 'ephemeral_context_unsupported' as const },
+          { code: 'ephemeral_context_unsupported' as const, source: 'local' as const },
         );
         attachRunnerRecoveryTranscript(error, recoveryTranscript);
         throw error;
       }
+      if (!runAnchorCaptured && runEphemeralBlocks !== undefined) {
+        runAnchorCaptured = true;
+        const anchorInputId = options.session?.inputId;
+        if (anchorInputId !== undefined) {
+          runAnchorUserMessage = [...transcript].reverse().find(
+            (message) => message.role === 'user'
+              && (message.inputId === anchorInputId || message.inputIds?.includes(anchorInputId) === true),
+          );
+        }
+        runAnchorUserMessage ??= [...transcript].reverse().find(
+          (message) => message.role === 'user'
+            && !message._synthetic
+            && !(Array.isArray(message.content) && message.content.length > 0
+              && message.content.every((block) => block.type === 'tool_result')),
+        );
+      }
       const nativeEphemeralSuffix = supportsNativeEphemeralSuffix
         ? ephemeralSuffix
         : undefined;
+      let lastEphemeralAnchorIndex = -1;
       const lowerProviderMessages = (
         providerMessages: readonly KodaXMessage[],
       ): KodaXMessage[] => {
         textRecovery.sessionId = diagnosticContextId;
         restoreSessionOmissions(providerMessages, textRecovery, provider, activeModel);
-        return projectSearchResults(projectTextRecovery(supportsNativeEphemeralSuffix
+        const base = projectSearchResults(projectTextRecovery(supportsNativeEphemeralSuffix
           ? [...providerMessages]
           : appendEphemeralSuffixToMessages(providerMessages, ephemeralSuffix), textRecovery));
+        if (runEphemeralBlocks === undefined) {
+          lastEphemeralAnchorIndex = -1;
+          return base;
+        }
+        const projected = projectRunStartEphemeralBlocks(base, runEphemeralBlocks, {
+          inputId: options.session?.inputId,
+          fallbackMessage: runAnchorUserMessage,
+        });
+        lastEphemeralAnchorIndex = projected.anchorIndex;
+        return projected.messages;
+      };
+      const dispatchProviderStream = (
+        wireMessages: KodaXMessage[],
+        effectiveOptions: KodaXProviderStreamOptions,
+        credentialSignal: AbortSignal | undefined,
+      ) => runEphemeralBlocks !== undefined
+        // Never retain ephemeral media wire paths in sessionRequests / prompt-cache warming.
+        ? provider.stream(wireMessages, [...wireTools], system, providerReasoning, effectiveOptions, credentialSignal)
+        : streamKeepingCacheWarm(provider, wireMessages, [...wireTools], system, providerReasoning, effectiveOptions, credentialSignal);
+      const ephemeralMessageCacheBreakpoint = (): 'none' | number | undefined => {
+        if (runEphemeralBlocks === undefined || iterationState.current > 1 || lastEphemeralAnchorIndex < 0) {
+          return undefined;
+        }
+        return lastEphemeralAnchorIndex === 0 ? 'none' : lastEphemeralAnchorIndex;
       };
       const promptCacheKey = resolvePromptCacheDisabled(options.disablePromptCache)
         ? undefined
@@ -1250,6 +1315,10 @@ export function buildRunnerLlmAdapter(
           maxOutputTokensOverride: requestMaxOutputTokens,
           requestTimeoutMs: API_HARD_TIMEOUT_MS,
           ephemeralSuffix: nativeEphemeralSuffix,
+          ...(hasRunEphemeralContext ? { containsEphemeralContext: true as const } : {}),
+          ...(ephemeralMessageCacheBreakpoint() !== undefined
+            ? { messageCacheBreakpoint: ephemeralMessageCacheBreakpoint() }
+            : {}),
           ...(runBudgetControls?.isWrapUpTurn?.() ? { toolChoice: 'none' as const } : {}),
           onTextDelta: (text: string) => {
             boundaryTracker.markTextDelta(text);
@@ -1294,12 +1363,8 @@ export function buildRunnerLlmAdapter(
             provider,
             'primary',
             retrySignal,
-            (credentialSignal) => streamKeepingCacheWarm(
-              provider,
+            (credentialSignal) => dispatchProviderStream(
               wireProviderMessages,
-              [...wireTools],
-              system,
-              providerReasoning,
               { ...streamOptions, ...reasoningCache,
                 onRequestPrepared: projection => { cacheDiagnostic = emitNativePromptCacheDiagnosticRequest(options.events, cacheDiagnostic, projection); },
                 onReasoningEffortRejected: event => onReasoningEffortRejected(event, requestMeta.providerRequestId),
@@ -1525,6 +1590,10 @@ export function buildRunnerLlmAdapter(
                     maxOutputTokensOverride: requestMaxOutputTokens,
                     requestTimeoutMs: API_HARD_TIMEOUT_MS,
                     ephemeralSuffix: nativeEphemeralSuffix,
+                    ...(hasRunEphemeralContext ? { containsEphemeralContext: true as const } : {}),
+                    ...(ephemeralMessageCacheBreakpoint() !== undefined
+                      ? { messageCacheBreakpoint: ephemeralMessageCacheBreakpoint() }
+                      : {}),
                     ...(runBudgetControls?.isWrapUpTurn?.() ? { toolChoice: 'none' as const } : {}),
                     onTextDelta: (text: string) => {
                       boundaryTracker.markTextDelta(text);
@@ -1703,12 +1772,8 @@ export function buildRunnerLlmAdapter(
             provider,
             'primary',
             l5Signal,
-            (credentialSignal) => streamKeepingCacheWarm(
-              provider,
+            (credentialSignal) => dispatchProviderStream(
               wireContinuationMessages,
-              [...wireTools],
-              system,
-              providerReasoning,
               {
                 ...reasoningCache,
                 onRequestPrepared: projection => { cacheDiagnostic = emitNativePromptCacheDiagnosticRequest(options.events, cacheDiagnostic, projection); },
@@ -1718,6 +1783,10 @@ export function buildRunnerLlmAdapter(
                 modelOverride: activeModel,
                 maxOutputTokensOverride: requestMaxOutputTokens,
                 ephemeralSuffix: nativeEphemeralSuffix,
+                ...(hasRunEphemeralContext ? { containsEphemeralContext: true as const } : {}),
+                ...(ephemeralMessageCacheBreakpoint() !== undefined
+                  ? { messageCacheBreakpoint: ephemeralMessageCacheBreakpoint() }
+                  : {}),
                 onTextDelta: (text: string) => {
                   continuationText += text;
                   boundaryTracker.markTextDelta(text);

@@ -1202,7 +1202,13 @@ export interface ClientQueuedInput {
 }
 
 export interface ClientInputAdmissionError {
-  readonly code: 'execution_binding_unavailable' | 'execution_binding_rejected' | 'execution_binding_changed' | 'default_skill_unavailable' | 'execution_mode_mismatch';
+  readonly code:
+    | 'execution_binding_unavailable'
+    | 'execution_binding_rejected'
+    | 'execution_binding_changed'
+    | 'default_skill_unavailable'
+    | 'execution_mode_mismatch'
+    | 'ephemeral_media_unsupported';
   readonly message: string;
 }
 

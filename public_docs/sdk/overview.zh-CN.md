@@ -201,7 +201,7 @@ Ink 和 React。
 ## 版本和兼容
 
 Host 协议是 `kodax/2`。在它之内，客户端在 `initialize` 里发送自己支持的最新
-`revision`，连接使用客户端和 Host 两者中较低的那个。这个版本（`v0.8.0-alpha.6`）支持 revision 11。
+`revision`，连接使用客户端和 Host 两者中较低的那个。这个版本（`v0.8.0-alpha.6`）支持 revision 12。
 所以来自不同 KodaX 版本的客户端和 Host 可以一起工作，各自使用双方都支持的部分。
 
 - 根据握手决定提供什么，不要根据版本号：`methods` 列出这个连接能调用的方法，

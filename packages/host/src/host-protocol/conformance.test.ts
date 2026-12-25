@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 
 import { HOST_CLOSE_CODES, hostLinkEnd } from './close.js';
-import { HOST_PROTOCOL, HOST_PROTOCOL_REVISION, hostProtocolErrorFrom, parseHostRpcFrame, requireHostToolBlocks, requireHostToolSerialScope } from './codec.js';
+import { HOST_PROTOCOL, HOST_PROTOCOL_REVISION, hostProtocolErrorFrom, parseHostRpcFrame, requireEphemeralMedia, requireHostToolBlocks, requireHostToolSerialScope } from './codec.js';
 import { SERVER_NOTIFICATIONS } from './contract.js';
 import { requireLeaseAnswer } from './lease-answer.js';
 import { HOST_METHODS, type HostMethodRegistry } from './methods.js';
@@ -22,7 +22,7 @@ const fixtures: {
     frame: object;
     responseTo?: string;
     revision?: number;
-    expected: 'accept' | 'reject' | 'answer_required' | 'host_tool_blocks_unsupported' | 'host_tool_serial_scope_unsupported';
+    expected: 'accept' | 'reject' | 'answer_required' | 'host_tool_blocks_unsupported' | 'host_tool_serial_scope_unsupported' | 'ephemeral_media_unsupported';
   }[];
 } = JSON.parse(readFileSync(new URL('./host-protocol.conformance.json', import.meta.url), 'utf8'));
 
@@ -113,6 +113,25 @@ function verifyLeaseRegisterSample(params: unknown, { revision, expected }: (typ
   expect(expected).toBe('accept');
 }
 
+function verifyBlobBeginSample(params: unknown, { revision, expected }: (typeof fixtures.wireSamples)[number]) {
+  const result = HOST_METHODS['blob.begin'].params.safeParse(params);
+  if (!result.success) {
+    expect(expected).toBe('reject');
+    return;
+  }
+  const check = () => {
+    if (result.data.ephemeral === true) {
+      requireEphemeralMedia(revision ?? fixtures.revision);
+    }
+  };
+  if (expected === 'ephemeral_media_unsupported') {
+    expect(check).toThrow(expect.objectContaining({ kodaxCode: 'invalid_params', reason: expected }));
+    return;
+  }
+  check();
+  expect(expected).toBe('accept');
+}
+
 function verifyInputSubmitSample(params: unknown, { revision, expected }: (typeof fixtures.wireSamples)[number]) {
   const result = HOST_METHODS['input.submit'].params.safeParse(params);
   if (!result.success) {
@@ -127,6 +146,17 @@ function verifyInputSubmitSample(params: unknown, { revision, expected }: (typeo
     expect(expected).toBe('reject');
     return;
   }
+  const hasImages = result.data.prompt?.ephemeral?.some((entry) => (entry.images?.length ?? 0) > 0) === true;
+  const check = () => {
+    if (hasImages) {
+      requireEphemeralMedia(revision ?? fixtures.revision);
+    }
+  };
+  if (expected === 'ephemeral_media_unsupported') {
+    expect(check).toThrow(expect.objectContaining({ kodaxCode: 'invalid_params', reason: expected }));
+    return;
+  }
+  check();
   expect(expected).toBe('accept');
 }
 
@@ -143,6 +173,7 @@ it.each(fixtures.wireSamples)('wire | $name', sample => {
     const { method, params } = parsed.message;
     if (method === 'lease.register') return verifyLeaseRegisterSample(params, sample);
     if (method === 'lease.complete') return verifyLeaseCompleteSample(params, sample);
+    if (method === 'blob.begin') return verifyBlobBeginSample(params, sample);
     if (method === 'input.submit') return verifyInputSubmitSample(params, sample);
     valid = methods[method]!.params.safeParse(params).success;
   } else {

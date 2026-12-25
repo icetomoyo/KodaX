@@ -1,6 +1,6 @@
 # 实现 KodaX Host 协议 v2 客户端
 
-本文适用于 `kodax/2` 修订版 11。选择接入方式见 [SDK 概览](overview.zh-CN.md)，
+本文适用于 `kodax/2` 修订版 12。选择接入方式见 [SDK 概览](overview.zh-CN.md)，
 TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的参数与结果见
 [自动生成的方法参考](host-protocol-reference.md)。
 
@@ -11,8 +11,8 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
 
 | npm 导出 | Release 文件 |
 |---|---|
-| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev11.contract.json` |
-| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev11.conformance.json` |
+| `@kodax-ai/kodax/protocol/contract.json` | `kodax-host-protocol-v2-rev12.contract.json` |
+| `@kodax-ai/kodax/protocol/conformance.json` | `kodax-host-protocol-v2-rev12.conformance.json` |
 
 契约按用途组织 JSON Schema 2020-12 片段。`contractFormat` 表示文件结构版本，
 与线协议修订号独立。确认两份文件的 `protocol` 和 `revision` 相同。
@@ -26,12 +26,13 @@ TypeScript 用法见 [Host 客户端指南](host-client.zh-CN.md)，各方法的
 - `wireSamples` 提供已解码的帧。先检查信封，再按方法名或成功帧的 `responseTo`
   选择 Schema。严格校验请求参数，宽容读取 Host 输出。`reject` 表示 Host 的
   Zod 校验失败，包括生成的 JSON Schema 中无法表达的检查：保留策略检查与
-  `prompt.ephemeral` 检查（重复键、`Managed Run Context` 信封标记以及
-  16,000 字符的总长度上限）。校验通过后按下文检查
-  `answer_required`、`host_tool_blocks_unsupported`（低于修订版 8）、
+  `prompt.ephemeral` 检查（重复键、`Managed Run Context` 信封标记、
+  16,000 字符的总长度上限、单条目须至少含 `text` 或 `images` 以及单 Run 最多 8 张图片）。
+  校验通过后按下文检查 `answer_required`、`host_tool_blocks_unsupported`（低于修订版 8）、
   低于修订版 9 时拒绝含 `skill` 的 `input.submit`、
-  低于修订版 10 时拒绝含 `prompt.ephemeral` 的 `input.submit`，以及
-  `host_tool_serial_scope_unsupported`（低于修订版 11）。
+  低于修订版 10 时拒绝含 `prompt.ephemeral` 的 `input.submit`、
+  `host_tool_serial_scope_unsupported`（低于修订版 11），以及
+  `ephemeral_media_unsupported`（低于修订版 12 时拒绝 `blob.begin({ ephemeral: true })` 与含 `images` 的 `prompt.ephemeral`）。
   样例指定 `revision` 时以它为准。`accept` 只涉及这些夹具检查，
   不依赖实际会话、blob 存储、凭据或授权。
 
@@ -289,3 +290,59 @@ Host 在交付前逐条核对普通 `after_turn` 输入的 Session 策略和私�
   `host_tool_unknown`（`outcomeUnknown: true`）时，同一 cell/batch 内该 `serialScope`
   后续调用会被调度层直接拦截并返回 `SERIAL_SCOPE_HALTED`（不触发处理器）；普通
   `isError: true` 不会阻断串行域，保留 cell 内 `if (r.isError)` 容错分支。
+
+## Run 级瞬态多模态观测（修订版 12）
+
+在 `blob.begin` 中携带 `ephemeral: true` 或在 `input.submit` 的 `prompt.ephemeral`
+条目中携带 `images` 前，先检查 `handshake.protocol === 'kodax/2'` 与
+`handshake.revision >= 12`（客户端一律以握手版本号判定能力，不要依赖错误 `reason`
+识别旧版 Host）。真正的旧版 Host（修订版 11 及以下构建）因严格 Schema 校验
+（`z.strictObject`）拒绝未知字段，返回 `invalid_params` 且启动 0 个 Run。支持
+修订版 12 的新 Host 在连接向下协商为修订版 10–11 时，两者均返回 `invalid_params`
+并附带 `data.reason: 'ephemeral_media_unsupported'`（0 个 Run）；当连接向下协商为
+修订版 9 及以下时，`blob.begin({ ephemeral: true })` 返回 `ephemeral_media_unsupported`，
+而 `input.submit` 会先因 `prompt.ephemeral` 需要修订版 10 返回
+`ephemeral_context_unsupported`（同样 0 个 Run）。
+
+- **隔离的临时 Blob（`blob.begin({ ephemeral: true })`）**：仅支持受支持的图片类型
+  （`image/png`、`image/jpeg`、`image/webp`、`image/gif`，单图 ≤ 10 MiB）。Host 为其
+  分配独立前缀与独立目录的 `blobId`，与普通会话 Blob 物理隔离（保留基于 SHA-256 的
+  `blob.begin` 幂等重发）。跨区混用（普通 Blob 传入 `prompt.ephemeral` 或临时 Blob
+  传入 `attachments` / `host_tool` / `run.resume` / `handoff`）均返回
+  `invalid_params`（`ephemeral_blob_mismatch`）。
+- **扩展的 `RunPromptSpec.ephemeral`**：条目形态为
+  `{ key, text?, images?: [{ blobId, name? }] }`（`text` 与 `images` 至少提供一项），
+  单 Run 跨全部条目最多 8 张图片（文本仍为 ≤ 16 条 / ≤ 16,000 字符），沿用
+  `restricted.prompt = 'trusted'`、禁止出现在 `SessionPolicy.prompt`、独占 Run、
+  不合批、拒绝 `delivery: 'steer'` 的既有契约。
+- **存储与清理契约**：不进入持久会话历史（canonical history、`history.read`、
+  `kodax.visual`、`session.fork`、`session.rewind`、compaction、子 Agent、Workflow
+  或 `run.recover` 检查点），允许传输期临时落盘，生命周期结束后清理：Run 终态（完成/
+  失败/取消）、排队输入 `input.withdraw`、`dropped`、Session 删除及 Host 启动/关闭
+  时，在确认该 Session 内存中已无其他活跃 Run 或排队输入引用该 `blobId` 后立即从磁盘
+  删除；上传中断、已 commit 未提交或提交被拒的孤儿临时 Blob 由清扫机制在短有界 TTL
+  （`limits.unusedEphemeralBlobMs`，默认 15 分钟）后回收，不依赖 Host 重启。
+- **幂等与校验顺序**：`inputIntentDigest` 基于归一化后的内容 SHA-256 与可选 `name`
+  计算，不依赖磁盘 Blob 是否仍存在。Host 先执行幂等与冲突判定，再为全新 `requestId`
+  解析临时 Blob 文件；因此 Run 结束且临时 Blob 删除后，同 `requestId` + 同意图重试仍
+  返回既有收据，同 `requestId` + 换图仍返回 `conflict`（`request_id_reused`），
+  `input.get` 亦不依赖 Blob 存储。
+- **线投影、缓存与 Provider 隔离**：当 Run 携带瞬态图片时，全部瞬态图文在发往模型的
+  wire 副本中成对投影于**本 Run 起始用户轮次**（不改 canonical 历史），确保初始画面
+  在时间线上严格先于后续工具调用与工具结果；单 Run 内复用图片预处理缓存避免重复编码；
+  Anthropic 首轮缓存断点停在 `runStart - 1`（避免无工具单轮写缓存溢价），第 2 轮工具
+  迭代起再推进断点。携带 `prompt.ephemeral` 的请求在 Anthropic 原生历史模型上跳过
+  `nativeHistory` 捕获，在 OpenAI Responses WebSocket 缓存模式下按次跳过
+  `previous_response_id` 续接与记录，不影响无瞬态参考的正常对话。
+- **能力不支持与安全降级（`ephemeral_media_unsupported`）**：
+  - `input.submit` 在启动 Run 与写入历史**之前**按 Session 当前有效 `(provider, model)`
+    同步检查瞬态媒体能力；不支持（如纯文本模型或 ACP CLI Bridge）时返回 RPC 错误
+    （`kodaxCode: 'invalid_state'`，`reason: 'ephemeral_media_unsupported'`，
+    `retryable: false`），严格保证 **0 Run、0 历史写入、`requestId` 未被消费**，
+    客户端可安全降级并用新 `requestId` 重新提交。
+  - 若 `after_turn` 排队期间会话被切换至不支持的路由，出队准入失败并写入
+    `input.admissionError = { code: 'ephemeral_media_unsupported', message }`（仍为
+    0 Run / 0 历史写入），客户端可 `input.withdraw` 后降级重提。
+  - 若 Run 启动后在中途因回退或切模型遇到不支持路由，Run 以 `failed`
+    （`failure.code: 'ephemeral_media_unsupported'`）终结；此时用户消息已入历史，
+    客户端不可当作未受理请求盲目重发。

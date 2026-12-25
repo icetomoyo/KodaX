@@ -296,6 +296,11 @@ export function createRuntimeHostCore(options: RuntimeHostCoreOptions): RuntimeH
         }
       }
       try {
+        await blobs?.purgeAllEphemeral();
+      } catch (error: unknown) {
+        failures.push(`ephemeral blob cleanup: ${normalizeHostError(error).message}`);
+      }
+      try {
         appendRuntimeDaemonLog(options.paths, 'info', 'Runtime daemon host stopped.');
       } catch (error: unknown) {
         failures.push(`stop log: ${normalizeHostError(error).message}`);
@@ -354,7 +359,16 @@ export function createRuntimeHostCore(options: RuntimeHostCoreOptions): RuntimeH
     dispatcher,
     async start() {
       protocol = await loadHostRpcProtocol();
-      blobs = options.sessionsDir === undefined ? undefined : protocol.createHostBlobStore({ sessionsDir: options.sessionsDir });
+      blobs = options.sessionsDir === undefined ? undefined : protocol.createHostBlobStore({
+        sessionsDir: options.sessionsDir,
+        isEphemeralReferenced: (sessionId, blobId) =>
+          options.runtime.runs.isEphemeralBlobReferenced?.(sessionId, blobId) === true,
+      });
+      if (blobs !== undefined) {
+        options.runtime.runs.setEphemeralBlobRemover?.((sessionId, blobId) =>
+          blobs!.removeEphemeral(sessionId, blobId));
+        await blobs.purgeAllEphemeral();
+      }
       return protocol;
     },
     ready() {

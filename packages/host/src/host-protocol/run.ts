@@ -7,6 +7,7 @@
 import { z } from 'zod/v4';
 import {
   EPHEMERAL_CONTEXT_MAX_ENTRIES,
+  EPHEMERAL_CONTEXT_MAX_IMAGES,
   EPHEMERAL_CONTEXT_TEXT_LIMIT,
   PROMPT_SPEC_ENVELOPE_MARKER,
   PROMPT_SPEC_KEY_PATTERN,
@@ -24,21 +25,31 @@ import { PromptSpec, RunBudget, RunEndStatus, SessionRef } from './session.js';
 const RunRef = z.string().min(1).max(256);
 const InputRef = z.string().min(1).max(256);
 
+/** An ephemeral image uploaded with `blob.begin({ ephemeral: true })` (`kodax/2` revision 12). */
+export const EphemeralImageRef = z.strictObject({
+  blobId: BlobAttachment.shape.blobId,
+  name: z.string().regex(/\S/).max(256).optional(),
+});
+
 /** Untrusted per-turn reference data attached to one Run only; never persisted on a Session. */
 export const EphemeralContextEntry = z.strictObject({
   key: z.string().regex(PROMPT_SPEC_KEY_PATTERN),
-  text: z.string().regex(/\S/).max(EPHEMERAL_CONTEXT_TEXT_LIMIT),
+  /** Optional when `images` is provided; at least one of `text` or `images` is required. */
+  text: z.string().regex(/\S/).max(EPHEMERAL_CONTEXT_TEXT_LIMIT).optional(),
+  /** Run-scoped ephemeral images (`kodax/2` revision 12; <= 8 images total per Run). */
+  images: z.array(EphemeralImageRef).min(1).max(EPHEMERAL_CONTEXT_MAX_IMAGES).optional(),
 });
 
-/** Per-Run application prompt customization (`kodax/2` revision 10 adds `ephemeral`). */
+/** Per-Run application prompt customization (`kodax/2` rev 10 adds `ephemeral`, rev 12 adds `ephemeral[].images`). */
 export const RunPromptSpec = z.strictObject({
   ...PromptSpec.shape,
-  /** Per-turn untrusted reference snapshots for this Run only (<= 16 entries, <= 16,000 chars total). */
+  /** Per-turn untrusted reference snapshots for this Run only (<= 16 entries, <= 16,000 chars, <= 8 images total). */
   ephemeral: z.array(EphemeralContextEntry).max(EPHEMERAL_CONTEXT_MAX_ENTRIES).optional(),
 }).superRefine((spec, ctx) => {
   if (!spec.ephemeral) return;
   const keys = new Set<string>();
-  let total = 0;
+  let totalText = 0;
+  let totalImages = 0;
   for (let i = 0; i < spec.ephemeral.length; i += 1) {
     const entry = spec.ephemeral[i]!;
     if (keys.has(entry.key)) {
@@ -49,20 +60,49 @@ export const RunPromptSpec = z.strictObject({
       });
     }
     keys.add(entry.key);
-    if (PROMPT_SPEC_ENVELOPE_MARKER.test(entry.text)) {
+    if (entry.text === undefined && (entry.images === undefined || entry.images.length === 0)) {
       ctx.addIssue({
         code: 'custom',
-        path: ['ephemeral', i, 'text'],
-        message: 'ephemeral text contains a Managed Run Context marker',
+        path: ['ephemeral', i],
+        message: 'ephemeral entry must include text, images, or both',
       });
     }
-    total += entry.text.length;
+    if (entry.text !== undefined) {
+      if (PROMPT_SPEC_ENVELOPE_MARKER.test(entry.text)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ephemeral', i, 'text'],
+          message: 'ephemeral text contains a Managed Run Context marker',
+        });
+      }
+      totalText += entry.text.length;
+    }
+    if (entry.images !== undefined) {
+      for (let j = 0; j < entry.images.length; j += 1) {
+        const image = entry.images[j]!;
+        if (image.name !== undefined && PROMPT_SPEC_ENVELOPE_MARKER.test(image.name)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['ephemeral', i, 'images', j, 'name'],
+            message: 'ephemeral image name contains a Managed Run Context marker',
+          });
+        }
+      }
+      totalImages += entry.images.length;
+    }
   }
-  if (total > EPHEMERAL_CONTEXT_TEXT_LIMIT) {
+  if (totalText > EPHEMERAL_CONTEXT_TEXT_LIMIT) {
     ctx.addIssue({
       code: 'custom',
       path: ['ephemeral'],
-      message: `ephemeral text totals ${total} characters; the limit is ${EPHEMERAL_CONTEXT_TEXT_LIMIT}`,
+      message: `ephemeral text totals ${totalText} characters; the limit is ${EPHEMERAL_CONTEXT_TEXT_LIMIT}`,
+    });
+  }
+  if (totalImages > EPHEMERAL_CONTEXT_MAX_IMAGES) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['ephemeral'],
+      message: `ephemeral images total ${totalImages}; the limit is ${EPHEMERAL_CONTEXT_MAX_IMAGES}`,
     });
   }
 });

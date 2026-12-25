@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { addKodaXDiagnosticSink, type KodaXDiagnostic } from '@kodax-ai/agent';
+import { sessionVisualMediaDirectory } from '@kodax-ai/agent/media';
 import { awaitNoteWork, type KodaXExtensionAPI } from '@kodax-ai/coding';
 import {
   KodaXBaseProvider,
@@ -33,6 +36,8 @@ interface ObservedStreamCall {
   readonly tools: readonly string[];
   readonly messages: readonly KodaXMessage[];
   readonly ephemeralSuffix?: string;
+  readonly containsEphemeralContext?: boolean;
+  readonly messageCacheBreakpoint?: 'last' | 'none' | number;
   readonly toolChoice?: string;
 }
 
@@ -43,6 +48,7 @@ class ScriptedEphemeralProvider extends KodaXBaseProvider {
   readonly observedCalls: ObservedStreamCall[] = [];
   private scriptedCalls: KodaXToolUseBlock[] = [];
   private readonly nativeEphemeralSuffix: boolean;
+  private readonly nativeEphemeralMedia: boolean;
   private readonly shouldConsumeScriptedCall?: (call: ObservedStreamCall) => boolean;
   private readonly responseUsage?: KodaXStreamResult['usage'];
 
@@ -50,6 +56,7 @@ class ScriptedEphemeralProvider extends KodaXBaseProvider {
     providerName: string,
     options?: {
       readonly supportsEphemeralSuffix?: boolean;
+      readonly supportsEphemeralMedia?: boolean;
       readonly shouldConsumeScriptedCall?: (call: ObservedStreamCall) => boolean;
       readonly responseUsage?: KodaXStreamResult['usage'];
     },
@@ -57,6 +64,7 @@ class ScriptedEphemeralProvider extends KodaXBaseProvider {
     super();
     this.name = providerName;
     this.nativeEphemeralSuffix = options?.supportsEphemeralSuffix ?? true;
+    this.nativeEphemeralMedia = options?.supportsEphemeralMedia ?? true;
     this.shouldConsumeScriptedCall = options?.shouldConsumeScriptedCall;
     this.responseUsage = options?.responseUsage;
     this.config = {
@@ -68,6 +76,10 @@ class ScriptedEphemeralProvider extends KodaXBaseProvider {
 
   override supportsEphemeralSuffix(): boolean {
     return this.nativeEphemeralSuffix;
+  }
+
+  override supportsEphemeralMedia(): boolean {
+    return this.nativeEphemeralMedia;
   }
 
   queueCalls(calls: readonly KodaXToolUseBlock[]): void {
@@ -86,6 +98,8 @@ class ScriptedEphemeralProvider extends KodaXBaseProvider {
       tools: tools.map((tool) => tool.name),
       messages: snapshotMessages,
       ephemeralSuffix: streamOptions?.ephemeralSuffix?.content,
+      containsEphemeralContext: streamOptions?.containsEphemeralContext,
+      messageCacheBreakpoint: streamOptions?.messageCacheBreakpoint,
       toolChoice: streamOptions?.toolChoice,
     };
     this.observedCalls.push(recordedCall);
@@ -110,6 +124,7 @@ async function setupHostWorkspace(
   providerName: string,
   options?: {
     readonly supportsEphemeralSuffix?: boolean;
+    readonly supportsEphemeralMedia?: boolean;
     readonly shouldConsumeScriptedCall?: (call: ObservedStreamCall) => boolean;
     readonly responseUsage?: KodaXStreamResult['usage'];
   },
@@ -203,7 +218,7 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     const { home, workspace, provider } = await setupHostWorkspace(providerName, { supportsEphemeralSuffix: true });
     const { client } = await openConnectedHost(home, providerName, 'feature-345-ephemeral-e2e');
 
-    expect(client.handshake.revision).toBe(11);
+    expect(client.handshake.revision).toBe(12);
 
     // 1. Session policy MUST reject prompt.ephemeral on session.create.
     await expect(client.call('session.create', {
@@ -794,5 +809,627 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     expect(provider.observedCalls[0]!.ephemeralSuffix).toContain('STALE_SUGGESTION_EPHEMERAL_SENTINEL');
     expect(provider.observedCalls[1]!.ephemeralSuffix).toBeUndefined();
     expect(JSON.stringify(provider.observedCalls[1]!.messages)).not.toContain('STALE_SUGGESTION_EPHEMERAL_SENTINEL');
+  }, 60_000);
+});
+
+const SAMPLE_PNG_A = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+  'base64',
+);
+const SAMPLE_PNG_B = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+  'base64',
+);
+
+async function uploadBlob(
+  client: KodaXHostClient<'local'>,
+  sessionId: string,
+  bytes: Buffer,
+  options?: { readonly ephemeral?: boolean; readonly mediaType?: string },
+) {
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const begun = await client.call('blob.begin', {
+    requestId: createRequestId(),
+    sessionId,
+    mediaType: options?.mediaType ?? 'image/png',
+    byteLength: bytes.length,
+    sha256,
+    ...(options?.ephemeral !== undefined ? { ephemeral: options.ephemeral } : {}),
+  });
+  if (begun.received < bytes.length) {
+    await client.call('blob.write', {
+      requestId: createRequestId(),
+      sessionId,
+      blobId: begun.blobId,
+      offset: begun.received,
+      data: bytes.subarray(begun.received).toString('base64'),
+    });
+  }
+  const { blob } = await client.call('blob.commit', {
+    requestId: createRequestId(),
+    sessionId,
+    blobId: begun.blobId,
+  });
+  return blob;
+}
+
+describe('kodax/2 rev 12 run-scoped ephemeral multimodal observations', () => {
+  it('delivers ephemeral images at Run-start across tool iterations, deletes disk files on settlement, and keeps idempotent retry & conflict detection working post-cleanup', async () => {
+    const providerName = 'rev12-e2e-ephemeral-media-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName);
+    const gate = createGateToolExtension('inspect_dom', 'Read current DOM summary');
+    gate.release();
+    const { client } = await openConnectedHost(home, providerName, 'rev12-e2e-media', {
+      extensions: [gate.extension],
+    });
+    expect(client.handshake.revision).toBeGreaterThanOrEqual(12);
+
+    const session = await createDirectSession(client, workspace, providerName, {
+      tools: ['inspect_dom'],
+      mcpServers: [],
+      skills: [],
+      prompt: { kodaxGuidance: 'omit' },
+    });
+
+    // Turn 1: establish prior canonical history so Turn 2 has anchorIndex > 0.
+    const t1 = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Remember my preference: concise answers.',
+    });
+    expect((await client.call('run.wait', { runId: t1.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+
+    // Turn 2: upload ephemeral image + trigger 1 tool call -> 2 LLM iterations.
+    const blobA = await uploadBlob(client, session.id, SAMPLE_PNG_A, { ephemeral: true });
+    expect(blobA.blobId).toMatch(/^be_/);
+    const ephemeralDir = path.join(sessionVisualMediaDirectory(path.join(home, 'sessions'), session.id), 'ephemeral');
+    expect(existsSync(path.join(ephemeralDir, blobA.sha256))).toBe(true);
+
+    provider.queueCalls([{ type: 'tool_use', id: 'tc-dom-1', name: 'inspect_dom', input: {} }]);
+    const turn2RequestId = createRequestId();
+    const t2 = await client.call('input.submit', {
+      requestId: turn2RequestId,
+      sessionId: session.id,
+      text: 'Inspect this screenshot and check DOM.',
+      prompt: {
+        ephemeral: [{
+          key: 'screen',
+          text: 'EPHEMERAL_SCREEN_TEXT_TURN2',
+          images: [{ blobId: blobA.blobId, name: 'desktop-before' }],
+        }],
+      },
+    });
+    expect((await client.call('run.wait', { runId: t2.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+
+    // Ephemeral file on disk is cleaned up immediately on Run settlement.
+    await vi.waitFor(() => {
+      expect(existsSync(path.join(ephemeralDir, blobA.sha256))).toBe(false);
+    }, { timeout: 5_000, interval: 25 });
+
+    // Verify wire calls of Turn 2 (index 1 = iter 1, index 2 = iter 2).
+    const iter1 = provider.observedCalls[1]!;
+    const iter2 = provider.observedCalls[2]!;
+    expect(iter1.containsEphemeralContext).toBe(true);
+    expect(iter2.containsEphemeralContext).toBe(true);
+    expect(iter1.ephemeralSuffix).toBeUndefined();
+    expect(typeof iter1.messageCacheBreakpoint).toBe('number');
+    expect(iter2.messageCacheBreakpoint).toBeUndefined();
+
+    // Chronology: in iter 2, the ephemeral image stays anchored BEFORE the tool_result message.
+    const imageMsgIdx = iter2.messages.findIndex(
+      (m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'image'),
+    );
+    const toolResIdx = iter2.messages.findIndex(
+      (m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result'),
+    );
+    expect(imageMsgIdx).toBeGreaterThan(0);
+    expect(toolResIdx).toBeGreaterThan(imageMsgIdx);
+
+    // Canonical history & persisted Session JSON contain ZERO ephemeral text, image path, or kodax.visual record.
+    const history = await client.call('history.read', { sessionId: session.id, limit: 50 });
+    expect(JSON.stringify(history.items)).not.toContain('EPHEMERAL_SCREEN_TEXT_TURN2');
+    expect(JSON.stringify(history.items)).not.toContain(blobA.sha256);
+    const sessionFiles = readdirSync(path.join(home, 'sessions')).filter((f) => f.includes(session.id) && f.endsWith('.json'));
+    for (const file of sessionFiles) {
+      const raw = readFileSync(path.join(home, 'sessions', file), 'utf8');
+      expect(raw).not.toContain('EPHEMERAL_SCREEN_TEXT_TURN2');
+      expect(raw).not.toContain(blobA.sha256);
+      expect(raw).not.toContain('kodax.visual');
+    }
+
+    // Post-cleanup idempotency & conflict detection (Point 3):
+    // 1. Same requestId + same blobId (even though blobA is ALREADY deleted!) returns the existing receipt.
+    const retry = await client.call('input.submit', {
+      requestId: turn2RequestId,
+      sessionId: session.id,
+      text: 'Inspect this screenshot and check DOM.',
+      prompt: {
+        ephemeral: [{
+          key: 'screen',
+          text: 'EPHEMERAL_SCREEN_TEXT_TURN2',
+          images: [{ blobId: blobA.blobId, name: 'desktop-before' }],
+        }],
+      },
+    });
+    expect(retry.input).toMatchObject({ id: turn2RequestId, state: 'submitted', runId: t2.input.runId });
+
+    // 2. Same requestId + swapped blobId (even if the other blob does not exist on disk!) returns conflict/request_id_reused.
+    const swappedBlobId = `be_${createHash('sha256').update(SAMPLE_PNG_B).digest('hex')}`;
+    await expect(client.call('input.submit', {
+      requestId: turn2RequestId,
+      sessionId: session.id,
+      text: 'Inspect this screenshot and check DOM.',
+      prompt: {
+        ephemeral: [{
+          key: 'screen',
+          text: 'EPHEMERAL_SCREEN_TEXT_TURN2',
+          images: [{ blobId: swappedBlobId, name: 'desktop-before' }],
+        }],
+      },
+    })).rejects.toMatchObject({ kodaxCode: 'conflict', reason: 'request_id_reused' });
+
+    // 3. input.get receipt query works cleanly without touching blobs.
+    const receipt = await client.call('input.get', { sessionId: session.id, inputId: turn2RequestId });
+    expect(receipt.input).toMatchObject({ id: turn2RequestId, state: 'submitted', runId: t2.input.runId });
+
+    // Turn 3 (normal turn): persistent prefix has zero trace of Turn 2's ephemeral image/text.
+    const t3 = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'And what next?',
+    });
+    expect((await client.call('run.wait', { runId: t3.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+    const turn3Call = provider.observedCalls[3]!;
+    expect(JSON.stringify(turn3Call.messages)).not.toContain('EPHEMERAL_SCREEN_TEXT_TURN2');
+    expect(JSON.stringify(turn3Call.messages)).not.toContain(blobA.sha256);
+    expect(turn3Call.containsEphemeralContext).toBeUndefined();
+  }, 60_000);
+
+  it('isolates durable vs ephemeral blobs for identical bytes, protects shared ephemeral blobs across queued inputs, and cleans up on withdraw', async () => {
+    const providerName = 'rev12-sharing-isolation-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName);
+    const gate = createGateToolExtension('hold_turn', 'Pause turn so another input can queue');
+    const { client } = await openConnectedHost(home, providerName, 'rev12-sharing', {
+      extensions: [gate.extension],
+    });
+    const session = await createDirectSession(client, workspace, providerName, {
+      tools: ['hold_turn'],
+      mcpServers: [],
+      skills: [],
+      prompt: { kodaxGuidance: 'omit' },
+    });
+
+    // Upload identical bytes as durable AND ephemeral.
+    const durableBlob = await uploadBlob(client, session.id, SAMPLE_PNG_A, { ephemeral: false });
+    const ephemeralBlob = await uploadBlob(client, session.id, SAMPLE_PNG_A, { ephemeral: true });
+    expect(durableBlob.blobId).toMatch(/^b_/);
+    expect(ephemeralBlob.blobId).toMatch(/^be_/);
+
+    // Cross-namespace usage MUST be rejected with invalid_params / ephemeral_blob_mismatch.
+    await expect(client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Wrong durable blob in ephemeral',
+      prompt: { ephemeral: [{ key: 's', images: [{ blobId: durableBlob.blobId }] }] },
+    })).rejects.toMatchObject({ kodaxCode: 'invalid_params', reason: 'ephemeral_blob_mismatch' });
+
+    await expect(client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Wrong ephemeral blob in durable attachments',
+      attachments: [{ blobId: ephemeralBlob.blobId }],
+    })).rejects.toMatchObject({ kodaxCode: 'invalid_params', reason: 'ephemeral_blob_mismatch' });
+
+    const mediaDir = sessionVisualMediaDirectory(path.join(home, 'sessions'), session.id);
+    const durablePath = path.join(mediaDir, 'blobs', durableBlob.sha256);
+    const ephemeralPath = path.join(mediaDir, 'ephemeral', ephemeralBlob.sha256);
+    expect(existsSync(durablePath)).toBe(true);
+    expect(existsSync(ephemeralPath)).toBe(true);
+
+    // Run 1 starts and blocks in `hold_turn` while referencing `ephemeralBlob`.
+    provider.queueCalls([{ type: 'tool_use', id: 'tc-hold', name: 'hold_turn', input: {} }]);
+    const run1 = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Run 1 with shared ephemeral blob',
+      prompt: { ephemeral: [{ key: 'screen', images: [{ blobId: ephemeralBlob.blobId }] }] },
+    });
+    await gate.started;
+
+    // Input 2 queues (`after_turn`) referencing the EXACT SAME `ephemeralBlob`, and Input 3 queues with `ephemeralBlobB`.
+    const ephemeralBlobB = await uploadBlob(client, session.id, SAMPLE_PNG_B, { ephemeral: true });
+    const ephemeralPathB = path.join(mediaDir, 'ephemeral', ephemeralBlobB.sha256);
+    const req2 = createRequestId();
+    const q2 = await client.call('input.submit', {
+      requestId: req2,
+      sessionId: session.id,
+      text: 'Queued 2 sharing blob A',
+      delivery: 'after_turn',
+      prompt: { ephemeral: [{ key: 'screen', images: [{ blobId: ephemeralBlob.blobId }] }] },
+    });
+    expect(q2.input.state).toBe('queued');
+
+    const req3 = createRequestId();
+    const q3 = await client.call('input.submit', {
+      requestId: req3,
+      sessionId: session.id,
+      text: 'Queued 3 with blob B (will withdraw)',
+      delivery: 'after_turn',
+      prompt: { ephemeral: [{ key: 'screen', images: [{ blobId: ephemeralBlobB.blobId }] }] },
+    });
+    expect(q3.input.state).toBe('queued');
+
+    // Withdrawing Input 3 immediately cleans up unreferenced `ephemeralBlobB`!
+    await client.call('input.withdraw', { requestId: createRequestId(), sessionId: session.id, inputId: req3 });
+    await vi.waitFor(() => {
+      expect(existsSync(ephemeralPathB)).toBe(false);
+    }, { timeout: 5_000, interval: 25 });
+
+    // Release Run 1 -> Run 1 completes, Input 2 automatically drains and MUST still see `ephemeralBlob` alive!
+    gate.release();
+    expect((await client.call('run.wait', { runId: run1.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+    await vi.waitFor(async () => {
+      const got = await client.call('input.get', { sessionId: session.id, inputId: req2 });
+      expect(got.input.state).toBe('submitted');
+      expect(got.input.runId).toBeDefined();
+    }, { timeout: 10_000, interval: 50 });
+    const run2Id = (await client.call('input.get', { sessionId: session.id, inputId: req2 })).input.runId!;
+    expect((await client.call('run.wait', { runId: run2Id, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+
+    // Once both Run 1 and Run 2 finish, `ephemeralBlob` is removed while `durableBlob` remains untouched.
+    await vi.waitFor(() => {
+      expect(existsSync(ephemeralPath)).toBe(false);
+    }, { timeout: 5_000, interval: 25 });
+    expect(existsSync(durablePath)).toBe(true);
+  }, 60_000);
+
+  it('rejects ephemeral_media_unsupported synchronously at admission with 0 Run / 0 history so client can safely downgrade, and blocks queued inputs on mid-queue provider switch', async () => {
+    const textProviderName = 'rev12-text-only-provider';
+    const visionProviderName = 'rev12-vision-provider';
+    const { home, workspace, provider: textProvider } = await setupHostWorkspace(textProviderName, {
+      supportsEphemeralMedia: false,
+    });
+    const visionProvider = new ScriptedEphemeralProvider(visionProviderName, { supportsEphemeralMedia: true });
+    const unregisterVision = registerModelProvider(visionProviderName, () => visionProvider);
+    cleanup.push(unregisterVision);
+
+    const gate = createGateToolExtension('hold_vision_turn', 'Hold active vision run');
+    const { client } = await openConnectedHost(home, textProviderName, 'rev12-unsupported-downgrade', {
+      extensions: [gate.extension],
+    });
+
+    // 1. Session configured on text-only provider -> synchronous admission rejection (0 Run, 0 history, requestId unconsumed).
+    const textSession = await createDirectSession(client, workspace, textProviderName, {
+      tools: [],
+      mcpServers: [],
+      skills: [],
+      prompt: { kodaxGuidance: 'omit' },
+    });
+    const blob = await uploadBlob(client, textSession.id, SAMPLE_PNG_A, { ephemeral: true });
+    const rejectedRequestId = createRequestId();
+    await expect(client.call('input.submit', {
+      requestId: rejectedRequestId,
+      sessionId: textSession.id,
+      text: 'Describe my screen',
+      prompt: {
+        ephemeral: [{ key: 'screen', text: 'Page: Billing', images: [{ blobId: blob.blobId }] }],
+      },
+    })).rejects.toMatchObject({
+      kodaxCode: 'invalid_state',
+      reason: 'ephemeral_media_unsupported',
+      retryable: false,
+    });
+
+    expect((await client.call('run.list', { sessionId: textSession.id })).items).toHaveLength(0);
+    await expect(client.call('input.get', { sessionId: textSession.id, inputId: rejectedRequestId }))
+      .rejects.toMatchObject({ kodaxCode: 'not_found' });
+    expect((await client.call('history.read', { sessionId: textSession.id, limit: 20 })).items).toHaveLength(0);
+    expect(textProvider.observedCalls).toHaveLength(0);
+
+    // Client safely downgrades to text-only prompt.ephemeral with a new requestId -> succeeds with 1 user turn (no duplicate!).
+    const degraded = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: textSession.id,
+      text: 'Describe my screen',
+      prompt: { ephemeral: [{ key: 'screen', text: 'Page: Billing' }] },
+    });
+    expect((await client.call('run.wait', { runId: degraded.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+    const textHistory = await client.call('history.read', { sessionId: textSession.id, limit: 20 });
+    expect(textHistory.items.filter((item) => item.type === 'user')).toHaveLength(1);
+
+    // 2. Queued input blocked when Session switches to text-only provider before drain (0 Run for queued input).
+    const switchSession = await createDirectSession(client, workspace, visionProviderName, {
+      tools: ['hold_vision_turn'],
+      mcpServers: [],
+      skills: [],
+      prompt: { kodaxGuidance: 'omit' },
+    });
+    visionProvider.queueCalls([{ type: 'tool_use', id: 'tc-v-hold', name: 'hold_vision_turn', input: {} }]);
+    const vRun = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: switchSession.id,
+      text: 'Hold on vision model',
+    });
+    await gate.started;
+
+    const blob2 = await uploadBlob(client, switchSession.id, SAMPLE_PNG_B, { ephemeral: true });
+    const queuedId = createRequestId();
+    const queued = await client.call('input.submit', {
+      requestId: queuedId,
+      sessionId: switchSession.id,
+      text: 'Follow up with screenshot',
+      delivery: 'after_turn',
+      prompt: { ephemeral: [{ key: 'screen', images: [{ blobId: blob2.blobId }] }] },
+    });
+    expect(queued.input.state).toBe('queued');
+
+    // Switch Session to text-only provider before Run 1 settles.
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: switchSession.id,
+      patch: { provider: textProviderName, model: textProviderName },
+    });
+    gate.release();
+    expect((await client.call('run.wait', { runId: vRun.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
+
+    // Queued input is blocked with admissionError instead of starting a doomed Run or writing history.
+    await vi.waitFor(async () => {
+      const got = await client.call('input.get', { sessionId: switchSession.id, inputId: queuedId });
+      expect(got.input.state).toBe('queued');
+      expect(got.input.admissionError?.code).toBe('ephemeral_media_unsupported');
+    }, { timeout: 10_000, interval: 50 });
+    expect((await client.call('run.list', { sessionId: switchSession.id })).items).toHaveLength(1);
+    await client.call('input.withdraw', { requestId: createRequestId(), sessionId: switchSession.id, inputId: queuedId });
+  }, 60_000);
+
+  it('rejects rev 11 negotiated links for ephemeral blobs and prompt.ephemeral images, and purges leftover ephemeral files on Host startup', async () => {
+    const providerName = 'rev12-negotiation-startup-purge-provider';
+    const { home, workspace } = await setupHostWorkspace(providerName);
+
+    // Plant a crash-leftover ephemeral blob before starting Host.
+    const orphanSessionId = 'crash-orphan-session';
+    const orphanDir = path.join(sessionVisualMediaDirectory(path.join(home, 'sessions'), orphanSessionId), 'ephemeral');
+    mkdirSync(orphanDir, { recursive: true });
+    const orphanSha = createHash('sha256').update(SAMPLE_PNG_A).digest('hex');
+    const orphanFile = path.join(orphanDir, orphanSha);
+    writeFileSync(orphanFile, SAMPLE_PNG_A);
+    writeFileSync(`${orphanFile}.json`, JSON.stringify({ mediaType: 'image/png', byteLength: SAMPLE_PNG_A.length, sessionId: orphanSessionId }));
+    expect(existsSync(orphanFile)).toBe(true);
+
+    let memoryTransport: ReturnType<typeof createHostMemoryTransport> | undefined;
+    const host = await openKodaXHost({ home, defaultProvider: providerName }, {
+      serve: (core) => {
+        memoryTransport = createHostMemoryTransport(core);
+        core.addListener(memoryTransport.listener);
+      },
+    });
+    cleanup.push(() => host.close());
+
+    // Host startup recovery MUST have purged crash-leftover ephemeral files.
+    expect(existsSync(orphanFile)).toBe(false);
+
+    const client = await host.connect({ client: { name: 'rev12-validator', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: { tools: [], mcpServers: [], skills: [], prompt: { kodaxGuidance: 'omit' } },
+    });
+
+    const pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: unknown) => void }>();
+    let nextId = 1;
+    const rev11Link = await memoryTransport!.dial({
+      frame: (text) => {
+        const parsed = parseHostRpcFrame(text);
+        if (parsed.kind === 'success' && typeof parsed.message.id === 'number') {
+          const waiter = pending.get(parsed.message.id);
+          if (waiter) { pending.delete(parsed.message.id); waiter.resolve(parsed.message.result); }
+        } else if (parsed.kind === 'failure' && typeof parsed.message.id === 'number') {
+          const waiter = pending.get(parsed.message.id);
+          if (waiter) { pending.delete(parsed.message.id); waiter.reject(parsed.message.error); }
+        }
+      },
+      end: () => undefined,
+    });
+    cleanup.push(() => rev11Link.close());
+    const rev11Request = (method: string, params: Record<string, unknown>) =>
+      new Promise<Record<string, unknown>>((resolve, reject) => {
+        const id = nextId++;
+        pending.set(id, { resolve, reject });
+        rev11Link.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+      });
+
+    const handshake = await rev11Request('initialize', {
+      protocol: 'kodax/2',
+      revision: 11,
+      client: { name: 'legacy-rev11-client', version: '0.8.0-alpha.5', instanceId: 'rev11-client-1' },
+    });
+    expect(handshake.revision).toBe(11);
+
+    await expect(rev11Request('blob.begin', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      mediaType: 'image/png',
+      byteLength: SAMPLE_PNG_A.length,
+      sha256: orphanSha,
+      ephemeral: true,
+    })).rejects.toMatchObject({
+      data: { kodaxCode: 'invalid_params', reason: 'ephemeral_media_unsupported' },
+    });
+
+    await expect(rev11Request('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Rev 11 ephemeral image attempt',
+      prompt: { ephemeral: [{ key: 'screen', images: [{ blobId: `be_${orphanSha}` }] }] },
+    })).rejects.toMatchObject({
+      data: { kodaxCode: 'invalid_params', reason: 'ephemeral_media_unsupported' },
+    });
+
+    expect((await client.call('run.list', { sessionId: session.id })).items).toHaveLength(0);
+  }, 60_000);
+
+  it('preserves failure.code=ephemeral_media_unsupported when a Session switches to a non-vision provider mid-Run', async () => {
+    const visionProviderName = 'rev12-midrun-vision-provider';
+    const textProviderName = 'rev12-midrun-text-provider';
+    const { home, workspace, provider: visionProvider } = await setupHostWorkspace(visionProviderName, {
+      supportsEphemeralMedia: true,
+    });
+    const textProvider = new ScriptedEphemeralProvider(textProviderName, { supportsEphemeralMedia: false });
+    const unregisterText = registerModelProvider(textProviderName, () => textProvider);
+    cleanup.push(unregisterText);
+
+    const gate = createGateToolExtension('midrun_switch_gate', 'Hold Run between iter 1 and iter 2');
+    const { client } = await openConnectedHost(home, visionProviderName, 'rev12-midrun-switch', {
+      extensions: [gate.extension],
+    });
+    const session = await createDirectSession(client, workspace, visionProviderName, {
+      tools: ['midrun_switch_gate'],
+      mcpServers: [],
+      skills: [],
+      prompt: { kodaxGuidance: 'omit' },
+    });
+
+    const blob = await uploadBlob(client, session.id, SAMPLE_PNG_A, { ephemeral: true });
+    visionProvider.queueCalls([{ type: 'tool_use', id: 'tc-midrun-1', name: 'midrun_switch_gate', input: {} }]);
+    const submitted = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Inspect screen then run tool.',
+      prompt: {
+        ephemeral: [{ key: 'screen', text: 'MIDRUN_SCREEN', images: [{ blobId: blob.blobId }] }],
+      },
+    });
+    const runId = submitted.input.runId!;
+    await gate.started;
+
+    // Fresh Session Turn 1 (anchorIndex === 0) must pass messageCacheBreakpoint === 'none'.
+    expect(visionProvider.observedCalls).toHaveLength(1);
+    expect(visionProvider.observedCalls[0]!.messageCacheBreakpoint).toBe('none');
+
+    // Switch Session to a non-vision provider while the tool call is executing.
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { provider: textProviderName, model: textProviderName },
+    });
+    gate.release();
+
+    const waited = await client.call('run.wait', { runId, timeoutMs: 20_000 });
+    expect(waited.run.outcome?.status).toBe('failed');
+    expect(waited.run.outcome?.failure?.code).toBe('ephemeral_media_unsupported');
+    expect(waited.run.outcome?.failure?.kind).toBe('request');
+    expect(waited.run.outcome?.failure?.stage).toBe('request_build');
+
+    const persisted = await client.call('run.get', { runId });
+    expect(persisted.run.outcome?.status).toBe('failed');
+    expect(persisted.run.outcome?.failure?.code).toBe('ephemeral_media_unsupported');
+    expect(textProvider.observedCalls).toHaveLength(0);
+  }, 60_000);
+
+  it('cleans up unreferenced ephemeral blobs on client.exit.request batch withdrawal and emits a diagnostic on cleanup failure', async () => {
+    const providerName = 'rev12-client-exit-and-diag-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName);
+    const gate = createGateToolExtension('hold_for_exit_cleanup', 'Hold Run open during peer client exit');
+    const host = await createKodaXHost({
+      home,
+      defaultProvider: providerName,
+      extensions: [gate.extension],
+    });
+    cleanup.push(() => host.close());
+
+    const clientA = await host.connect({
+      client: { name: 'rev12-client-a', version: '1.0.0', instanceId: 'client-a' },
+    });
+    cleanup.push(() => clientA.close());
+    const clientB = await host.connect({
+      client: { name: 'rev12-client-b', version: '1.0.0', instanceId: 'client-b' },
+    });
+    cleanup.push(() => clientB.close());
+
+    const session = await createDirectSession(clientA, workspace, providerName, {
+      tools: ['hold_for_exit_cleanup'],
+      mcpServers: [],
+      skills: [],
+      prompt: { kodaxGuidance: 'omit' },
+    });
+
+    // 1. Client A holds an active Run with no ephemeral blobs; Client B queues an after_turn input with an ephemeral blob.
+    provider.queueCalls([{ type: 'tool_use', id: 'tc-exit-hold', name: 'hold_for_exit_cleanup', input: {} }]);
+    const runA = await clientA.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Hold active run on client A',
+    });
+    await gate.started;
+
+    const blobB = await uploadBlob(clientB, session.id, SAMPLE_PNG_B, { ephemeral: true });
+    const ephDir = path.join(sessionVisualMediaDirectory(path.join(home, 'sessions'), session.id), 'ephemeral');
+    const blobBPath = path.join(ephDir, blobB.sha256);
+    expect(existsSync(blobBPath)).toBe(true);
+
+    const queuedB = await clientB.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Queued by client B',
+      delivery: 'after_turn',
+      prompt: { ephemeral: [{ key: 'screen', images: [{ blobId: blobB.blobId }] }] },
+    });
+    expect(queuedB.input.state).toBe('queued');
+
+    // Client B exits -> cleanupClientWork withdraws its queued inputs and immediately deletes unreferenced blobB.
+    await clientB.call('client.exit.request', {
+      requestId: createRequestId(),
+      shutdownHost: false,
+    });
+    await vi.waitFor(() => {
+      expect(existsSync(blobBPath)).toBe(false);
+    }, { timeout: 5_000, interval: 25 });
+
+    // 2. Diagnostic on cleanup failure: simulate an undeletable ephemeral data file on withdrawal.
+    const diagnostics: KodaXDiagnostic[] = [];
+    const removeSink = addKodaXDiagnosticSink((diag) => { diagnostics.push(diag); });
+    cleanup.push(removeSink);
+
+    const blobFail = await uploadBlob(clientA, session.id, SAMPLE_PNG_A, { ephemeral: true });
+    const failPath = path.join(ephDir, blobFail.sha256);
+    const reqFail = createRequestId();
+    await clientA.call('input.submit', {
+      requestId: reqFail,
+      sessionId: session.id,
+      text: 'Queued with soon-undeletable blob',
+      delivery: 'after_turn',
+      prompt: { ephemeral: [{ key: 'screen', images: [{ blobId: blobFail.blobId }] }] },
+    });
+
+    // Replace the data file with a directory so non-recursive rm fails (simulating EBUSY).
+    await rm(failPath, { force: true });
+    mkdirSync(failPath);
+    cleanup.push(() => rm(failPath, { recursive: true, force: true }));
+
+    await clientA.call('input.withdraw', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      inputId: reqFail,
+    });
+
+    await vi.waitFor(() => {
+      expect(diagnostics.some((d) =>
+        d.source === 'runtime.ephemeral-blobs' && d.level === 'warn',
+      )).toBe(true);
+    }, { timeout: 5_000, interval: 25 });
+
+    // Sanitized diagnostic must NOT leak full filesystem path or image SHA-256.
+    const cleanupDiags = diagnostics.filter((d) => d.source === 'runtime.ephemeral-blobs' && d.level === 'warn');
+    const diagText = JSON.stringify(cleanupDiags);
+    expect(diagText).toContain('remove_ephemeral');
+    expect(diagText).not.toContain(blobFail.sha256);
+    expect(diagText).not.toContain(failPath);
+    expect(diagText).not.toContain(home);
+
+    // Restore file before closing Host so shutdown purge succeeds cleanly.
+    await rm(failPath, { recursive: true, force: true });
+    gate.release();
+    expect((await clientA.call('run.wait', { runId: runA.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
   }, 60_000);
 });

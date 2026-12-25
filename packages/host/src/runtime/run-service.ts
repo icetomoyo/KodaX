@@ -81,6 +81,8 @@ export async function createRuntimeRunService(deps: RuntimeRunServiceDeps): Prom
     ...inspection,
     ...control,
     ...shutdown,
+    isEphemeralBlobReferenced: inputState.isEphemeralBlobReferenced,
+    setEphemeralBlobRemover: inputState.setEphemeralBlobRemover,
   };
   return service;
 }

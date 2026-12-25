@@ -84,11 +84,26 @@ export interface KodaXAgentProfile {
   readonly verification?: KodaXTaskVerificationContract;
 }
 
+export type KodaXEphemeralImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+
+export interface KodaXEphemeralImage {
+  /** Local file path on the Host (resolved from an ephemeral blob for this Run only). */
+  readonly path: string;
+  /** Verified image media type. */
+  readonly mediaType: KodaXEphemeralImageMediaType;
+  /** Verified SHA-256 content digest (64 lowercase hex chars). */
+  readonly sha256?: string;
+  /** Optional semantic label distinguishing multiple images in an entry. */
+  readonly name?: string;
+}
+
 export interface KodaXEphemeralContextEntry {
   /** Stable name, `[a-z0-9][a-z0-9._-]{0,63}`, unique within the Run's ephemeral array. */
   readonly key: string;
-  /** Non-empty untrusted reference text; must not contain Managed Run Context envelope markers. */
-  readonly text: string;
+  /** Optional non-empty untrusted reference text; at least one of `text` or `images` must be provided. */
+  readonly text?: string;
+  /** Optional run-scoped ephemeral images; never persisted in canonical history. */
+  readonly images?: readonly KodaXEphemeralImage[];
 }
 
 /**

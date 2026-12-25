@@ -15,7 +15,7 @@ interface OwnershipDependencies {
 export function createRunRecordOwnership(deps: Pick<RuntimeRunServiceDeps,
   'bus' | 'persistence' | 'runs' | 'sessionManager'
 >, owners: OwnershipDependencies) {
-  const { activeQueueRouteReleaseByRun, activeRunBySession, autoModeGuardrails, autoModeStates } = owners.inputState;
+  const { activeQueueRouteReleaseByRun, activeRunBySession, autoModeGuardrails, autoModeStates, releaseUnusedEphemeralBlobs } = owners.inputState;
 
   const getRecord = (runId: string): RuntimeRunRecord => {
     const run = deps.runs.get(runId);
@@ -130,6 +130,7 @@ export function createRunRecordOwnership(deps: Pick<RuntimeRunServiceDeps,
     if (activeRunBySession.get(record.sessionId) === record.runId) {
       activeRunBySession.delete(record.sessionId);
     }
+    releaseUnusedEphemeralBlobs(record.sessionId, record.ephemeralBlobIds);
   };
 
   const releaseActiveQueueRoute = (record: RuntimeRunRecord): void => {

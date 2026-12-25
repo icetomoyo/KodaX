@@ -1555,8 +1555,9 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
       const finalized = new Map(finalToolBlocks.map(block => [block.id, block]));
       const contentBlocks = [...orderedBlocks.entries()].sort(([a], [b]) => a - b)
         .map(([, block]) => block.type === 'tool_use' ? finalized.get(block.id) ?? block : block);
+      const isolateEphemeral = streamOptions?.containsEphemeralContext === true;
       return { contentBlocks, textBlocks, toolBlocks: finalToolBlocks, thinkingBlocks, usage, stopReason, reasoningResolution: resolution,
-        ...(nativePreparation && acceptedRequest ? { nativeHistory: nativePreparation.finish(acceptedRequest, contentBlocks,
+        ...(nativePreparation && acceptedRequest && !isolateEphemeral ? { nativeHistory: nativePreparation.finish(acceptedRequest, contentBlocks,
           [...nativeBlocks.entries()].sort(([a], [b]) => a - b).map(([, block]) => block), transformations) } : {}) };
     }, signal, streamOptions?.singleAttempt ? 1 : 3, streamOptions?.onRateLimit, streamOptions?.onRetryAfter, {
       model: streamOptions?.modelOverride ?? this.config.model,
@@ -1835,10 +1836,11 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
 
       for (const block of thinkingBlocks) block.source = this.getGenerationSource(model);
       trackedOptions?.onReasoningResolved?.(resolution);
+      const isolateEphemeral = streamOptions?.containsEphemeralContext === true;
       return {
         reasoningResolution: resolution,
         contentBlocks,
-        ...(nativePreparation && acceptedRequest ? { nativeHistory: nativePreparation.finish(acceptedRequest, contentBlocks,
+        ...(nativePreparation && acceptedRequest && !isolateEphemeral ? { nativeHistory: nativePreparation.finish(acceptedRequest, contentBlocks,
           (response as Anthropic.Messages.Message).content as unknown as Record<string, unknown>[],
           inputTransformations((response as unknown as Record<string, unknown>).input_transformations)) } : {}),
         textBlocks,

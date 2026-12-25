@@ -44,6 +44,7 @@ export function createRunShutdown(deps: Pick<RuntimeRunServiceDeps,
     productQueue,
     queueBySession,
     releaseRootMailWatch,
+    releaseUnusedEphemeralBlobs,
     sessionSchedules,
   } = owners.inputState;
   const { cancelSessionSuggestionRequest, suggestionTracker } = owners.suggestions;
@@ -116,10 +117,13 @@ export function createRunShutdown(deps: Pick<RuntimeRunServiceDeps,
       const withdrawnInputs: Array<{ sessionId: string; inputId: string }> = [];
       for (const sessionId of productQueue.clientSessions(principalId)) {
         withdrawnInputs.push(...await deps.sessionOperations.run(sessionId, async () => {
+          const beforeEphemeralBlobIds = [...productQueue.referencedEphemeralBlobIds(sessionId)];
           for (const pending of productQueue.snapshot(sessionId).filter(value => value.principalId === principalId)) {
             await withdrawPendingVisualInput(sessionId, pending.input.inputId);
           }
-          return productQueue.withdrawClient(principalId, sessionId);
+          const withdrawn = productQueue.withdrawClient(principalId, sessionId);
+          releaseUnusedEphemeralBlobs(sessionId, beforeEphemeralBlobIds);
+          return withdrawn;
         }));
       }
       const own = [...deps.runs.values()].filter(run => run.origin?.principalId === principalId);

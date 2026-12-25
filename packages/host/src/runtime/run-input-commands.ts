@@ -1,3 +1,5 @@
+import { HOST_TOOL_IMAGE_TYPES, HostProtocolError, MAX_HOST_TOOL_IMAGE_BYTES } from '../host-protocol/codec.js';
+import { ephemeralBlobIdForSha256 } from '../runtime-daemon/host-blobs.js';
 import { currentProductExecution, productExecutionIntentKey, resolveProductExecution, withProductExecution } from '../product-execution-authorization.js';
 import { sameRequester } from '../requester-identity.js';
 import { readRuntimeVisualInputReceipt, runtimeVisualRebindingRecords } from '../runtime-visual-input.js';
@@ -8,10 +10,10 @@ import { createRuntimeConflictError, RuntimeContinuationStaleError } from './err
 import { normalizeSkillTarget } from './skill-resolution-evidence.js';
 import type { RuntimeRunServiceInternal, RuntimeTrustedStartRunInput, RuntimeTrustedSubmitInput } from './internal-types.js';
 import { isActiveRunPhase, isTerminalRunPhase, runtimeRunStopReceipt, sessionStopConflict } from './run-state.js';
-import type { RuntimeKodaXOptions, RuntimeRunHandle, RuntimeRunStopReceipt } from './types.js';
+import type { RuntimeEphemeralBlobResolver, RuntimeKodaXOptions, RuntimeRunHandle, RuntimeRunStopReceipt } from './types.js';
 import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 import { sessionVisualMediaDirectory } from '@kodax-ai/agent/media';
-import { createSessionVisualObservationOwner, type KodaXSessionData } from '@kodax-ai/coding';
+import { createSessionVisualObservationOwner, type KodaXEphemeralImageMediaType, type KodaXSessionData } from '@kodax-ai/coding';
 import type { ClientSubmitInput } from '@kodax-ai/coding/client-contract';
 import type { RuntimeRunServiceDeps } from './run-service-deps.js';
 import type { createRunInputState } from './run-input-state.js';
@@ -46,10 +48,12 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
     activeRunBySession,
     assertSessionNotCompacting,
     productQueue,
+    releaseUnusedEphemeralBlobs,
     sessionStopGate,
     stoppingSessions,
   } = owners.inputState;
   const {
+    assertEphemeralMediaSupported,
     assertProductExecutionMode,
     commitVisualWithdrawal,
     drainProductInputs,
@@ -60,6 +64,56 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
     stagePendingVisualInput,
     withdrawPendingVisualInput,
   } = owners.productInputs;
+
+  const resolveEphemeralPromptImages = async (
+    target: ClientSubmitInput,
+    resolver: RuntimeEphemeralBlobResolver | undefined,
+  ): Promise<ClientSubmitInput> => {
+    const ephemeral = target.runOptions?.prompt?.ephemeral;
+    if (!ephemeral || !ephemeral.some((entry) => (entry.images?.length ?? 0) > 0) || resolver === undefined) {
+      return target;
+    }
+    const resolvedEntries = await Promise.all(ephemeral.map(async (entry) => {
+      if (!entry.images || entry.images.length === 0) return entry;
+      const resolvedImages = await Promise.all(entry.images.map(async (image) => {
+        if (!image.sha256) return image;
+        const blobId = ephemeralBlobIdForSha256(image.sha256);
+        const resolved = await resolver(blobId);
+        if (!resolved.ephemeral) {
+          throw new HostProtocolError('invalid_params', 'Ephemeral prompt images require blobs created with blob.begin({ ephemeral: true }).', {
+            reason: 'ephemeral_blob_mismatch',
+          });
+        }
+        if (!HOST_TOOL_IMAGE_TYPES.some((type) => type === resolved.mediaType)) {
+          throw new HostProtocolError('invalid_params', `The blob ${blobId} is ${resolved.mediaType}; ephemeral prompt images support ${HOST_TOOL_IMAGE_TYPES.join(', ')} only.`, {
+            reason: 'attachment_not_image',
+          });
+        }
+        if (resolved.byteLength > MAX_HOST_TOOL_IMAGE_BYTES) {
+          throw new HostProtocolError('limit_exceeded', `An ephemeral image may hold at most ${MAX_HOST_TOOL_IMAGE_BYTES} bytes.`, {
+            reason: 'blob_too_large',
+          });
+        }
+        return {
+          path: resolved.path,
+          mediaType: resolved.mediaType as KodaXEphemeralImageMediaType,
+          sha256: resolved.sha256,
+          ...(image.name !== undefined ? { name: image.name } : {}),
+        };
+      }));
+      return { ...entry, images: resolvedImages };
+    }));
+    return {
+      ...target,
+      runOptions: {
+        ...target.runOptions,
+        prompt: {
+          ...target.runOptions!.prompt,
+          ephemeral: resolvedEntries,
+        },
+      },
+    };
+  };
   const { assertRunRecordAccess, findAcceptedInput } = owners.access;
   const { clearSessionSuggestion } = owners.suggestions;
   const { acceptRedirectInput, acceptSteerInput, submitInterruptInput } = owners.interrupts;
@@ -203,6 +257,9 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
             }
           }
         }
+        // New requestId: resolve ephemeral blob files only AFTER idempotency/conflict checks above
+        // so retries after ephemeral blob cleanup still return the existing acceptance receipt.
+        const resolvedProductInput = await resolveEphemeralPromptImages(productInput, input.resolveEphemeralBlob);
         if (normalizedSkill !== undefined) {
           if (isSideId(input.sessionId)) {
             throw Object.assign(
@@ -225,74 +282,79 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
             );
           }
           await assertProductExecutionMode(input.sessionId, currentProductExecution());
-          clearSessionSuggestion(input.sessionId, productInput.text);
+          clearSessionSuggestion(input.sessionId, resolvedProductInput.text);
           if (runOptions !== undefined) {
             const policy = (await getLoadedExecutable()).runtimeInfo?.policy;
-            applySessionPolicy(applySessionPolicy({}, runOptions), parseSessionPolicy(policy));
+            applySessionPolicy(applySessionPolicy({}, resolvedProductInput.runOptions), parseSessionPolicy(policy));
           }
-          const execution = await resolveProductExecution(productInput, currentProductExecution());
+          const execution = await resolveProductExecution(resolvedProductInput, currentProductExecution());
           return withProductExecution(execution, async () => {
-            const preparedSkill = await prepareExactSkillInput(input.sessionId, normalizedSkill, productInput.text);
+            const preparedSkill = await prepareExactSkillInput(input.sessionId, normalizedSkill, resolvedProductInput.text);
+            await assertEphemeralMediaSupported(input.sessionId, resolvedProductInput, preparedSkill.model);
             const handle = await startRun({
-              sessionId: productInput.sessionId,
+              sessionId: resolvedProductInput.sessionId,
               prompt: preparedSkill.prompt,
               options: {
                 ...(preparedSkill.model !== undefined ? { model: preparedSkill.model } : {}),
                 context: {
-                  ...(productInput.inputArtifacts !== undefined ? { inputArtifacts: productInput.inputArtifacts } : {}),
-                  rawUserInput: productInput.text,
+                  ...(resolvedProductInput.inputArtifacts !== undefined ? { inputArtifacts: resolvedProductInput.inputArtifacts } : {}),
+                  rawUserInput: resolvedProductInput.text,
                   skillInvocation: preparedSkill.skillInvocation,
                 },
               } as RuntimeKodaXOptions,
-              productInput,
+              productInput: resolvedProductInput,
               permissionBroker: "runtime",
               prepare: preparedSkill.prepare,
               ...(loadedExecutable !== undefined ? { preloadedExecutable: loadedExecutable } : {}),
             } as RuntimeTrustedStartRunInput, "runtime.runs.start");
-            return { sessionId: handle.sessionId, inputId: productInput.inputId, runId: handle.runId, state: "submitted" as const };
+            return { sessionId: handle.sessionId, inputId: resolvedProductInput.inputId, runId: handle.runId, state: "submitted" as const };
           });
         }
         assertSessionNotCompacting(input.sessionId);
         await assertProductExecutionMode(input.sessionId, currentProductExecution());
-        clearSessionSuggestion(input.sessionId, productInput.text);
+        clearSessionSuggestion(input.sessionId, resolvedProductInput.text);
         if (runOptions !== undefined) {
           // Refused now, not when a queued input reaches its turn: the policy of the Session does not change under it.
           const policy = (await getLoadedExecutable()).runtimeInfo?.policy;
-          applySessionPolicy(applySessionPolicy({}, runOptions), parseSessionPolicy(policy));
+          applySessionPolicy(applySessionPolicy({}, resolvedProductInput.runOptions), parseSessionPolicy(policy));
         }
-        if (productInput.delivery === "steer") {
-          return acceptSteerInput(productInput);
+        await assertEphemeralMediaSupported(input.sessionId, resolvedProductInput);
+        if (resolvedProductInput.delivery === "steer") {
+          return acceptSteerInput(resolvedProductInput);
         }
-        if (productInput.delivery === "redirect") {
-          return acceptRedirectInput(productInput);
+        if (resolvedProductInput.delivery === "redirect") {
+          return acceptRedirectInput(resolvedProductInput);
         }
-        if ((productInput.delivery === "after_turn" && activeRunBySession.has(input.sessionId)) || productQueue.list(input.sessionId).length > 0) {
+        if ((resolvedProductInput.delivery === "after_turn" && activeRunBySession.has(input.sessionId)) || productQueue.list(input.sessionId).length > 0) {
           await getLoadedExecutable();
-          await stagePendingVisualInput(productInput);
+          await stagePendingVisualInput(resolvedProductInput);
           const activeId = activeRunBySession.get(input.sessionId);
           const activeMethod = currentProductExecution()?.resolve !== undefined && activeId !== undefined
             && getRecord(activeId).executionBinding?.defaultSkill !== undefined;
-          const explicit = await resolveSkillInput(input.sessionId, input.text);
-          return productQueue.enqueue(productInput, activeMethod || currentProductExecution()?.defaultSkill !== undefined
+          const explicit = await resolveSkillInput(input.sessionId, resolvedProductInput.text);
+          return productQueue.enqueue(resolvedProductInput, activeMethod || currentProductExecution()?.defaultSkill !== undefined
             || explicit !== undefined, explicit?.skill.name);
         }
-        const execution = await resolveProductExecution(productInput, currentProductExecution());
+        const execution = await resolveProductExecution(resolvedProductInput, currentProductExecution());
         return withProductExecution(execution, async () => {
-          const preparedSkill = await prepareSkillInput(input.sessionId, productInput.text);
+          const preparedSkill = await prepareSkillInput(input.sessionId, resolvedProductInput.text);
+          if (preparedSkill?.model !== undefined) {
+            await assertEphemeralMediaSupported(input.sessionId, resolvedProductInput, preparedSkill.model);
+          }
           const handle = await startRun({
-          sessionId: productInput.sessionId, prompt: preparedSkill?.prompt ?? productInput.text,
-          ...(preparedSkill !== undefined || productInput.inputArtifacts !== undefined
+          sessionId: resolvedProductInput.sessionId, prompt: preparedSkill?.prompt ?? resolvedProductInput.text,
+          ...(preparedSkill !== undefined || resolvedProductInput.inputArtifacts !== undefined
             ? { options: { ...(preparedSkill?.model !== undefined ? { model: preparedSkill.model } : {}), context: {
-              inputArtifacts: productInput.inputArtifacts,
-              rawUserInput: productInput.text,
+              inputArtifacts: resolvedProductInput.inputArtifacts,
+              rawUserInput: resolvedProductInput.text,
               ...(preparedSkill ? { skillInvocation: preparedSkill.skillInvocation } : {}),
             } } as RuntimeKodaXOptions }
             : {}),
-          productInput, permissionBroker: "runtime",
+          productInput: resolvedProductInput, permissionBroker: "runtime",
           ...(preparedSkill ? { prepare: preparedSkill.prepare } : {}),
           ...(loadedExecutable !== undefined ? { preloadedExecutable: loadedExecutable } : {}),
         } as RuntimeTrustedStartRunInput, "runtime.runs.start");
-          return { sessionId: handle.sessionId, inputId: productInput.inputId, runId: handle.runId, state: "submitted" as const };
+          return { sessionId: handle.sessionId, inputId: resolvedProductInput.inputId, runId: handle.runId, state: "submitted" as const };
         });
       });
     },
@@ -326,8 +388,10 @@ export function createRunInputCommands(deps: Pick<RuntimeRunServiceDeps,
       return deps.sessionOperations.run(sessionId, async () => {
         await deps.sessionAdmission.assertRunAccess(sessionId);
         await withdrawPendingVisualInput(sessionId, inputId);
+        const beforeEphemeralBlobIds = [...productQueue.referencedEphemeralBlobIds(sessionId)];
         const original = productQueue.withdraw(sessionId, inputId, undefined,
           runId => releaseSteerInput(sessionId, runId, inputId));
+        releaseUnusedEphemeralBlobs(sessionId, beforeEphemeralBlobIds);
         // A steer image was staged for its Run; retrying withdrawal re-commits this idempotently.
         if (original.delivery === 'steer' && original.inputArtifacts?.some(artifact => artifact.kind === 'image')) {
           await commitVisualWithdrawal(sessionId, inputId);

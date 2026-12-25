@@ -206,6 +206,8 @@ export type {
   KodaXPromptSpec,
   KodaXPromptContextEntry,
   KodaXEphemeralContextEntry,
+  KodaXEphemeralImage,
+  KodaXEphemeralImageMediaType,
   KodaXEffectiveTaskConfig,
   KodaXToolVisibilityMeta,
   KodaXToolVisibilityPolicy,
@@ -623,12 +625,17 @@ export {
 
 export {
   EPHEMERAL_CONTEXT_MAX_ENTRIES,
+  EPHEMERAL_CONTEXT_MAX_IMAGES,
   EPHEMERAL_CONTEXT_TEXT_LIMIT,
+  EPHEMERAL_IMAGE_MEDIA_TYPES,
   PROMPT_SPEC_ENVELOPE_MARKER,
   PROMPT_SPEC_KEY_PATTERN,
   PROMPT_SPEC_TEXT_LIMIT,
   assertKodaXPromptSpec,
   assertPromptSpecOnManagedRun,
+  buildRunEphemeralObservationBlocks,
+  hasEphemeralMedia,
+  projectRunStartEphemeralBlocks,
   renderEphemeralContextSuffix,
 } from './prompts/prompt-spec.js';
 export {

@@ -1,6 +1,6 @@
 {
   "protocol": "kodax/2",
-  "revision": 11,
+  "revision": 12,
   "codec": [
     {
       "name": "string id",
@@ -609,6 +609,43 @@
       "revision": 9,
       "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"eph_rev9","sessionId":"session1","text":"What is on screen?","prompt":{"ephemeral":[{"key":"viewport","text":"Page: Billing"}]}}},
       "expected": "reject"
+    },
+    {
+      "name": "blob.begin ephemeral accepted on rev 12",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"blob.begin","params":{"requestId":"eph_blob_1","sessionId":"session1","mediaType":"image/png","byteLength":128,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ephemeral":true}},
+      "expected": "accept"
+    },
+    {
+      "name": "blob.begin ephemeral rejected on rev 11",
+      "revision": 11,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"blob.begin","params":{"requestId":"eph_blob_2","sessionId":"session1","mediaType":"image/png","byteLength":128,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ephemeral":true}},
+      "expected": "ephemeral_media_unsupported"
+    },
+    {
+      "name": "input.submit prompt.ephemeral with images accepted on rev 12",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"eph_img_1","sessionId":"session1","text":"What is on screen?","prompt":{"ephemeral":[{"key":"screen","text":"Checkout","images":[{"blobId":"be_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"screen-1"}]}]}}},
+      "expected": "accept"
+    },
+    {
+      "name": "input.submit prompt.ephemeral image-only entry accepted on rev 12",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"eph_img_2","sessionId":"session1","text":"What is on screen?","prompt":{"ephemeral":[{"key":"screen","images":[{"blobId":"be_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}}},
+      "expected": "accept"
+    },
+    {
+      "name": "input.submit prompt.ephemeral rejects entry with neither text nor images",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"eph_img_3","sessionId":"session1","text":"What is on screen?","prompt":{"ephemeral":[{"key":"screen"}]}}},
+      "expected": "reject"
+    },
+    {
+      "name": "input.submit prompt.ephemeral rejects more than 8 images across entries",
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"eph_img_4","sessionId":"session1","text":"What is on screen?","prompt":{"ephemeral":[{"key":"s1","images":[{"blobId":"be_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"blobId":"be_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"blobId":"be_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"blobId":"be_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"blobId":"be_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},{"key":"s2","images":[{"blobId":"be_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"blobId":"be_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"blobId":"be_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"blobId":"be_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}}},
+      "expected": "reject"
+    },
+    {
+      "name": "rev 11 rejects input.submit prompt.ephemeral images",
+      "revision": 11,
+      "frame": {"jsonrpc":"2.0","id":1,"method":"input.submit","params":{"requestId":"eph_img_rev11","sessionId":"session1","text":"What is on screen?","prompt":{"ephemeral":[{"key":"screen","images":[{"blobId":"be_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}}},
+      "expected": "ephemeral_media_unsupported"
     }
   ]
 }

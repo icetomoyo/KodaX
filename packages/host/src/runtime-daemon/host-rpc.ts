@@ -12,7 +12,7 @@ import type { HostCloseReason } from '../host-protocol/close.js';
 import type { HostIncident } from '../host-protocol/codec.js';
 import {
   HOST_TOOL_IMAGE_TYPES, HostProtocolError, hostRpcNotification, MAX_HOST_TOOL_IMAGE_BLOCKS, MAX_HOST_TOOL_IMAGE_BYTES, newHostIncident,
-  requireHostToolBlocks, requireHostToolSerialScope,
+  requireEphemeralMedia, requireHostToolBlocks, requireHostToolSerialScope,
 } from '../host-protocol/codec.js';
 import { requireLeaseAnswer } from '../host-protocol/lease-answer.js';
 import type { HostLeaseCancel, HostLeaseRequest } from '../host-protocol/lease.js';
@@ -38,7 +38,7 @@ import type {
   RuntimeCredentialLease, RuntimeHostToolInvocationStatus, RuntimeHostToolLease, RuntimeHostToolResult,
 } from '../client-host-authorization.js';
 import type { HostDeviceRegistry } from '../host-server/devices.js';
-import type { HostBlobStore } from './host-blobs.js';
+import { extractEphemeralBlobSha256, type HostBlobStore } from './host-blobs.js';
 import type { HostProviderKeys } from './host-provider-keys.js';
 import { contextWaiting } from '../run-waiting.js';
 import {
@@ -780,12 +780,47 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
         reason: 'ephemeral_context_unsupported',
       });
     }
+    const hasPromptEphemeralImages = prompt?.ephemeral?.some((entry) => (entry.images?.length ?? 0) > 0) === true;
+    if (hasPromptEphemeralImages) {
+      requireEphemeralMedia(caller.revision);
+    }
     if (skill !== undefined && delivery !== undefined && delivery !== 'immediate') {
       throw new HostProtocolError('invalid_params', 'Skill submissions only support immediate delivery.', {
         reason: 'skill_delivery_not_allowed',
       });
     }
-    const runOptions = budget === undefined && prompt === undefined ? undefined : defined({ budget, prompt });
+    const normalizedPrompt = prompt === undefined
+      ? undefined
+      : !hasPromptEphemeralImages
+        ? prompt as NonNullable<ClientSubmitInput['runOptions']>['prompt']
+        : {
+            ...prompt,
+            ephemeral: prompt.ephemeral!.map((entry) => ({
+              key: entry.key,
+              ...(entry.text !== undefined ? { text: entry.text } : {}),
+              ...(entry.images !== undefined
+                ? {
+                    images: entry.images.map((image) => {
+                      const sha256 = extractEphemeralBlobSha256(image.blobId);
+                      if (sha256 === undefined) {
+                        throw new HostProtocolError(
+                          'invalid_params',
+                          'Ephemeral prompt images require blobs created with blob.begin({ ephemeral: true }).',
+                          { reason: 'ephemeral_blob_mismatch' },
+                        );
+                      }
+                      return {
+                        path: `ephemeral-blob:${image.blobId}`,
+                        mediaType: 'image/png' as const,
+                        sha256,
+                        ...(image.name !== undefined ? { name: image.name } : {}),
+                      };
+                    }),
+                  }
+                : {}),
+            })),
+          };
+    const runOptions = budget === undefined && normalizedPrompt === undefined ? undefined : defined({ budget, prompt: normalizedPrompt });
     if (runOptions !== undefined && delivery === 'steer') {
       throw new HostProtocolError('invalid_params', 'A steer input joins a Run that is already working, so it takes no budget or prompt.', {
         reason: 'run_options_not_allowed',
@@ -795,11 +830,15 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
       : await Promise.all(attachments.map(attachment => uploadedImage(requireBlobs(caller), sessionId, attachment)));
     const inputArtifacts = [...localAttachments ?? [], ...uploaded];
     const authorization = await leaseAuthorization(caller, leases);
+    const resolveEphemeralBlob = hasPromptEphemeralImages
+      ? (blobId: string) => requireBlobs(caller).file(sessionId, blobId)
+      : undefined;
     // The input's id is the requestId: the engine starts one Run per input id and refuses another intent under it.
     const accepted = await productExecution(caller, 'input.submit', defined({ sessionId, authorization }), async ({ runtime }) => {
       await admittedSide(runtime, sessionId);
       return runtime.runs.acceptInput(defined({
         sessionId, inputId: requestId, text: text ?? '', delivery, targetRunId, runOptions, skill,
+        resolveEphemeralBlob,
         // An attachment keeps the name the client gave it, which the engine's type leaves out.
         inputArtifacts: inputArtifacts.length > 0 ? inputArtifacts as ClientSubmitInput['inputArtifacts'] : undefined,
       }));
@@ -825,12 +864,13 @@ const HOST_HANDLERS: { readonly [Method in ForwardedMethod]: HostHandler<Method>
     return { input: { ...input, id: input.inputId, localAttachments: caller.local ? inputArtifacts : undefined } };
   },
 
-  'blob.begin': async ({ sessionId, mediaType, byteLength, sha256 }, caller) => {
+  'blob.begin': async ({ sessionId, mediaType, byteLength, sha256, ephemeral }, caller) => {
+    if (ephemeral === true) requireEphemeralMedia(caller.revision);
     const blobs = requireBlobs(caller);
     if (await loadSession(caller, sessionId) === null) {
       throw new HostProtocolError('not_found', 'The Host has no such Session.', { reason: 'session_not_found' });
     }
-    return blobs.begin(sessionId, { mediaType, byteLength, sha256 });
+    return blobs.begin(sessionId, defined({ mediaType, byteLength, sha256, ephemeral }));
   },
   'blob.write': async ({ sessionId, blobId, offset, data }, caller) =>
     requireBlobs(caller).write(sessionId, blobId, offset, Buffer.from(data, 'base64')),
@@ -2038,7 +2078,12 @@ async function uploadedImage(
   sessionId: string,
   attachment: { readonly blobId: string; readonly name?: string },
 ): Promise<Readonly<Record<string, unknown>>> {
-  const { path, mediaType } = await blobs.file(sessionId, attachment.blobId);
+  const { path, mediaType, ephemeral } = await blobs.file(sessionId, attachment.blobId);
+  if (ephemeral) {
+    throw new HostProtocolError('invalid_params', 'Ephemeral blobs can only be attached via prompt.ephemeral.', {
+      reason: 'ephemeral_blob_mismatch',
+    });
+  }
   if (!mediaType.startsWith('image/')) {
     throw new HostProtocolError('invalid_params', `The blob ${attachment.blobId} is ${mediaType}; an input takes images only.`, {
       reason: 'attachment_not_image',
@@ -2209,7 +2254,12 @@ async function completeHostTool(
   try {
     content = await Promise.all(result.content.map(async (block) => {
       if (block.type === 'text') return block;
-      const { path, mediaType, byteLength } = await requireBlobs(caller).file(pending.sessionId, block.blobId);
+      const { path, mediaType, byteLength, ephemeral } = await requireBlobs(caller).file(pending.sessionId, block.blobId);
+      if (ephemeral) {
+        throw new HostProtocolError('invalid_params', 'Ephemeral blobs can only be attached via prompt.ephemeral.', {
+          reason: 'ephemeral_blob_mismatch',
+        });
+      }
       if (!HOST_TOOL_IMAGE_TYPES.some(type => type === mediaType)) {
         throw new HostProtocolError('invalid_params', 'Unsupported host tool image type.', { reason: 'attachment_not_image' });
       }

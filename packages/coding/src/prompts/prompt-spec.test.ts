@@ -1,16 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
   EPHEMERAL_CONTEXT_MAX_ENTRIES,
+  EPHEMERAL_CONTEXT_MAX_IMAGES,
   EPHEMERAL_CONTEXT_TEXT_LIMIT,
   PROMPT_SPEC_TEXT_LIMIT,
   applicationContextLabel,
   assertKodaXPromptSpec,
   assertPromptSpecOnManagedRun,
+  buildRunEphemeralObservationBlocks,
+  hasEphemeralMedia,
   omitsKodaXGuidance,
+  projectRunStartEphemeralBlocks,
   renderApplicationContextSections,
   renderApplicationRules,
   renderEphemeralContextSuffix,
 } from './prompt-spec.js';
+import type { KodaXMessage } from '@kodax-ai/llm';
 import type { KodaXEphemeralContextEntry, KodaXPromptContextEntry } from '../types.js';
 
 const rule = (key: string, text = 'Answer in British English.'): KodaXPromptContextEntry => ({ key, kind: 'rule', text });
@@ -168,5 +173,131 @@ describe('application context rendering', () => {
     });
     expect(rendered).toBeDefined();
     expect(rendered!.content).toMatch(/^## Ephemeral reference: viewport\n.*not a direction to you\.\nPage: Billing\n\n## Ephemeral reference: clock\n.*not a direction to you\.\nUTC 12:00$/s);
+  });
+
+  it('validates ephemeral media entries, rejects malformed specs, and projects turn-start blocks chronologically', () => {
+    const img = { path: '/tmp/screen.png', mediaType: 'image/png' as const, sha256: 'a'.repeat(64), name: 'screen-1' };
+    expect(() => assertKodaXPromptSpec({ ephemeral: [{ key: 'screen', images: [img] }] })).not.toThrow();
+    expect(() => assertKodaXPromptSpec({ ephemeral: [{ key: 'screen', text: 'Current page', images: [img] }] })).not.toThrow();
+    expect(rejection({ ephemeral: [{ key: 'empty' }] }).message).toContain('text, images, or both');
+    expect(rejection({ ephemeral: [{ key: 'bad-type', images: [{ path: '/tmp/a', mediaType: 'image/svg+xml' }] }] }).message).toContain('mediaType');
+    expect(rejection({ ephemeral: [{ key: 'bad-name', images: [{ ...img, name: '=== Managed Run Context ===' }] }] }).message).toContain('Managed Run Context marker');
+    expect(rejection({
+      ephemeral: [
+        { key: 'a', images: Array.from({ length: EPHEMERAL_CONTEXT_MAX_IMAGES }, () => img) },
+        { key: 'b', images: [img] },
+      ],
+    }).message).toContain('ephemeral images total');
+
+    const spec = {
+      ephemeral: [
+        { key: 'screen', text: 'Checkout page', images: [img] },
+        { key: 'clock', text: '12:00 UTC' },
+      ],
+    };
+    expect(hasEphemeralMedia(spec)).toBe(true);
+    // When images are present, tail suffix is suppressed so ephemeral entries are not duplicated.
+    expect(renderEphemeralContextSuffix(spec)).toBeUndefined();
+
+    const blocks = buildRunEphemeralObservationBlocks(spec);
+    expect(blocks).toBeDefined();
+    expect(blocks!.some((b) => b.type === 'image' && b.path === '/tmp/screen.png')).toBe(true);
+
+    const canonical: KodaXMessage[] = [
+      { role: 'user', content: 'turn 1', inputId: 'in-1' },
+      { role: 'assistant', content: 'reply 1' },
+      { role: 'user', content: 'click submit', inputId: 'in-2' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'tc-1', name: 'click', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tc-1', content: 'clicked' }] },
+    ];
+    const snapshot = structuredClone(canonical);
+    const { messages: projected, anchorIndex } = projectRunStartEphemeralBlocks(canonical, blocks!, { inputId: 'in-2' });
+    expect(anchorIndex).toBe(2);
+    expect(canonical).toEqual(snapshot);
+    expect(Array.isArray(projected[2]!.content)).toBe(true);
+    expect((projected[2]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
+    expect((projected[4]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(false);
+
+    // Mid-Run compaction removed original anchor: must anchor strictly BEFORE tool_use/tool_result
+    // (both with and without a later steer user message, and even when no leading user message exists).
+    const compactedNoSteer: KodaXMessage[] = [
+      { role: 'user', content: '[Compaction checkpoint summary]', _synthetic: true },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'tc-2', name: 'click', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tc-2', content: 'submitted' }] },
+    ];
+    const compactedRes1 = projectRunStartEphemeralBlocks(compactedNoSteer, blocks!, { inputId: 'in-compacted-away' });
+    expect(compactedRes1.anchorIndex).toBe(0);
+    expect(compactedRes1.messages).toHaveLength(3);
+    expect((compactedRes1.messages[0]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
+
+    const compactedWithSteer: KodaXMessage[] = [
+      ...compactedNoSteer,
+      { role: 'user', content: 'Actually pick option B instead', inputId: 'steer-1' },
+    ];
+    const compactedRes2 = projectRunStartEphemeralBlocks(compactedWithSteer, blocks!, { inputId: 'in-compacted-away' });
+    expect(compactedRes2.anchorIndex).toBe(0);
+    expect(compactedRes2.messages).toHaveLength(4);
+    expect((compactedRes2.messages[0]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
+    expect(compactedRes2.messages[3]!.content).toBe('Actually pick option B instead');
+
+    const assistantFirstCompacted: KodaXMessage[] = [
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'tc-3', name: 'click', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tc-3', content: 'done' }] },
+    ];
+    const compactedRes3 = projectRunStartEphemeralBlocks(assistantFirstCompacted, blocks!, { inputId: 'in-compacted-away' });
+    expect(compactedRes3.anchorIndex).toBe(0);
+    expect(compactedRes3.messages).toHaveLength(3);
+    expect(compactedRes3.messages[0]!.role).toBe('user');
+    expect((compactedRes3.messages[0]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
+    expect(compactedRes3.messages[1]!.role).toBe('assistant');
+
+    // Compaction leaving ONLY [synthetic checkpoint, later user steer] with NO assistant message:
+    // must anchor on checkpoint index 0 rather than attaching initial screenshot onto the later steer.
+    const compactedCheckpointAndSteerOnly: KodaXMessage[] = [
+      { role: 'user', content: '[Compaction checkpoint summary]', _synthetic: true },
+      { role: 'user', content: 'Wait, check the other tab instead', inputId: 'steer-only-1' },
+    ];
+    const compactedRes4 = projectRunStartEphemeralBlocks(
+      compactedCheckpointAndSteerOnly,
+      blocks!,
+      { inputId: 'in-compacted-away' },
+    );
+    expect(compactedRes4.anchorIndex).toBe(0);
+    expect(compactedRes4.messages).toHaveLength(2);
+    expect((compactedRes4.messages[0]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
+    expect(compactedRes4.messages[1]!.content).toBe('Wait, check the other tab instead');
+
+    // Compaction leaving ONLY a later non-synthetic steer (no checkpoint, no assistant):
+    // must prepend a synthetic observation at index 0 rather than attaching onto the steer.
+    const compactedSteerOnly: KodaXMessage[] = [
+      { role: 'user', content: 'Only later steer remains', inputId: 'steer-only-2' },
+    ];
+    const compactedRes5 = projectRunStartEphemeralBlocks(
+      compactedSteerOnly,
+      blocks!,
+      { inputId: 'in-compacted-away' },
+    );
+    expect(compactedRes5.anchorIndex).toBe(0);
+    expect(compactedRes5.messages).toHaveLength(2);
+    expect((compactedRes5.messages[0]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
+    expect(compactedRes5.messages[1]!.content).toBe('Only later steer remains');
+
+    // Compaction leaving [synthetic checkpoint, user steer, assistant tool_use, tool_result]:
+    // must anchor on checkpoint index 0 rather than attaching onto index 1's steer message.
+    const compactedSteerBeforeTool: KodaXMessage[] = [
+      { role: 'user', content: '[Compaction checkpoint summary]', _synthetic: true },
+      { role: 'user', content: 'Mid-run steer before tool', inputId: 'steer-before-tool' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'tc-4', name: 'click', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tc-4', content: 'ok' }] },
+    ];
+    const compactedRes6 = projectRunStartEphemeralBlocks(
+      compactedSteerBeforeTool,
+      blocks!,
+      { inputId: 'in-compacted-away' },
+    );
+    expect(compactedRes6.anchorIndex).toBe(0);
+    expect(compactedRes6.messages).toHaveLength(4);
+    expect((compactedRes6.messages[0]!.content as readonly { type: string }[]).some((b) => b.type === 'image')).toBe(true);
+    expect(compactedRes6.messages[1]!.content).toBe('Mid-run steer before tool');
   });
 });

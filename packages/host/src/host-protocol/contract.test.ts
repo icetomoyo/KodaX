@@ -5,10 +5,14 @@ import { HOST_METHODS } from './methods.js';
 
 const contract = hostProtocolContract();
 
-it('describes the revision 11 envelope and all client methods, including multimodal tool results, skill.resolve, prompt.ephemeral, and serialScope', () => {
+it('describes the revision 12 envelope and all client methods, including multimodal tool results, skill.resolve, prompt.ephemeral media, and serialScope', () => {
   expect(contract).toMatchObject({
     $schema: 'https://json-schema.org/draft/2020-12/schema',
-    contractFormat: 1, protocol: 'kodax/2', revision: 11,
+    contractFormat: 1, protocol: 'kodax/2', revision: 12,
+    limits: {
+      unusedEphemeralBlobMs: 15 * 60 * 1000,
+      maxEphemeralImagesPerRun: 8,
+    },
     envelope: {
       jsonrpc: '2.0', batches: false, positionalParams: false, parseErrorCode: -32700, invalidRequestCode: -32600,
       rpcId: { $comment: expect.stringContaining('UTF-16'), anyOf: [{ type: 'string', minLength: 1, maxLength: 128 }, { type: 'integer' }] },

@@ -502,6 +502,8 @@ export type RuntimeProviderErrorCode =
   | "endpoint_not_found"
   | "resource_not_found"
   | "request_build_failed"
+  | "ephemeral_context_unsupported"
+  | "ephemeral_media_unsupported"
   | "upstream_client_error"
   | "upstream_server_error"
   | "protocol_mismatch"
@@ -608,11 +610,24 @@ export interface RuntimeRunFilter {
   readonly phase?: RuntimeRunPhase | readonly RuntimeRunPhase[];
 }
 
+export type RuntimeEphemeralBlobResolver = (blobId: string) => Promise<{
+  readonly path: string;
+  readonly mediaType: string;
+  readonly byteLength: number;
+  readonly sha256: string;
+  readonly ephemeral: boolean;
+}>;
+
 export interface RuntimeRunService {
   recover(input: RuntimeRecoverRunInput): Promise<RuntimeRunHandle>;
   pause?(input: RuntimePauseRunInput): Promise<RuntimeRunStatus>;
   resume?(input: RuntimeResumeRunInput): Promise<RuntimeRunHandle>;
-  acceptInput(input: ClientSubmitInput & { readonly authorization?: RuntimeExecutionAuthorization }): Promise<ClientInputAcceptance>;
+  acceptInput(
+    input: ClientSubmitInput & {
+      readonly authorization?: RuntimeExecutionAuthorization;
+      readonly resolveEphemeralBlob?: RuntimeEphemeralBlobResolver;
+    },
+  ): Promise<ClientInputAcceptance>;
   getInput(sessionId: string, inputId: string): Promise<ClientInputAcceptance | null>;
   withdrawInput(sessionId: string, inputId: string): Promise<ClientSubmitInput>;
   start(input: RuntimeStartRunInput): Promise<RuntimeRunHandle>;
@@ -634,6 +649,10 @@ export interface RuntimeRunService {
   ): Promise<void>;
   /** Present on the runtime a Host runs, never on a client's facade. */
   readonly wakes?: RuntimeSessionWakeService;
+  /** Host-internal: true when any active Run or queued input in `sessionId` still references `blobId`. */
+  isEphemeralBlobReferenced?(sessionId: string, blobId: string): boolean;
+  /** Host-internal: registers the blob store unlink hook invoked when ephemeral blobs become unreferenced. */
+  setEphemeralBlobRemover?(remover: (sessionId: string, blobId: string) => Promise<boolean>): void;
 }
 
 /**

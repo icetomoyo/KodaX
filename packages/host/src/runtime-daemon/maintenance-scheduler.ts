@@ -12,7 +12,7 @@ export function startRuntimeDaemonHostMaintenance(
   management: Pick<RuntimeDaemonManagementController, 'preflight'>,
   onError: (error: unknown) => void,
   /** The Host's blobs, whose abandoned uploads and unused blobs go with the other temporary files. */
-  blobs?: Pick<HostBlobStore, 'sweep'>,
+  blobs?: Pick<HostBlobStore, 'sweep' | 'sweepEphemeral'>,
 ): { close(): Promise<void> } {
   const collector = createRuntimeDaemonMaintenance(paths, owner);
   const retention = createHomeRetention(paths.configHome);
@@ -27,6 +27,13 @@ export function startRuntimeDaemonHostMaintenance(
         if (error instanceof Error && 'code' in error && error.code === 'conflict') return false;
         throw error;
       }
+    },
+    alwaysSweep: async (signal) => {
+      const removed = await blobs?.sweepEphemeral(signal) ?? 0;
+      if (removed > 0) emitKodaXDiagnostic({
+        source: 'runtime.daemon.maintenance', level: 'info',
+        message: 'Expired unreferenced ephemeral blobs were removed.', detail: { removed },
+      });
     },
     sweep: async (signal) => {
       const result = await collector.runOnce(signal);
@@ -53,6 +60,8 @@ export function startRuntimeDaemonHostMaintenance(
 /** Only the ready Host creates this scheduler; every round checks current work first. */
 export function startRuntimeDaemonMaintenanceScheduler(input: {
   readonly canSweep: (signal: AbortSignal) => Promise<boolean>;
+  /** Lightweight sweep safe to run on every tick regardless of background work (e.g. unreferenced ephemeral blobs). */
+  readonly alwaysSweep?: (signal: AbortSignal) => Promise<unknown>;
   readonly sweep: (signal: AbortSignal) => Promise<unknown>;
   readonly onError: (error: unknown) => void;
 }): { close(): Promise<void> } {
@@ -65,6 +74,9 @@ export function startRuntimeDaemonMaintenanceScheduler(input: {
     const cancelled = new Promise<boolean>((resolve) => { cancelCheck = () => resolve(false); });
     stopping.signal.addEventListener('abort', cancelCheck, { once: true });
     try {
+      if (!stopping.signal.aborted && input.alwaysSweep !== undefined) {
+        await input.alwaysSweep(stopping.signal);
+      }
       const idle = await Promise.race([input.canSweep(stopping.signal), cancelled]);
       if (idle && !stopping.signal.aborted) {
         await input.sweep(stopping.signal);

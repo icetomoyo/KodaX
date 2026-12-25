@@ -14,7 +14,7 @@ import {
   type LoadedExactSkillCandidate,
 } from './exact-skill-lookup.js';
 import type { RuntimeTrustedStartRunInput } from './internal-types.js';
-import { resolveEffectiveRuntimeSessionSettings } from './session-settings.js';
+import { capturedSessionDefaults, resolveEffectiveRuntimeSessionSettings } from './session-settings.js';
 import type {
   NormalizedSkillTarget,
   SkillEvidenceVerifyFailureReason,
@@ -26,13 +26,16 @@ import { resolveSessionPreparationRoot } from './workspace-sandbox-roots.js';
 import { actorQueueId, emitKodaXDiagnostic, getMessageQueue } from '@kodax-ai/agent';
 import {
   buildPromptMessageContent,
+  hasEphemeralMedia,
   type KodaXSessionData,
   type KodaXSkillInvocationExactBinding,
   parseBareInlineSlashReferences,
   parseInlineSkillReferences,
   pinVerifiedSkillInvocation,
+  resolveProviderModelDescriptors,
   resolveSkillModelOverride,
 } from '@kodax-ai/coding';
+import { resolveProvider } from '@kodax-ai/llm';
 import type { ClientSessionPolicy, ClientSubmitInput } from '@kodax-ai/coding/client-contract';
 import path from 'node:path';
 import type { RuntimeRunServiceDeps } from './run-service-deps.js';
@@ -178,7 +181,7 @@ async function buildExactSkillPreparation(options: {
 }
 
 export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
-  'defaultConfigHome' | 'defaultProvider' | 'extensionRuntime' | 'isClosed' | 'persistence' | 'runs' | 'sessionAdmission'
+  'defaultConfigHome' | 'defaultModel' | 'defaultProvider' | 'extensionRuntime' | 'isClosed' | 'persistence' | 'runs' | 'sessionAdmission'
   | 'sessionManager' | 'sessionOperations' | 'settingsOwner' | 'skillResolutionEvidence'
 >, owners: ProductInputsDependencies) {
   const { activeRunBySession, productQueue } = owners.inputState;
@@ -433,11 +436,43 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
     assertExecutionWorkMode(required, settings.workMode ?? 'coding');
   };
 
+  const assertEphemeralMediaSupported = async (
+    sessionId: string,
+    input: ClientSubmitInput,
+    modelOverride?: string,
+  ): Promise<void> => {
+    if (!hasEphemeralMedia(input.runOptions?.prompt)) return;
+    const settings = resolveEffectiveRuntimeSessionSettings(
+      readRuntimeConfig(path.join(deps.defaultConfigHome, 'config.json')),
+      (await deps.settingsOwner.read(sessionId)).value,
+      true,
+    );
+    const providerName = settings.provider ?? deps.defaultProvider ?? 'anthropic';
+    const provider = resolveProvider(providerName);
+    const model = modelOverride
+      ?? settings.model
+      ?? (capturedSessionDefaults(settings) === undefined ? deps.defaultModel : undefined)
+      ?? resolveProviderModelDescriptors(providerName)[0]?.id;
+    const supported = typeof provider.supportsEphemeralMedia === 'function'
+      ? provider.supportsEphemeralMedia(model)
+      : provider.getCapabilityProfile(model).multimodalSupport !== 'none'
+        && provider.getCapabilityProfile(model).transport !== 'cli-bridge';
+    if (!supported) {
+      throw Object.assign(
+        new Error(
+          `Provider "${providerName}" / model "${model ?? provider.getModel()}" does not support ephemeral media required by prompt.ephemeral.`,
+        ),
+        { code: 'ephemeral_media_unsupported' as const },
+      );
+    }
+  };
+
   const blockQueuedInput = (sessionId: string, inputId: string, error: unknown): boolean => {
     const code = error instanceof SkillPolicyDeniedError ? 'default_skill_unavailable'
       : error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
     if (code !== 'execution_binding_unavailable' && code !== 'execution_binding_rejected'
-      && code !== 'execution_binding_changed' && code !== 'default_skill_unavailable' && code !== 'execution_mode_mismatch') return false;
+      && code !== 'execution_binding_changed' && code !== 'default_skill_unavailable'
+      && code !== 'execution_mode_mismatch' && code !== 'ephemeral_media_unsupported') return false;
     productQueue.block(sessionId, inputId, { code, message: error instanceof Error ? error.message : 'Execution binding is unavailable.' });
     return true;
   };
@@ -486,6 +521,7 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
           && (parseInlineSkillReferences(first.input.text).length > 0 || parseBareInlineSlashReferences(first.input.text).length > 0)));
       preparedSkill = await withProductExecution(execution, () => prepareSkillInput(sessionId, first.input.text,
         first.explicitSkill ?? undefined, legacyExplicit));
+      await assertEphemeralMediaSupported(sessionId, first.input, preparedSkill?.model);
     } catch (error: unknown) {
       if (blockQueuedInput(sessionId, first.input.inputId, error)) return;
       throw error;
@@ -527,6 +563,7 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
     stagePendingVisualInput,
     resolveSkillInput,
     assertProductExecutionMode,
+    assertEphemeralMediaSupported,
     prepareSkillInput,
     prepareExactSkillInput,
     withdrawPendingVisualInput,

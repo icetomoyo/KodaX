@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "contractFormat": 1,
   "protocol": "kodax/2",
-  "revision": 11,
+  "revision": 12,
   "envelope": {
     "jsonrpc": "2.0",
     "batches": false,
@@ -38,6 +38,8 @@
     "maxBlobBytes": 33554432,
     "blobQuotaBytes": 1073741824,
     "unusedBlobMs": 86400000,
+    "unusedEphemeralBlobMs": 900000,
+    "maxEphemeralImagesPerRun": 8,
     "sessionViewItemLimit": 150,
     "defaultHostToolMaxResultBytes": 1048576,
     "defaultReverseCallTimeoutMs": 60000,
@@ -16867,11 +16869,34 @@
                       "type": "string",
                       "maxLength": 16000,
                       "pattern": "\\S"
+                    },
+                    "images": {
+                      "minItems": 1,
+                      "maxItems": 8,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "blobId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024
+                          },
+                          "name": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "pattern": "\\S"
+                          }
+                        },
+                        "required": [
+                          "blobId"
+                        ],
+                        "additionalProperties": false
+                      }
                     }
                   },
                   "required": [
-                    "key",
-                    "text"
+                    "key"
                   ],
                   "additionalProperties": false
                 }
@@ -20635,6 +20660,9 @@
           "sha256": {
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
+          },
+          "ephemeral": {
+            "type": "boolean"
           },
           "_meta": {
             "type": "object",

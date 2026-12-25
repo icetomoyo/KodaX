@@ -5051,4 +5051,184 @@ describe('FEATURE_345 prompt.ephemeral provider capability fail-fast', () => {
       unregister();
     }
   });
+
+  it('throws ephemeral_media_unsupported before calling provider.stream when supportsEphemeralMedia() is false', async () => {
+    const { KodaXBaseProvider, registerModelProvider } = await import('@kodax-ai/llm');
+    const providerName = 'rev12-no-ephemeral-media-provider';
+    const streamSpy = vi.fn();
+
+    class TextOnlyProvider extends KodaXBaseProvider {
+      readonly name = providerName;
+      readonly supportsThinking = false;
+      protected readonly config = {
+        apiKeyEnv: 'KODAX_REV12_TEST_KEY',
+        model: providerName,
+        supportsThinking: false,
+      };
+      override supportsEphemeralSuffix(): boolean { return true; }
+      override supportsEphemeralMedia(): boolean { return false; }
+      async stream(): Promise<KodaXStreamResult> {
+        streamSpy();
+        return { textBlocks: [{ type: 'text', text: 'unexpected' }], thinkingBlocks: [], toolBlocks: [] };
+      }
+    }
+
+    vi.stubEnv('KODAX_REV12_TEST_KEY', 'offline-test');
+    const unregister = registerModelProvider(providerName, () => new TextOnlyProvider());
+    try {
+      const base = makeOptions();
+      await expect(runManagedTaskViaRunner({
+        ...base,
+        provider: providerName,
+        context: {
+          ...base.context,
+          toolVisibilityPolicy: () => false,
+          prompt: {
+            ephemeral: [{
+              key: 'screen',
+              text: 'Initial screen',
+              images: [{ path: '/tmp/ephemeral.png', mediaType: 'image/png', sha256: 'b'.repeat(64) }],
+            }],
+          },
+        },
+      }, 'Look at screen.')).rejects.toMatchObject({
+        code: 'ephemeral_media_unsupported',
+        message: expect.stringContaining('does not support ephemeral media'),
+      });
+      expect(streamSpy).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
+  it('projects ephemeral media on the Run opening user message across tool iterations with iter-1 cache breakpoint guard and containsEphemeralContext', async () => {
+    const { KodaXBaseProvider, registerModelProvider } = await import('@kodax-ai/llm');
+    const providerName = 'rev12-ephemeral-media-vision-provider';
+    const observed: Array<{
+      messages: KodaXMessage[];
+      ephemeralSuffix?: string;
+      containsEphemeralContext?: boolean;
+      messageCacheBreakpoint?: 'last' | 'none' | number;
+    }> = [];
+
+    class VisionProvider extends KodaXBaseProvider {
+      readonly name = providerName;
+      readonly supportsThinking = false;
+      protected readonly config = {
+        apiKeyEnv: 'KODAX_REV12_VISION_TEST_KEY',
+        model: providerName,
+        supportsThinking: false,
+      };
+      override supportsEphemeralSuffix(): boolean { return true; }
+      override supportsEphemeralMedia(): boolean { return true; }
+      async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+        const [messages, tools, , , streamOptions] = args;
+        if (tools.some((tool) => tool.name === 'memory_reflect')) {
+          return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
+        }
+        observed.push({
+          messages: structuredClone(messages),
+          ephemeralSuffix: streamOptions?.ephemeralSuffix?.content,
+          containsEphemeralContext: streamOptions?.containsEphemeralContext,
+          messageCacheBreakpoint: streamOptions?.messageCacheBreakpoint,
+        });
+        if (observed.length === 1) {
+          return {
+            textBlocks: [],
+            thinkingBlocks: [],
+            toolBlocks: [{ type: 'tool_use', id: 'tc-1', name: 'glob', input: { pattern: '*.md' } }],
+            stopReason: 'tool_use',
+          };
+        }
+        return {
+          textBlocks: [{ type: 'text', text: 'observed and finished' }],
+          thinkingBlocks: [],
+          toolBlocks: [],
+          stopReason: 'end_turn',
+        };
+      }
+    }
+
+    vi.stubEnv('KODAX_REV12_VISION_TEST_KEY', 'offline-test');
+    const unregister = registerModelProvider(providerName, () => new VisionProvider());
+    try {
+      const base = makeOptions();
+      const result = await runManagedTaskViaRunner({
+        ...base,
+        provider: providerName,
+        session: {
+          id: 'rev12-media-session',
+          initialMessages: [
+            { role: 'user', content: 'earlier turn' },
+            { role: 'assistant', content: 'earlier reply' },
+          ],
+        },
+        context: {
+          ...base.context,
+          prompt: {
+            ephemeral: [{
+              key: 'screen',
+              text: 'Initial viewport',
+              images: [{ path: '/tmp/ephemeral-screen.png', mediaType: 'image/png', sha256: 'c'.repeat(64), name: 'tab-1' }],
+            }],
+          },
+        },
+      }, 'Check this screen.');
+
+      expect(result.lastText).toBe('observed and finished');
+      expect(observed).toHaveLength(2);
+      // Both iterations isolate provider stateful history/continuation and avoid duplicating into tail suffix.
+      expect(observed[0]!.containsEphemeralContext).toBe(true);
+      expect(observed[1]!.containsEphemeralContext).toBe(true);
+      expect(observed[0]!.ephemeralSuffix).toBeUndefined();
+      // Iter 1 pins cache breakpoint before the opening user message containing ephemeral images; iter 2 lifts it.
+      expect(typeof observed[0]!.messageCacheBreakpoint).toBe('number');
+      expect(observed[1]!.messageCacheBreakpoint).toBeUndefined();
+      // In iter 2, the ephemeral image stays anchored BEFORE the assistant tool_use and tool_result.
+      const iter2 = observed[1]!.messages;
+      const imageMsgIndex = iter2.findIndex(
+        (m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'image' && b.path === '/tmp/ephemeral-screen.png'),
+      );
+      const toolResultIndex = iter2.findIndex(
+        (m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result'),
+      );
+      expect(imageMsgIndex).toBeGreaterThanOrEqual(0);
+      expect(toolResultIndex).toBeGreaterThan(imageMsgIndex);
+      // Canonical transcript returned from Run never retains ephemeral image or text.
+      expect(JSON.stringify(result.messages)).not.toContain('/tmp/ephemeral-screen.png');
+      expect(JSON.stringify(result.messages)).not.toContain('Initial viewport');
+
+      // New Session turn 1 with no prior messages or AMA envelope (anchorIndex === 0):
+      // iter 1 must explicitly pass messageCacheBreakpoint === 'none' so Anthropic does not
+      // fall back to default trailing cache_control on message 0's ephemeral image.
+      observed.length = 0;
+      await runManagedTaskViaRunner({
+        ...base,
+        provider: providerName,
+        session: { id: 'rev12-media-fresh-session' },
+        context: {
+          ...base.context,
+          gitRoot: testWorkspaceRoot,
+          executionCwd: testWorkspaceRoot,
+          toolVisibilityPolicy: (name) => name === 'glob',
+          skillVisibilityPolicy: () => false,
+          prompt: {
+            kodaxGuidance: 'omit',
+            ephemeral: [{
+              key: 'screen',
+              text: 'Fresh session viewport',
+              images: [{ path: '/tmp/ephemeral-fresh.png', mediaType: 'image/png', sha256: 'd'.repeat(64) }],
+            }],
+          },
+        },
+      }, 'Look at fresh screen.');
+      expect(observed).toHaveLength(2);
+      expect(observed[0]!.messages).toHaveLength(1);
+      expect(observed[0]!.containsEphemeralContext).toBe(true);
+      expect(observed[0]!.messageCacheBreakpoint).toBe('none');
+      expect(observed[1]!.messageCacheBreakpoint).toBeUndefined();
+    } finally {
+      unregister();
+    }
+  });
 });

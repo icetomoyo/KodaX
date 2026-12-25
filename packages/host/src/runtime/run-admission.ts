@@ -5,7 +5,7 @@ import { assertExecutionWorkMode, createExecutionToolPolicy } from '../execution
 import { currentProductExecution, productExecutionIntentKey, productExecutionRunKey, withProductExecution } from '../product-execution-authorization.js';
 import { sameRequester } from '../requester-identity.js';
 import { prepareRuntimeVisualInput } from '../runtime-visual-input.js';
-import { inputIntentDigest } from '../session-input-queue.js';
+import { collectEphemeralBlobIds, inputIntentDigest } from '../session-input-queue.js';
 import { applySessionPolicy, parseRunOptions, parseSessionPolicy, sessionPolicyLimits } from '../session-policy.js';
 import { SESSION_WAKE_SOURCE } from '../session-wake.js';
 import { usableSessionRoots } from '../session-writable-roots.js';
@@ -596,6 +596,10 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
         : {}),
       ...(actorSession ? { actorSession } : {}),
       admittedSessionContext,
+      ...(() => {
+        const ephemeralBlobIds = collectEphemeralBlobIds(options.context?.prompt);
+        return ephemeralBlobIds.length > 0 ? { ephemeralBlobIds } : {};
+      })(),
       interruptInputOpen: false,
       result,
       start: {
