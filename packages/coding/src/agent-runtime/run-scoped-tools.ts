@@ -154,8 +154,6 @@ export async function executeRunScopedTool(
   }
 }
 
-export { isHostRunScopedTool };
-
 function renderRunScopedContent(
   ctx: KodaXToolExecutionContext,
   definition: RunScopedToolDefinition,

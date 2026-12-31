@@ -549,7 +549,6 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
     expect(settled.run.outcome?.status).toBe('completed');
     expect(mainWireCalls.length).toBe(11);
 
-    // 1. Compact omit prompt & CLI-free effective permissions.
     const system = mainWireCalls[0]!.system;
     expect(system).toContain('MANAGED RUN CONTEXT TRUST:');
     expect(system).toContain('TERMINATION:');
@@ -559,7 +558,6 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
     expect(system).not.toContain('report checks you could not perform');
     expect(system).not.toContain('config.json contains defaults');
 
-    // 2. Zero phantom todo_create / todo_update reminders across 11 turns (> 8-turn threshold).
     const allSuffixes = mainWireCalls.map((c) => c.ephemeralSuffix ?? '').join('\n');
     const finalMessagesJson = JSON.stringify(mainWireCalls.at(-1)!.messages);
     expect(allSuffixes).not.toContain('todo_create');
@@ -567,21 +565,18 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
     expect(finalMessagesJson).not.toContain('todo_create');
     expect(finalMessagesJson).not.toContain('managed-runtime-reminder');
 
-    // 3. Direct host tool results without remote MCP retrieval framing.
     expect(finalMessagesJson).toContain('record:rec-1');
     expect(finalMessagesJson).not.toContain('Retrieval result for mcp_call');
     expect(finalMessagesJson).not.toContain('Scope: remote');
     expect(finalMessagesJson).not.toContain('Freshness: unknown');
     expect(finalMessagesJson).not.toContain(`host:${lease.id}:`);
 
-    // 4. Dynamic convergent stall sidecar with live host tools and empty suggestedTool conclude nudge.
     expect(sidecarCalls.length).toBeGreaterThanOrEqual(1);
     const sidecar = sidecarCalls[0]!;
     expect(sidecar.system).not.toContain('autonomous coding agent');
     expect(sidecar.userBody).toContain('available_tools=[lookup_record(readonly), submit_action(action)]');
     expect(finalMessagesJson).toContain('Evidence is already sufficient; stop calling tools and answer the user directly.');
 
-    // 5. Canonical history.read has zero persisted reminder messages.
     const history = await client.call('history.read', { sessionId: session.id });
     expect(JSON.stringify(history)).not.toContain('managed-runtime-reminder');
     expect(JSON.stringify(history)).not.toContain('todo_create');

@@ -96,8 +96,7 @@ export async function toolMcpCall(
       throw new Error('id is required.');
     }
     const capabilityId = normalizeMcpCapabilityId(id);
-    assertMcpCapabilityAllowed(capabilityId, ctx);
-    const runTool = findRunScopedMcpTool(capabilityId, ctx.extensionRuntime);
+    const runTool = assertMcpCapabilityAllowed(capabilityId, ctx);
     const isHost = runTool ? isHostRunScopedTool(runTool) : isHostToolCapabilityId(capabilityId);
 
     const args = input.args && typeof input.args === 'object' && !Array.isArray(input.args)

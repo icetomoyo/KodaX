@@ -34,7 +34,6 @@ import {
   projectRunStartEphemeralBlocks,
   renderEphemeralContextSuffix,
 } from '../../../prompts/prompt-spec.js';
-import { composeEphemeralSuffixes } from './craft-reflection.js';
 import { getRegistryManagedAgentContext } from '../../../tools/model-tool-definition.js';
 import { usesManagedToolView } from '../../../tools/managed-tool-contract.js';
 import { projectToolSearchResultParameters } from '../../../tools/tool-search-model-result.js';
@@ -772,9 +771,7 @@ export function buildRunnerLlmAdapter(
     const runtimeReminderSuffix: KodaXEphemeralSuffix | undefined =
       runtimeReminders.length > 0 ? { content: runtimeReminders.join('\n\n') } : undefined;
     const ephemeralSuffix = getEphemeralSuffix
-      ? (getEphemeralSuffix.length > 0
-        ? getEphemeralSuffix(runtimeReminderSuffix)
-        : composeEphemeralSuffixes(getEphemeralSuffix(), runtimeReminderSuffix))
+      ? getEphemeralSuffix(runtimeReminderSuffix)
       : runtimeReminderSuffix;
 
     const managedContext = getRegistryManagedAgentContext(agent);

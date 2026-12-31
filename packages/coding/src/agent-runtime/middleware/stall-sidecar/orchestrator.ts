@@ -348,8 +348,7 @@ export function createStallOrchestrator(
             return;
           }
           consecutiveTimeouts = 0;
-          const isInvalidTool = verdict.invalidSuggestedTool === true
-            || verdict.trace === 'invalid_suggested_tool';
+          const isInvalidTool = verdict.invalidSuggestedTool === true;
           if (
             verdict.isStuck
             && (verdict.nudge || isInvalidTool)

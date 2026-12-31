@@ -31,35 +31,36 @@ export function findRunScopedMcpTool(
   );
 }
 
+function isTargetVisible(
+  target: RunScopedToolDefinition,
+  ctx: KodaXToolExecutionContext,
+): boolean {
+  return !ctx.excludeTools?.includes(target.name)
+    && (ctx.discoveryToolNames === undefined || ctx.discoveryToolNames.includes(target.name))
+    && (ctx.toolVisibilityPolicy?.(target) ?? true);
+}
+
 /** Materialized aliases retain the assembled tool ceiling and explicit target policy. */
 export function isMcpCapabilityVisible(id: string, ctx: KodaXToolExecutionContext): boolean {
   const normalizedId = normalizeMcpCapabilityId(id);
   const target = findRunScopedMcpTool(normalizedId, ctx.extensionRuntime);
-  if (target) {
-    const isHost = isHostRunScopedTool(target);
-    if (!isHost && ctx.allowedMcpServers !== undefined) {
-      const serverId = extractMcpServerId(normalizedId);
-      if (serverId === undefined || !isMcpServerAllowed(serverId, ctx.allowedMcpServers)) {
-        return false;
-      }
-    }
-    return !ctx.excludeTools?.includes(target.name)
-      && (ctx.discoveryToolNames === undefined || ctx.discoveryToolNames.includes(target.name))
-      && (ctx.toolVisibilityPolicy?.(target) ?? true);
-  }
-  // Host IDs always identify materialized lease tools. Missing means unbound/revoked.
-  // Host admission rejects registry-name collisions; builtin mode exclusions cannot acquire a Host alias.
-  if (isHostToolCapabilityId(normalizedId)) return false;
-  if (ctx.allowedMcpServers !== undefined) {
+  const isHost = target ? isHostRunScopedTool(target) : isHostToolCapabilityId(normalizedId);
+  if (!isHost && ctx.allowedMcpServers !== undefined) {
     const serverId = extractMcpServerId(normalizedId);
     if (serverId === undefined || !isMcpServerAllowed(serverId, ctx.allowedMcpServers)) {
       return false;
     }
   }
-  return true;
+  if (target) return isTargetVisible(target, ctx);
+  // Host IDs always identify materialized lease tools. Missing means unbound/revoked.
+  // Host admission rejects registry-name collisions; builtin mode exclusions cannot acquire a Host alias.
+  return !isHost;
 }
 
-export function assertMcpCapabilityAllowed(id: string, ctx: KodaXToolExecutionContext): void {
+export function assertMcpCapabilityAllowed(
+  id: string,
+  ctx: KodaXToolExecutionContext,
+): RunScopedToolDefinition | undefined {
   const normalizedId = normalizeMcpCapabilityId(id);
   const target = findRunScopedMcpTool(normalizedId, ctx.extensionRuntime);
   const isHost = target ? isHostRunScopedTool(target) : isHostToolCapabilityId(normalizedId);
@@ -72,7 +73,8 @@ export function assertMcpCapabilityAllowed(id: string, ctx: KodaXToolExecutionCo
       throw new Error(`MCP server "${serverId}" is not allowed by the current Session policy.`);
     }
   }
-  if (!isMcpCapabilityVisible(normalizedId, ctx)) {
+  if (target ? !isTargetVisible(target, ctx) : isHost) {
     throw new Error('Tool is not active in the current execution scope.');
   }
+  return target;
 }

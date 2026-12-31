@@ -178,7 +178,6 @@ describe('createKodaXHost L0 universal taste kernel (FEATURE_335 T03)', () => {
     for (const signal of L0_TASTE_SIGNALS) {
       expect(omitSystem, `kodaxGuidance: omit should exclude "${signal}"`).not.toContain(signal);
     }
-    // Unified omit protocol contract remains intact when guidance is omitted (Approach B).
     expect(omitSystem).not.toContain('RECOVERY AND DELIVERY');
     expect(omitSystem).toContain('TERMINATION:');
     expect(omitSystem).toContain('policy or permission refusal');

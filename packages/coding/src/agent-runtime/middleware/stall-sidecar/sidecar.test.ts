@@ -538,7 +538,6 @@ describe('FEATURE_178 (v0.7.42) + FEATURE_190 (v0.7.43): ALLOWED_SUGGESTED_TOOLS
     expect(hallucinatedCodingTool.invalidSuggestedTool).toBe(true);
     expect(hallucinatedCodingTool.trace).toBe('invalid_suggested_tool');
 
-    // Coerced boolean trace takes diagnostic precedence, but invalidSuggestedTool still flags the firewall.
     const coercedHallucinated = await invokeStallSidecar({
       provider: new CannedProvider(makeCannedResult([
         makeToolBlock('report_stall_judgment', {
@@ -558,7 +557,6 @@ describe('FEATURE_178 (v0.7.42) + FEATURE_190 (v0.7.43): ALLOWED_SUGGESTED_TOOLS
     expect(coercedHallucinated.trace).toBe('coerced_string_bool');
     expect(coercedHallucinated.invalidSuggestedTool).toBe(true);
 
-    // A legitimate custom tool literally named "none" is preserved instead of treated as empty.
     const customNamedNone = await invokeStallSidecar({
       provider: new CannedProvider(makeCannedResult([
         makeToolBlock('report_stall_judgment', {
@@ -577,7 +575,6 @@ describe('FEATURE_178 (v0.7.42) + FEATURE_190 (v0.7.43): ALLOWED_SUGGESTED_TOOLS
     expect(customNamedNone.suggestedTool).toBe('none');
     expect(customNamedNone.invalidSuggestedTool).toBeUndefined();
 
-    // When a custom tool named "none" exists, uppercase "NONE" is flagged as invalid rather than treated as no-tool.
     const wrongCaseNone = await invokeStallSidecar({
       provider: new CannedProvider(makeCannedResult([
         makeToolBlock('report_stall_judgment', {

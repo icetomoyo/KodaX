@@ -101,6 +101,12 @@ function capSidecarCandidateTools(
   return prioritized.slice(0, MAX_SIDECAR_CANDIDATE_TOOLS);
 }
 
+/**
+ * True when the Run uses the standard coding-only builtin tool surface,
+ * preserving F178 byte-identity. Evaluated on the filtered, uncapped visible
+ * set so default coding Workers with >32 builtin tools never lose `read` to
+ * dynamic candidate capping.
+ */
 function isDefaultVisibleCodingSurface(
   visibleTools: readonly StallSidecarToolSpec[],
 ): boolean {
@@ -109,31 +115,6 @@ function isDefaultVisibleCodingSurface(
   return visibleTools.every(
     (tool) => getBuiltinRegisteredToolDefinition(tool.name) !== undefined || tool.name === 'script_exec',
   );
-}
-
-/**
- * True when the Run uses the standard coding-only builtin tool surface (or when
- * tool inventory is omitted in unit/eval calls), preserving F178 byte-identity.
- * Evaluated on the filtered, uncapped visible tool set so default coding Workers
- * with >32 builtin tools never lose `read` to dynamic candidate capping.
- */
-export function isDefaultCodingToolSurface(
-  availableTools: readonly StallSidecarToolSpec[] | undefined,
-): boolean {
-  if (availableTools === undefined) return true;
-  return isDefaultVisibleCodingSurface(filterVisibleSidecarTools(availableTools));
-}
-
-export function resolveSidecarCandidateTools(
-  availableTools: readonly StallSidecarToolSpec[] | undefined,
-): readonly string[] {
-  if (availableTools === undefined) return ALLOWED_SUGGESTED_TOOLS;
-  const visible = filterVisibleSidecarTools(availableTools);
-  if (isDefaultVisibleCodingSurface(visible)) {
-    const live = new Set(visible.map((tool) => tool.name));
-    return ALLOWED_SUGGESTED_TOOLS.filter((name) => live.has(name));
-  }
-  return capSidecarCandidateTools(visible).map((tool) => tool.name);
 }
 
 function buildDynamicSidecarSystemPrompt(options: {
@@ -189,33 +170,6 @@ function formatAvailableToolsLine(sanitized: readonly StallSidecarToolSpec[]): s
     .map((tool) => `${tool.name}(${isActionSideEffect(tool.sideEffect) ? 'action' : 'readonly'})`)
     .join(', ');
   return `available_tools=[${formatted}]`;
-}
-
-export function buildSidecarSystemPrompt(
-  availableTools?: readonly StallSidecarToolSpec[],
-): string {
-  if (availableTools === undefined) return SIDECAR_SYSTEM_PROMPT;
-  const visible = filterVisibleSidecarTools(availableTools);
-  if (isDefaultVisibleCodingSurface(visible)) {
-    return SIDECAR_SYSTEM_PROMPT;
-  }
-  const rawNames = new Set(availableTools.map((tool) => tool.name));
-  const capped = capSidecarCandidateTools(visible);
-  return buildDynamicSidecarSystemPrompt({
-    hasRead: capped.some((tool) => tool.name === 'read'),
-    hasTodoUpdate: rawNames.has('todo_update'),
-  });
-}
-
-export function buildSidecarReportTool(
-  availableTools?: readonly StallSidecarToolSpec[],
-): KodaXToolDefinition {
-  if (availableTools === undefined) return REPORT_TOOL;
-  const visible = filterVisibleSidecarTools(availableTools);
-  if (isDefaultVisibleCodingSurface(visible)) {
-    return REPORT_TOOL;
-  }
-  return buildDynamicSidecarReportTool(capSidecarCandidateTools(visible).map((tool) => tool.name));
 }
 
 /** Main-agent-facing frame for a blocked repeat; the nudge text follows it. */
@@ -350,15 +304,6 @@ export function renderTranscript(
   return lines.join('\n');
 }
 
-/**
- * Build the final user-message body the sidecar invocation will see.
- * The body order is fixed (envelope → transcript → action prompt) so
- * the sidecar's attention pattern stays consistent with the eval.
- *
- * Production callers (and the eval driver) both go through this
- * helper. The eval's `buildSidecarUserMessage(StallCase)` wraps this
- * to keep its fixture-type ergonomics.
- */
 export interface SidecarRequestSpec {
   readonly systemPrompt: string;
   readonly reportTool: KodaXToolDefinition;
@@ -425,26 +370,26 @@ export function buildSidecarRequestSpec(params: {
   };
 }
 
+/**
+ * Build the final user-message body the sidecar invocation will see.
+ * The body order is fixed (envelope → transcript → action prompt) so
+ * the sidecar's attention pattern stays consistent with the eval.
+ *
+ * Production callers (and the eval driver) both go through this
+ * helper. The eval's `buildSidecarUserMessage(StallCase)` wraps this
+ * to keep its fixture-type ergonomics.
+ */
 export function buildSidecarUserMessage(params: {
   /** Pre-rendered L1 signal envelope (see stall-detector.ts). */
   readonly signalEnvelope: string;
   /** Recent main-agent messages to render as the transcript. */
   readonly recentMessages: readonly KodaXMessage[];
-  /** Live callable tools for non-default surfaces (names + coarse sideEffect only). */
-  readonly availableTools?: readonly StallSidecarToolSpec[];
 }): string {
-  const parts: string[] = [params.signalEnvelope];
-  if (params.availableTools !== undefined) {
-    const visible = filterVisibleSidecarTools(params.availableTools);
-    if (!isDefaultVisibleCodingSurface(visible)) {
-      parts.push(formatAvailableToolsLine(capSidecarCandidateTools(visible)));
-    }
-  }
-  parts.push(
+  return [
+    params.signalEnvelope,
     '',
     renderTranscript(params.recentMessages),
     '',
     'Judge whether the main agent in the transcript above is in a real stall. Call report_stall_judgment exactly once.',
-  );
-  return parts.join('\n');
+  ].join('\n');
 }

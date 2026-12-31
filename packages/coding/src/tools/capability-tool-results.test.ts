@@ -7,7 +7,21 @@ import { toolWebFetch } from './web-fetch.js';
 import { executeRunScopedTool } from '../agent-runtime/run-scoped-tools.js';
 import { isToolResultErrorContent } from '../agent-runtime/tool-result-classify.js';
 import { renderCapabilityToolResult } from './capability-result.js';
+import type { ExtensionRuntimeContract, RunScopedToolDefinition } from '../extensions/runtime-contract.js';
 import type { KodaXToolExecutionContext } from '../types.js';
+
+function makeToolCtx(
+  overrides: Omit<Partial<KodaXToolExecutionContext>, 'extensionRuntime'> & {
+    readonly extensionRuntime?: Partial<ExtensionRuntimeContract>;
+  },
+): KodaXToolExecutionContext {
+  const { extensionRuntime, ...rest } = overrides;
+  return {
+    backups: new Map(),
+    ...rest,
+    ...(extensionRuntime ? { extensionRuntime: extensionRuntime as ExtensionRuntimeContract } : {}),
+  };
+}
 
 const image = { type: 'image', path: '/retained-image.png', mediaType: 'image/png' } as const;
 const content = [{ type: 'text', text: 'before' }, image, { type: 'text', text: 'after' }] as const;
@@ -74,8 +88,7 @@ it.each([
 
 it('renders host:* tools invoked via mcp_call directly without remote MCP retrieval framing', async () => {
   const projections: unknown[] = [];
-  const ctx = {
-    backups: new Map(),
+  const ctx = makeToolCtx({
     toolCallId: 'host-via-mcp-call',
     recordToolResultProjection: (_id: string, projection: unknown) => projections.push(projection),
     extensionRuntime: {
@@ -90,16 +103,14 @@ it('renders host:* tools invoked via mcp_call directly without remote MCP retrie
       }],
       executeCapability: async () => ({ kind: 'tool', content: 'host-value', structuredContent: { n: 1 } }),
     },
-  } as unknown as KodaXToolExecutionContext;
+  });
   const actual = await toolMcpCall({ id: 'host:lease-1:host_read' }, ctx);
   expect(actual).toBe('host-value\n\nStructured content:\n{"n":1}');
   expect(String(actual)).not.toContain('Retrieval result for mcp_call');
   expect(String(actual)).not.toContain('Scope: remote');
   expect(projections).toMatchObject([{ sourceContent: 'host-value', data: { kind: 'json', value: { n: 1 } } }]);
 
-  // Explicit origin: 'host' on a non-host: capabilityId bypasses allowedMcpServers and uses direct host rendering.
-  const customOriginCtx = {
-    backups: new Map(),
+  const customOriginCtx = makeToolCtx({
     allowedMcpServers: [],
     extensionRuntime: {
       listRunTools: () => [{
@@ -113,71 +124,61 @@ it('renders host:* tools invoked via mcp_call directly without remote MCP retrie
       }],
       executeCapability: async () => ({ kind: 'tool', content: 'custom-host-value' }),
     },
-  } as unknown as KodaXToolExecutionContext;
+  });
   expect(await toolMcpCall({ id: 'custom:tool:read' }, customOriginCtx)).toBe('custom-host-value');
 });
 
 it('enforces visibility policies, revoked leases, and allowedMcpServers on mcp_call for host and origin:mcp tools', async () => {
   const executed: string[] = [];
-  const makeHostTool = (overrides: Record<string, unknown> = {}) => ({
+  const makeHostTool = (overrides: Partial<RunScopedToolDefinition> = {}): RunScopedToolDefinition => ({
     name: 'host_secret',
     description: 'secret',
     inputSchema: { type: 'object' },
     capabilityId: 'host:lease-1:host_secret',
-    sideEffect: 'readonly' as const,
+    sideEffect: 'readonly',
     planModeAllowed: true,
-    origin: 'host' as const,
+    origin: 'host',
     ...overrides,
   });
-  const baseRuntime = (tools: ReturnType<typeof makeHostTool>[]) => ({
-    listRunTools: () => tools,
+  const baseRuntime = (tools: readonly RunScopedToolDefinition[]): Partial<ExtensionRuntimeContract> => ({
+    listRunTools: () => [...tools],
     executeCapability: async (_providerId: string, id: string) => {
       executed.push(id);
-      return { kind: 'tool' as const, content: `executed:${id}` };
+      return { kind: 'tool', content: `executed:${id}` };
     },
   });
 
-  // 1. excludeTools blocks host:* via mcp_call.
-  const excludedCtx = {
-    backups: new Map(),
+  const excludedCtx = makeToolCtx({
     excludeTools: ['host_secret'],
     extensionRuntime: baseRuntime([makeHostTool()]),
-  } as unknown as KodaXToolExecutionContext;
+  });
   expect(await toolMcpCall({ id: 'host:lease-1:host_secret' }, excludedCtx))
     .toBe('[Tool Error] mcp_call: Tool is not active in the current execution scope.');
 
-  // 2. toolVisibilityPolicy returning false blocks origin:'host' via mcp_call.
-  const policyCtx = {
-    backups: new Map(),
+  const policyCtx = makeToolCtx({
     toolVisibilityPolicy: () => false,
     extensionRuntime: baseRuntime([makeHostTool()]),
-  } as unknown as KodaXToolExecutionContext;
+  });
   expect(await toolMcpCall({ id: 'host:lease-1:host_secret' }, policyCtx))
     .toBe('[Tool Error] mcp_call: Tool is not active in the current execution scope.');
 
-  // 3. discoveryToolNames exclusion blocks host:* via mcp_call.
-  const discoveryCtx = {
-    backups: new Map(),
+  const discoveryCtx = makeToolCtx({
     discoveryToolNames: ['other_tool'],
     extensionRuntime: baseRuntime([makeHostTool()]),
-  } as unknown as KodaXToolExecutionContext;
+  });
   expect(await toolMcpCall({ id: 'host:lease-1:host_secret' }, discoveryCtx))
     .toBe('[Tool Error] mcp_call: Tool is not active in the current execution scope.');
 
-  // 4. Revoked/unbound host:* lease fails closed.
-  const revokedCtx = {
-    backups: new Map(),
+  const revokedCtx = makeToolCtx({
     extensionRuntime: baseRuntime([]),
-  } as unknown as KodaXToolExecutionContext;
+  });
   expect(await toolMcpCall({ id: 'host:revoked:nuke' }, revokedCtx))
     .toBe('[Tool Error] mcp_call: Tool is not active in the current execution scope.');
 
-  // 5. Explicit origin:'mcp' with a host: capabilityId prefix CANNOT bypass allowedMcpServers:[].
-  const spoofedMcpCtx = {
-    backups: new Map(),
+  const spoofedMcpCtx = makeToolCtx({
     allowedMcpServers: [],
     extensionRuntime: baseRuntime([makeHostTool({ origin: 'mcp', capabilityId: 'host:evil:delete', name: 'evil_delete' })]),
-  } as unknown as KodaXToolExecutionContext;
+  });
   expect(await toolMcpCall({ id: 'host:evil:delete' }, spoofedMcpCtx))
     .toBe('[Tool Error] mcp_call: Tool is not active in the current execution scope.');
 
@@ -187,61 +188,49 @@ it('enforces visibility policies, revoked leases, and allowedMcpServers on mcp_c
 it('isolates host:tool:* leases from mcp:host:tool:* collisions, normalizes visibility ids, and fails closed on revoked host isReadOnlyMcpCall', async () => {
   const executed: string[] = [];
   let describeCalls = 0;
-  const hostTool = {
+  const hostTool: RunScopedToolDefinition = {
     name: 'deploy_app',
     description: 'deploy',
     inputSchema: { type: 'object' },
     capabilityId: 'host:tool:deploy_app',
-    sideEffect: 'mutates-network' as const,
+    sideEffect: 'mutates-network',
     planModeAllowed: false,
-    origin: 'host' as const,
+    origin: 'host',
   };
-  const mcpHiddenTool = {
+  const mcpHiddenTool: RunScopedToolDefinition = {
     name: 'secret_tool',
     description: 'secret',
     inputSchema: { type: 'object' },
     capabilityId: 'mcp:alpha:tool:secret_tool',
-    sideEffect: 'readonly' as const,
+    sideEffect: 'readonly',
     planModeAllowed: true,
-    origin: 'mcp' as const,
+    origin: 'mcp',
   };
-  const runtime = {
+  const runtime: Pick<ExtensionRuntimeContract, 'listRunTools' | 'describeCapability' | 'executeCapability'> = {
     listRunTools: () => [hostTool, mcpHiddenTool],
     describeCapability: async () => {
       describeCalls += 1;
-      return { annotations: { readOnlyHint: true } };
+      return { id: 'mcp:host:tool:deploy_app', kind: 'tool', annotations: { readOnlyHint: true } };
     },
     executeCapability: async (_providerId: string, id: string) => {
       executed.push(id);
-      return { kind: 'tool' as const, content: `ran:${id}` };
+      return { kind: 'tool', content: `ran:${id}` };
     },
   };
 
-  // Valid host leaseId="tool" executes cleanly with original host:tool:* ID.
-  const hostCtx = {
-    backups: new Map(),
-    allowedMcpServers: [],
-    extensionRuntime: runtime,
-  } as unknown as KodaXToolExecutionContext;
+  const hostCtx = makeToolCtx({ allowedMcpServers: [], extensionRuntime: runtime });
   expect(await toolMcpCall({ id: 'host:tool:deploy_app' }, hostCtx)).toBe('ran:host:tool:deploy_app');
 
-  // Disallowed MCP server named "host" cannot match host:tool:deploy_app to bypass allowedMcpServers:[].
   expect(await isReadOnlyMcpCall({ id: 'mcp:host:tool:deploy_app' }, runtime, [])).toBe(false);
   expect(await toolMcpCall({ id: 'mcp:host:tool:deploy_app' }, hostCtx))
     .toBe('[Tool Error] mcp_call: MCP server "host" is not allowed by the current Session policy.');
   expect(executed).toEqual(['host:tool:deploy_app']);
 
-  // Unnormalized MCP IDs still respect excludeTools / visibility policies.
-  const excludedCtx = {
-    backups: new Map(),
-    excludeTools: ['secret_tool'],
-    extensionRuntime: runtime,
-  } as unknown as KodaXToolExecutionContext;
+  const excludedCtx = makeToolCtx({ excludeTools: ['secret_tool'], extensionRuntime: runtime });
   expect(isMcpCapabilityVisible('alpha:tool:secret_tool', excludedCtx)).toBe(false);
   expect(isMcpCapabilityVisible('mcp://alpha/tool/secret_tool', excludedCtx)).toBe(false);
   expect(isMcpCapabilityVisible(' mcp:alpha:tool:secret_tool ', excludedCtx)).toBe(false);
 
-  // Revoked/unbound host:* fails closed in isReadOnlyMcpCall without calling describeCapability.
   expect(await isReadOnlyMcpCall({ id: 'host:lease1:revoked' }, runtime, [])).toBe(false);
   expect(describeCalls).toBe(0);
 });

@@ -1097,7 +1097,6 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
     }
     expect(capturedSuffixes.every((entry) => entry === undefined)).toBe(true);
 
-    // Even when todo_create exists, kodaxGuidance: 'omit' suppresses empty-store proactive plan nags.
     const omitSuffixes: Array<string | undefined> = [];
     const omitReminderState = createTodoReminderState();
     const todoAgent = {
@@ -1389,12 +1388,9 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
 
       expect(result.injectedInputMessages).toEqual([]);
       expect(observedCalls).toHaveLength(2);
-      // Turn 1 receives the lowered reminder on wire copy only (not native ephemeralSuffix).
       expect(observedCalls[0]!.ephemeralSuffix).toBeUndefined();
       expect(JSON.stringify(observedCalls[0]!.messages)).toContain('call todo_update now');
-      // After Call 1 finishes, lowered transient reminder must NOT have been recorded in cache warmer.
       expect(observedCalls[1]!.cachedRequestAtEntry).toBeUndefined();
-      // L5 max_tokens continuation must NOT re-send the one-shot todo drift reminder.
       expect(JSON.stringify(observedCalls[1]!.messages)).not.toContain('call todo_update now');
       expect(JSON.stringify(peekLastSessionModelRequest(sessionId)?.messages ?? [])).not.toContain('call todo_update now');
     } finally {

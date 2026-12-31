@@ -16,9 +16,7 @@ import { createStallOrchestrator } from './orchestrator.js';
 import { createStallSidecarToolObserver } from './index.js';
 import {
   buildSidecarRequestSpec,
-  isDefaultCodingToolSurface,
   REPORT_TOOL,
-  resolveSidecarCandidateTools,
   SIDECAR_SYSTEM_PROMPT,
   STALL_NUDGE_FRAME,
 } from './prompts.js';
@@ -877,7 +875,6 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
       expect(provider.captured[0]!.system).toBe('CALLER_CUSTOM_SYSTEM');
       expect(String(provider.captured[0]!.messages[0]!.content)).not.toContain('available_tools=');
 
-      // Dynamic surface with hidden todo_update preserves the todo batching note and fires fallback on empty hallucinated nudge.
       const dynProvider = new CapturingToolsSidecarProvider({
         isStuck: true,
         suggestedTool: 'bash',
@@ -914,7 +911,6 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
       const handle = createStallSidecarToolObserver({
         detector: createStallDetector({ disabled: false }),
         provider,
-        // Core coding tools present, no custom host tools, and interrupt_agent excluded.
         getAvailableTools: () => [
           { name: 'read', sideEffect: 'readonly' },
           { name: 'edit', sideEffect: 'mutates-fs' },
@@ -936,13 +932,12 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
       expect(provider.captured[0]!.system).toBe(SIDECAR_SYSTEM_PROMPT);
       expect(provider.captured[0]!.tools[0]).toEqual(REPORT_TOOL);
       expect(String(provider.captured[0]!.messages[0]!.content)).not.toContain('available_tools=');
-      // interrupt_agent was excluded from live tools, so the hallucination firewall replaces the nudge.
       const blocked = await handle.observer.beforeTool?.({ ...repeated, id: 'r4' });
       expect(String(blocked)).not.toContain('interrupt_agent');
       expect(String(blocked)).toContain('conclude directly');
     });
 
-    it('keeps real >32-tool default Worker surfaces locked to F178 without dropping read and keeps direct helpers aligned with buildSidecarRequestSpec', () => {
+    it('keeps real >32-tool default Worker surfaces locked to F178 without dropping read and preserves core tools on hybrid surfaces', () => {
       const coreNames = new Set(['read', 'edit', 'write', 'multi_edit', 'grep', 'glob', 'bash', 'interrupt_agent']);
       const allBuiltins = listBuiltinToolDefinitions();
       const nonCoreBuiltins = allBuiltins
@@ -964,7 +959,6 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
         { name: 'bash', sideEffect: 'mutates-shell' as const },
         { name: 'interrupt_agent', sideEffect: 'mutates-state' as const },
       ];
-      // Direct helpers and unified spec must agree on default surface even with hidden tools & >32 visible tools.
       const spec = buildSidecarRequestSpec({
         availableTools: realWorkerTools,
         defaultSystemPrompt: SIDECAR_SYSTEM_PROMPT,
@@ -972,14 +966,12 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
         signalEnvelope: 'L1_SIGNAL: exact_repeat',
         recentMessages: [{ role: 'user', content: 'read a.ts' }],
       });
-      expect(isDefaultCodingToolSurface(realWorkerTools)).toBe(true);
       expect(spec.systemPrompt).toBe(SIDECAR_SYSTEM_PROMPT);
       expect(spec.reportTool).toEqual(REPORT_TOOL);
       expect(spec.userMessage).not.toContain('available_tools=');
       expect(spec.allowEmptySuggestedTool).toBe(false);
       expect(spec.allowedSuggestedTools).toContain('read');
       expect(spec.allowedSuggestedTools).toContain('script_exec');
-      expect(resolveSidecarCandidateTools(realWorkerTools)).toEqual(spec.allowedSuggestedTools);
 
       // Real buildRunnerAgentChain + filterModelToolAliases (which retires multi_edit) stays F178 byte-identical.
       const chain = buildRunnerAgentChain({ backups: new Map(), executionCwd: process.cwd() });
@@ -992,12 +984,11 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
         signalEnvelope: 'L1_SIGNAL: exact_repeat',
         recentMessages: [{ role: 'user', content: 'read a.ts' }],
       });
-      expect(isDefaultCodingToolSurface(liveDefaultTools)).toBe(true);
       expect(defaultSpec.systemPrompt).toBe(SIDECAR_SYSTEM_PROMPT);
       expect(defaultSpec.reportTool).toBe(REPORT_TOOL);
       expect(defaultSpec.userMessage).not.toContain('available_tools=');
+      expect(defaultSpec.allowEmptySuggestedTool).toBe(false);
 
-      // Hybrid Worker (all real builtins + custom Host tool) keeps BOTH the Host tool and core coding tools (`read`, `bash`, `edit`).
       const hybridTools = [
         ...liveDefaultTools,
         { name: 'space_artifact_create', sideEffect: 'mutates-state' as const },
@@ -1009,7 +1000,7 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
         signalEnvelope: 'L1_SIGNAL: exact_repeat',
         recentMessages: [{ role: 'user', content: 'read a.ts' }],
       });
-      expect(isDefaultCodingToolSurface(hybridTools)).toBe(false);
+      expect(hybridSpec.allowEmptySuggestedTool).toBe(true);
       expect(hybridSpec.allowedSuggestedTools).toContain('space_artifact_create');
       expect(hybridSpec.allowedSuggestedTools).toContain('read');
       expect(hybridSpec.allowedSuggestedTools).toContain('edit');
