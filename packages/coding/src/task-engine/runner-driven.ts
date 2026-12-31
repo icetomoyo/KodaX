@@ -2098,9 +2098,10 @@ async function runManagedTaskViaRunnerInner(
     : [];
   // A tool-less chat Session has no callable leaf to compose, so do not advertise an empty script_exec.
   const scriptMode = wantsScript && hasWritableStorage && scriptLeaves.length > 0;
-  const scriptExecSideEffect = scriptLeaves.every((leaf) => resolveToolSideEffect(leaf.name) === 'readonly')
-    ? 'readonly' as const
-    : 'mutates-state' as const;
+  const scriptExecSideEffect = scriptLeaves.every((leaf) => {
+    const effect = resolveToolSideEffect(leaf.name);
+    return effect === 'readonly' || effect === 'reads-network';
+  }) ? 'readonly' as const : 'mutates-state' as const;
   getLiveStallTools = () => {
     const baseNames = workerAvailableToolNames ?? runtimeSessionState.activeTools;
     const names = scriptMode ? [...new Set([...baseNames, 'script_exec'])] : baseNames;

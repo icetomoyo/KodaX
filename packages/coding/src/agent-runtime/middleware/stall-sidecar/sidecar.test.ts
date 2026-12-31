@@ -576,5 +576,24 @@ describe('FEATURE_178 (v0.7.42) + FEATURE_190 (v0.7.43): ALLOWED_SUGGESTED_TOOLS
     });
     expect(customNamedNone.suggestedTool).toBe('none');
     expect(customNamedNone.invalidSuggestedTool).toBeUndefined();
+
+    // When a custom tool named "none" exists, uppercase "NONE" is flagged as invalid rather than treated as no-tool.
+    const wrongCaseNone = await invokeStallSidecar({
+      provider: new CannedProvider(makeCannedResult([
+        makeToolBlock('report_stall_judgment', {
+          isStuck: true,
+          reason: 'wrong case',
+          suggestedTool: 'NONE',
+          nudge: 'Call NONE.',
+        }),
+      ])),
+      userMessage: 'x',
+      systemPrompt: FAKE_SYSTEM_PROMPT,
+      reportTool: FAKE_REPORT_TOOL,
+      allowedSuggestedTools: ['none'],
+      allowEmptySuggestedTool: true,
+    });
+    expect(wrongCaseNone.suggestedTool).toBeUndefined();
+    expect(wrongCaseNone.invalidSuggestedTool).toBe(true);
   });
 });

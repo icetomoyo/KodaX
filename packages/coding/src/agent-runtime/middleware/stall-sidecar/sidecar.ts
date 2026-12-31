@@ -235,9 +235,10 @@ function parseStallToolCall(
     ? input.suggestedTool.trim()
     : '';
   const isAllowedTool = rawSuggested !== '' && allowedSuggestedTools.includes(rawSuggested);
+  const hasCustomNoneTool = allowedSuggestedTools.some((name) => name.toLowerCase() === 'none');
   const isNoToolSignal = !isAllowedTool
     && allowEmptySuggestedTool
-    && (rawSuggested === '' || rawSuggested.toLowerCase() === 'none');
+    && (rawSuggested === '' || (!hasCustomNoneTool && rawSuggested.toLowerCase() === 'none'));
   const suggestedTool = isAllowedTool ? rawSuggested : undefined;
   const invalidSuggestedTool = isStuckNorm.value && rawSuggested !== '' && !isNoToolSignal && !suggestedTool;
   const rawNudge = typeof input.nudge === 'string' ? input.nudge.trim() : '';

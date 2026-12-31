@@ -348,18 +348,20 @@ export function createStallOrchestrator(
             return;
           }
           consecutiveTimeouts = 0;
+          const isInvalidTool = verdict.invalidSuggestedTool === true
+            || verdict.trace === 'invalid_suggested_tool';
           if (
             verdict.isStuck
-            && verdict.nudge
+            && (verdict.nudge || isInvalidTool)
             && signalProgressGeneration === progressGeneration
             && !pendingNudge?.deterministicAction
           ) {
             // Hallucination firewall: never forward a sidecar nudge that recommended
             // a tool outside the live session's allowed tool set, even if fuzzy-match
-            // or coerced-boolean trace took diagnostic precedence.
-            const safeNudge = (verdict.invalidSuggestedTool === true || verdict.trace === 'invalid_suggested_tool')
+            // or coerced-boolean trace took diagnostic precedence or nudge was empty.
+            const safeNudge = isInvalidTool
               ? buildInvalidToolFallbackNudge(signal)
-              : verdict.nudge;
+              : verdict.nudge!;
             pendingNudge = { text: safeNudge, signal };
           }
         })

@@ -178,10 +178,12 @@ describe('createKodaXHost L0 universal taste kernel (FEATURE_335 T03)', () => {
     for (const signal of L0_TASTE_SIGNALS) {
       expect(omitSystem, `kodaxGuidance: omit should exclude "${signal}"`).not.toContain(signal);
     }
-    // Core delivery contract remains intact when guidance is omitted.
-    expect(omitSystem).toContain('RECOVERY AND DELIVERY');
-    expect(omitSystem).toContain('never pass missing/failed checks');
-    expect(omitSystem).toContain('Actor lifecycle completion is not a quality verdict');
+    // Unified omit protocol contract remains intact when guidance is omitted (Approach B).
+    expect(omitSystem).not.toContain('RECOVERY AND DELIVERY');
+    expect(omitSystem).toContain('TERMINATION:');
+    expect(omitSystem).toContain('policy or permission refusal');
+    expect(omitSystem).toContain('settle live child Agents');
+    expect(omitSystem).toContain('No special finish tool is required');
     expect(omitSystem.length).toBeLessThan(defaultSystem.length);
 
     // 3. Hard Turn-1 zero-delta budget gate (combined verification + delivery <= baseline).

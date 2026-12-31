@@ -144,6 +144,20 @@ describe('run-scoped tool helpers', () => {
     );
     expect(emptyArrayOk.content).toEqual([{ type: 'text', text: 'Completed space_artifact_create.' }]);
 
+    const emptyTextBlockOk = await executeRunScopedTool(
+      ctxWith(fakeRuntime([hostDef], async () => ({ kind: 'tool', content: [{ type: 'text', text: '' }] }))),
+      hostDef,
+      {},
+    );
+    expect(emptyTextBlockOk.content).toEqual([{ type: 'text', text: 'Completed space_artifact_create.' }]);
+
+    const unserializableStructuredOk = await executeRunScopedTool(
+      ctxWith(fakeRuntime([hostDef], async () => ({ kind: 'tool', content: [], structuredContent: () => 'fn' }))),
+      hostDef,
+      {},
+    );
+    expect(unserializableStructuredOk.content).toEqual([{ type: 'text', text: 'Completed space_artifact_create.' }]);
+
     const emptyErr = await executeRunScopedTool(
       ctxWith(fakeRuntime([hostDef], async () => ({ kind: 'tool', content: '', isError: true }))),
       hostDef,

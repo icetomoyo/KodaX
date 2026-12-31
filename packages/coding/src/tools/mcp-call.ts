@@ -29,13 +29,17 @@ function omitRepeatedMetadata(
  */
 export async function isReadOnlyMcpCall(
   input: Record<string, unknown>,
-  runtime: Pick<CapabilityRuntimeContract, 'describeCapability'> | undefined,
+  runtime: Pick<CapabilityRuntimeContract, 'describeCapability' | 'listRunTools'> | undefined,
   allowedMcpServers?: readonly string[],
 ): Promise<boolean> {
   const id = readOptionalString(input, 'id');
   if (!id || !runtime) return false;
   const capabilityId = normalizeMcpCapabilityId(id);
-  if (allowedMcpServers !== undefined && !capabilityId.startsWith('host:')) {
+  const runTool = runtime.listRunTools?.('mcp').find(
+    tool => tool.capabilityId === capabilityId || normalizeMcpCapabilityId(tool.capabilityId) === capabilityId,
+  );
+  const isHost = runTool ? isHostRunScopedTool(runTool) : isHostToolCapabilityId(capabilityId);
+  if (allowedMcpServers !== undefined && !isHost) {
     const serverId = extractMcpServerId(capabilityId);
     if (serverId === undefined || !isMcpServerAllowed(serverId, allowedMcpServers)) {
       return false;
@@ -86,16 +90,18 @@ export async function toolMcpCall(
       throw new Error('id is required.');
     }
     const capabilityId = normalizeMcpCapabilityId(id);
-    assertMcpCapabilityAllowed(capabilityId, ctx);
+    const runTool = ctx.extensionRuntime.listRunTools?.('mcp').find(
+      tool => tool.capabilityId === capabilityId || normalizeMcpCapabilityId(tool.capabilityId) === capabilityId,
+    );
+    const isHost = runTool ? isHostRunScopedTool(runTool) : isHostToolCapabilityId(capabilityId);
+    if (!isHost) {
+      assertMcpCapabilityAllowed(capabilityId, ctx);
+    }
 
     const args = input.args && typeof input.args === 'object' && !Array.isArray(input.args)
       ? input.args as Record<string, unknown>
       : {};
 
-    const runTool = ctx.extensionRuntime.listRunTools?.('mcp').find(
-      tool => tool.capabilityId === capabilityId || normalizeMcpCapabilityId(tool.capabilityId) === capabilityId,
-    );
-    const isHost = runTool ? isHostRunScopedTool(runTool) : isHostToolCapabilityId(capabilityId);
     const raw = await ctx.extensionRuntime.executeCapability('mcp', capabilityId, args, mcpExecuteOptions(ctx));
     const result = isHost && runTool ? await admitRunToolImages(ctx, runTool.name, raw) : raw;
     if (isHost) {

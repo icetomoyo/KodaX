@@ -842,6 +842,61 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
       expect(String(blocked)).toContain('conclude directly');
     });
 
+    it('avoids surface flip-flop with hidden internal tools, keeps todo_update note on dynamic surfaces, and fires fallback even when hallucinated nudge is empty', async () => {
+      const provider = new CapturingToolsSidecarProvider({
+        isStuck: true,
+        suggestedTool: 'bash',
+        nudge: '',
+      });
+      const orch = createStallOrchestrator({
+        detector: createStallDetector({ disabled: false }),
+        provider,
+        systemPrompt: 'CALLER_CUSTOM_SYSTEM',
+        reportTool: FAKE_REPORT_TOOL,
+        getAvailableTools: () => [
+          { name: 'read', sideEffect: 'readonly' },
+          { name: 'edit', sideEffect: 'mutates-fs' },
+          { name: 'write', sideEffect: 'mutates-fs' },
+          { name: 'multi_edit', sideEffect: 'mutates-fs' },
+          { name: 'grep', sideEffect: 'readonly' },
+          { name: 'glob', sideEffect: 'readonly' },
+          { name: 'bash', sideEffect: 'mutates-shell' },
+          { name: 'emit_managed_protocol', sideEffect: 'mutates-state' },
+        ],
+      });
+      for (let i = 1; i <= 3; i++) {
+        orch.recordToolUse({ id: `f${i}`, name: 'read', input: { path: 'a.ts' } });
+      }
+      await Promise.all(orch.debug.pendingSidecarPromises());
+      expect(provider.captured[0]!.system).toBe('CALLER_CUSTOM_SYSTEM');
+      expect(String(provider.captured[0]!.messages[0]!.content)).not.toContain('available_tools=');
+
+      // Dynamic surface with hidden todo_update preserves the todo batching note and fires fallback on empty hallucinated nudge.
+      const dynProvider = new CapturingToolsSidecarProvider({
+        isStuck: true,
+        suggestedTool: 'bash',
+        nudge: '',
+      });
+      const dynOrch = createStallOrchestrator({
+        detector: createStallDetector({ disabled: false }),
+        provider: dynProvider,
+        systemPrompt: SIDECAR_SYSTEM_PROMPT,
+        reportTool: FAKE_REPORT_TOOL,
+        getAvailableTools: () => [
+          { name: 'crm_lookup', sideEffect: 'readonly' },
+          { name: 'todo_update', sideEffect: 'mutates-state' },
+        ],
+      });
+      for (let i = 1; i <= 3; i++) {
+        dynOrch.recordToolUse({ id: `d${i}`, name: 'crm_lookup', input: { id: '1' } });
+      }
+      await Promise.all(dynOrch.debug.pendingSidecarPromises());
+      expect(dynProvider.captured[0]!.system).toContain('Updating todo items in batches is not stuck on its own.');
+      const fallback = dynOrch.consumePendingNudge({ name: 'crm_lookup', input: { id: '1' } });
+      expect(fallback).toContain('conclude directly');
+      expect(fallback).not.toContain('bash');
+    });
+
     it('keeps F178 SIDECAR_SYSTEM_PROMPT and REPORT_TOOL byte-identical on default coding surfaces while intersecting allowedSuggestedTools with live tools', async () => {
       let judged!: () => void;
       const ready = new Promise<void>((resolve) => { judged = resolve; });

@@ -206,6 +206,7 @@ import {
   resetTodoReminderState,
   shouldFireTodoReminder,
   tickTodoReminder,
+  TURNS_SINCE_TODO_UPDATE_REMINDER,
   type TodoReminderState,
 } from '../../todo-throttle-reminder.js';
 import {
@@ -759,6 +760,11 @@ export function buildRunnerLlmAdapter(
             runtimeReminders.push(reminder);
           }
           tickTodoReminder(todoReminderState);
+        } else if (todoReminderState.roundsSinceUpdate.current < TURNS_SINCE_TODO_UPDATE_REMINDER) {
+          // Turn 0 (opening user prompt) and sub-threshold turns still advance the round
+          // counter so the throttle cadence stays at exactly 8 iterations, while deferring
+          // at/above threshold holds the counter steady until the next tool turn.
+          tickTodoReminder(todoReminderState);
         }
       }
     }
@@ -797,6 +803,7 @@ export function buildRunnerLlmAdapter(
       resolveManagedPermissionTools(agent, assembledTools, options.extensionRuntime),
     );
     let lastSentWireMessages: readonly KodaXMessage[] = transcript;
+    let lastSentEphemeralSuffix: KodaXEphemeralSuffix | undefined = ephemeralSuffix;
     let lastWireEstimateOpts: { readonly includeThinking: boolean } | undefined;
 
     // Built-in Worker/Script roots inherit the current Session effort.
@@ -1026,7 +1033,8 @@ export function buildRunnerLlmAdapter(
           });
       const emitContextBudgetSnapshot = (
         providerMessages: readonly KodaXMessage[],
-        requestReservedResponseTokens = provider.getEffectiveMaxOutputTokens(activeModel),
+        requestReservedResponseTokens: number,
+        effectiveSuffix: KodaXEphemeralSuffix | undefined,
       ): void => {
         if (
           !options.events?.onContextBudgetSnapshot
@@ -1041,12 +1049,12 @@ export function buildRunnerLlmAdapter(
             .reverse()
             .find((message) => message.turnId !== undefined)
             ?.turnId;
-          const budgetMessages: readonly KodaXMessage[] = ephemeralSuffix?.content
+          const budgetMessages: readonly KodaXMessage[] = effectiveSuffix?.content
             ? [
                 ...diagnosticEnvelope.messages,
                 {
                   role: 'user',
-                  content: ephemeralSuffix.content,
+                  content: effectiveSuffix.content,
                   _synthetic: true,
                   _source: 'ephemeral-runtime-suffix',
                   ...(turnId !== undefined ? { turnId } : {}),
@@ -1087,7 +1095,8 @@ export function buildRunnerLlmAdapter(
       const beginPromptCacheDiagnostic = (
         providerMessages: readonly KodaXMessage[],
         attempt: number,
-        transport: 'stream' | 'complete' = 'stream',
+        transport: 'stream' | 'complete',
+        effectiveSuffix: KodaXEphemeralSuffix | undefined,
       ): KodaXPromptCacheDiagnosticEvent | undefined => {
         return emitPromptCacheDiagnosticRequest({
           events: options.events,
@@ -1101,7 +1110,7 @@ export function buildRunnerLlmAdapter(
           system,
           tools: wireTools,
           messages: projectSearchResults(projectTextRecovery([...providerMessages], textRecovery)),
-          ...(ephemeralSuffix !== undefined ? { ephemeralSuffix } : {}),
+          ...(effectiveSuffix !== undefined ? { ephemeralSuffix: effectiveSuffix } : {}),
           ...(promptCacheKey !== undefined ? { promptCacheKey } : {}),
           attempt,
           transport,
@@ -1380,8 +1389,8 @@ export function buildRunnerLlmAdapter(
 
         const callbackTracker = createCallerCallbackTracker();
         try {
-          emitContextBudgetSnapshot(providerMessages, requestMaxOutputTokens);
-          let cacheDiagnostic = beginPromptCacheDiagnostic(providerMessages, attempt);
+          emitContextBudgetSnapshot(providerMessages, requestMaxOutputTokens, ephemeralSuffix);
+          let cacheDiagnostic = beginPromptCacheDiagnostic(providerMessages, attempt, 'stream', ephemeralSuffix);
           physicalBudget.consume();
           raw = await callbackTracker.run(() => raceManagedProviderStop(withProviderRequestCredential(
             provider,
@@ -1602,11 +1611,12 @@ export function buildRunnerLlmAdapter(
                 { responseId, outputId, providerRequestId: fallbackRequest.requestId, mode: 'replace' },
                 fallbackMeta,
               );
-              emitContextBudgetSnapshot(providerMessages, requestMaxOutputTokens);
+              emitContextBudgetSnapshot(providerMessages, requestMaxOutputTokens, ephemeralSuffix);
               let fallbackCacheDiagnostic = beginPromptCacheDiagnostic(
                 providerMessages,
                 attempt,
                 'complete',
+                ephemeralSuffix,
               );
               physicalBudget.consume();
               raw = await fallbackCallbackTracker.run(() => withProviderRequestCredential(
@@ -1802,6 +1812,8 @@ export function buildRunnerLlmAdapter(
           ? continuationEphemeralSuffix
           : undefined;
         const wireContinuationMessages = lowerProviderMessages(providerMessages, continuationEphemeralSuffix);
+        lastSentWireMessages = providerMessages;
+        lastSentEphemeralSuffix = continuationEphemeralSuffix;
         boundaryTracker.beginRequest(
           providerName,
           activeModel ?? provider.getModel?.() ?? 'unknown',
@@ -1820,10 +1832,12 @@ export function buildRunnerLlmAdapter(
           { responseId, outputId, providerRequestId: continuationRequest.requestId, mode: 'append' },
           continuationMeta,
         );
-        emitContextBudgetSnapshot(providerMessages, requestMaxOutputTokens);
+        emitContextBudgetSnapshot(providerMessages, requestMaxOutputTokens, continuationEphemeralSuffix);
         let cacheDiagnostic = beginPromptCacheDiagnostic(
           providerMessages,
           attempt + l5Retries,
+          'stream',
+          continuationEphemeralSuffix,
         );
         try {
           physicalBudget.consume();
@@ -2031,7 +2045,7 @@ export function buildRunnerLlmAdapter(
           projectSearchResults(lastSentWireMessages),
           wireTools,
           system,
-          ephemeralSuffix,
+          lastSentEphemeralSuffix,
           lastWireEstimateOpts,
         );
         const wireCalibrationRatio = computeWireCalibrationRatio(

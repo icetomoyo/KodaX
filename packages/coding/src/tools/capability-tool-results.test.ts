@@ -96,9 +96,10 @@ it('renders host:* tools invoked via mcp_call directly without remote MCP retrie
   expect(String(actual)).not.toContain('Scope: remote');
   expect(projections).toMatchObject([{ sourceContent: 'host-value', data: { kind: 'json', value: { n: 1 } } }]);
 
-  // Explicit origin: 'host' on a non-host: capabilityId still uses direct host rendering.
+  // Explicit origin: 'host' on a non-host: capabilityId bypasses allowedMcpServers and uses direct host rendering.
   const customOriginCtx = {
     backups: new Map(),
+    allowedMcpServers: [],
     extensionRuntime: {
       listRunTools: () => [{
         name: 'custom_host_tool',

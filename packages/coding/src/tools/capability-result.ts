@@ -65,19 +65,22 @@ export function isHostRunScopedTool(
 
 export function renderCapabilityToolResult(
   result: CapabilityResult,
-  render: (content: string | undefined) => string,
+  render: (content: string | undefined, emptyMultimodal?: boolean) => string,
   ctx?: KodaXToolExecutionContext,
 ): ToolResult {
   const errorPrefix = (result.isError ?? result.metadata?.isError) === true ? '[Tool Error] ' : '';
   const structured = stringifyStructured(result.structuredContent);
   let output: ToolResult;
   if (result.content !== undefined && typeof result.content !== 'string') {
-    const includeStructured = structured && !result.content.some(item =>
-      item.type === 'text' && matchesStructuredContent(item.text, result.structuredContent));
-    const header = `${errorPrefix}${render(undefined)}`.trim();
+    const items = result.content.filter((item) => item.type !== 'text' || item.text.length > 0);
+    const includeStructured = Boolean(
+      structured && !items.some((item) => item.type === 'text' && matchesStructuredContent(item.text, result.structuredContent)),
+    );
+    const emptyMultimodal = items.length === 0 && !includeStructured;
+    const header = `${errorPrefix}${render(undefined, emptyMultimodal)}`.trim();
     output = [
       ...(header.length > 0 ? [{ type: 'text' as const, text: header }] : []),
-      ...result.content,
+      ...items,
       ...(includeStructured ? [{ type: 'text' as const, text: `Structured content:\n${structured}` }] : []),
     ];
   } else {
@@ -126,13 +129,11 @@ export function renderHostToolCapabilityResult(
   result: CapabilityResult,
 ): ToolResult {
   const isError = (result.isError ?? result.metadata?.isError) === true;
-  return renderCapabilityToolResult(result, (content) => {
+  return renderCapabilityToolResult(result, (content, emptyMultimodal) => {
     if (content !== undefined) return content;
     if (Array.isArray(result.content)) {
       if (isError) return `${toolName}: tool returned an error.`;
-      return result.content.length === 0 && result.structuredContent === undefined
-        ? `Completed ${toolName}.`
-        : '';
+      return emptyMultimodal ? `Completed ${toolName}.` : '';
     }
     return isError ? `${toolName}: tool returned an error.` : `Completed ${toolName}.`;
   }, ctx);

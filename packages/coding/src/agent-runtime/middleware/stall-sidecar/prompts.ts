@@ -115,20 +115,17 @@ export function resolveSidecarCandidateTools(
   return sanitizeSidecarTools(availableTools).map((tool) => tool.name);
 }
 
-export function buildSidecarSystemPrompt(
-  availableTools?: readonly StallSidecarToolSpec[],
-): string {
-  if (isDefaultCodingToolSurface(availableTools)) {
-    return SIDECAR_SYSTEM_PROMPT;
-  }
-  const names = new Set((availableTools ?? []).map((tool) => tool.name));
+function buildDynamicSidecarSystemPrompt(options: {
+  readonly hasRead: boolean;
+  readonly hasTodoUpdate: boolean;
+}): string {
   const extraCriteria: string[] = [];
-  if (names.has('read')) {
+  if (options.hasRead) {
     extraCriteria.push(
       '- The cache may have already served a "[Read Cache] unchanged" stub — continuing to call read on that target after the stub is a strong stall signal.',
     );
   }
-  if (names.has('todo_update')) {
+  if (options.hasTodoUpdate) {
     extraCriteria.push(
       '- Updating todo items in batches is not stuck on its own.',
     );
@@ -139,13 +136,7 @@ export function buildSidecarSystemPrompt(
     : base;
 }
 
-export function buildSidecarReportTool(
-  availableTools?: readonly StallSidecarToolSpec[],
-): KodaXToolDefinition {
-  if (isDefaultCodingToolSurface(availableTools)) {
-    return REPORT_TOOL;
-  }
-  const candidates = resolveSidecarCandidateTools(availableTools);
+function buildDynamicSidecarReportTool(candidates: readonly string[]): KodaXToolDefinition {
   const candidateList = candidates.length > 0 ? candidates.join(', ') : '(none)';
   return {
     ...REPORT_TOOL,
@@ -170,6 +161,39 @@ export function buildSidecarReportTool(
       },
     },
   };
+}
+
+function formatAvailableToolsLine(sanitized: readonly StallSidecarToolSpec[]): string {
+  const formatted = sanitized
+    .map((tool) => `${tool.name}(${isActionSideEffect(tool.sideEffect) ? 'action' : 'readonly'})`)
+    .join(', ');
+  return `available_tools=[${formatted}]`;
+}
+
+export function buildSidecarSystemPrompt(
+  availableTools?: readonly StallSidecarToolSpec[],
+): string {
+  if (availableTools === undefined) return SIDECAR_SYSTEM_PROMPT;
+  const sanitized = sanitizeSidecarTools(availableTools);
+  if (isDefaultCodingToolSurface(sanitized)) {
+    return SIDECAR_SYSTEM_PROMPT;
+  }
+  const rawNames = new Set(availableTools.map((tool) => tool.name));
+  return buildDynamicSidecarSystemPrompt({
+    hasRead: rawNames.has('read'),
+    hasTodoUpdate: rawNames.has('todo_update'),
+  });
+}
+
+export function buildSidecarReportTool(
+  availableTools?: readonly StallSidecarToolSpec[],
+): KodaXToolDefinition {
+  if (availableTools === undefined) return REPORT_TOOL;
+  const sanitized = sanitizeSidecarTools(availableTools);
+  if (isDefaultCodingToolSurface(sanitized)) {
+    return REPORT_TOOL;
+  }
+  return buildDynamicSidecarReportTool(sanitized.map((tool) => tool.name));
 }
 
 /** Main-agent-facing frame for a blocked repeat; the nudge text follows it. */
@@ -343,8 +367,12 @@ export function buildSidecarRequestSpec(params: {
       allowEmptySuggestedTool: false,
     };
   }
-  if (isDefaultCodingToolSurface(availableTools)) {
-    const live = new Set(availableTools.map((tool) => tool.name));
+  // Check hidden-UI tools (such as todo_update) before sanitizeSidecarTools strips them,
+  // and classify default-vs-dynamic ONCE on the sanitized visible set to prevent flip-flop.
+  const rawNames = new Set(availableTools.map((tool) => tool.name));
+  const sanitized = sanitizeSidecarTools(availableTools);
+  if (isDefaultCodingToolSurface(sanitized)) {
+    const live = new Set(sanitized.map((tool) => tool.name));
     return {
       systemPrompt: defaultSystemPrompt,
       reportTool: defaultReportTool,
@@ -353,12 +381,21 @@ export function buildSidecarRequestSpec(params: {
       allowEmptySuggestedTool: false,
     };
   }
-  const sanitized = sanitizeSidecarTools(availableTools);
   const candidateNames = sanitized.map((tool) => tool.name);
   return {
-    systemPrompt: buildSidecarSystemPrompt(sanitized),
-    reportTool: buildSidecarReportTool(sanitized),
-    userMessage: buildSidecarUserMessage({ signalEnvelope, recentMessages, availableTools: sanitized }),
+    systemPrompt: buildDynamicSidecarSystemPrompt({
+      hasRead: rawNames.has('read'),
+      hasTodoUpdate: rawNames.has('todo_update'),
+    }),
+    reportTool: buildDynamicSidecarReportTool(candidateNames),
+    userMessage: [
+      signalEnvelope,
+      formatAvailableToolsLine(sanitized),
+      '',
+      renderTranscript(recentMessages),
+      '',
+      'Judge whether the main agent in the transcript above is in a real stall. Call report_stall_judgment exactly once.',
+    ].join('\n'),
     allowedSuggestedTools: candidateNames,
     allowEmptySuggestedTool: true,
   };
@@ -373,11 +410,11 @@ export function buildSidecarUserMessage(params: {
   readonly availableTools?: readonly StallSidecarToolSpec[];
 }): string {
   const parts: string[] = [params.signalEnvelope];
-  if (params.availableTools !== undefined && !isDefaultCodingToolSurface(params.availableTools)) {
-    const formatted = sanitizeSidecarTools(params.availableTools)
-      .map((tool) => `${tool.name}(${isActionSideEffect(tool.sideEffect) ? 'action' : 'readonly'})`)
-      .join(', ');
-    parts.push(`available_tools=[${formatted}]`);
+  if (params.availableTools !== undefined) {
+    const sanitized = sanitizeSidecarTools(params.availableTools);
+    if (!isDefaultCodingToolSurface(sanitized)) {
+      parts.push(formatAvailableToolsLine(sanitized));
+    }
   }
   parts.push(
     '',
