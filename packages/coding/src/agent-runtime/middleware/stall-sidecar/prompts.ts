@@ -45,11 +45,11 @@ const DEFAULT_CODING_CORE_TOOLS = [
   'read',
   'edit',
   'write',
-  'multi_edit',
   'grep',
   'glob',
   'bash',
 ] as const;
+const CORE_SUGGESTED_TOOL_SET = new Set<string>(ALLOWED_SUGGESTED_TOOLS);
 const MAX_SIDECAR_CANDIDATE_TOOLS = 32;
 const VALID_SIDECAR_TOOL_NAME_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/;
 
@@ -78,15 +78,21 @@ function filterVisibleSidecarTools(
   return out;
 }
 
+function sidecarToolPriority(tool: StallSidecarToolSpec): number {
+  // Keep core coding tools (<= 8) first so hybrid Workers (coding + Host tools) never lose `read`/`edit`/`bash`,
+  // followed by custom/host tools, then remaining builtins.
+  if (CORE_SUGGESTED_TOOL_SET.has(tool.name)) return 0;
+  if (getBuiltinRegisteredToolDefinition(tool.name) === undefined) return 1;
+  return 2;
+}
+
 function capSidecarCandidateTools(
   visibleTools: readonly StallSidecarToolSpec[],
 ): readonly StallSidecarToolSpec[] {
   if (visibleTools.length <= MAX_SIDECAR_CANDIDATE_TOOLS) return visibleTools;
-  // Preserve non-builtin/host tools and action tools first when capping a large dynamic tool table.
   const prioritized = [...visibleTools].sort((left, right) => {
-    const leftCustom = getBuiltinRegisteredToolDefinition(left.name) === undefined ? 0 : 1;
-    const rightCustom = getBuiltinRegisteredToolDefinition(right.name) === undefined ? 0 : 1;
-    if (leftCustom !== rightCustom) return leftCustom - rightCustom;
+    const tierDiff = sidecarToolPriority(left) - sidecarToolPriority(right);
+    if (tierDiff !== 0) return tierDiff;
     const leftAction = isActionSideEffect(left.sideEffect) ? 0 : 1;
     const rightAction = isActionSideEffect(right.sideEffect) ? 0 : 1;
     if (leftAction !== rightAction) return leftAction - rightAction;
@@ -194,8 +200,9 @@ export function buildSidecarSystemPrompt(
     return SIDECAR_SYSTEM_PROMPT;
   }
   const rawNames = new Set(availableTools.map((tool) => tool.name));
+  const capped = capSidecarCandidateTools(visible);
   return buildDynamicSidecarSystemPrompt({
-    hasRead: rawNames.has('read'),
+    hasRead: capped.some((tool) => tool.name === 'read'),
     hasTodoUpdate: rawNames.has('todo_update'),
   });
 }
@@ -401,7 +408,7 @@ export function buildSidecarRequestSpec(params: {
   const candidateNames = capped.map((tool) => tool.name);
   return {
     systemPrompt: buildDynamicSidecarSystemPrompt({
-      hasRead: rawNames.has('read'),
+      hasRead: candidateNames.includes('read'),
       hasTodoUpdate: rawNames.has('todo_update'),
     }),
     reportTool: buildDynamicSidecarReportTool(candidateNames),

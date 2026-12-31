@@ -457,5 +457,14 @@ describe('run-scoped dispatch through executeToolCall', () => {
     const errRes = await executeRunScopedTool(errCtx, definition, {});
     expect(errRes.isError).toBe(true);
     expect(errRes.content).toEqual([{ type: 'text', text: '[Tool Error] host_blank: tool returned an error.' }]);
+
+    const metaErrCtx = ctxWith(fakeRuntime([definition], async () => ({
+      kind: 'tool',
+      content: 'failed via metadata',
+      metadata: { isError: true },
+    })));
+    const metaErrRes = await executeRunScopedTool(metaErrCtx, definition, {});
+    expect(metaErrRes.isError).toBe(true);
+    expect(metaErrRes.content).toBe('[Tool Error] failed via metadata');
   });
 });

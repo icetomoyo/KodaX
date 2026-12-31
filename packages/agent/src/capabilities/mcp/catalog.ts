@@ -148,6 +148,9 @@ export function createMcpCapabilityId(
  */
 export function normalizeMcpCapabilityId(id: string): string {
   const trimmed = id.trim();
+  if (trimmed.startsWith('host:')) {
+    return trimmed;
+  }
   const canonical = trimmed.match(/^mcp:([^:]+):(tool|resource|prompt):(.+)$/);
   if (canonical?.[1] && canonical[2] && canonical[3]) {
     return trimmed;

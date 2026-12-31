@@ -41,7 +41,10 @@ export async function isReadOnlyMcpCall(
   if (!id || !runtime) return false;
   const capabilityId = normalizeMcpCapabilityId(id);
   const runTool = findRunScopedMcpTool(capabilityId, runtime);
-  const isHost = runTool ? isHostRunScopedTool(runTool) : isHostToolCapabilityId(capabilityId);
+  if (!runTool && isHostToolCapabilityId(capabilityId)) {
+    return false;
+  }
+  const isHost = runTool ? isHostRunScopedTool(runTool) : false;
   if (allowedMcpServers !== undefined && !isHost) {
     const serverId = extractMcpServerId(capabilityId);
     if (serverId === undefined || !isMcpServerAllowed(serverId, allowedMcpServers)) {

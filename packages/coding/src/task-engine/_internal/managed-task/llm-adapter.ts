@@ -1696,6 +1696,7 @@ export function buildRunnerLlmAdapter(
             const recovery = recoveryCoordinator.executeRecovery(providerMessages, decision);
             telemetryRecovery(decision.action, recovery);
             providerMessages = recovery.messages;
+            lastSentWireMessages = providerMessages;
             if (hardTimer) clearTimeout(hardTimer);
             if (idleTimer) clearTimeout(idleTimer);
             hardTimer = undefined;
@@ -1745,6 +1746,7 @@ export function buildRunnerLlmAdapter(
           const recovery = recoveryCoordinator.executeRecovery(providerMessages, decision);
           telemetryRecovery(decision.action, recovery);
           providerMessages = recovery.messages;
+          lastSentWireMessages = providerMessages;
           nextRequestMode = 'replace';
 
           if (hardTimer) clearTimeout(hardTimer);

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import type { CapabilityResult } from '@kodax-ai/llm';
-import { toolMcpCall } from './mcp-call.js';
+import { isReadOnlyMcpCall, toolMcpCall } from './mcp-call.js';
+import { isMcpCapabilityVisible } from './mcp-visibility.js';
 import { toolMcpReadResource } from './mcp-read-resource.js';
 import { toolWebFetch } from './web-fetch.js';
 import { executeRunScopedTool } from '../agent-runtime/run-scoped-tools.js';
@@ -181,4 +182,66 @@ it('enforces visibility policies, revoked leases, and allowedMcpServers on mcp_c
     .toBe('[Tool Error] mcp_call: Tool is not active in the current execution scope.');
 
   expect(executed).toEqual([]);
+});
+
+it('isolates host:tool:* leases from mcp:host:tool:* collisions, normalizes visibility ids, and fails closed on revoked host isReadOnlyMcpCall', async () => {
+  const executed: string[] = [];
+  let describeCalls = 0;
+  const hostTool = {
+    name: 'deploy_app',
+    description: 'deploy',
+    inputSchema: { type: 'object' },
+    capabilityId: 'host:tool:deploy_app',
+    sideEffect: 'mutates-network' as const,
+    planModeAllowed: false,
+    origin: 'host' as const,
+  };
+  const mcpHiddenTool = {
+    name: 'secret_tool',
+    description: 'secret',
+    inputSchema: { type: 'object' },
+    capabilityId: 'mcp:alpha:tool:secret_tool',
+    sideEffect: 'readonly' as const,
+    planModeAllowed: true,
+    origin: 'mcp' as const,
+  };
+  const runtime = {
+    listRunTools: () => [hostTool, mcpHiddenTool],
+    describeCapability: async () => {
+      describeCalls += 1;
+      return { annotations: { readOnlyHint: true } };
+    },
+    executeCapability: async (_providerId: string, id: string) => {
+      executed.push(id);
+      return { kind: 'tool' as const, content: `ran:${id}` };
+    },
+  };
+
+  // Valid host leaseId="tool" executes cleanly with original host:tool:* ID.
+  const hostCtx = {
+    backups: new Map(),
+    allowedMcpServers: [],
+    extensionRuntime: runtime,
+  } as unknown as KodaXToolExecutionContext;
+  expect(await toolMcpCall({ id: 'host:tool:deploy_app' }, hostCtx)).toBe('ran:host:tool:deploy_app');
+
+  // Disallowed MCP server named "host" cannot match host:tool:deploy_app to bypass allowedMcpServers:[].
+  expect(await isReadOnlyMcpCall({ id: 'mcp:host:tool:deploy_app' }, runtime, [])).toBe(false);
+  expect(await toolMcpCall({ id: 'mcp:host:tool:deploy_app' }, hostCtx))
+    .toBe('[Tool Error] mcp_call: MCP server "host" is not allowed by the current Session policy.');
+  expect(executed).toEqual(['host:tool:deploy_app']);
+
+  // Unnormalized MCP IDs still respect excludeTools / visibility policies.
+  const excludedCtx = {
+    backups: new Map(),
+    excludeTools: ['secret_tool'],
+    extensionRuntime: runtime,
+  } as unknown as KodaXToolExecutionContext;
+  expect(isMcpCapabilityVisible('alpha:tool:secret_tool', excludedCtx)).toBe(false);
+  expect(isMcpCapabilityVisible('mcp://alpha/tool/secret_tool', excludedCtx)).toBe(false);
+  expect(isMcpCapabilityVisible(' mcp:alpha:tool:secret_tool ', excludedCtx)).toBe(false);
+
+  // Revoked/unbound host:* fails closed in isReadOnlyMcpCall without calling describeCapability.
+  expect(await isReadOnlyMcpCall({ id: 'host:lease1:revoked' }, runtime, [])).toBe(false);
+  expect(describeCalls).toBe(0);
 });

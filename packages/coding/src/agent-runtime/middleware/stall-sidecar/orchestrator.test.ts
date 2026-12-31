@@ -9,6 +9,8 @@ import type {
 } from '@kodax-ai/llm';
 import { KodaXBaseProvider } from '@kodax-ai/llm';
 import { createStallDetector } from '../../../multi-instance/stall-detector.js';
+import { filterModelToolAliases } from '../../tool-resolution.js';
+import { buildRunnerAgentChain } from '../../../task-engine/runner-driven.js';
 import { listBuiltinToolDefinitions } from '../../../tools/registry.js';
 import { createStallOrchestrator } from './orchestrator.js';
 import { createStallSidecarToolObserver } from './index.js';
@@ -978,6 +980,40 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
       expect(spec.allowedSuggestedTools).toContain('read');
       expect(spec.allowedSuggestedTools).toContain('script_exec');
       expect(resolveSidecarCandidateTools(realWorkerTools)).toEqual(spec.allowedSuggestedTools);
+
+      // Real buildRunnerAgentChain + filterModelToolAliases (which retires multi_edit) stays F178 byte-identical.
+      const chain = buildRunnerAgentChain({ backups: new Map(), executionCwd: process.cwd() });
+      const liveDefaultTools = filterModelToolAliases(chain.worker.tools ?? []).map((t) => ({ name: t.name }));
+      expect(liveDefaultTools.some((t) => t.name === 'multi_edit')).toBe(false);
+      const defaultSpec = buildSidecarRequestSpec({
+        availableTools: liveDefaultTools,
+        defaultSystemPrompt: SIDECAR_SYSTEM_PROMPT,
+        defaultReportTool: REPORT_TOOL,
+        signalEnvelope: 'L1_SIGNAL: exact_repeat',
+        recentMessages: [{ role: 'user', content: 'read a.ts' }],
+      });
+      expect(isDefaultCodingToolSurface(liveDefaultTools)).toBe(true);
+      expect(defaultSpec.systemPrompt).toBe(SIDECAR_SYSTEM_PROMPT);
+      expect(defaultSpec.reportTool).toBe(REPORT_TOOL);
+      expect(defaultSpec.userMessage).not.toContain('available_tools=');
+
+      // Hybrid Worker (all real builtins + custom Host tool) keeps BOTH the Host tool and core coding tools (`read`, `bash`, `edit`).
+      const hybridTools = [
+        ...liveDefaultTools,
+        { name: 'space_artifact_create', sideEffect: 'mutates-state' as const },
+      ];
+      const hybridSpec = buildSidecarRequestSpec({
+        availableTools: hybridTools,
+        defaultSystemPrompt: SIDECAR_SYSTEM_PROMPT,
+        defaultReportTool: REPORT_TOOL,
+        signalEnvelope: 'L1_SIGNAL: exact_repeat',
+        recentMessages: [{ role: 'user', content: 'read a.ts' }],
+      });
+      expect(isDefaultCodingToolSurface(hybridTools)).toBe(false);
+      expect(hybridSpec.allowedSuggestedTools).toContain('space_artifact_create');
+      expect(hybridSpec.allowedSuggestedTools).toContain('read');
+      expect(hybridSpec.allowedSuggestedTools).toContain('edit');
+      expect(hybridSpec.allowedSuggestedTools).toContain('bash');
     });
   });
 });

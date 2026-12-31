@@ -47,7 +47,7 @@ export async function executeWithPermission(
   if (
     toolName === 'mcp_call'
     && (mode === 'plan' || mode === 'accept-edits')
-    && await isReadOnlyMcpCall(input, coreContext.extensionRuntime)
+    && await isReadOnlyMcpCall(input, coreContext.extensionRuntime, coreContext.allowedMcpServers)
   ) {
     return executeTool(toolName, input, coreContext);
   }
