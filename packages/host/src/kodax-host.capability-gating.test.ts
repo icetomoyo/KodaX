@@ -408,4 +408,182 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
     expect(turn2Users.split('PERSISTENT_CHARTER_SENTINEL').length - 1).toBe(1);
     expect(turn2Users).not.toContain('Session Scratch Directory:');
   }, 60_000);
+
+  it('end-to-end embedded host run: compact omit prompt, zero phantom todo reminders across 10+ turns, direct host tool results, dynamic convergent stall sidecar, and pure history', async () => {
+    const providerName = 'embedded-runtime-e2e-provider';
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), 'kodax-host-embedded-e2e-')));
+    cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+    vi.stubEnv('KODAX_CAPABILITY_GATING_HOST_TEST_KEY', 'offline-test');
+
+    const mainWireCalls: Array<{
+      readonly system: string;
+      readonly messages: readonly unknown[];
+      readonly ephemeralSuffix?: string;
+    }> = [];
+    const sidecarCalls: Array<{
+      readonly system: string;
+      readonly tools: readonly { readonly name: string; readonly input_schema: Record<string, unknown> }[];
+      readonly userBody: string;
+    }> = [];
+    let mainTurn = 0;
+
+    class EmbeddedE2EProvider extends KodaXBaseProvider {
+      readonly name = providerName;
+      readonly supportsThinking = false;
+      protected readonly config: KodaXProviderConfig = {
+        apiKeyEnv: 'KODAX_CAPABILITY_GATING_HOST_TEST_KEY',
+        model: providerName,
+        supportsThinking: false,
+      };
+      override supportsEphemeralSuffix(): boolean {
+        return true;
+      }
+      async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+        const [messages, tools, system, , streamOptions] = args;
+        if (tools.some((tool) => tool.name === 'memory_reflect')) {
+          return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
+        }
+        if (tools.some((tool) => tool.name === 'report_stall_judgment')) {
+          sidecarCalls.push({
+            system: typeof system === 'string' ? system : '',
+            tools: tools.map((t) => ({ name: t.name, input_schema: t.input_schema as Record<string, unknown> })),
+            userBody: String(messages[0]?.content ?? ''),
+          });
+          return {
+            textBlocks: [],
+            thinkingBlocks: [],
+            toolBlocks: [{
+              type: 'tool_use',
+              id: 'judge_1',
+              name: 'report_stall_judgment',
+              input: {
+                isStuck: true,
+                reason: 'Main agent repeated lookup_record with identical args after already receiving the record.',
+                suggestedTool: '',
+                nudge: 'Evidence is already sufficient; stop calling tools and answer the user directly.',
+              },
+            }],
+          };
+        }
+
+        mainTurn += 1;
+        mainWireCalls.push({
+          system: typeof system === 'string' ? system : '',
+          messages: [...messages],
+          ephemeralSuffix: streamOptions?.ephemeralSuffix?.content,
+        });
+
+        // Turns 1..6: distinct lookup_record calls; Turns 7..10: 4 identical calls triggering L1->L2 stall + block; Turn 11: conclude.
+        if (mainTurn <= 6) {
+          return {
+            textBlocks: [],
+            thinkingBlocks: [],
+            toolBlocks: [{ type: 'tool_use', id: `call_${mainTurn}`, name: 'lookup_record', input: { id: `rec-${mainTurn}` } }],
+            stopReason: 'tool_use',
+          };
+        }
+        if (mainTurn <= 10) {
+          return {
+            textBlocks: [],
+            thinkingBlocks: [],
+            toolBlocks: [{ type: 'tool_use', id: `dup_${mainTurn}`, name: 'lookup_record', input: { id: 'same-rec' } }],
+            stopReason: 'tool_use',
+          };
+        }
+        return {
+          textBlocks: [{ type: 'text', text: 'Final answer from host evidence.' }],
+          thinkingBlocks: [],
+          toolBlocks: [],
+          stopReason: 'end_turn',
+        };
+      }
+    }
+
+    const unregister = registerModelProvider(providerName, () => new EmbeddedE2EProvider());
+    cleanup.push(async () => {
+      await awaitNoteWork(5_000);
+      unregister();
+      vi.unstubAllEnvs();
+    });
+
+    const home = path.join(root, 'home');
+    const workspace = path.join(root, 'workspace');
+    mkdirSync(workspace, { recursive: true });
+    const { client } = await openConnectedHost(home, providerName, 'embedded-runtime-e2e');
+    const { lease } = await client.call('lease.register', {
+      requestId: createRequestId(),
+      kind: 'host_tool',
+      tools: [
+        {
+          name: 'lookup_record',
+          description: 'Read a host record by id.',
+          inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+          sideEffect: 'none',
+        },
+        {
+          name: 'submit_action',
+          description: 'Submit a host action.',
+          inputSchema: { type: 'object', properties: { action: { type: 'string' } } },
+          sideEffect: 'non_idempotent',
+        },
+      ],
+    });
+    client.answerToolCalls(async (req) => ({
+      content: `record:${String((req.input as { id?: string }).id ?? 'none')}`,
+    }));
+
+    const session = await createDirectSession(
+      client,
+      workspace,
+      providerName,
+      ['lookup_record', 'submit_action'],
+      'accept-edits',
+    );
+    const submit = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Check records and conclude.',
+      leases: { hostTools: lease.id },
+    });
+    const settled = await client.call('run.wait', { runId: submit.input.runId!, timeoutMs: 30_000 });
+    expect(settled.run.outcome?.status).toBe('completed');
+    expect(mainWireCalls.length).toBe(11);
+
+    // 1. Compact omit prompt & CLI-free effective permissions.
+    const system = mainWireCalls[0]!.system;
+    expect(system).toContain('MANAGED RUN CONTEXT TRUST:');
+    expect(system).toContain('TERMINATION:');
+    expect(system).toContain('No special finish tool is required');
+    expect(system).not.toContain('Repository snapshots');
+    expect(system).not.toContain('verify the requested result');
+    expect(system).not.toContain('report checks you could not perform');
+    expect(system).not.toContain('config.json contains defaults');
+
+    // 2. Zero phantom todo_create / todo_update reminders across 11 turns (> 8-turn threshold).
+    const allSuffixes = mainWireCalls.map((c) => c.ephemeralSuffix ?? '').join('\n');
+    const finalMessagesJson = JSON.stringify(mainWireCalls.at(-1)!.messages);
+    expect(allSuffixes).not.toContain('todo_create');
+    expect(allSuffixes).not.toContain('todo_update');
+    expect(finalMessagesJson).not.toContain('todo_create');
+    expect(finalMessagesJson).not.toContain('managed-runtime-reminder');
+
+    // 3. Direct host tool results without remote MCP retrieval framing.
+    expect(finalMessagesJson).toContain('record:rec-1');
+    expect(finalMessagesJson).not.toContain('Retrieval result for mcp_call');
+    expect(finalMessagesJson).not.toContain('Scope: remote');
+    expect(finalMessagesJson).not.toContain('Freshness: unknown');
+    expect(finalMessagesJson).not.toContain(`host:${lease.id}:`);
+
+    // 4. Dynamic convergent stall sidecar with live host tools and empty suggestedTool conclude nudge.
+    expect(sidecarCalls.length).toBeGreaterThanOrEqual(1);
+    const sidecar = sidecarCalls[0]!;
+    expect(sidecar.system).not.toContain('autonomous coding agent');
+    expect(sidecar.userBody).toContain('available_tools=[lookup_record(readonly), submit_action(action)]');
+    expect(finalMessagesJson).toContain('Evidence is already sufficient; stop calling tools and answer the user directly.');
+
+    // 5. Canonical history.read has zero persisted reminder messages.
+    const history = await client.call('history.read', { sessionId: session.id });
+    expect(JSON.stringify(history)).not.toContain('managed-runtime-reminder');
+    expect(JSON.stringify(history)).not.toContain('todo_create');
+  }, 60_000);
 });

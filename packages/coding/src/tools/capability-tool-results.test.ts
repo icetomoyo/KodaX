@@ -70,3 +70,29 @@ it.each([
   expect(actual).toContain(content);
   expect(actual).toContain(`Structured content:\n${expected}`);
 });
+
+it('renders host:* tools invoked via mcp_call directly without remote MCP retrieval framing', async () => {
+  const projections: unknown[] = [];
+  const ctx = {
+    backups: new Map(),
+    toolCallId: 'host-via-mcp-call',
+    recordToolResultProjection: (_id: string, projection: unknown) => projections.push(projection),
+    extensionRuntime: {
+      listRunTools: () => [{
+        name: 'host_read',
+        description: 'read',
+        inputSchema: { type: 'object' },
+        capabilityId: 'host:lease-1:host_read',
+        sideEffect: 'readonly',
+        planModeAllowed: true,
+        origin: 'host',
+      }],
+      executeCapability: async () => ({ kind: 'tool', content: 'host-value', structuredContent: { n: 1 } }),
+    },
+  } as unknown as KodaXToolExecutionContext;
+  const actual = await toolMcpCall({ id: 'host:lease-1:host_read' }, ctx);
+  expect(actual).toBe('host-value\n\nStructured content:\n{"n":1}');
+  expect(String(actual)).not.toContain('Retrieval result for mcp_call');
+  expect(String(actual)).not.toContain('Scope: remote');
+  expect(projections).toMatchObject([{ sourceContent: 'host-value', data: { kind: 'json', value: { n: 1 } } }]);
+});

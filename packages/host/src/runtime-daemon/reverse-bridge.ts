@@ -1411,6 +1411,7 @@ function hostToolToRunScopedDefinition(
     description: tool.description,
     inputSchema: tool.inputSchema,
     capabilityId: hostToolCapabilityId(leaseId, tool.name),
+    origin: 'host',
     sideEffect: hostToolSideEffect(tool.sideEffect),
     planModeAllowed: tool.sideEffect === 'none',
     ...(tool.scriptCallable !== undefined ? { scriptCallable: tool.scriptCallable } : {}),

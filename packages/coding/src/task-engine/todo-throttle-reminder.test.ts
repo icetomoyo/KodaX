@@ -119,6 +119,36 @@ describe('throttle reminder threshold (TURNS_SINCE_TODO_UPDATE_REMINDER = 8)', (
     state.roundsSinceUpdate.current = TURNS_SINCE_TODO_UPDATE_REMINDER + 100;
     expect(shouldFireTodoReminder(state, emptyStore)).toBe(true);
   });
+
+  it('gates throttle firing per store branch on actual todo_create / todo_update capability and omitKodaxGuidance', () => {
+    const emptyStore = createTodoStore();
+    const openStore = makeSeededStore();
+    const terminalStore = createTodoStore();
+    terminalStore.init([{ id: 'todo_1', subject: 'Done' }]);
+    terminalStore.updateStatus('todo_1', 'completed');
+
+    const atThreshold = () => {
+      const s = createTodoReminderState();
+      s.roundsSinceUpdate.current = TURNS_SINCE_TODO_UPDATE_REMINDER;
+      return s;
+    };
+
+    expect(shouldFireTodoReminder(atThreshold(), emptyStore, { canCreate: false, canUpdate: false })).toBe(false);
+    expect(shouldFireTodoReminder(atThreshold(), emptyStore, { canCreate: false, canUpdate: true })).toBe(false);
+    expect(shouldFireTodoReminder(atThreshold(), emptyStore, { canCreate: true, canUpdate: true, omitKodaxGuidance: true })).toBe(false);
+    expect(shouldFireTodoReminder(atThreshold(), emptyStore, { canCreate: true, canUpdate: false })).toBe(true);
+
+    expect(shouldFireTodoReminder(atThreshold(), openStore, { canCreate: true, canUpdate: false })).toBe(false);
+    expect(shouldFireTodoReminder(atThreshold(), openStore, { canCreate: false, canUpdate: true })).toBe(true);
+    expect(shouldFireTodoReminder(atThreshold(), openStore, { canCreate: false, canUpdate: true, omitKodaxGuidance: true })).toBe(true);
+
+    expect(shouldFireTodoReminder(atThreshold(), terminalStore, { canCreate: false, canUpdate: true })).toBe(false);
+    expect(shouldFireTodoReminder(atThreshold(), terminalStore, { canCreate: true, canUpdate: false })).toBe(true);
+
+    const terminalNoUpdateText = buildTodoReminderText(terminalStore, 8, { canCreate: true, canUpdate: false });
+    expect(terminalNoUpdateText).not.toContain('You have not called todo_update');
+    expect(terminalNoUpdateText).toContain('todo_create');
+  });
 });
 
 describe('agent transition detection', () => {

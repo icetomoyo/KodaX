@@ -4,7 +4,11 @@ import type { KodaXToolExecutionContext } from '../types.js';
 import type { CapabilityRuntimeContract } from '../extensions/runtime-contract.js';
 import { readOptionalString } from './internal.js';
 import { renderRetrievalResult } from './retrieval.js';
-import { renderCapabilityToolResult } from './capability-result.js';
+import {
+  isHostToolCapabilityId,
+  renderCapabilityToolResult,
+  renderHostToolCapabilityResult,
+} from './capability-result.js';
 import { admitRunToolImages } from './tool-image-admission.js';
 import type { ToolResult } from './types.js';
 import { assertMcpCapabilityAllowed, extractMcpServerId, isMcpServerAllowed } from './mcp-visibility.js';
@@ -87,11 +91,15 @@ export async function toolMcpCall(
       ? input.args as Record<string, unknown>
       : {};
 
-    const hostTool = capabilityId.startsWith('host:')
+    const hostTool = isHostToolCapabilityId(capabilityId)
       ? ctx.extensionRuntime.listRunTools?.('mcp').find(tool => tool.capabilityId === capabilityId)
       : undefined;
     const raw = await ctx.extensionRuntime.executeCapability('mcp', capabilityId, args, mcpExecuteOptions(ctx));
     const result = hostTool ? await admitRunToolImages(ctx, hostTool.name, raw) : raw;
+    if (isHostToolCapabilityId(capabilityId)) {
+      const toolName = hostTool?.name ?? (capabilityId.split(':').slice(2).join(':') || capabilityId);
+      return renderHostToolCapabilityResult(ctx, toolName, result);
+    }
     return renderCapabilityToolResult(result, (content) => renderRetrievalResult({
       tool: 'mcp_call',
       scope: 'remote',

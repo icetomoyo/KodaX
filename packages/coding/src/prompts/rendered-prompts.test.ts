@@ -157,6 +157,21 @@ describe('rendered Worker with an application prompt spec', () => {
     await expect(render(mode)).toMatchFileSnapshot(expected(`worker.omit.${mode}.md`));
   });
 
+  it('custom-tools stable', async () => {
+    const customStable = createRolePrompt(
+      'worker', TASK, buildFallbackRoutingDecision(TASK), undefined, undefined, 'kodax/role/worker', undefined,
+      {
+        originalTask: TASK,
+        availableToolNames: ['host_lookup', 'host_action'],
+        omitKodaxGuidance: true,
+        applicationRules: join('rule'),
+        applicationReferences: join('reference'),
+      },
+      undefined, false, 'stable',
+    ) + '\n';
+    await expect(customStable).toMatchFileSnapshot(expected('worker.omit.custom-tools.stable.md'));
+  });
+
   // When to fan out belongs to the Agent tools: it stays while spawn_agent is offered.
   it('keeps when-to-dispatch exactly while spawn_agent is available', () => {
     const dispatch = 'With 2+ substantive independent lanes and available slots';

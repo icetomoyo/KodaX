@@ -28,6 +28,7 @@ import type { ToolSideEffect } from '../tools/side-effect.js';
 import {
   createStallSidecarToolObserver,
   type StallSidecarHandle,
+  type StallSidecarToolSpec,
 } from '../agent-runtime/middleware/stall-sidecar/index.js';
 import { resolveStallSidecarProvider } from '../agent-runtime/middleware/stall-sidecar/provider-resolver.js';
 import type { ObserverBridge } from './_internal/managed-task/types.js';
@@ -50,6 +51,8 @@ export interface RunnerStallSidecarAdapterDeps {
   readonly sideEffectOf?: (toolName: string) => ToolSideEffect | undefined;
   /** Whether the run has external-mutation write tools available. */
   readonly hasWriteTools?: boolean | (() => boolean);
+  /** Optional lazy accessor for live executable tools (names + sideEffect only). */
+  readonly getAvailableTools?: () => readonly StallSidecarToolSpec[] | undefined;
 }
 
 export interface RunnerStallSidecarAdapter {
@@ -100,6 +103,7 @@ export function buildRunnerStallSidecarAdapter(
     detector,
     provider: resolved.provider,
     model: resolved.model,
+    getAvailableTools: deps.getAvailableTools,
     onVerdict: (_signal, verdict, elapsedMs) => {
       // FEATURE_187 Phase C (v0.7.43) opt-in observability: when the user
       // enables `KODAX_STALL_LOG=1` (env or `stallLog:true` in

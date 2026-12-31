@@ -1237,11 +1237,13 @@ async function runManagedTaskViaRunnerInner(
     ?? getBuiltinRegisteredToolDefinition(toolName)
     ?? lookupRunScopedTool(extensionRuntime, toolName)
   )?.sideEffect;
+  let getLiveStallTools: (() => readonly { readonly name: string; readonly sideEffect?: ReturnType<typeof resolveToolSideEffect> }[] | undefined) | undefined;
   const stallAdapter = buildRunnerStallSidecarAdapter({
     mainProvider: resolveProvider(stallMainProviderName),
     mainProviderName: stallMainProviderName,
     mainModel: options.modelOverride ?? options.model,
     sideEffectOf: resolveToolSideEffect,
+    getAvailableTools: () => getLiveStallTools?.(),
     hasWriteTools: () => {
       const tools = runtimeSessionState.activeTools;
       if (tools.length === 0) return true;
@@ -2090,6 +2092,14 @@ async function runManagedTaskViaRunnerInner(
     : [];
   // A tool-less chat Session has no callable leaf to compose, so do not advertise an empty script_exec.
   const scriptMode = wantsScript && hasWritableStorage && scriptLeaves.length > 0;
+  getLiveStallTools = () => {
+    const baseNames = workerAvailableToolNames ?? runtimeSessionState.activeTools;
+    const names = scriptMode ? [...new Set([...baseNames, 'script_exec'])] : baseNames;
+    return names.map((name) => {
+      const sideEffect = resolveToolSideEffect(name);
+      return sideEffect === undefined ? { name } : { name, sideEffect };
+    });
+  };
   const scriptRunId = scriptMode ? options.context?.runtimeRunId ?? randomUUID() : undefined;
   if (scriptMode) await assertWorkModeAvailable(options);
   const entryAgent: Agent = scriptMode ? withScriptModelTool(chain.worker, baseCtx,
@@ -2343,6 +2353,7 @@ async function runManagedTaskViaRunnerInner(
   const todoDriftObserver = createTodoDriftObserver({
     todoStore,
     state: todoDriftReminderState,
+    isEnabled: () => workerAvailableToolNames === undefined || workerAvailableToolNames.includes('todo_update'),
     onWarning: (event) => {
       options.events?.onTodoDriftWarning?.(event);
     },

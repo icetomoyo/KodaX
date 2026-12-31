@@ -678,4 +678,151 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
         .resolves.toBe(true);
     });
   });
+
+  describe('tool-surface-aware & convergent sidecar contract', () => {
+    class CapturingToolsSidecarProvider extends KodaXBaseProvider {
+      readonly name = 'capturing-tools-sidecar';
+      readonly supportsThinking = false;
+      protected readonly config: KodaXProviderConfig = {
+        apiKeyEnv: 'CANNED_SIDECAR',
+        model: 'canned',
+        supportsThinking: false,
+        contextWindow: 100000,
+      };
+      public captured: { messages: KodaXMessage[]; tools: KodaXToolDefinition[]; system: string }[] = [];
+      constructor(
+        private readonly verdict: { isStuck: boolean; nudge?: string; suggestedTool?: string },
+      ) {
+        super();
+      }
+      async stream(
+        messages: KodaXMessage[],
+        tools: KodaXToolDefinition[],
+        system: string,
+      ): Promise<KodaXStreamResult> {
+        this.captured.push({ messages, tools, system });
+        return {
+          textBlocks: [],
+          thinkingBlocks: [],
+          toolBlocks: [{
+            type: 'tool_use',
+            id: 'tu_v',
+            name: 'report_stall_judgment',
+            input: {
+              isStuck: this.verdict.isStuck,
+              reason: 'canned',
+              suggestedTool: this.verdict.suggestedTool ?? '',
+              nudge: this.verdict.nudge ?? '',
+            },
+          }],
+        };
+      }
+    }
+
+    it('uses domain-neutral dynamic contract with available_tools and allows empty suggestedTool convergence on custom Host tool surfaces', async () => {
+      let judged!: () => void;
+      const ready = new Promise<void>((resolve) => { judged = resolve; });
+      const provider = new CapturingToolsSidecarProvider({
+        isStuck: true,
+        suggestedTool: '',
+        nudge: 'You already observed the order status; stop calling tools and answer the user directly.',
+      });
+      const handle = createStallSidecarToolObserver({
+        detector: createStallDetector({ disabled: false }),
+        provider,
+        getAvailableTools: () => [
+          { name: 'browser_snapshot', sideEffect: 'readonly' },
+          { name: 'browser_click', sideEffect: 'mutates-network' },
+        ],
+        onVerdict: () => judged(),
+      });
+
+      const repeated = { id: 's1', name: 'browser_snapshot', input: { tab: 1 } };
+      for (let i = 1; i <= 3; i++) {
+        handle.observer.onToolCall?.({ ...repeated, id: `s${i}` });
+      }
+      await ready;
+
+      expect(provider.captured).toHaveLength(1);
+      const call = provider.captured[0]!;
+      expect(call.system).not.toContain('autonomous coding agent');
+      expect(call.system).not.toContain('read, edit, write');
+      const reportTool = call.tools[0]!;
+      const suggestedDesc = String((reportTool.input_schema.properties as Record<string, { description?: string }>).suggestedTool?.description ?? '');
+      expect(suggestedDesc).toContain('browser_snapshot');
+      expect(suggestedDesc).toContain('browser_click');
+      expect(suggestedDesc).not.toContain('multi_edit');
+      const userBody = String(call.messages[0]!.content);
+      expect(userBody).toContain('available_tools=[browser_snapshot(readonly), browser_click(action)]');
+
+      const blocked = await handle.observer.beforeTool?.({ ...repeated, id: 's4' });
+      expect(blocked).toBe(`${STALL_NUDGE_FRAME}\nYou already observed the order status; stop calling tools and answer the user directly.`);
+    });
+
+    it('replaces hallucinated nonexistent-tool nudges with a tool-neutral convergence fallback', async () => {
+      let judged!: () => void;
+      const ready = new Promise<void>((resolve) => { judged = resolve; });
+      const provider = new CapturingToolsSidecarProvider({
+        isStuck: true,
+        suggestedTool: 'bash',
+        nudge: 'Run bash to inspect the filesystem.',
+      });
+      const handle = createStallSidecarToolObserver({
+        detector: createStallDetector({ disabled: false }),
+        provider,
+        getAvailableTools: () => [{ name: 'query_crm', sideEffect: 'readonly' }],
+        onVerdict: () => judged(),
+      });
+
+      const repeated = { id: 'q1', name: 'query_crm', input: { id: '42' } };
+      for (let i = 1; i <= 3; i++) {
+        handle.observer.onToolCall?.({ ...repeated, id: `q${i}` });
+      }
+      await ready;
+
+      const blocked = await handle.observer.beforeTool?.({ ...repeated, id: 'q4' });
+      expect(typeof blocked).toBe('string');
+      expect(String(blocked)).not.toContain('bash');
+      expect(String(blocked)).toContain('conclude directly');
+    });
+
+    it('keeps F178 SIDECAR_SYSTEM_PROMPT and REPORT_TOOL byte-identical on default coding surfaces while intersecting allowedSuggestedTools with live tools', async () => {
+      let judged!: () => void;
+      const ready = new Promise<void>((resolve) => { judged = resolve; });
+      const provider = new CapturingToolsSidecarProvider({
+        isStuck: true,
+        suggestedTool: 'interrupt_agent',
+        nudge: 'Call interrupt_agent now.',
+      });
+      const handle = createStallSidecarToolObserver({
+        detector: createStallDetector({ disabled: false }),
+        provider,
+        // Core coding tools present, no custom host tools, and interrupt_agent excluded.
+        getAvailableTools: () => [
+          { name: 'read', sideEffect: 'readonly' },
+          { name: 'edit', sideEffect: 'mutates-fs' },
+          { name: 'write', sideEffect: 'mutates-fs' },
+          { name: 'multi_edit', sideEffect: 'mutates-fs' },
+          { name: 'grep', sideEffect: 'readonly' },
+          { name: 'glob', sideEffect: 'readonly' },
+          { name: 'bash', sideEffect: 'mutates-shell' },
+        ],
+        onVerdict: () => judged(),
+      });
+
+      const repeated = { id: 'r1', name: 'read', input: { path: 'a.ts' } };
+      for (let i = 1; i <= 3; i++) {
+        handle.observer.onToolCall?.({ ...repeated, id: `r${i}` });
+      }
+      await ready;
+
+      expect(provider.captured[0]!.system).toBe(SIDECAR_SYSTEM_PROMPT);
+      expect(provider.captured[0]!.tools[0]).toEqual(REPORT_TOOL);
+      expect(String(provider.captured[0]!.messages[0]!.content)).not.toContain('available_tools=');
+      // interrupt_agent was excluded from live tools, so the hallucination firewall replaces the nudge.
+      const blocked = await handle.observer.beforeTool?.({ ...repeated, id: 'r4' });
+      expect(String(blocked)).not.toContain('interrupt_agent');
+      expect(String(blocked)).toContain('conclude directly');
+    });
+  });
 });

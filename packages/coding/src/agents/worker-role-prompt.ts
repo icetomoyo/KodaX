@@ -9,6 +9,7 @@ import { EXECUTION_GUIDANCE, PLAN_BATCH_GUIDANCE, TOOL_RECOVERY_GUIDANCE } from 
 import type { KodaXPromptSectionTag } from '../prompts/sections.js';
 import {
   AGENT_CONTROL_TOOLS,
+  LOCAL_WORKSPACE_TOOL_NAMES,
   REPO_GUIDED_TOOLS,
   REPO_INTELLIGENCE_SECTION_TOOL_NAMES,
 } from '../prompts/tool-capabilities.js';
@@ -312,7 +313,32 @@ function renderLimitedCollaboration(tools: WorkerTools): string | undefined {
   ]);
 }
 
+function renderContextTrust(tools: WorkerTools): string {
+  if (!tools.omitGuidance) {
+    return block('MANAGED RUN CONTEXT TRUST:', [staticText("worker.context-trust")]);
+  }
+  const hasWorkspaceOrMemory = LOCAL_WORKSPACE_TOOL_NAMES.some(tools.has) || tools.has('memory');
+  const hasActor = AGENT_CONTROL_TOOLS.some(tools.has);
+  const hasSkill = tools.has('skill');
+  return block('MANAGED RUN CONTEXT TRUST:', [
+    staticText("worker.context-trust.kernel"),
+    hasWorkspaceOrMemory ? staticText("worker.context-trust.repo") : undefined,
+    hasActor ? staticText("worker.context-trust.actor") : undefined,
+    hasSkill ? staticText("worker.context-trust.skill") : undefined,
+  ]);
+}
+
 function renderTermination(tools: WorkerTools): string {
+  if (tools.omitGuidance) {
+    return block('TERMINATION:', [
+      staticText("worker.omit.refusal-safety"),
+      AGENT_CONTROL_TOOLS.some(tools.has)
+        ? staticText("worker.omit.actor-termination") : undefined,
+      tools.has('todo_update')
+        ? staticText("worker.limited-termination.todo-check") : undefined,
+      staticText("worker.omit.termination"),
+    ]);
+  }
   return block('TERMINATION:', [
     AGENT_CONTROL_TOOLS.some(tools.has)
       ? staticText("worker.limited-termination.verify")
@@ -326,6 +352,9 @@ function renderTermination(tools: WorkerTools): string {
 // The full tool set gets the dense contract: the tool descriptions already teach
 // each Todo and Agent tool, so these blocks keep only decisions and lifecycle.
 function renderTrustAndScope(tools: WorkerTools): string {
+  if (tools.omitGuidance) {
+    return renderContextTrust(tools);
+  }
   const workflowPrompts = tools.has('run_workflow') ? ' (including run_workflow prompts)' : '';
   return block('TRUST AND SCOPE', [
     `${staticText("worker.full.trust-and-scope")}${workflowPrompts}. ${staticText("worker.full.source-language")}`,
@@ -348,7 +377,7 @@ function renderParallelWork(): string {
 
 function renderExecutionAndDelivery(tools: WorkerTools): string {
   return tools.omitGuidance
-    ? block('RECOVERY AND DELIVERY', [TOOL_RECOVERY_GUIDANCE, staticText("worker.full.delivery")])
+    ? renderTermination(tools)
     : block('EXECUTION, RECOVERY AND DELIVERY', [
       renderMutationDiscipline(tools),
       staticText("worker.full.verification"),
@@ -372,7 +401,7 @@ const FULL_WORKER_SECTIONS: readonly WorkerSectionDefinition[] = [
 // Parallel work follows spawn_agent, so it is capability: excluding the tool is the way to turn it off.
 // A limited tool set gets these blocks, worded for the tools it actually has.
 const WORKER_SECTIONS: readonly WorkerSectionDefinition[] = [
-  { id: 'context-trust', tag: 'contract', render: () => block('MANAGED RUN CONTEXT TRUST:', [staticText("worker.context-trust")]) },
+  { id: 'context-trust', tag: 'contract', render: renderContextTrust },
   // Without spawn_agent the block is absent, not a ban: an embedder may offer its own delegation tools.
   { id: 'parallel-work', tag: 'capability', render: tools => tools.has('spawn_agent') ? staticText("worker.parallel-first") : undefined },
   { id: 'plan-first', tag: 'guidance', render: renderPlanFirst },

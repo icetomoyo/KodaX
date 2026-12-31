@@ -16,6 +16,7 @@ import {
   REPORT_TOOL,
   SIDECAR_SYSTEM_PROMPT,
   STALL_NUDGE_FRAME,
+  type StallSidecarToolSpec,
 } from './prompts.js';
 
 export interface CreateStallSidecarToolObserverOptions {
@@ -44,6 +45,8 @@ export interface CreateStallSidecarToolObserverOptions {
   ) => void;
   /** Sidecar timeout in ms. Default 5000 (F178 eval baseline). */
   readonly timeoutMs?: number;
+  /** Optional lazy accessor for live executable tools (names + sideEffect only). */
+  readonly getAvailableTools?: () => readonly StallSidecarToolSpec[] | undefined;
 }
 
 /**
@@ -78,6 +81,7 @@ export function createStallSidecarToolObserver(
     model: options.model,
     systemPrompt: SIDECAR_SYSTEM_PROMPT,
     reportTool: REPORT_TOOL,
+    getAvailableTools: options.getAvailableTools,
     timeoutMs: options.timeoutMs,
     onVerdict: options.onVerdict,
   });
@@ -145,3 +149,4 @@ export function createStallSidecarToolObserver(
 // phase wiring import them via direct `./sidecar.js` / `./prompts.js`
 // subpaths when truly needed.
 export type { SidecarVerdict } from './sidecar.js';
+export type { StallSidecarToolSpec } from './prompts.js';

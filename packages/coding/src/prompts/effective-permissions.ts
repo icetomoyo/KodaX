@@ -40,8 +40,12 @@ const COMPACT_MODE_GUIDANCE: Record<KodaXShellPermissionMode, string> = {
   'full-access': 'Routine operations run without a prompt unless host policy or explicit rules require approval.',
 };
 
-const AUTHORITY_FOOTER_PREFIX =
+const FULL_AUTHORITY_FOOTER_PREFIX =
   'This live host context is authoritative for this request. config.json contains defaults, not the current Session mode. '
+  + 'The host may change the mode during a Run; use the fresh context on each request. ';
+
+const COMPACT_AUTHORITY_FOOTER_PREFIX =
+  'This live host context is authoritative for this request. '
   + 'The host may change the mode during a Run; use the fresh context on each request. ';
 
 const AUTHORITY_FOOTER_SUFFIX =
@@ -75,6 +79,6 @@ export function withEffectivePermissionContext(
   const scope = readOnly
     ? staticText("permissions.read-only-scope")
     : (useFull ? MODE_GUIDANCE : COMPACT_MODE_GUIDANCE)[mode!];
-  const footer = `${AUTHORITY_FOOTER_PREFIX}${useFull ? FULL_AUTHORITY_POLICY : COMPACT_AUTHORITY_POLICY}${AUTHORITY_FOOTER_SUFFIX}`;
+  const footer = `${useFull ? FULL_AUTHORITY_FOOTER_PREFIX : COMPACT_AUTHORITY_FOOTER_PREFIX}${useFull ? FULL_AUTHORITY_POLICY : COMPACT_AUTHORITY_POLICY}${AUTHORITY_FOOTER_SUFFIX}`;
   return `${system}\n\n## Effective permissions (host authority)\n${modeLine}${scope}\n${footer}`;
 }

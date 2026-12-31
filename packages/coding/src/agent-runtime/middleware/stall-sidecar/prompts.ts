@@ -31,6 +31,145 @@ import { staticText } from '../../../prompts/static-text.js';
  */
 
 import type { KodaXMessage, KodaXToolDefinition } from '@kodax-ai/llm';
+import { isVisibleToolName } from '../../event-emitter.js';
+import { getBuiltinRegisteredToolDefinition } from '../../../tools/registry.js';
+import type { ToolSideEffect } from '../../../tools/side-effect.js';
+import { ALLOWED_SUGGESTED_TOOLS } from './sidecar.js';
+
+export interface StallSidecarToolSpec {
+  readonly name: string;
+  readonly sideEffect?: ToolSideEffect;
+}
+
+const DEFAULT_CODING_CORE_TOOLS = [
+  'read',
+  'edit',
+  'write',
+  'multi_edit',
+  'grep',
+  'glob',
+  'bash',
+] as const;
+const MAX_SIDECAR_CANDIDATE_TOOLS = 32;
+const VALID_SIDECAR_TOOL_NAME_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/;
+
+function isActionSideEffect(effect: ToolSideEffect | undefined): boolean {
+  return effect !== undefined && effect !== 'readonly' && effect !== 'reads-network';
+}
+
+function sanitizeSidecarTools(
+  availableTools: readonly StallSidecarToolSpec[],
+): readonly StallSidecarToolSpec[] {
+  const seen = new Set<string>();
+  const out: StallSidecarToolSpec[] = [];
+  for (const tool of availableTools) {
+    if (
+      !VALID_SIDECAR_TOOL_NAME_RE.test(tool.name)
+      || tool.name === 'report_stall_judgment'
+      || !isVisibleToolName(tool.name)
+      || seen.has(tool.name)
+    ) {
+      continue;
+    }
+    seen.add(tool.name);
+    out.push(tool);
+  }
+  if (out.length <= MAX_SIDECAR_CANDIDATE_TOOLS) return out;
+  // Preserve non-builtin/host tools and action tools first if capping a large tool table.
+  const prioritized = [...out].sort((left, right) => {
+    const leftCustom = getBuiltinRegisteredToolDefinition(left.name) === undefined ? 0 : 1;
+    const rightCustom = getBuiltinRegisteredToolDefinition(right.name) === undefined ? 0 : 1;
+    if (leftCustom !== rightCustom) return leftCustom - rightCustom;
+    const leftAction = isActionSideEffect(left.sideEffect) ? 0 : 1;
+    const rightAction = isActionSideEffect(right.sideEffect) ? 0 : 1;
+    if (leftAction !== rightAction) return leftAction - rightAction;
+    return left.name.localeCompare(right.name);
+  });
+  return prioritized.slice(0, MAX_SIDECAR_CANDIDATE_TOOLS);
+}
+
+/**
+ * True when the Run uses the standard coding-only builtin tool surface (or when
+ * tool inventory is omitted in unit/eval calls), preserving F178 byte-identity.
+ */
+export function isDefaultCodingToolSurface(
+  availableTools: readonly StallSidecarToolSpec[] | undefined,
+): boolean {
+  if (availableTools === undefined) return true;
+  const names = new Set(availableTools.map((tool) => tool.name));
+  if (!DEFAULT_CODING_CORE_TOOLS.every((name) => names.has(name))) return false;
+  return availableTools.every(
+    (tool) => getBuiltinRegisteredToolDefinition(tool.name) !== undefined || tool.name === 'script_exec',
+  );
+}
+
+export function resolveSidecarCandidateTools(
+  availableTools: readonly StallSidecarToolSpec[] | undefined,
+): readonly string[] {
+  if (availableTools === undefined) return ALLOWED_SUGGESTED_TOOLS;
+  if (isDefaultCodingToolSurface(availableTools)) {
+    const live = new Set(availableTools.map((tool) => tool.name));
+    return ALLOWED_SUGGESTED_TOOLS.filter((name) => live.has(name));
+  }
+  return sanitizeSidecarTools(availableTools).map((tool) => tool.name);
+}
+
+export function buildSidecarSystemPrompt(
+  availableTools?: readonly StallSidecarToolSpec[],
+): string {
+  if (isDefaultCodingToolSurface(availableTools)) {
+    return SIDECAR_SYSTEM_PROMPT;
+  }
+  const names = new Set((availableTools ?? []).map((tool) => tool.name));
+  const extraCriteria: string[] = [];
+  if (names.has('read')) {
+    extraCriteria.push(
+      '- The cache may have already served a "[Read Cache] unchanged" stub — continuing to call read on that target after the stub is a strong stall signal.',
+    );
+  }
+  if (names.has('todo_update')) {
+    extraCriteria.push(
+      '- Updating todo items in batches is not stuck on its own.',
+    );
+  }
+  const base = staticText('stall-sidecar.dynamic.system');
+  return extraCriteria.length > 0
+    ? `${base}\n\n# Session-specific notes\n${extraCriteria.join('\n')}`
+    : base;
+}
+
+export function buildSidecarReportTool(
+  availableTools?: readonly StallSidecarToolSpec[],
+): KodaXToolDefinition {
+  if (isDefaultCodingToolSurface(availableTools)) {
+    return REPORT_TOOL;
+  }
+  const candidates = resolveSidecarCandidateTools(availableTools);
+  const candidateList = candidates.length > 0 ? candidates.join(', ') : '(none)';
+  return {
+    ...REPORT_TOOL,
+    input_schema: {
+      ...REPORT_TOOL.input_schema,
+      properties: {
+        ...REPORT_TOOL.input_schema.properties,
+        suggestedTool: {
+          type: 'string',
+          description:
+            `Optional tool name from the active tool set (${candidateList}) that the main agent should call next, `
+            + 'OR empty string "" if the main agent already has sufficient evidence (or is blocked) and should stop calling tools and answer directly. '
+            + 'Always pass empty string "" when isStuck=false.',
+        },
+        nudge: {
+          type: 'string',
+          description:
+            'A single concrete instruction the main agent will see when its repeated call is blocked. '
+            + 'Reference suggestedTool by exact name when non-empty; when suggestedTool is "", tell the main agent to stop repeating calls and deliver its final answer or state the blocker. '
+            + 'Required when isStuck=true; pass empty string when isStuck=false.',
+        },
+      },
+    },
+  };
+}
 
 /** Main-agent-facing frame for a blocked repeat; the nudge text follows it. */
 export const STALL_NUDGE_FRAME = '[Stall check] This call did not run, because it repeats earlier calls without new progress. Suggested next step:';
@@ -178,12 +317,21 @@ export function buildSidecarUserMessage(params: {
   readonly signalEnvelope: string;
   /** Recent main-agent messages to render as the transcript. */
   readonly recentMessages: readonly KodaXMessage[];
+  /** Live callable tools for non-default surfaces (names + coarse sideEffect only). */
+  readonly availableTools?: readonly StallSidecarToolSpec[];
 }): string {
-  return [
-    params.signalEnvelope,
+  const parts: string[] = [params.signalEnvelope];
+  if (params.availableTools !== undefined && !isDefaultCodingToolSurface(params.availableTools)) {
+    const formatted = sanitizeSidecarTools(params.availableTools)
+      .map((tool) => `${tool.name}(${isActionSideEffect(tool.sideEffect) ? 'action' : 'readonly'})`)
+      .join(', ');
+    parts.push(`available_tools=[${formatted}]`);
+  }
+  parts.push(
     '',
     renderTranscript(params.recentMessages),
     '',
     'Judge whether the main agent in the transcript above is in a real stall. Call report_stall_judgment exactly once.',
-  ].join('\n');
+  );
+  return parts.join('\n');
 }

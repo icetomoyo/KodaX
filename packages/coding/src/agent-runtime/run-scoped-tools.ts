@@ -26,7 +26,11 @@ import type {
 import { mcpExecuteOptions } from '../tools/mcp-call.js';
 import { admitRunToolImages } from '../tools/tool-image-admission.js';
 import { renderRetrievalResult } from '../tools/retrieval.js';
-import { renderCapabilityToolResult } from '../tools/capability-result.js';
+import {
+  isHostToolCapabilityId,
+  renderCapabilityToolResult,
+  renderHostToolCapabilityResult,
+} from '../tools/capability-result.js';
 import type { LocalToolDefinition, StructuredToolResult, ToolResult } from '../tools/types.js';
 import type { KodaXToolExecutionContext } from '../types.js';
 
@@ -149,11 +153,21 @@ export async function executeRunScopedTool(
   }
 }
 
+export function isHostRunScopedTool(
+  definition: Pick<RunScopedToolDefinition, 'origin' | 'capabilityId'>,
+): boolean {
+  if (definition.origin !== undefined) return definition.origin === 'host';
+  return isHostToolCapabilityId(definition.capabilityId);
+}
+
 function renderRunScopedContent(
   ctx: KodaXToolExecutionContext,
   definition: RunScopedToolDefinition,
   result: CapabilityResult,
 ): ToolResult {
+  if (isHostRunScopedTool(definition)) {
+    return renderHostToolCapabilityResult(ctx, definition.name, result);
+  }
   return renderCapabilityToolResult(result, (content) => renderRetrievalResult({
     tool: 'mcp_call',
     scope: 'remote',

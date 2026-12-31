@@ -456,4 +456,85 @@ describe('FEATURE_178 (v0.7.42) + FEATURE_190 (v0.7.43): ALLOWED_SUGGESTED_TOOLS
   it('does NOT include emit_handoff (FEATURE_190 deletion regression pin)', () => {
     expect(ALLOWED_SUGGESTED_TOOLS).not.toContain('emit_handoff');
   });
+
+  it('validates against dynamic allowedSuggestedTools and accepts empty/none convergence verdicts', async () => {
+    const customAllowed = ['browser_snapshot', 'browser_click'];
+
+    const hostVerdict = await invokeStallSidecar({
+      provider: new CannedProvider(makeCannedResult([
+        makeToolBlock('report_stall_judgment', {
+          isStuck: true,
+          reason: 'repeated snapshot without acting',
+          suggestedTool: 'browser_click',
+          nudge: 'Call browser_click on the submit button.',
+        }),
+      ])),
+      userMessage: 'x',
+      systemPrompt: FAKE_SYSTEM_PROMPT,
+      reportTool: FAKE_REPORT_TOOL,
+      allowedSuggestedTools: customAllowed,
+      allowEmptySuggestedTool: true,
+    });
+    expect(hostVerdict.isStuck).toBe(true);
+    expect(hostVerdict.suggestedTool).toBe('browser_click');
+    expect(hostVerdict.trace).toBe('sidecar_ok');
+
+    const concludeVerdict = await invokeStallSidecar({
+      provider: new CannedProvider(makeCannedResult([
+        makeToolBlock('report_stall_judgment', {
+          isStuck: true,
+          reason: 'evidence already sufficient',
+          suggestedTool: '',
+          nudge: 'Stop calling tools and deliver your final answer.',
+        }),
+      ])),
+      userMessage: 'x',
+      systemPrompt: FAKE_SYSTEM_PROMPT,
+      reportTool: FAKE_REPORT_TOOL,
+      allowedSuggestedTools: customAllowed,
+      allowEmptySuggestedTool: true,
+    });
+    expect(concludeVerdict.isStuck).toBe(true);
+    expect(concludeVerdict.suggestedTool).toBeUndefined();
+    expect(concludeVerdict.nudge).toBe('Stop calling tools and deliver your final answer.');
+    expect(concludeVerdict.trace).toBe('sidecar_ok');
+
+    const noneVerdict = await invokeStallSidecar({
+      provider: new CannedProvider(makeCannedResult([
+        makeToolBlock('report_stall_judgment', {
+          isStuck: true,
+          reason: 'evidence already sufficient',
+          suggestedTool: 'none',
+          nudge: 'Conclude directly.',
+        }),
+      ])),
+      userMessage: 'x',
+      systemPrompt: FAKE_SYSTEM_PROMPT,
+      reportTool: FAKE_REPORT_TOOL,
+      allowedSuggestedTools: customAllowed,
+      allowEmptySuggestedTool: true,
+    });
+    expect(noneVerdict.isStuck).toBe(true);
+    expect(noneVerdict.suggestedTool).toBeUndefined();
+    expect(noneVerdict.trace).toBe('sidecar_ok');
+
+    const hallucinatedCodingTool = await invokeStallSidecar({
+      provider: new CannedProvider(makeCannedResult([
+        makeToolBlock('report_stall_judgment', {
+          isStuck: true,
+          reason: 'stuck',
+          suggestedTool: 'bash',
+          nudge: 'Run bash to inspect.',
+        }),
+      ])),
+      userMessage: 'x',
+      systemPrompt: FAKE_SYSTEM_PROMPT,
+      reportTool: FAKE_REPORT_TOOL,
+      allowedSuggestedTools: customAllowed,
+      allowEmptySuggestedTool: true,
+    });
+    expect(hallucinatedCodingTool.isStuck).toBe(true);
+    expect(hallucinatedCodingTool.suggestedTool).toBeUndefined();
+    expect(hallucinatedCodingTool.trace).toBe('invalid_suggested_tool');
+  });
 });

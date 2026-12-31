@@ -40,10 +40,16 @@ import {
   __runnerDrivenTestables,
 } from './runner-driven.js';
 import { createTodoStore } from './todo-store.js';
+import { createTodoReminderState } from './todo-throttle-reminder.js';
 import {
   createTodoDriftReminderState,
   observeTodoDriftAfterToolResult,
 } from './todo-drift-reminder.js';
+import {
+  clearLastSessionModelRequest,
+  peekLastSessionModelRequest,
+  runWithPromptCacheWarming,
+} from '../agent-runtime/prompt-cache-warmer.js';
 import { isRunnableTool, type AgentTurnExecutor, type RunnableTool, type ToolGuardrail } from '@kodax-ai/agent';
 import type {
   KodaXEphemeralSuffix,
@@ -950,7 +956,7 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
     expect(capturedTranscript[0]!.content).toBe('user-q');
   });
 
-  it('injects a one-shot todo drift reminder into the next provider call', async () => {
+  it('delivers a one-shot todo drift reminder via ephemeralSuffix without persisting into transcript', async () => {
     const todoStore = createTodoStore();
     todoStore.init([{ id: 'todo_1', subject: 'Inspect implementation' }]);
     const driftState = createTodoDriftReminderState();
@@ -967,11 +973,13 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
 
     const capturedSystems: string[] = [];
     const capturedTranscripts: Array<readonly KodaXMessage[]> = [];
+    const capturedSuffixes: Array<string | undefined> = [];
     const adapter = buildRunnerLlmAdapter(
       makeOptions(),
-      async (transcript, _tools, system) => {
+      async (transcript, _tools, system, ephemeralSuffix) => {
         capturedSystems.push(system);
         capturedTranscripts.push(transcript);
+        capturedSuffixes.push(ephemeralSuffix?.content);
         return { textBlocks: [{ text: 'ok' }], toolBlocks: [] };
       },
       undefined,
@@ -990,34 +998,28 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
     await adapter([{ role: 'system', content: 'sys-text' }], { name: 'worker', instructions: 'ignored' });
 
     expect(capturedSystems).toEqual(['sys-text', 'sys-text']);
-    expect(capturedTranscripts[0]?.at(-1)).toEqual(expect.objectContaining({
-      role: 'user',
-      _synthetic: true,
-      _source: 'managed-runtime-reminder',
-      content: expect.stringContaining('no item marked in_progress'),
-    }));
-    expect(String(capturedTranscripts[0]?.at(-1)?.content)).toContain('call todo_update now');
-    expect(firstResult.injectedInputMessages).toEqual([
-      expect.objectContaining({
-        role: 'user',
-        _source: 'managed-runtime-reminder',
-      }),
-    ]);
+    expect(capturedTranscripts[0]).toHaveLength(0);
+    expect(capturedSuffixes[0]).toContain('no item marked in_progress');
+    expect(capturedSuffixes[0]).toContain('call todo_update now');
+    expect(firstResult.injectedInputMessages).toEqual([]);
     expect(capturedTranscripts[1]).toHaveLength(0);
+    expect(capturedSuffixes[1]).toBeUndefined();
   });
 
-  it('injects one Agent-completion todo checkpoint and deduplicates transcript replay', async () => {
+  it('delivers one Agent-completion todo checkpoint via ephemeralSuffix and deduplicates transcript replay', async () => {
     const todoStore = createTodoStore();
     todoStore.init([{ id: 'todo_1', subject: 'Review child findings' }]);
     todoStore.updateStatus('todo_1', 'in_progress');
     const driftState = createTodoDriftReminderState();
     const capturedSystems: string[] = [];
     const capturedTranscripts: Array<readonly KodaXMessage[]> = [];
+    const capturedSuffixes: Array<string | undefined> = [];
     const adapter = buildRunnerLlmAdapter(
       makeOptions(),
-      async (transcript, _tools, system) => {
+      async (transcript, _tools, system, ephemeralSuffix) => {
         capturedSystems.push(system);
         capturedTranscripts.push(transcript);
+        capturedSuffixes.push(ephemeralSuffix?.content);
         return { textBlocks: [{ text: 'ok' }], toolBlocks: [] };
       },
       undefined,
@@ -1043,15 +1045,236 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
     };
 
     await adapter(baseline, { name: 'worker', instructions: 'ignored' });
-    await adapter([...baseline, completion], { name: 'worker', instructions: 'ignored' });
+    const secondResult = await adapter([...baseline, completion], { name: 'worker', instructions: 'ignored' });
     await adapter([...baseline, completion], { name: 'worker', instructions: 'ignored' });
 
     expect(capturedSystems).toEqual(['sys-text', 'sys-text', 'sys-text']);
-    expect(String(capturedTranscripts[1]?.at(-1)?.content))
-      .toContain('terminal child Agent result');
-    expect(String(capturedTranscripts[1]?.at(-1)?.content))
-      .toContain('semantic milestones, not Actor instances');
+    expect(capturedTranscripts[1]).toEqual([completion]);
+    expect(secondResult.injectedInputMessages).toEqual([]);
+    expect(capturedSuffixes[1]).toContain('terminal child Agent result');
+    expect(capturedSuffixes[1]).toContain('semantic milestones, not Actor instances');
     expect(capturedTranscripts[2]).toEqual([completion]);
+    expect(capturedSuffixes[2]).toBeUndefined();
+  });
+
+  it('suppresses todo throttle and drift reminders when todo_create and todo_update are absent or kodaxGuidance is omit on empty store', async () => {
+    const todoStore = createTodoStore();
+    const reminderState = createTodoReminderState();
+    const driftState = createTodoDriftReminderState();
+    const capturedSuffixes: Array<string | undefined> = [];
+    const hostOnlyAgent = {
+      name: 'worker',
+      instructions: 'ignored',
+      tools: [{
+        name: 'host_lookup',
+        description: 'Host lookup',
+        input_schema: { type: 'object' as const, properties: {} },
+        execute: async () => ({ content: 'ok' }),
+      }],
+    };
+    const adapter = buildRunnerLlmAdapter(
+      makeOptions(),
+      async (_transcript, _tools, _system, ephemeralSuffix) => {
+        capturedSuffixes.push(ephemeralSuffix?.content);
+        return { textBlocks: [{ text: 'ok' }], toolBlocks: [] };
+      },
+      undefined,
+      undefined,
+      undefined,
+      todoStore,
+      reminderState,
+      undefined,
+      driftState,
+    );
+
+    const toolTurnMessages: KodaXMessage[] = [
+      { role: 'system', content: 'sys-text' },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+    ];
+    for (let i = 0; i < 12; i += 1) {
+      const res = await adapter(toolTurnMessages, hostOnlyAgent);
+      expect(res.injectedInputMessages).toEqual([]);
+    }
+    expect(capturedSuffixes.every((entry) => entry === undefined)).toBe(true);
+
+    // Even when todo_create exists, kodaxGuidance: 'omit' suppresses empty-store proactive plan nags.
+    const omitSuffixes: Array<string | undefined> = [];
+    const omitReminderState = createTodoReminderState();
+    const todoAgent = {
+      name: 'worker',
+      instructions: 'ignored',
+      tools: [{
+        name: 'todo_create',
+        description: 'Create todo',
+        input_schema: { type: 'object' as const, properties: {} },
+        execute: async () => ({ content: '{"ok":true}' }),
+      }],
+    };
+    const omitAdapter = buildRunnerLlmAdapter(
+      { ...makeOptions(), context: { ...makeOptions().context, prompt: { kodaxGuidance: 'omit' } } },
+      async (_transcript, _tools, _system, ephemeralSuffix) => {
+        omitSuffixes.push(ephemeralSuffix?.content);
+        return { textBlocks: [{ text: 'ok' }], toolBlocks: [] };
+      },
+      undefined,
+      undefined,
+      undefined,
+      createTodoStore(),
+      omitReminderState,
+    );
+    for (let i = 0; i < 12; i += 1) {
+      await omitAdapter(toolTurnMessages, todoAgent);
+    }
+    expect(omitSuffixes.every((entry) => entry === undefined)).toBe(true);
+  });
+
+  it('defers todo throttle without ticking on fresh real user input and delivers via ephemeralSuffix on the next tool turn', async () => {
+    const todoStore = createTodoStore();
+    todoStore.init([{ id: 'todo_1', subject: 'Finish patch' }]);
+    const reminderState = createTodoReminderState();
+    reminderState.roundsSinceUpdate.current = 8;
+    const capturedSuffixes: Array<string | undefined> = [];
+    const adapter = buildRunnerLlmAdapter(
+      makeOptions(),
+      async (_transcript, _tools, _system, ephemeralSuffix) => {
+        capturedSuffixes.push(ephemeralSuffix?.content);
+        return { textBlocks: [{ text: 'ok' }], toolBlocks: [] };
+      },
+      undefined,
+      undefined,
+      undefined,
+      todoStore,
+      reminderState,
+    );
+
+    const freshUserRes = await adapter(
+      [
+        { role: 'system', content: 'sys-text' },
+        { role: 'user', content: 'Wait, check file B instead.' },
+      ],
+      { name: 'worker', instructions: 'ignored' },
+    );
+    expect(freshUserRes.injectedInputMessages).toEqual([]);
+    expect(capturedSuffixes[0]).toBeUndefined();
+    expect(reminderState.roundsSinceUpdate.current).toBe(8);
+
+    const toolTurnRes = await adapter(
+      [
+        { role: 'system', content: 'sys-text' },
+        { role: 'user', content: 'Wait, check file B instead.' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'c1', name: 'read', input: {} }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'content' }] },
+      ],
+      { name: 'worker', instructions: 'ignored' },
+    );
+    expect(toolTurnRes.injectedInputMessages).toEqual([]);
+    expect(capturedSuffixes[1]).toContain('You have not called todo_update in 8 iterations');
+  });
+
+  it('lowers runtime reminders onto a request-only wire copy without warming cache or re-sending on L5 continuation when supportsEphemeralSuffix() is false', async () => {
+    const { KodaXBaseProvider, registerModelProvider } = await import('@kodax-ai/llm');
+    const providerName = 'legacy-reminder-fallback-test-provider';
+    const observedCalls: Array<{
+      readonly messages: readonly KodaXMessage[];
+      readonly ephemeralSuffix?: KodaXEphemeralSuffix;
+      readonly cachedRequestAtEntry: unknown;
+    }> = [];
+    let callIdx = 0;
+
+    class LegacyReminderProvider extends KodaXBaseProvider {
+      readonly name = providerName;
+      readonly supportsThinking = false;
+      protected readonly config = {
+        apiKeyEnv: 'KODAX_LEGACY_REMINDER_TEST_KEY',
+        model: providerName,
+        supportsThinking: false,
+      };
+      override supportsEphemeralSuffix(): boolean {
+        return false;
+      }
+      async stream(
+        messages: KodaXMessage[],
+        _tools: KodaXToolDefinition[],
+        _system: string,
+        _reasoning?: boolean | KodaXReasoningRequest,
+        streamOptions?: KodaXProviderStreamOptions,
+      ): Promise<KodaXStreamResult> {
+        observedCalls.push({
+          messages: [...messages],
+          ephemeralSuffix: streamOptions?.ephemeralSuffix,
+          cachedRequestAtEntry: peekLastSessionModelRequest(sessionId),
+        });
+        callIdx += 1;
+        if (callIdx === 1) {
+          return {
+            textBlocks: [{ type: 'text', text: 'partial answer ' }],
+            thinkingBlocks: [],
+            toolBlocks: [],
+            stopReason: 'max_tokens',
+          };
+        }
+        return {
+          textBlocks: [{ type: 'text', text: 'completed.' }],
+          thinkingBlocks: [],
+          toolBlocks: [],
+          stopReason: 'end_turn',
+        };
+      }
+    }
+
+    const unregister = registerModelProvider(providerName, () => new LegacyReminderProvider());
+    const sessionId = 'legacy-reminder-cache-session';
+    clearLastSessionModelRequest(sessionId);
+    try {
+      const todoStore = createTodoStore();
+      todoStore.init([{ id: 'todo_1', subject: 'Inspect patch' }]);
+      const driftState = createTodoDriftReminderState();
+      observeTodoDriftAfterToolResult({
+        state: driftState,
+        todoStore,
+        call: { id: 'r1', name: 'read', input: { file_path: 'a.ts' } },
+        result: { content: 'ok' },
+      });
+
+      const adapter = buildRunnerLlmAdapter(
+        { ...makeOptions(), provider: providerName, session: { id: sessionId } },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        todoStore,
+        undefined,
+        undefined,
+        driftState,
+        undefined,
+        undefined,
+        createUserInputDegradationCache(),
+      );
+
+      const inputMessages: KodaXMessage[] = [
+        { role: 'system', content: 'sys-text' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'r1', name: 'read', input: { file_path: 'a.ts' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r1', content: 'ok' }] },
+      ];
+      const result = await runWithPromptCacheWarming(
+        { session: { id: sessionId } },
+        () => adapter(inputMessages, { name: 'worker', instructions: 'ignored' }),
+      );
+
+      expect(result.injectedInputMessages).toEqual([]);
+      expect(observedCalls).toHaveLength(2);
+      // Turn 1 receives the lowered reminder on wire copy only (not native ephemeralSuffix).
+      expect(observedCalls[0]!.ephemeralSuffix).toBeUndefined();
+      expect(JSON.stringify(observedCalls[0]!.messages)).toContain('call todo_update now');
+      // After Call 1 finishes, lowered transient reminder must NOT have been recorded in cache warmer.
+      expect(observedCalls[1]!.cachedRequestAtEntry).toBeUndefined();
+      // L5 max_tokens continuation must NOT re-send the one-shot todo drift reminder.
+      expect(JSON.stringify(observedCalls[1]!.messages)).not.toContain('call todo_update now');
+      expect(JSON.stringify(peekLastSessionModelRequest(sessionId)?.messages ?? [])).not.toContain('call todo_update now');
+    } finally {
+      clearLastSessionModelRequest(sessionId);
+      unregister();
+    }
   });
 
   // Regression: after compaction + `injectPostCompactAttachments`, the
@@ -3579,11 +3802,12 @@ describe('runManagedTaskViaRunner — end-to-end', () => {
     }
   });
 
-  it('records todo drift telemetry and injects the next-turn reminder through runner wiring', async () => {
+  it('records todo drift telemetry and delivers the next-turn reminder via ephemeralSuffix through runner wiring', async () => {
     const warnings: Array<Parameters<NonNullable<KodaXEvents['onTodoDriftWarning']>>[0]> = [];
     const todoSnapshots: Array<Parameters<NonNullable<KodaXEvents['onTodoUpdate']>>[0]> = [];
     const systems: string[] = [];
     const transcripts: Array<readonly KodaXMessage[]> = [];
+    const suffixes: Array<string | undefined> = [];
     let callCount = 0;
     const options: KodaXOptions = {
       ...makeOptions(),
@@ -3600,9 +3824,10 @@ describe('runManagedTaskViaRunner — end-to-end', () => {
     const result = await runManagedTaskViaRunner(
       options,
       'Inspect todo drift wiring',
-      async (transcript, _tools, system) => {
+      async (transcript, _tools, system, ephemeralSuffix) => {
         transcripts.push(transcript);
         systems.push(system);
+        suffixes.push(ephemeralSuffix?.content);
         callCount += 1;
         if (callCount === 1) {
           return {
@@ -3638,8 +3863,9 @@ describe('runManagedTaskViaRunner — end-to-end', () => {
     });
     expect(todoSnapshots.some((snapshot) => snapshot[0]?.status === 'pending')).toBe(true);
     expect(systems[1]).toBe(systems[0]);
-    expect(String(transcripts[1]?.at(-1)?.content)).toContain('no item marked in_progress');
-    expect(String(transcripts[1]?.at(-1)?.content)).toContain('call todo_update now');
+    expect(suffixes[1]).toContain('no item marked in_progress');
+    expect(suffixes[1]).toContain('call todo_update now');
+    expect(transcripts[1]?.some((m) => m._source === 'managed-runtime-reminder')).toBe(false);
     expect(warnings[0]).toEqual(expect.objectContaining({
       sessionId: expect.any(String),
       seq: expect.any(Number),
@@ -5121,7 +5347,7 @@ describe('FEATURE_345 prompt.ephemeral provider capability fail-fast', () => {
       };
       override supportsEphemeralSuffix(): boolean { return true; }
       override supportsEphemeralMedia(): boolean { return true; }
-      async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+      async stream(...args: Parameters<InstanceType<typeof KodaXBaseProvider>['stream']>): Promise<KodaXStreamResult> {
         const [messages, tools, , , streamOptions] = args;
         if (tools.some((tool) => tool.name === 'memory_reflect')) {
           return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
@@ -5210,8 +5436,7 @@ describe('FEATURE_345 prompt.ephemeral provider capability fail-fast', () => {
           ...base.context,
           gitRoot: testWorkspaceRoot,
           executionCwd: testWorkspaceRoot,
-          toolVisibilityPolicy: (name) => name === 'glob',
-          skillVisibilityPolicy: () => false,
+          toolVisibilityPolicy: (tool) => tool.name === 'glob',
           prompt: {
             kodaxGuidance: 'omit',
             ephemeral: [{
@@ -5247,7 +5472,7 @@ describe('FEATURE_345 prompt.ephemeral provider capability fail-fast', () => {
       };
       override supportsEphemeralSuffix(): boolean { return false; }
       override supportsEphemeralMedia(): boolean { return true; }
-      async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+      async stream(...args: Parameters<InstanceType<typeof KodaXBaseProvider>['stream']>): Promise<KodaXStreamResult> {
         const [messages, tools, , , streamOptions] = args;
         if (tools.some((t) => t.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
         observed.push({ messages: structuredClone(messages), ephemeralSuffix: streamOptions?.ephemeralSuffix?.content });
@@ -5312,7 +5537,7 @@ describe('FEATURE_345 prompt.ephemeral provider capability fail-fast', () => {
         model: providerName,
         supportsThinking: false,
       };
-      async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+      async stream(...args: Parameters<InstanceType<typeof KodaXBaseProvider>['stream']>): Promise<KodaXStreamResult> {
         const [, tools] = args;
         if (tools.some((t) => t.name === 'memory_reflect')) return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
         streamCalls += 1;
@@ -5359,7 +5584,7 @@ describe('FEATURE_345 prompt.ephemeral provider capability fail-fast', () => {
       // 3. maxProviderAttempts=1 on KodaXContextOverflowError -> strictly 1 physical call, no compaction/re-entry.
       streamCalls = 0;
       script = [
-        async () => { throw new KodaXContextOverflowError({ providerLimit: 1000, observedInputTokens: 1200 }, providerName); },
+        async () => { throw new KodaXContextOverflowError({ contextWindow: 1000, inputTokens: 1200, inputTokensKind: 'exact' }, providerName); },
         async () => ({ textBlocks: [{ type: 'text', text: 'should never re-enter' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' }),
       ];
       await expect(runManagedTaskViaRunner({

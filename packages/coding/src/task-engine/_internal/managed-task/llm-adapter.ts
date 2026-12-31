@@ -30,9 +30,11 @@ import {
 } from '../../../prompts/effective-permissions.js';
 import {
   buildRunEphemeralObservationBlocks,
+  omitsKodaXGuidance,
   projectRunStartEphemeralBlocks,
   renderEphemeralContextSuffix,
 } from '../../../prompts/prompt-spec.js';
+import { composeEphemeralSuffixes } from './craft-reflection.js';
 import { getRegistryManagedAgentContext } from '../../../tools/model-tool-definition.js';
 import { usesManagedToolView } from '../../../tools/managed-tool-contract.js';
 import { projectToolSearchResultParameters } from '../../../tools/tool-search-model-result.js';
@@ -259,6 +261,20 @@ export function resolveManagedWireTools(
   return applyDeferredToolLoading(projected, collectDeferredToolNames(projected, runScopedToolDefs));
 }
 
+function resolveExecutableToolNames(agent: Agent): ReadonlySet<string> | undefined {
+  const boundLeaves = getBoundScriptModelLeaves(agent);
+  if (agent.tools === undefined && boundLeaves === undefined) return undefined;
+  const names = new Set<string>();
+  for (const tool of filterModelToolAliases(agent.tools ?? [])) {
+    if (boundLeaves !== undefined && SCRIPT_MODEL_TOOL_NAMES.includes(tool.name)) continue;
+    names.add(tool.name);
+  }
+  for (const leaf of boundLeaves ?? []) {
+    names.add(leaf.name);
+  }
+  return names;
+}
+
 function resolveManagedPermissionTools(
   agent: Agent,
   tools: readonly KodaXToolDefinition[],
@@ -482,7 +498,7 @@ function appendEphemeralSuffixToMessages(
         role: 'user',
         content: suffix,
         _synthetic: true,
-        _source: 'managed-run-context',
+        _source: 'ephemeral-runtime-suffix',
       },
     ];
   }
@@ -601,7 +617,6 @@ export function buildRunnerLlmAdapter(
   const videoRetention = rollingVideoRetentionState ?? createRollingVideoRetentionState();
   const iterationState = iterationStateRef ?? localIterationState;
   const MAX_ITER_HINT = MANAGED_RUNNER_PANIC_ITERATIONS;
-  let pendingRuntimeReminders: string[] = [];
 
   // FEATURE_296 T5/T6 (ADR-067): per-run request-recovery state — the cache
   // of degraded copies for irreducibly oversized fresh user inputs, and the
@@ -620,7 +635,8 @@ export function buildRunnerLlmAdapter(
   const options = baseOptions;
   const physicalBudget = physicalAttemptBudget ?? createPhysicalAttemptBudget(baseOptions.maxProviderAttempts);
   const runEphemeralBlocks = buildRunEphemeralObservationBlocks(baseOptions.context?.prompt);
-  const hasRunEphemeralText = renderEphemeralContextSuffix(baseOptions.context?.prompt) !== undefined;
+  const runEphemeralText = renderEphemeralContextSuffix(baseOptions.context?.prompt);
+  const hasRunEphemeralText = runEphemeralText !== undefined;
   const hasRunEphemeralContext = (baseOptions.context?.prompt?.ephemeral?.length ?? 0) > 0;
   let runAnchorUserMessage: KodaXMessage | undefined;
   let runAnchorCaptured = false;
@@ -685,79 +701,68 @@ export function buildRunnerLlmAdapter(
       markRuntimeSelectionChanged(selection);
     }
     const baseSystem = prepared.systemPrompt;
-    let transcript = messages.slice(cut);
-    // Injected reminders commit only with a successful turn, so a failure
-    // hands back exactly what the Runner passed in.
+    const transcript = messages.slice(cut);
     const recoveryTranscript: readonly KodaXMessage[] = transcript;
-    const ephemeralSuffix = getEphemeralSuffix?.();
-    const runtimeReminders = pendingRuntimeReminders;
-    pendingRuntimeReminders = [];
+    const baseEphemeralSuffix = getEphemeralSuffix?.();
+    const runtimeReminders: string[] = [];
     const injectedInputMessages: KodaXMessage[] = [];
+    const isWrapUpTurn = runBudgetControls?.isWrapUpTurn?.() === true;
 
-    if (todoStore && todoDriftReminderState) {
-      const reminder = consumeTodoDriftReminderText(todoDriftReminderState, todoStore);
-      if (reminder) {
-        runtimeReminders.push(reminder);
-      }
-      const completionReminder = consumeAgentCompletionTodoReminderText(
-        todoDriftReminderState,
-        todoStore,
-        transcript,
-      );
-      if (completionReminder) {
-        runtimeReminders.push(completionReminder);
-      }
-    }
+    if (!isWrapUpTurn) {
+      const executableTools = resolveExecutableToolNames(agent);
+      const canTodoCreate = executableTools === undefined || executableTools.has('todo_create');
+      const canTodoUpdate = executableTools === undefined || executableTools.has('todo_update');
+      const omitGuidance = omitsKodaXGuidance(options.context?.prompt)
+        || Boolean(options.context?.systemPromptOverride?.trim());
 
-    // FEATURE_097 (v0.7.34) §5 ② — Layer 2 throttle reminder. Detect
-    // agent transitions to reset the counter (per-task scope, but a
-    // role swap is a natural reset point — Scout → Planner → Generator
-    // → Evaluator each represent a fresh attempt at making progress on
-    // the list). Then, if the threshold has been hit and we're armed,
-    // append the reminder as a persisted synthetic input for this exact
-    // turn. Finally, tick the counter forward — one adapter call = one round.
-    if (todoStore && todoReminderState) {
-      if (detectAgentTransition(todoReminderState, agent.name)) {
-        resetTodoReminderState(todoReminderState);
-      }
-      if (shouldFireTodoReminder(todoReminderState, todoStore)) {
-        const reminder = buildTodoReminderText(todoStore, todoReminderState.roundsSinceUpdate.current);
-        runtimeReminders.push(reminder);
-      }
-      tickTodoReminder(todoReminderState);
-    }
-
-    if (runtimeReminders.length > 0) {
-      const reminderAnchor = [...transcript]
-        .reverse()
-        .find((message) => message.turnId !== undefined || message.timestamp !== undefined);
-      const reminderMessage: KodaXMessage = {
-        role: 'user',
-        content: runtimeReminders.join('\n\n'),
-        _synthetic: true,
-        _source: 'managed-runtime-reminder',
-        turnId: reminderAnchor?.turnId,
-        timestamp: reminderAnchor?.timestamp ?? new Date().toISOString(),
-      };
-      const latest = transcript.at(-1);
-      const latestIsRealUserInput = latest?.role === 'user'
-        && latest._synthetic !== true
-        && (
-          typeof latest.content === 'string'
-          || latest.content.some((block) => block.type !== 'tool_result')
+      if (todoStore && todoDriftReminderState && canTodoUpdate) {
+        const reminder = consumeTodoDriftReminderText(todoDriftReminderState, todoStore);
+        if (reminder) {
+          runtimeReminders.push(reminder);
+        }
+        const completionReminder = consumeAgentCompletionTodoReminderText(
+          todoDriftReminderState,
+          todoStore,
+          transcript,
         );
-      if (latestIsRealUserInput) {
-        // Runner can only persist injected inputs by appending them. Locally
-        // moving this reminder before a new user correction would therefore
-        // make the Provider request differ from the authoritative transcript
-        // and break the strict prefix on the next call. Defer it to the next
-        // append-safe boundary; the user correction remains the newest input.
-        pendingRuntimeReminders = runtimeReminders;
-      } else {
-        injectedInputMessages.push(reminderMessage);
-        transcript = [...transcript, reminderMessage];
+        if (completionReminder) {
+          runtimeReminders.push(completionReminder);
+        }
+      }
+
+      if (todoStore && todoReminderState && (canTodoCreate || canTodoUpdate)) {
+        if (detectAgentTransition(todoReminderState, agent.name)) {
+          resetTodoReminderState(todoReminderState);
+        }
+        const latest = transcript.at(-1);
+        const latestIsRealUserInput = latest?.role === 'user'
+          && latest._synthetic !== true
+          && (
+            typeof latest.content === 'string'
+            || latest.content.some((block) => block.type !== 'tool_result')
+          );
+        if (!latestIsRealUserInput) {
+          const todoCapabilities = {
+            canCreate: canTodoCreate,
+            canUpdate: canTodoUpdate,
+            omitKodaxGuidance: omitGuidance,
+          };
+          if (shouldFireTodoReminder(todoReminderState, todoStore, todoCapabilities)) {
+            const reminder = buildTodoReminderText(
+              todoStore,
+              todoReminderState.roundsSinceUpdate.current,
+              todoCapabilities,
+            );
+            runtimeReminders.push(reminder);
+          }
+          tickTodoReminder(todoReminderState);
+        }
       }
     }
+
+    const runtimeReminderSuffix: KodaXEphemeralSuffix | undefined =
+      runtimeReminders.length > 0 ? { content: runtimeReminders.join('\n\n') } : undefined;
+    const ephemeralSuffix = composeEphemeralSuffixes(baseEphemeralSuffix, runtimeReminderSuffix);
 
     const managedContext = getRegistryManagedAgentContext(agent);
     const registryManaged = managedContext !== undefined;
@@ -969,12 +974,13 @@ export function buildRunnerLlmAdapter(
       let lastEphemeralAnchorIndex = -1;
       const lowerProviderMessages = (
         providerMessages: readonly KodaXMessage[],
+        effectiveSuffix: KodaXEphemeralSuffix | undefined,
       ): KodaXMessage[] => {
         textRecovery.sessionId = diagnosticContextId;
         restoreSessionOmissions(providerMessages, textRecovery, provider, activeModel);
         const base = projectSearchResults(projectTextRecovery(supportsNativeEphemeralSuffix
           ? [...providerMessages]
-          : appendEphemeralSuffixToMessages(providerMessages, ephemeralSuffix), textRecovery));
+          : appendEphemeralSuffixToMessages(providerMessages, effectiveSuffix), textRecovery));
         if (runEphemeralBlocks === undefined) {
           lastEphemeralAnchorIndex = -1;
           return base;
@@ -993,8 +999,9 @@ export function buildRunnerLlmAdapter(
         wireMessages: KodaXMessage[],
         effectiveOptions: KodaXProviderStreamOptions,
         credentialSignal: AbortSignal | undefined,
-      ) => runEphemeralBlocks !== undefined && lastEphemeralAnchorIndex >= 0
-        // Never retain ephemeral media wire paths in sessionRequests / prompt-cache warming.
+        hasLoweredEphemeral = false,
+      ) => (runEphemeralBlocks !== undefined && lastEphemeralAnchorIndex >= 0) || hasLoweredEphemeral
+        // Never retain ephemeral media or lowered wire-only ephemeral suffixes in sessionRequests / prompt-cache warming.
         ? provider.stream(wireMessages, [...wireTools], system, providerReasoning, effectiveOptions, credentialSignal)
         : streamKeepingCacheWarm(provider, wireMessages, [...wireTools], system, providerReasoning, effectiveOptions, credentialSignal);
       const ephemeralMessageCacheBreakpoint = (): 'none' | number | undefined => {
@@ -1034,7 +1041,7 @@ export function buildRunnerLlmAdapter(
                   role: 'user',
                   content: ephemeralSuffix.content,
                   _synthetic: true,
-                  _source: 'managed-run-context',
+                  _source: 'ephemeral-runtime-suffix',
                   ...(turnId !== undefined ? { turnId } : {}),
                 },
               ]
@@ -1260,7 +1267,7 @@ export function buildRunnerLlmAdapter(
         refreshWireTools(providerMessages);
         throwIfManagedProviderAborted(options.abortSignal, recoveryTranscript);
         attempt += 1;
-        const wireProviderMessages = lowerProviderMessages(providerMessages);
+        const wireProviderMessages = lowerProviderMessages(providerMessages, ephemeralSuffix);
         boundaryTracker.beginRequest(
           providerName,
           activeModel ?? provider.getModel?.() ?? 'unknown',
@@ -1381,6 +1388,7 @@ export function buildRunnerLlmAdapter(
                 onReasoningResolved: event => options.events?.onReasoningResolved?.({ ...event, ...requestMeta }),
                 ...(physicalBudget.bounded || textRecoveryRetry ? { singleAttempt: true } : {}), signal: credentialSignal },
               credentialSignal,
+              !supportsNativeEphemeralSuffix && ephemeralSuffix !== undefined,
             ),
           ), options.abortSignal, () => retryTimeoutController.abort(new Error('Run stopped'))));
           completePromptCacheDiagnostic(cacheDiagnostic, raw.usage);
@@ -1568,7 +1576,7 @@ export function buildRunnerLlmAdapter(
               hardTimer = undefined;
               idleTimer = undefined;
               refreshWireTools(providerMessages);
-              const wireFallbackMessages = lowerProviderMessages(providerMessages);
+              const wireFallbackMessages = lowerProviderMessages(providerMessages, ephemeralSuffix);
               boundaryTracker.beginRequest(
                 providerName,
                 activeModel ?? provider.getModel?.() ?? 'unknown',
@@ -1780,7 +1788,13 @@ export function buildRunnerLlmAdapter(
         let continuationText = '';
         const contCallbackTracker = createCallerCallbackTracker();
         refreshWireTools(providerMessages);
-        const wireContinuationMessages = lowerProviderMessages(providerMessages);
+        // L5 mid-sentence continuation carries only per-Run prompt.ephemeral text,
+        // never re-sending one-shot runtime reminders or craft reflections.
+        const continuationEphemeralSuffix = runEphemeralText;
+        const continuationNativeEphemeralSuffix = supportsNativeEphemeralSuffix
+          ? continuationEphemeralSuffix
+          : undefined;
+        const wireContinuationMessages = lowerProviderMessages(providerMessages, continuationEphemeralSuffix);
         boundaryTracker.beginRequest(
           providerName,
           activeModel ?? provider.getModel?.() ?? 'unknown',
@@ -1821,7 +1835,7 @@ export function buildRunnerLlmAdapter(
                 onReasoningResolved: event => options.events?.onReasoningResolved?.({ ...event, ...continuationMeta }),
                 modelOverride: activeModel,
                 maxOutputTokensOverride: requestMaxOutputTokens,
-                ephemeralSuffix: nativeEphemeralSuffix,
+                ephemeralSuffix: continuationNativeEphemeralSuffix,
                 ...(hasRunEphemeralContext ? { containsEphemeralContext: true as const } : {}),
                 ...(ephemeralMessageCacheBreakpoint() !== undefined
                   ? { messageCacheBreakpoint: ephemeralMessageCacheBreakpoint() }
@@ -1857,6 +1871,7 @@ export function buildRunnerLlmAdapter(
                 },
               },
               credentialSignal,
+              !supportsNativeEphemeralSuffix && continuationEphemeralSuffix !== undefined,
             ),
           ), l5Signal, () => undefined));
         } catch (error: unknown) {

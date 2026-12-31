@@ -335,10 +335,12 @@ export function consumeTodoDriftReminderText(
 export function createTodoDriftObserver(params: {
   readonly todoStore: TodoStore;
   readonly state: TodoDriftReminderState;
+  readonly isEnabled?: () => boolean;
   readonly onWarning?: (event: KodaXTodoDriftWarningEvent) => void;
 }): RunnerToolObserver {
   return {
     onToolResult: (call, result) => {
+      if (params.isEnabled && !params.isEnabled()) return;
       const event = observeTodoDriftAfterToolResult({
         state: params.state,
         todoStore: params.todoStore,

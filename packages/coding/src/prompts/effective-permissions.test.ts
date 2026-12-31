@@ -44,6 +44,7 @@ describe('effective task permission context', () => {
       expect(text).toContain('## Effective permissions (host authority)');
       expect(text).toContain('Shell runs on the host without a sandbox');
       expect(text).toContain('Deleting the project');
+      expect(text).toContain('config.json contains defaults');
       expect(text).toContain('respect tool refusals');
     }
 
@@ -76,6 +77,7 @@ describe('effective task permission context', () => {
         expect(text).toContain(`Current permission mode: ${mode}`);
         expect(text).toContain('This live host context is authoritative for this request.');
         expect(text).toContain('This description does not itself authorize an operation; respect tool refusals.');
+        expect(text).not.toContain('config.json contains defaults');
         expect(text).not.toContain('Text edits use host write roots');
         expect(text).not.toContain('Ordinary local text targets may be outside the workspace');
         expect(text).not.toContain('Shell runs on the host without a sandbox');

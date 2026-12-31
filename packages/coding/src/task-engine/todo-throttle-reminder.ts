@@ -113,11 +113,30 @@ export function resetTodoReminderState(state: TodoReminderState): void {
  * is retained for API stability and for tests that pass it through; it
  * is no longer consulted by this function.
  */
+export interface TodoReminderCapabilities {
+  readonly canCreate?: boolean;
+  readonly canUpdate?: boolean;
+  readonly omitKodaxGuidance?: boolean;
+}
+
 export function shouldFireTodoReminder(
   state: TodoReminderState,
   todoStore: TodoStore,
+  capabilities?: TodoReminderCapabilities,
 ): boolean {
-  void todoStore;
+  const canCreate = capabilities?.canCreate ?? true;
+  const canUpdate = capabilities?.canUpdate ?? true;
+  const omitKodaxGuidance = capabilities?.omitKodaxGuidance ?? false;
+  if (!canCreate && !canUpdate) return false;
+  if (!todoStore.hasItems()) {
+    if (!canCreate || omitKodaxGuidance) return false;
+  } else {
+    const hasOpen = todoStore.getAll().some(
+      (it) => it.status === 'pending' || it.status === 'in_progress' || it.status === 'failed',
+    );
+    if (hasOpen && !canUpdate) return false;
+    if (!hasOpen && !canCreate) return false;
+  }
   if (state.roundsSinceUpdate.current < TURNS_SINCE_TODO_UPDATE_REMINDER) return false;
   // Recurring with a dedup gap: after the first fire, stay quiet until
   // TURNS_BETWEEN_REMINDERS more rounds of continued no-update have elapsed,
@@ -160,6 +179,7 @@ export function tickTodoReminder(state: TodoReminderState): void {
 export function buildTodoReminderText(
   todoStore: TodoStore,
   roundsSinceUpdate: number = TURNS_SINCE_TODO_UPDATE_REMINDER,
+  capabilities?: Pick<TodoReminderCapabilities, 'canCreate' | 'canUpdate'>,
 ): string {
   // FEATURE_151 (v0.7.38) — empty store branch.
   if (!todoStore.hasItems()) {
@@ -175,14 +195,17 @@ export function buildTodoReminderText(
     (it) => it.status === 'pending' || it.status === 'in_progress' || it.status === 'failed',
   );
   if (open.length === 0) {
+    const canUpdate = capabilities?.canUpdate ?? true;
+    const prefix = canUpdate
+      ? `You have not called todo_update in ${roundsSinceUpdate} iterations. `
+      : '';
     // Every item is in a terminal state but the model never signalled
     // "done" via accept. Nudge to close out / add a follow-up substep.
     return [
       '<system-reminder>',
-      `You have not called todo_update in ${roundsSinceUpdate} iterations. `
-        + `All listed items are already in a terminal state. If a new substep emerged, `
-        + `call todo_create({subject:"...", activeForm:"..."}) to insert it; `
-        + `do NOT re-seed via todo_update({op:"init"}) — that wipes the completed items.`,
+      `${prefix}All listed items are already in a terminal state. If a new substep emerged, `
+        + `call todo_create({subject:"...", activeForm:"..."}) to insert it`
+        + (canUpdate ? '; do NOT re-seed via todo_update({op:"init"}) — that wipes the completed items.' : '.'),
       // FEATURE_151 (v0.7.38) — match Claude Code's `<system-reminder>`
       // suppression discipline (mirrors `messages.ts:3668`).
       'NEVER mention this reminder to the user.',

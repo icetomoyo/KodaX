@@ -48,7 +48,14 @@ import {
   invokeStallSidecar,
   type SidecarVerdict,
 } from './sidecar.js';
-import { buildSidecarUserMessage } from './prompts.js';
+import {
+  buildSidecarReportTool,
+  buildSidecarSystemPrompt,
+  buildSidecarUserMessage,
+  isDefaultCodingToolSurface,
+  resolveSidecarCandidateTools,
+  type StallSidecarToolSpec,
+} from './prompts.js';
 import {
   matchesStallSignal,
   type StallDeterministicAction,
@@ -86,6 +93,8 @@ export interface StallOrchestratorOptions {
   readonly model?: string;
   readonly systemPrompt: string;
   readonly reportTool: KodaXToolDefinition;
+  /** Optional lazy accessor for live executable tools (names + sideEffect only). */
+  readonly getAvailableTools?: () => readonly StallSidecarToolSpec[] | undefined;
   /** Sidecar timeout in ms. Default 5000. */
   readonly timeoutMs?: number;
   /**
@@ -165,12 +174,18 @@ function buildDeterministicNudge(
   signal: Extract<StallSignal, { kind: 'stall' }>,
 ): string {
   if (signal.stallReason === 'consecutive_errors') {
-    return `Tool "${signal.toolName}" has failed ${signal.occurrenceCount} times in a row without making progress. Stop repeating failing ${signal.toolName} calls and change strategy or report the blocker clearly.`;
+    return `Tool "${signal.toolName}" has failed ${signal.occurrenceCount} times in a row without making progress. Stop repeating failing ${signal.toolName} calls; conclude with your final answer if you already have sufficient evidence, change strategy, or report the blocker clearly.`;
   }
   if (signal.stallReason === 'cycle') {
-    return `Detected a repeated alternating tool-call cycle (${signal.occurrenceCount} rounds) without substantive progress. Stop cycling the same inspection calls and take a concrete different action or summarize what is blocked.`;
+    return `Detected a repeated alternating tool-call cycle (${signal.occurrenceCount} rounds) without substantive progress. Stop cycling the same calls; conclude with your final answer if you already have sufficient evidence, take a concrete different action, or summarize what is blocked.`;
   }
-  return `Detected ${signal.occurrenceCount} identical calls to "${signal.toolName}" without substantive progress. Do not repeat the same call again; change approach or report the blocker.`;
+  return `Detected ${signal.occurrenceCount} identical calls to "${signal.toolName}" without substantive progress. Do not repeat the same call again; conclude with your final answer if you already have sufficient evidence, change approach, or report the blocker.`;
+}
+
+function buildInvalidToolFallbackNudge(
+  signal: Extract<StallSignal, { kind: 'stall' }>,
+): string {
+  return `Stop repeating "${signal.toolName}" without new progress. Either conclude directly with your final answer from the evidence already gathered, use a different available tool, or state the concrete blocker.`;
 }
 
 export function createStallOrchestrator(
@@ -294,9 +309,21 @@ export function createStallOrchestrator(
       if (inFlightSignal) return true;
 
       const snapshot = snapshotTranscript();
+      const availableTools = options.getAvailableTools?.();
+      const useDynamicSurface = availableTools !== undefined && !isDefaultCodingToolSurface(availableTools);
+      const effectiveSystemPrompt = availableTools !== undefined
+        ? buildSidecarSystemPrompt(availableTools)
+        : options.systemPrompt;
+      const effectiveReportTool = availableTools !== undefined
+        ? buildSidecarReportTool(availableTools)
+        : options.reportTool;
+      const allowedSuggestedTools = availableTools !== undefined
+        ? resolveSidecarCandidateTools(availableTools)
+        : undefined;
       const userMessage = buildSidecarUserMessage({
         signalEnvelope: signal.envelope,
         recentMessages: snapshot,
+        ...(availableTools !== undefined ? { availableTools } : {}),
       });
 
       const sidecarStartedAt = Date.now();
@@ -307,9 +334,11 @@ export function createStallOrchestrator(
         provider: options.provider,
         model: options.model,
         userMessage,
-        systemPrompt: options.systemPrompt,
-        reportTool: options.reportTool,
+        systemPrompt: effectiveSystemPrompt,
+        reportTool: effectiveReportTool,
         timeoutMs: options.timeoutMs,
+        ...(allowedSuggestedTools !== undefined ? { allowedSuggestedTools } : {}),
+        allowEmptySuggestedTool: useDynamicSurface,
       })
         .then((verdict) => {
           if (signalGeneration !== generation) return;
@@ -336,7 +365,12 @@ export function createStallOrchestrator(
             && signalProgressGeneration === progressGeneration
             && !pendingNudge?.deterministicAction
           ) {
-            pendingNudge = { text: verdict.nudge, signal };
+            // Hallucination firewall: never forward a sidecar nudge that recommended
+            // a tool outside the live session's allowed tool set.
+            const safeNudge = verdict.trace === 'invalid_suggested_tool'
+              ? buildInvalidToolFallbackNudge(signal)
+              : verdict.nudge;
+            pendingNudge = { text: safeNudge, signal };
           }
         })
         .catch(() => {

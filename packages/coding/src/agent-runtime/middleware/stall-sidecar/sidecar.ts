@@ -165,6 +165,12 @@ export interface StallSidecarOptions {
 
   /** Timeout in ms before sidecar gives up. Default 5000. */
   readonly timeoutMs?: number;
+
+  /** Live allowed suggestedTool names; defaults to ALLOWED_SUGGESTED_TOOLS. */
+  readonly allowedSuggestedTools?: readonly string[];
+
+  /** Allow empty/"none" suggestedTool on isStuck=true ("conclude without tool"). */
+  readonly allowEmptySuggestedTool?: boolean;
 }
 
 /**
@@ -209,6 +215,8 @@ const REPORT_TOOL_NAME = 'report_stall_judgment';
 function parseStallToolCall(
   block: KodaXToolUseBlock,
   exact: boolean,
+  allowedSuggestedTools: readonly string[],
+  allowEmptySuggestedTool: boolean,
 ): SidecarVerdict | undefined {
   const input = getToolInput(block);
   const isStuckNorm = normalizeIsStuck(input.isStuck);
@@ -220,7 +228,9 @@ function parseStallToolCall(
   const rawSuggested = typeof input.suggestedTool === 'string'
     ? input.suggestedTool.trim()
     : '';
-  const suggestedTool = rawSuggested && ALLOWED_SUGGESTED_TOOLS.includes(rawSuggested)
+  const isNoToolSignal = allowEmptySuggestedTool
+    && (rawSuggested === '' || rawSuggested.toLowerCase() === 'none');
+  const suggestedTool = !isNoToolSignal && rawSuggested && allowedSuggestedTools.includes(rawSuggested)
     ? rawSuggested
     : undefined;
   const rawNudge = typeof input.nudge === 'string' ? input.nudge.trim() : '';
@@ -232,7 +242,7 @@ function parseStallToolCall(
   let trace: SidecarVerdictTrace = 'sidecar_ok';
   if (!exact) trace = 'fuzzy_tool_match';
   else if (isStuckNorm.coerced) trace = 'coerced_string_bool';
-  else if (isStuckNorm.value && rawSuggested && !suggestedTool) {
+  else if (isStuckNorm.value && rawSuggested && !isNoToolSignal && !suggestedTool) {
     trace = 'invalid_suggested_tool';
   }
 
@@ -268,6 +278,8 @@ function stallDefaultVerdict(reason: LlmJudgeFailureReason): SidecarVerdict {
 export async function invokeStallSidecar(
   options: StallSidecarOptions,
 ): Promise<SidecarVerdict> {
+  const allowedSuggestedTools = options.allowedSuggestedTools ?? ALLOWED_SUGGESTED_TOOLS;
+  const allowEmptySuggestedTool = options.allowEmptySuggestedTool === true;
   return invokeLlmJudge<SidecarVerdict>({
     provider: options.provider,
     model: options.model,
@@ -275,7 +287,12 @@ export async function invokeStallSidecar(
     reportTool: options.reportTool,
     userMessage: options.userMessage,
     reportToolName: REPORT_TOOL_NAME,
-    parseToolCall: parseStallToolCall,
+    parseToolCall: (block, exact) => parseStallToolCall(
+      block,
+      exact,
+      allowedSuggestedTools,
+      allowEmptySuggestedTool,
+    ),
     defaultVerdict: stallDefaultVerdict,
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
   });

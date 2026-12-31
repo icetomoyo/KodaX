@@ -5,6 +5,7 @@ import {
   buildWorkerInstructions,
   buildWorkerReviewFanoutContract,
   buildWorkerRoutingContext,
+  buildWorkerStableInstructions,
   EXPLICIT_WORKFLOW_POLICY,
   ULTRA_AGENT_POLICY,
   WORKER_AGENT_NAME,
@@ -374,5 +375,43 @@ describe('buildWorkerInstructions', () => {
     // Skill-only or shell-only tool sets still retain REVIEW SCOPE.
     expect(buildWorkerInstructions(baseDecision, undefined, false, undefined, ['skill'])).toContain('REVIEW SCOPE:');
     expect(buildWorkerInstructions(baseDecision, undefined, false, undefined, ['bash'])).toContain('REVIEW SCOPE:');
+  });
+
+  it('keeps only the compact capability-gated security kernel and neutral termination protocol under omitGuidance=true', () => {
+    const customOnlyOmit = buildWorkerStableInstructions(['lookup_active_tab', 'notify_user'], true);
+    expect(customOnlyOmit).toContain('MANAGED RUN CONTEXT TRUST:');
+    expect(customOnlyOmit).toContain('=== Managed Run Context ===');
+    expect(customOnlyOmit).toContain('[对话历史摘要]');
+    expect(customOnlyOmit).toContain('TERMINATION:');
+    expect(customOnlyOmit).toContain('policy or permission refusal');
+    expect(customOnlyOmit).toContain('text-only response');
+    for (const absent of [
+      'Repository snapshots',
+      'Actor, Team',
+      'skill text',
+      'reconcile actual progress',
+      'verify the requested result',
+      'report checks you could not perform',
+      'changes, and caveats',
+      'stale edit anchors',
+    ]) {
+      expect(customOnlyOmit, `customOnlyOmit should omit "${absent}"`).not.toContain(absent);
+    }
+
+    const fullToolsOmit = buildWorkerStableInstructions(undefined, true);
+    expect(fullToolsOmit).toContain('MANAGED RUN CONTEXT TRUST:');
+    expect(fullToolsOmit).toContain('Repository snapshots');
+    expect(fullToolsOmit).toContain('PARALLEL WORK');
+    expect(fullToolsOmit).toContain('TERMINATION:');
+    expect(fullToolsOmit).toContain('policy or permission refusal');
+    expect(fullToolsOmit).toContain('todo_update');
+    for (const absent of [
+      'stale edit anchors',
+      'rerun tests after a relevant fix',
+      'changes, caveats and unrun checks',
+      'all Todo text and child objectives',
+    ]) {
+      expect(fullToolsOmit, `fullToolsOmit should omit "${absent}"`).not.toContain(absent);
+    }
   });
 });

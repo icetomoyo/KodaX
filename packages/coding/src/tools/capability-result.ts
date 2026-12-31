@@ -52,6 +52,10 @@ function matchesStructuredContent(content: string, structured: unknown): boolean
   }
 }
 
+export function isHostToolCapabilityId(capabilityId: string): boolean {
+  return capabilityId.startsWith('host:');
+}
+
 export function renderCapabilityToolResult(
   result: CapabilityResult,
   render: (content: string | undefined) => string,
@@ -63,8 +67,9 @@ export function renderCapabilityToolResult(
   if (result.content !== undefined && typeof result.content !== 'string') {
     const includeStructured = structured && !result.content.some(item =>
       item.type === 'text' && matchesStructuredContent(item.text, result.structuredContent));
+    const header = `${errorPrefix}${render(undefined)}`.trim();
     output = [
-      { type: 'text', text: `${errorPrefix}${render(undefined)}` },
+      ...(header.length > 0 ? [{ type: 'text' as const, text: header }] : []),
       ...result.content,
       ...(includeStructured ? [{ type: 'text' as const, text: `Structured content:\n${structured}` }] : []),
     ];
@@ -101,4 +106,24 @@ export function renderCapabilityToolResult(
     if (projection) ctx.recordToolResultProjection(ctx.toolCallId, projection);
   }
   return output;
+}
+
+/**
+ * Direct native-style formatting for first-class Host tools (`origin: 'host'` / `host:*`),
+ * avoiding misleading remote MCP retrieval wrappers while preserving multimodal ordering,
+ * `[Tool Error]` classification, distinct structured content, and Script `Leaf<T>` projections.
+ */
+export function renderHostToolCapabilityResult(
+  ctx: KodaXToolExecutionContext | undefined,
+  toolName: string,
+  result: CapabilityResult,
+): ToolResult {
+  const isError = (result.isError ?? result.metadata?.isError) === true;
+  return renderCapabilityToolResult(result, (content) => {
+    if (content !== undefined) return content;
+    if (Array.isArray(result.content)) {
+      return isError ? `${toolName}: tool returned an error.` : '';
+    }
+    return isError ? `${toolName}: tool returned an error.` : `Completed ${toolName}.`;
+  }, ctx);
 }

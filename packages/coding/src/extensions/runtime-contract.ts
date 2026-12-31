@@ -165,6 +165,8 @@ export interface RunScopedToolDefinition {
   readonly outputSchema?: Readonly<Record<string, unknown>>;
   /** Optional stateful resource isolation key; tools sharing a scope run serially and support scope-level failure halting. */
   readonly serialScope?: string;
+  /** Provenance of the run-scoped tool. Defaults from capabilityId ('host:' -> 'host', else 'mcp'). */
+  readonly origin?: 'host' | 'mcp';
 }
 
 /**

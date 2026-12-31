@@ -188,6 +188,24 @@ describe('todo drift observer', () => {
       count: 1,
     });
   });
+
+  it('suppresses drift telemetry and pending reminders when isEnabled returns false', () => {
+    const store = seededPendingStore();
+    const state = createTodoDriftReminderState();
+    const onWarning = vi.fn();
+    const observer = createTodoDriftObserver({
+      todoStore: store,
+      state,
+      isEnabled: () => false,
+      onWarning,
+    });
+
+    observer.onToolResult?.(call('grep', { pattern: 'TODO' }), okResult('matches'));
+
+    expect(onWarning).not.toHaveBeenCalled();
+    expect(state.pendingReminder.current).toBeUndefined();
+    expect(getTodoDriftWarnings(state)).toEqual([]);
+  });
 });
 
 describe('todo drift reminder text', () => {

@@ -102,8 +102,8 @@ describe('run-scoped tool helpers', () => {
     });
   });
 
-  it('executes through the capability channel and renders content', async () => {
-    const definition = hostDefinition();
+  it('executes host-origin tools directly without remote MCP retrieval framing', async () => {
+    const definition = hostDefinition({ origin: 'host' });
     const calls: Array<{ id: string; input: Record<string, unknown> }> = [];
     const ctx = ctxWith(fakeRuntime([definition], async (providerId, id, input) => {
       calls.push({ id, input: input as Record<string, unknown> });
@@ -115,9 +115,85 @@ describe('run-scoped tool helpers', () => {
     }));
     const result = await executeRunScopedTool(ctx, definition, { title: 'Report' });
     expect(calls).toEqual([{ id: 'host:lease-1:space_artifact_create', input: { title: 'Report' } }]);
-    expect(result.content).toContain('artifact-1');
+    expect(result.content).toBe('artifact-1');
+    expect(String(result.content)).not.toContain('Retrieval result for mcp_call');
+    expect(String(result.content)).not.toContain('Scope: remote');
+    expect(String(result.content)).not.toContain('Freshness: unknown');
+    expect(String(result.content)).not.toContain('Provider: mcp');
+    expect(String(result.content)).not.toContain('host:lease-1:');
     expect(result).not.toHaveProperty('endRun');
     expect(result).not.toHaveProperty('handoff');
+  });
+
+  it('handles empty, error, multimodal, and structured host-origin results without blank text blocks while keeping MCP retrieval framing for mcp:* tools', async () => {
+    const hostDef = hostDefinition();
+    const image = { type: 'image' as const, path: '/shot.png', mediaType: 'image/png' as const };
+    const multimodal = [{ type: 'text' as const, text: 'before' }, image, { type: 'text' as const, text: 'after' }] as const;
+
+    const emptyOk = await executeRunScopedTool(
+      ctxWith(fakeRuntime([hostDef], async () => ({ kind: 'tool', content: '' }))),
+      hostDef,
+      {},
+    );
+    expect(emptyOk.content).toBe('Completed space_artifact_create.');
+
+    const emptyErr = await executeRunScopedTool(
+      ctxWith(fakeRuntime([hostDef], async () => ({ kind: 'tool', content: '', isError: true }))),
+      hostDef,
+      {},
+    );
+    expect(emptyErr.isError).toBe(true);
+    expect(emptyErr.content).toBe('[Tool Error] space_artifact_create: tool returned an error.');
+
+    const projections: unknown[] = [];
+    const baseCtx = ctxWith(fakeRuntime([hostDef], async () => ({
+      kind: 'tool',
+      content: multimodal,
+      structuredContent: { ok: true },
+    })));
+    const mmOk = await executeRunScopedTool(
+      {
+        ...baseCtx,
+        toolCallId: 'call-mm-ok',
+        recordToolResultProjection: (_id, projection) => projections.push(projection),
+      },
+      hostDef,
+      {},
+    );
+    expect(mmOk.content).toEqual([
+      ...multimodal,
+      { type: 'text', text: 'Structured content:\n{"ok":true}' },
+    ]);
+    expect(projections).toMatchObject([{ sourceContent: multimodal, data: { kind: 'json', value: { ok: true } } }]);
+
+    const mmErr = await executeRunScopedTool(
+      ctxWith(fakeRuntime([hostDef], async () => ({
+        kind: 'tool',
+        content: multimodal,
+        isError: true,
+      }))),
+      hostDef,
+      {},
+    );
+    expect(mmErr.isError).toBe(true);
+    expect(mmErr.content).toEqual([
+      { type: 'text', text: '[Tool Error] space_artifact_create: tool returned an error.' },
+      ...multimodal,
+    ]);
+
+    const mcpDef = hostDefinition({
+      name: 'remote_search',
+      capabilityId: 'mcp:docs:tool:search',
+      origin: 'mcp',
+    });
+    const mcpResult = await executeRunScopedTool(
+      ctxWith(fakeRuntime([mcpDef], async () => ({ kind: 'tool', content: 'remote-hit' }))),
+      mcpDef,
+      {},
+    );
+    expect(String(mcpResult.content)).toContain('Retrieval result for mcp_call');
+    expect(String(mcpResult.content)).toContain('Scope: remote');
+    expect(String(mcpResult.content)).toContain('remote-hit');
   });
 
   it('keeps the Run control a lent tool answered with', async () => {
