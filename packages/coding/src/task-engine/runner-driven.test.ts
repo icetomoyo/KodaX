@@ -1128,11 +1128,18 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
     expect(omitSuffixes.every((entry) => entry === undefined)).toBe(true);
   });
 
-  it('defers todo throttle without ticking on fresh real user input and delivers via ephemeralSuffix on the next tool turn', async () => {
+  it('defers todo drift and throttle reminders on fresh real user input and delivers them via ephemeralSuffix on the next tool turn', async () => {
     const todoStore = createTodoStore();
     todoStore.init([{ id: 'todo_1', subject: 'Finish patch' }]);
     const reminderState = createTodoReminderState();
     reminderState.roundsSinceUpdate.current = 8;
+    const driftState = createTodoDriftReminderState();
+    observeTodoDriftAfterToolResult({
+      state: driftState,
+      todoStore,
+      call: { id: 'r1', name: 'read', input: { file_path: 'a.ts' } },
+      result: { content: 'ok' },
+    });
     const capturedSuffixes: Array<string | undefined> = [];
     const adapter = buildRunnerLlmAdapter(
       makeOptions(),
@@ -1145,6 +1152,8 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
       undefined,
       todoStore,
       reminderState,
+      undefined,
+      driftState,
     );
 
     const freshUserRes = await adapter(
@@ -1168,6 +1177,7 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
       { name: 'worker', instructions: 'ignored' },
     );
     expect(toolTurnRes.injectedInputMessages).toEqual([]);
+    expect(capturedSuffixes[1]).toContain('no item marked in_progress');
     expect(capturedSuffixes[1]).toContain('You have not called todo_update in 8 iterations');
   });
 

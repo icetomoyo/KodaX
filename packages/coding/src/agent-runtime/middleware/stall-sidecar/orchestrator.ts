@@ -49,11 +49,7 @@ import {
   type SidecarVerdict,
 } from './sidecar.js';
 import {
-  buildSidecarReportTool,
-  buildSidecarSystemPrompt,
-  buildSidecarUserMessage,
-  isDefaultCodingToolSurface,
-  resolveSidecarCandidateTools,
+  buildSidecarRequestSpec,
   type StallSidecarToolSpec,
 } from './prompts.js';
 import {
@@ -309,21 +305,12 @@ export function createStallOrchestrator(
       if (inFlightSignal) return true;
 
       const snapshot = snapshotTranscript();
-      const availableTools = options.getAvailableTools?.();
-      const useDynamicSurface = availableTools !== undefined && !isDefaultCodingToolSurface(availableTools);
-      const effectiveSystemPrompt = availableTools !== undefined
-        ? buildSidecarSystemPrompt(availableTools)
-        : options.systemPrompt;
-      const effectiveReportTool = availableTools !== undefined
-        ? buildSidecarReportTool(availableTools)
-        : options.reportTool;
-      const allowedSuggestedTools = availableTools !== undefined
-        ? resolveSidecarCandidateTools(availableTools)
-        : undefined;
-      const userMessage = buildSidecarUserMessage({
+      const requestSpec = buildSidecarRequestSpec({
         signalEnvelope: signal.envelope,
         recentMessages: snapshot,
-        ...(availableTools !== undefined ? { availableTools } : {}),
+        availableTools: options.getAvailableTools?.(),
+        defaultSystemPrompt: options.systemPrompt,
+        defaultReportTool: options.reportTool,
       });
 
       const sidecarStartedAt = Date.now();
@@ -333,12 +320,14 @@ export function createStallOrchestrator(
       const promise = invokeStallSidecar({
         provider: options.provider,
         model: options.model,
-        userMessage,
-        systemPrompt: effectiveSystemPrompt,
-        reportTool: effectiveReportTool,
+        userMessage: requestSpec.userMessage,
+        systemPrompt: requestSpec.systemPrompt,
+        reportTool: requestSpec.reportTool,
         timeoutMs: options.timeoutMs,
-        ...(allowedSuggestedTools !== undefined ? { allowedSuggestedTools } : {}),
-        allowEmptySuggestedTool: useDynamicSurface,
+        ...(requestSpec.allowedSuggestedTools !== undefined
+          ? { allowedSuggestedTools: requestSpec.allowedSuggestedTools }
+          : {}),
+        allowEmptySuggestedTool: requestSpec.allowEmptySuggestedTool,
       })
         .then((verdict) => {
           if (signalGeneration !== generation) return;
@@ -366,8 +355,9 @@ export function createStallOrchestrator(
             && !pendingNudge?.deterministicAction
           ) {
             // Hallucination firewall: never forward a sidecar nudge that recommended
-            // a tool outside the live session's allowed tool set.
-            const safeNudge = verdict.trace === 'invalid_suggested_tool'
+            // a tool outside the live session's allowed tool set, even if fuzzy-match
+            // or coerced-boolean trace took diagnostic precedence.
+            const safeNudge = (verdict.invalidSuggestedTool === true || verdict.trace === 'invalid_suggested_tool')
               ? buildInvalidToolFallbackNudge(signal)
               : verdict.nudge;
             pendingNudge = { text: safeNudge, signal };

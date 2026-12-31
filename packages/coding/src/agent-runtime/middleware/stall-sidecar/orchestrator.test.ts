@@ -786,6 +786,62 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
       expect(String(blocked)).toContain('conclude directly');
     });
 
+    it('keeps the hallucination firewall active when coerced boolean or fuzzy tool match co-occurs with a disallowed tool, and labels undeclared sideEffect tools as action', async () => {
+      let judged!: () => void;
+      const ready = new Promise<void>((resolve) => { judged = resolve; });
+      class CoercedHallucinatingProvider extends KodaXBaseProvider {
+        readonly name = 'coerced-hallucinating';
+        readonly supportsThinking = false;
+        protected readonly config: KodaXProviderConfig = {
+          apiKeyEnv: 'CANNED_SIDECAR',
+          model: 'canned',
+          supportsThinking: false,
+          contextWindow: 100000,
+        };
+        public capturedUserBodies: string[] = [];
+        async stream(messages: KodaXMessage[]): Promise<KodaXStreamResult> {
+          this.capturedUserBodies.push(String(messages[0]?.content ?? ''));
+          return {
+            textBlocks: [],
+            thinkingBlocks: [],
+            toolBlocks: [{
+              type: 'tool_use',
+              id: 'tu_c',
+              name: 'report_stall_jundgment',
+              input: {
+                isStuck: 'true',
+                reason: 'stuck',
+                suggestedTool: 'bash',
+                nudge: 'Run bash to check files.',
+              },
+            }],
+          };
+        }
+      }
+      const provider = new CoercedHallucinatingProvider();
+      const handle = createStallSidecarToolObserver({
+        detector: createStallDetector({ disabled: false }),
+        provider,
+        getAvailableTools: () => [
+          { name: 'query_crm', sideEffect: 'readonly' },
+          { name: 'script_exec' },
+        ],
+        onVerdict: () => judged(),
+      });
+
+      const repeated = { id: 'c1', name: 'query_crm', input: { id: '1' } };
+      for (let i = 1; i <= 3; i++) {
+        handle.observer.onToolCall?.({ ...repeated, id: `c${i}` });
+      }
+      await ready;
+
+      expect(provider.capturedUserBodies[0]).toContain('available_tools=[query_crm(readonly), script_exec(action)]');
+      const blocked = await handle.observer.beforeTool?.({ ...repeated, id: 'c4' });
+      expect(typeof blocked).toBe('string');
+      expect(String(blocked)).not.toContain('bash');
+      expect(String(blocked)).toContain('conclude directly');
+    });
+
     it('keeps F178 SIDECAR_SYSTEM_PROMPT and REPORT_TOOL byte-identical on default coding surfaces while intersecting allowedSuggestedTools with live tools', async () => {
       let judged!: () => void;
       const ready = new Promise<void>((resolve) => { judged = resolve; });

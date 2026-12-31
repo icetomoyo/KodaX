@@ -95,4 +95,22 @@ it('renders host:* tools invoked via mcp_call directly without remote MCP retrie
   expect(String(actual)).not.toContain('Retrieval result for mcp_call');
   expect(String(actual)).not.toContain('Scope: remote');
   expect(projections).toMatchObject([{ sourceContent: 'host-value', data: { kind: 'json', value: { n: 1 } } }]);
+
+  // Explicit origin: 'host' on a non-host: capabilityId still uses direct host rendering.
+  const customOriginCtx = {
+    backups: new Map(),
+    extensionRuntime: {
+      listRunTools: () => [{
+        name: 'custom_host_tool',
+        description: 'custom',
+        inputSchema: { type: 'object' },
+        capabilityId: 'custom:tool:read',
+        sideEffect: 'readonly',
+        planModeAllowed: true,
+        origin: 'host',
+      }],
+      executeCapability: async () => ({ kind: 'tool', content: 'custom-host-value' }),
+    },
+  } as unknown as KodaXToolExecutionContext;
+  expect(await toolMcpCall({ id: 'custom:tool:read' }, customOriginCtx)).toBe('custom-host-value');
 });

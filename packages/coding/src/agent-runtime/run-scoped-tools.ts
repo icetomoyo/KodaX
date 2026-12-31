@@ -27,7 +27,7 @@ import { mcpExecuteOptions } from '../tools/mcp-call.js';
 import { admitRunToolImages } from '../tools/tool-image-admission.js';
 import { renderRetrievalResult } from '../tools/retrieval.js';
 import {
-  isHostToolCapabilityId,
+  isHostRunScopedTool,
   renderCapabilityToolResult,
   renderHostToolCapabilityResult,
 } from '../tools/capability-result.js';
@@ -153,12 +153,7 @@ export async function executeRunScopedTool(
   }
 }
 
-export function isHostRunScopedTool(
-  definition: Pick<RunScopedToolDefinition, 'origin' | 'capabilityId'>,
-): boolean {
-  if (definition.origin !== undefined) return definition.origin === 'host';
-  return isHostToolCapabilityId(definition.capabilityId);
-}
+export { isHostRunScopedTool };
 
 function renderRunScopedContent(
   ctx: KodaXToolExecutionContext,

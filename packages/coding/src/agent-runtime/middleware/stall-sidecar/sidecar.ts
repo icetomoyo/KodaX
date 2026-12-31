@@ -115,6 +115,12 @@ export interface SidecarVerdict {
    */
   readonly nudge?: string;
   /**
+   * True when `isStuck=true` and the sidecar recommended a non-empty tool name
+   * outside the live allowed tool set (independent of `trace` precedence, so
+   * fuzzy matches or coerced booleans cannot bypass the hallucination firewall).
+   */
+  readonly invalidSuggestedTool?: boolean;
+  /**
    * Why the verdict took its final shape. Diagnostic field — not
    * forwarded to the main agent. Tags:
    *   - `'sidecar_ok'`: clean parse, used the model's verdict
@@ -228,11 +234,12 @@ function parseStallToolCall(
   const rawSuggested = typeof input.suggestedTool === 'string'
     ? input.suggestedTool.trim()
     : '';
-  const isNoToolSignal = allowEmptySuggestedTool
+  const isAllowedTool = rawSuggested !== '' && allowedSuggestedTools.includes(rawSuggested);
+  const isNoToolSignal = !isAllowedTool
+    && allowEmptySuggestedTool
     && (rawSuggested === '' || rawSuggested.toLowerCase() === 'none');
-  const suggestedTool = !isNoToolSignal && rawSuggested && allowedSuggestedTools.includes(rawSuggested)
-    ? rawSuggested
-    : undefined;
+  const suggestedTool = isAllowedTool ? rawSuggested : undefined;
+  const invalidSuggestedTool = isStuckNorm.value && rawSuggested !== '' && !isNoToolSignal && !suggestedTool;
   const rawNudge = typeof input.nudge === 'string' ? input.nudge.trim() : '';
   const nudge = isStuckNorm.value && rawNudge ? rawNudge : undefined;
 
@@ -242,7 +249,7 @@ function parseStallToolCall(
   let trace: SidecarVerdictTrace = 'sidecar_ok';
   if (!exact) trace = 'fuzzy_tool_match';
   else if (isStuckNorm.coerced) trace = 'coerced_string_bool';
-  else if (isStuckNorm.value && rawSuggested && !isNoToolSignal && !suggestedTool) {
+  else if (invalidSuggestedTool) {
     trace = 'invalid_suggested_tool';
   }
 
@@ -251,6 +258,7 @@ function parseStallToolCall(
     reason,
     suggestedTool,
     nudge,
+    ...(invalidSuggestedTool ? { invalidSuggestedTool: true } : {}),
     trace,
   };
 }

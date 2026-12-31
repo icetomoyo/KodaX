@@ -56,6 +56,13 @@ export function isHostToolCapabilityId(capabilityId: string): boolean {
   return capabilityId.startsWith('host:');
 }
 
+export function isHostRunScopedTool(
+  definition: { readonly origin?: 'host' | 'mcp'; readonly capabilityId: string },
+): boolean {
+  if (definition.origin !== undefined) return definition.origin === 'host';
+  return isHostToolCapabilityId(definition.capabilityId);
+}
+
 export function renderCapabilityToolResult(
   result: CapabilityResult,
   render: (content: string | undefined) => string,
@@ -122,7 +129,10 @@ export function renderHostToolCapabilityResult(
   return renderCapabilityToolResult(result, (content) => {
     if (content !== undefined) return content;
     if (Array.isArray(result.content)) {
-      return isError ? `${toolName}: tool returned an error.` : '';
+      if (isError) return `${toolName}: tool returned an error.`;
+      return result.content.length === 0 && result.structuredContent === undefined
+        ? `Completed ${toolName}.`
+        : '';
     }
     return isError ? `${toolName}: tool returned an error.` : `Completed ${toolName}.`;
   }, ctx);

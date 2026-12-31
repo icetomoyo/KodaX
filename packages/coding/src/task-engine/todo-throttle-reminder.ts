@@ -96,6 +96,16 @@ export function resetTodoReminderState(state: TodoReminderState): void {
   state.lastFiredAtRound.current = -1;
 }
 
+export interface TodoReminderCapabilities {
+  readonly canCreate?: boolean;
+  readonly canUpdate?: boolean;
+  readonly omitKodaxGuidance?: boolean;
+}
+
+function isOpenTodoItem(item: { readonly status: string }): boolean {
+  return item.status === 'pending' || item.status === 'in_progress' || item.status === 'failed';
+}
+
 /**
  * Decide whether the reminder should fire for the upcoming adapter call.
  * Side effects when returning `true`:
@@ -106,19 +116,12 @@ export function resetTodoReminderState(state: TodoReminderState): void {
  * Caller must call this exactly once per adapter call, BEFORE incrementing
  * the counter for the upcoming round.
  *
- * FEATURE_151 (v0.7.38) — the `!todoStore.hasItems()` early-return was
- * removed. Empty store now also reaches the threshold check; the body
- * text (`buildTodoReminderText`) branches on store state to give the LLM
- * the right nudge (op:'init' vs op:'update'). The `todoStore` parameter
- * is retained for API stability and for tests that pass it through; it
- * is no longer consulted by this function.
+ * Gates firing per store branch against `capabilities` (`canCreate`,
+ * `canUpdate`, `omitKodaxGuidance`):
+ *   - empty store: eligible only when `canCreate && !omitKodaxGuidance`
+ *   - open items present: eligible only when `canUpdate`
+ *   - all items terminal: eligible only when `canCreate`
  */
-export interface TodoReminderCapabilities {
-  readonly canCreate?: boolean;
-  readonly canUpdate?: boolean;
-  readonly omitKodaxGuidance?: boolean;
-}
-
 export function shouldFireTodoReminder(
   state: TodoReminderState,
   todoStore: TodoStore,
@@ -131,9 +134,7 @@ export function shouldFireTodoReminder(
   if (!todoStore.hasItems()) {
     if (!canCreate || omitKodaxGuidance) return false;
   } else {
-    const hasOpen = todoStore.getAll().some(
-      (it) => it.status === 'pending' || it.status === 'in_progress' || it.status === 'failed',
-    );
+    const hasOpen = todoStore.getAll().some(isOpenTodoItem);
     if (hasOpen && !canUpdate) return false;
     if (!hasOpen && !canCreate) return false;
   }
@@ -191,9 +192,7 @@ export function buildTodoReminderText(
   }
 
   const items = todoStore.getAll();
-  const open = items.filter(
-    (it) => it.status === 'pending' || it.status === 'in_progress' || it.status === 'failed',
-  );
+  const open = items.filter(isOpenTodoItem);
   if (open.length === 0) {
     const canUpdate = capabilities?.canUpdate ?? true;
     const prefix = canUpdate

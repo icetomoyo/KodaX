@@ -176,7 +176,10 @@ import {
 } from '@kodax-ai/agent';
 import { createContentHashCache } from '../multi-instance/content-hash-cache.js';
 import { createReadFileStateCache } from '../multi-instance/read-file-state-cache.js';
-import { buildRunnerStallSidecarAdapter } from './runner-stall-sidecar-adapter.js';
+import {
+  buildRunnerStallSidecarAdapter,
+  type StallSidecarToolSpec,
+} from './runner-stall-sidecar-adapter.js';
 import { composeToolObservers } from '../agent-runtime/middleware/compose-tool-observers.js';
 import {
   createTodoDriftObserver,
@@ -1237,7 +1240,7 @@ async function runManagedTaskViaRunnerInner(
     ?? getBuiltinRegisteredToolDefinition(toolName)
     ?? lookupRunScopedTool(extensionRuntime, toolName)
   )?.sideEffect;
-  let getLiveStallTools: (() => readonly { readonly name: string; readonly sideEffect?: ReturnType<typeof resolveToolSideEffect> }[] | undefined) | undefined;
+  let getLiveStallTools: (() => readonly StallSidecarToolSpec[] | undefined) | undefined;
   const stallAdapter = buildRunnerStallSidecarAdapter({
     mainProvider: resolveProvider(stallMainProviderName),
     mainProviderName: stallMainProviderName,
@@ -1803,7 +1806,9 @@ async function runManagedTaskViaRunnerInner(
         }
       | undefined;
   } = { current: undefined };
-  const getEphemeralSuffix = (): KodaXEphemeralSuffix | undefined => {
+  const getEphemeralSuffix = (
+    runtimeReminderSuffix?: KodaXEphemeralSuffix,
+  ): KodaXEphemeralSuffix | undefined => {
     if (wrapUpTurnRef.current !== undefined) {
       if (wrapUpTurnRef.current.kind === 'tool_wrap_up') {
         return composeEphemeralSuffixes(runEphemeralContext, {
@@ -1815,6 +1820,7 @@ async function runManagedTaskViaRunnerInner(
     const effort = runtimeSessionState.thinkingLevel ?? resolveInitialRuntimeThinkingLevel(options);
     return composeEphemeralSuffixes(
       runEphemeralContext,
+      runtimeReminderSuffix,
       consumeCodeCraftReflectionSuffix({
         tracker: mutationTracker,
         effort,
@@ -2092,11 +2098,14 @@ async function runManagedTaskViaRunnerInner(
     : [];
   // A tool-less chat Session has no callable leaf to compose, so do not advertise an empty script_exec.
   const scriptMode = wantsScript && hasWritableStorage && scriptLeaves.length > 0;
+  const scriptExecSideEffect = scriptLeaves.every((leaf) => resolveToolSideEffect(leaf.name) === 'readonly')
+    ? 'readonly' as const
+    : 'mutates-state' as const;
   getLiveStallTools = () => {
     const baseNames = workerAvailableToolNames ?? runtimeSessionState.activeTools;
     const names = scriptMode ? [...new Set([...baseNames, 'script_exec'])] : baseNames;
     return names.map((name) => {
-      const sideEffect = resolveToolSideEffect(name);
+      const sideEffect = name === 'script_exec' ? scriptExecSideEffect : resolveToolSideEffect(name);
       return sideEffect === undefined ? { name } : { name, sideEffect };
     });
   };

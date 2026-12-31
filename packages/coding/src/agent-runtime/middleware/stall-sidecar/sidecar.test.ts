@@ -535,6 +535,46 @@ describe('FEATURE_178 (v0.7.42) + FEATURE_190 (v0.7.43): ALLOWED_SUGGESTED_TOOLS
     });
     expect(hallucinatedCodingTool.isStuck).toBe(true);
     expect(hallucinatedCodingTool.suggestedTool).toBeUndefined();
+    expect(hallucinatedCodingTool.invalidSuggestedTool).toBe(true);
     expect(hallucinatedCodingTool.trace).toBe('invalid_suggested_tool');
+
+    // Coerced boolean trace takes diagnostic precedence, but invalidSuggestedTool still flags the firewall.
+    const coercedHallucinated = await invokeStallSidecar({
+      provider: new CannedProvider(makeCannedResult([
+        makeToolBlock('report_stall_judgment', {
+          isStuck: 'true',
+          reason: 'stuck',
+          suggestedTool: 'bash',
+          nudge: 'Run bash now.',
+        }),
+      ])),
+      userMessage: 'x',
+      systemPrompt: FAKE_SYSTEM_PROMPT,
+      reportTool: FAKE_REPORT_TOOL,
+      allowedSuggestedTools: customAllowed,
+      allowEmptySuggestedTool: true,
+    });
+    expect(coercedHallucinated.isStuck).toBe(true);
+    expect(coercedHallucinated.trace).toBe('coerced_string_bool');
+    expect(coercedHallucinated.invalidSuggestedTool).toBe(true);
+
+    // A legitimate custom tool literally named "none" is preserved instead of treated as empty.
+    const customNamedNone = await invokeStallSidecar({
+      provider: new CannedProvider(makeCannedResult([
+        makeToolBlock('report_stall_judgment', {
+          isStuck: true,
+          reason: 'call none',
+          suggestedTool: 'none',
+          nudge: 'Call none.',
+        }),
+      ])),
+      userMessage: 'x',
+      systemPrompt: FAKE_SYSTEM_PROMPT,
+      reportTool: FAKE_REPORT_TOOL,
+      allowedSuggestedTools: ['none'],
+      allowEmptySuggestedTool: true,
+    });
+    expect(customNamedNone.suggestedTool).toBe('none');
+    expect(customNamedNone.invalidSuggestedTool).toBeUndefined();
   });
 });

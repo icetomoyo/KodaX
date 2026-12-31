@@ -137,3 +137,5 @@ export function buildRunnerStallSidecarAdapter(
     },
   };
 }
+
+export type { StallSidecarToolSpec };

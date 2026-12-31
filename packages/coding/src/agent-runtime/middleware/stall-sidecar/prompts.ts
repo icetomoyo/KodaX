@@ -54,7 +54,8 @@ const MAX_SIDECAR_CANDIDATE_TOOLS = 32;
 const VALID_SIDECAR_TOOL_NAME_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/;
 
 function isActionSideEffect(effect: ToolSideEffect | undefined): boolean {
-  return effect !== undefined && effect !== 'readonly' && effect !== 'reads-network';
+  // Fail-closed: missing sideEffect (e.g., script_exec or undeclared custom tool) is treated as action.
+  return effect !== 'readonly' && effect !== 'reads-network';
 }
 
 function sanitizeSidecarTools(
@@ -312,6 +313,57 @@ export function renderTranscript(
  * helper. The eval's `buildSidecarUserMessage(StallCase)` wraps this
  * to keep its fixture-type ergonomics.
  */
+export interface SidecarRequestSpec {
+  readonly systemPrompt: string;
+  readonly reportTool: KodaXToolDefinition;
+  readonly userMessage: string;
+  readonly allowedSuggestedTools?: readonly string[];
+  readonly allowEmptySuggestedTool: boolean;
+}
+
+/**
+ * Resolve the complete sidecar invocation payload once per L1 stall signal,
+ * classifying the tool surface and sanitizing tool names a single time while
+ * preserving caller-supplied `defaultSystemPrompt` / `defaultReportTool` on
+ * default coding surfaces.
+ */
+export function buildSidecarRequestSpec(params: {
+  readonly signalEnvelope: string;
+  readonly recentMessages: readonly KodaXMessage[];
+  readonly availableTools?: readonly StallSidecarToolSpec[];
+  readonly defaultSystemPrompt: string;
+  readonly defaultReportTool: KodaXToolDefinition;
+}): SidecarRequestSpec {
+  const { signalEnvelope, recentMessages, availableTools, defaultSystemPrompt, defaultReportTool } = params;
+  if (availableTools === undefined) {
+    return {
+      systemPrompt: defaultSystemPrompt,
+      reportTool: defaultReportTool,
+      userMessage: buildSidecarUserMessage({ signalEnvelope, recentMessages }),
+      allowEmptySuggestedTool: false,
+    };
+  }
+  if (isDefaultCodingToolSurface(availableTools)) {
+    const live = new Set(availableTools.map((tool) => tool.name));
+    return {
+      systemPrompt: defaultSystemPrompt,
+      reportTool: defaultReportTool,
+      userMessage: buildSidecarUserMessage({ signalEnvelope, recentMessages }),
+      allowedSuggestedTools: ALLOWED_SUGGESTED_TOOLS.filter((name) => live.has(name)),
+      allowEmptySuggestedTool: false,
+    };
+  }
+  const sanitized = sanitizeSidecarTools(availableTools);
+  const candidateNames = sanitized.map((tool) => tool.name);
+  return {
+    systemPrompt: buildSidecarSystemPrompt(sanitized),
+    reportTool: buildSidecarReportTool(sanitized),
+    userMessage: buildSidecarUserMessage({ signalEnvelope, recentMessages, availableTools: sanitized }),
+    allowedSuggestedTools: candidateNames,
+    allowEmptySuggestedTool: true,
+  };
+}
+
 export function buildSidecarUserMessage(params: {
   /** Pre-rendered L1 signal envelope (see stall-detector.ts). */
   readonly signalEnvelope: string;

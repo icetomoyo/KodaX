@@ -137,6 +137,13 @@ describe('run-scoped tool helpers', () => {
     );
     expect(emptyOk.content).toBe('Completed space_artifact_create.');
 
+    const emptyArrayOk = await executeRunScopedTool(
+      ctxWith(fakeRuntime([hostDef], async () => ({ kind: 'tool', content: [] }))),
+      hostDef,
+      {},
+    );
+    expect(emptyArrayOk.content).toEqual([{ type: 'text', text: 'Completed space_artifact_create.' }]);
+
     const emptyErr = await executeRunScopedTool(
       ctxWith(fakeRuntime([hostDef], async () => ({ kind: 'tool', content: '', isError: true }))),
       hostDef,

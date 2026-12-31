@@ -5,6 +5,7 @@ import type { CapabilityRuntimeContract } from '../extensions/runtime-contract.j
 import { readOptionalString } from './internal.js';
 import { renderRetrievalResult } from './retrieval.js';
 import {
+  isHostRunScopedTool,
   isHostToolCapabilityId,
   renderCapabilityToolResult,
   renderHostToolCapabilityResult,
@@ -91,13 +92,14 @@ export async function toolMcpCall(
       ? input.args as Record<string, unknown>
       : {};
 
-    const hostTool = isHostToolCapabilityId(capabilityId)
-      ? ctx.extensionRuntime.listRunTools?.('mcp').find(tool => tool.capabilityId === capabilityId)
-      : undefined;
+    const runTool = ctx.extensionRuntime.listRunTools?.('mcp').find(
+      tool => tool.capabilityId === capabilityId || normalizeMcpCapabilityId(tool.capabilityId) === capabilityId,
+    );
+    const isHost = runTool ? isHostRunScopedTool(runTool) : isHostToolCapabilityId(capabilityId);
     const raw = await ctx.extensionRuntime.executeCapability('mcp', capabilityId, args, mcpExecuteOptions(ctx));
-    const result = hostTool ? await admitRunToolImages(ctx, hostTool.name, raw) : raw;
-    if (isHostToolCapabilityId(capabilityId)) {
-      const toolName = hostTool?.name ?? (capabilityId.split(':').slice(2).join(':') || capabilityId);
+    const result = isHost && runTool ? await admitRunToolImages(ctx, runTool.name, raw) : raw;
+    if (isHost) {
+      const toolName = runTool?.name ?? (capabilityId.split(':').slice(2).join(':') || capabilityId);
       return renderHostToolCapabilityResult(ctx, toolName, result);
     }
     return renderCapabilityToolResult(result, (content) => renderRetrievalResult({

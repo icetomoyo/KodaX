@@ -261,18 +261,33 @@ export function resolveManagedWireTools(
   return applyDeferredToolLoading(projected, collectDeferredToolNames(projected, runScopedToolDefs));
 }
 
+function collectExecutableToolEntries(
+  baseTools: readonly { readonly name: string }[],
+  boundLeaves: readonly { readonly name: string }[] | undefined,
+): readonly { readonly name: string }[] {
+  if (boundLeaves === undefined) return baseTools;
+  const seen = new Set<string>();
+  const combined: Array<{ readonly name: string }> = [];
+  for (const tool of baseTools) {
+    if (SCRIPT_MODEL_TOOL_NAMES.includes(tool.name) || seen.has(tool.name)) continue;
+    seen.add(tool.name);
+    combined.push(tool);
+  }
+  for (const leaf of boundLeaves) {
+    if (seen.has(leaf.name)) continue;
+    seen.add(leaf.name);
+    combined.push(leaf);
+  }
+  return combined;
+}
+
 function resolveExecutableToolNames(agent: Agent): ReadonlySet<string> | undefined {
   const boundLeaves = getBoundScriptModelLeaves(agent);
   if (agent.tools === undefined && boundLeaves === undefined) return undefined;
-  const names = new Set<string>();
-  for (const tool of filterModelToolAliases(agent.tools ?? [])) {
-    if (boundLeaves !== undefined && SCRIPT_MODEL_TOOL_NAMES.includes(tool.name)) continue;
-    names.add(tool.name);
-  }
-  for (const leaf of boundLeaves ?? []) {
-    names.add(leaf.name);
-  }
-  return names;
+  return new Set(
+    collectExecutableToolEntries(filterModelToolAliases(agent.tools ?? []), boundLeaves)
+      .map((tool) => tool.name),
+  );
 }
 
 function resolveManagedPermissionTools(
@@ -290,23 +305,7 @@ function resolveManagedPermissionTools(
   const boundLeaves = getBoundScriptModelLeaves(agent);
   const baseTools = agent.tools ?? tools;
   if (agent.tools === undefined && boundLeaves === undefined && baseTools.length === 0) return undefined;
-  const capabilityTools: readonly { readonly name: string }[] = boundLeaves === undefined
-    ? baseTools
-    : (() => {
-        const seen = new Set<string>();
-        const combined: Array<{ readonly name: string }> = [];
-        for (const tool of baseTools) {
-          if (SCRIPT_MODEL_TOOL_NAMES.includes(tool.name) || seen.has(tool.name)) continue;
-          seen.add(tool.name);
-          combined.push(tool);
-        }
-        for (const leaf of boundLeaves) {
-          if (seen.has(leaf.name)) continue;
-          seen.add(leaf.name);
-          combined.push(leaf);
-        }
-        return combined;
-      })();
+  const capabilityTools = collectExecutableToolEntries(baseTools, boundLeaves);
   const managedContext = getRegistryManagedAgentContext(agent);
   const runScopedTools = runScopedToolMap(
     listRunScopedTools(managedContext?.extensionRuntime ?? extensionRuntime),
@@ -592,7 +591,7 @@ export function buildRunnerLlmAdapter(
     readonly contextWindow?: number;
   },
   /** Volatile request-only context appended after Provider cache breakpoints. */
-  getEphemeralSuffix?: () => KodaXEphemeralSuffix | undefined,
+  getEphemeralSuffix?: (runtimeReminderSuffix?: KodaXEphemeralSuffix) => KodaXEphemeralSuffix | undefined,
   userInputDegradationCache?: UserInputDegradationCache,
   hasPendingRecoveryInput?: () => boolean,
   getToolActivationFacts?: () => ManagedToolActivationFacts,
@@ -703,9 +702,7 @@ export function buildRunnerLlmAdapter(
     const baseSystem = prepared.systemPrompt;
     const transcript = messages.slice(cut);
     const recoveryTranscript: readonly KodaXMessage[] = transcript;
-    const baseEphemeralSuffix = getEphemeralSuffix?.();
     const runtimeReminders: string[] = [];
-    const injectedInputMessages: KodaXMessage[] = [];
     const isWrapUpTurn = runBudgetControls?.isWrapUpTurn?.() === true;
 
     if (!isWrapUpTurn) {
@@ -714,19 +711,32 @@ export function buildRunnerLlmAdapter(
       const canTodoUpdate = executableTools === undefined || executableTools.has('todo_update');
       const omitGuidance = omitsKodaXGuidance(options.context?.prompt)
         || Boolean(options.context?.systemPromptOverride?.trim());
+      const latest = transcript.at(-1);
+      const latestIsRealUserInput = latest?.role === 'user'
+        && latest._synthetic !== true
+        && (
+          typeof latest.content === 'string'
+          || latest.content.some((block) => block.type !== 'tool_result')
+        );
 
       if (todoStore && todoDriftReminderState && canTodoUpdate) {
-        const reminder = consumeTodoDriftReminderText(todoDriftReminderState, todoStore);
-        if (reminder) {
-          runtimeReminders.push(reminder);
-        }
-        const completionReminder = consumeAgentCompletionTodoReminderText(
-          todoDriftReminderState,
-          todoStore,
-          transcript,
-        );
-        if (completionReminder) {
-          runtimeReminders.push(completionReminder);
+        if (!latestIsRealUserInput) {
+          const reminder = consumeTodoDriftReminderText(todoDriftReminderState, todoStore);
+          if (reminder) {
+            runtimeReminders.push(reminder);
+          }
+          const completionReminder = consumeAgentCompletionTodoReminderText(
+            todoDriftReminderState,
+            todoStore,
+            transcript,
+          );
+          if (completionReminder) {
+            runtimeReminders.push(completionReminder);
+          }
+        } else if (!todoDriftReminderState.agentCompletionTranscriptInitialized.current) {
+          // Initialize the historical completion baseline on Turn 1 without consuming
+          // a fresh checkpoint after a user correction.
+          consumeAgentCompletionTodoReminderText(todoDriftReminderState, todoStore, transcript);
         }
       }
 
@@ -734,13 +744,6 @@ export function buildRunnerLlmAdapter(
         if (detectAgentTransition(todoReminderState, agent.name)) {
           resetTodoReminderState(todoReminderState);
         }
-        const latest = transcript.at(-1);
-        const latestIsRealUserInput = latest?.role === 'user'
-          && latest._synthetic !== true
-          && (
-            typeof latest.content === 'string'
-            || latest.content.some((block) => block.type !== 'tool_result')
-          );
         if (!latestIsRealUserInput) {
           const todoCapabilities = {
             canCreate: canTodoCreate,
@@ -762,7 +765,11 @@ export function buildRunnerLlmAdapter(
 
     const runtimeReminderSuffix: KodaXEphemeralSuffix | undefined =
       runtimeReminders.length > 0 ? { content: runtimeReminders.join('\n\n') } : undefined;
-    const ephemeralSuffix = composeEphemeralSuffixes(baseEphemeralSuffix, runtimeReminderSuffix);
+    const ephemeralSuffix = getEphemeralSuffix
+      ? (getEphemeralSuffix.length > 0
+        ? getEphemeralSuffix(runtimeReminderSuffix)
+        : composeEphemeralSuffixes(getEphemeralSuffix(), runtimeReminderSuffix))
+      : runtimeReminderSuffix;
 
     const managedContext = getRegistryManagedAgentContext(agent);
     const registryManaged = managedContext !== undefined;
@@ -2007,7 +2014,7 @@ export function buildRunnerLlmAdapter(
       outputId,
       toolCalls,
       thinkingBlocks,
-      injectedInputMessages,
+      injectedInputMessages: [],
     };
 
     // Anchor the API total to the same completed assistant transcript Runner
@@ -2016,7 +2023,6 @@ export function buildRunnerLlmAdapter(
     if (contextTokenSnapshotRef) {
       const completedRunnerTranscript = [
         ...messages,
-        ...injectedInputMessages,
         buildAssistantMessageFromLlmResult(runnerResult),
       ] as KodaXMessage[];
       const apiTotal = streamResult.usage?.totalTokens;
