@@ -859,7 +859,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `policy.verification` | object | no | What every Run is checked against before it counts as done. A Run that is continued after a restart keeps the one it started with. Anyone who can reach the Session reads it through `session.policy.get`. |
 | `agent` | string | no | The name of an Agent from `agent.list`. The Session is created as that Agent: its instructions and tools are copied into the policy, where they narrow what `policy` fixes, and the Session starts on its model. A later change to the Agent does not reach the Session. Fails with `not_found` when no such Agent is installed, and with `invalid_params` when `policy.agentProfile` is sent as well. |
 | `draft` | boolean | no | Held in the Host's memory until its first input is saved, so a conversation a person opens and never uses leaves nothing behind. A Host that restarts first no longer has it. |
-| `temporary` | boolean | no | Deleted asynchronously by the Host once its Run has committed its terminal outcome and no client observes it, so a one-off task leaves nothing behind and its observer can still read the reply. Cleanup failure is logged via Host diagnostics and reclaimed by Host maintenance rather than rejecting `run.wait`. Queued inputs do not start another Run. |
+| `temporary` | boolean | no | The Host deletes a temporary Session asynchronously after its Run commits a terminal outcome and the last observer leaves. If cleanup fails, the Host logs a diagnostic and retries during maintenance. Cleanup failure does not reject `run.wait`. Queued inputs do not start another Run. |
 | `cacheAffinityKey` | string | no | Optional stable logical key hashed by the Host to derive provider `promptCacheKey` / `metadata.user_id` across stateless or `temporary` Sessions (e.g. group chats or recurring jobs). |
 | `mcpServers` | object | no | MCP servers of this Session alone, by name, configured as for `mcp.server.upsert`. Their tools join the Host's for its Runs, and other Sessions do not see them. Owner only: a stdio server is a command on the Host. Only owner may send it. |
 
@@ -1834,13 +1834,14 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `attachments[].name` | string | no |  |
 | `budget` | object | no | Only owner and service may send it. |
 | `budget.maxIter` | integer | no | The most model turns the Run may take. |
+| `budget.maxProviderAttempts` | integer | no | The most physical provider generation requests per logical model turn, including the first attempt (revision 13). |
 | `budget.maxDurationMs` | integer | no | The longest the Run may work, in milliseconds, counted from when it starts working and including time it waits for a person. The Host stops a Run that reaches it; its outcome then has the code `time_limit`. |
 | `budget.maxTokens` | integer | no | The most cumulative tokens (`inputTokens + outputTokens`) the Run and its child Agents may use. When reached after a model turn, the Run stops before dispatching further tools or iterations; its outcome has status `interrupted` and code `token_limit`. |
 | `budget.wrapUpOnLastIter` | boolean | no | When `true`, if a Run that already executed at least one tool turn reaches its final allowed turn (`maxIter`), that final turn keeps tool schemas intact for prompt-cache reuse while setting `toolChoice: 'none'` and prompting the model to output its final synthesis instead of stopping empty; its outcome has status `completed` and code `iteration_limit_wrapped_up`. Once set to `true` on the Session policy, a Run cannot disable it. |
 | `prompt` | object | no | Read by the model after the entries of the Session. An entry may not reuse a key of the Session. `context` entries hold for this Run and the next Run tells the model they are no longer available; `ephemeral` entries (`kodax/2` revision 10) are attached only to this Run's `ephemeralSuffix` and are never persisted in history. Only owner and service may send it. |
 | `prompt.kodaxGuidance` | "keep" or "omit" | no | `omit` leaves out the Host's own working guidance. |
 | `prompt.context` | object[] | no | Each key names one entry. All the text together stays within 32,000 characters. |
-| `prompt.ephemeral` | object[] | no | Per-turn untrusted reference snapshots for this Run only (<= 16 entries, <= 16,000 chars total). |
+| `prompt.ephemeral` | object[] | no | Per-turn untrusted reference snapshots for this Run only (<= 16 entries, <= 16,000 chars, <= 8 images total). |
 | `leases` | object | no | Only owner and service may send it. |
 | `leases.credential` | string | no | The model calls of the Run get their provider keys from this lease. |
 | `leases.hostTools` | string | no | The Run may call the tools of this lease. |
@@ -2225,6 +2226,7 @@ Kind: command · Resend: auto · Who: owner, user, service
 | `mediaType` | string | yes |  |
 | `byteLength` | integer | yes |  |
 | `sha256` | string | yes |  |
+| `ephemeral` | boolean | no | When `true` (`kodax/2` revision 12), allocates an isolated run-scoped ephemeral image blob usable only via `input.submit.prompt.ephemeral[].images` and cleaned up after its referencing lifecycle ends (never enters durable session history). |
 
 | Result field | Type | Always | Notes |
 | --- | --- | --- | --- |

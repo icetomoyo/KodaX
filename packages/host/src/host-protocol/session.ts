@@ -405,9 +405,10 @@ export const SESSION_METHODS = {
        */
       draft: z.boolean().optional(),
       /**
-       * Deleted by the Host once its Run has ended and no client observes
-       * it, so a one-off task leaves nothing behind and its observer can
-       * still read the reply. Queued inputs do not start another Run.
+       * The Host deletes a temporary Session asynchronously after its Run
+       * commits a terminal outcome and the last observer leaves. If cleanup
+       * fails, the Host logs a diagnostic and retries during maintenance.
+       * Cleanup failure does not reject `run.wait`. Queued inputs do not start another Run.
        */
       temporary: z.boolean().optional(),
       /**
