@@ -25,6 +25,13 @@ KodaX 支持 16 个内置 LLM 提供商别名。每个提供商从专用环境�
 
 > 模型快照日期：2026-12-23。运行 `kodax setup --help` 获取最新列表。
 
+## Codex CLI 会话
+
+`codex-cli` 桥接默认使用 `codex exec --json --sandbox workspace-write`。
+恢复会话时，模型、推理强度和沙箱参数都放在 `resume <thread-id>` 之前。
+如果自行指定 `CodexCLIExecutor` 的 `baseArgs`，请替换已移除的 `--full-auto`。
+仅需只读权限时，可使用 `['exec', '--json', '--sandbox', 'read-only']`，新建和恢复会话都沿用这一设置。
+
 ## 2026-12-23 模型目录刷新重点
 
 - **Anthropic**：新增 `claude-opus-5-6` 与 `claude-sonnet-5-6`（1M 上下文、128K 输出上限、默认 `medium` 强度，原生历史路径并支持 `schema_enforcement_failed` 停止原因重试与 strict 工具回退）；默认模型保持 `claude-sonnet-5-5`。

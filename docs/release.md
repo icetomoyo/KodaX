@@ -141,6 +141,10 @@ In `v0.8.0-beta.1`, clients can attach temporary images to a single Run
 `budget.maxProviderAttempts` (revision 13). Check the negotiated revision
 before sending these fields. Track retries through `activity.providerRetry`.
 
+The Codex CLI bridge includes [PR #4](https://github.com/icetomoyo/KodaX/pull/4)
+by @liuzheming. Argument parsing for new and resumed sessions was verified
+offline with Codex CLI 0.179.0 and 0.180.0-alpha.5.1, including read-only mode.
+
 Dispatch `release.yml` on `main` with `target=all` and `release_tag=v0.8.0-beta.1`.
 Full CI, five platform builds and the universal package audit gate tag creation.
 Verify the tag points to the tested commit, compare the archives, protocol

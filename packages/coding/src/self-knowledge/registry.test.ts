@@ -408,6 +408,7 @@ describe('FEATURE_218 manual registry', () => {
 
     expect(overview).toContain('the `codex-cli` provider bridge reads ~/.codex/config.toml');
     expect(providers).toContain('`anthropic` defaults to `claude-sonnet-5-5`');
+    expect(providers).toContain('codex exec --json --sandbox workspace-write');
     expect(providers).toContain('falls back to `gpt-6.2-sol` when ~/.codex/config.toml sets no model');
     expect(customProviders).toContain('bedrock');
     expect(customProviders).toContain('pi-messages');

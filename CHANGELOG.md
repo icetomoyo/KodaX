@@ -23,6 +23,10 @@ Install the first 0.8.0 beta with `npm install -g @kodax-ai/kodax@beta`.
 
 ### Fixed
 
+- The Codex CLI bridge now starts and resumes sessions on CLI 0.179.0.
+  It passes `--sandbox workspace-write` before `resume` and preserves explicit
+  sandbox options. Thanks to [@liuzheming](https://github.com/liuzheming)
+  for [#4](https://github.com/icetomoyo/KodaX/pull/4).
 - Embedded SDK prompts, reminders and stall recovery now reflect the tools
   available to the Worker. Host tools with built-in names keep their own identity.
 - Run status updates share one asynchronous index lock. Temporary Session
