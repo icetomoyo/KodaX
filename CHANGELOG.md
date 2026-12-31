@@ -8,6 +8,31 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [0.8.0-beta.1] - 2026-12-31
+
+Install the first 0.8.0 beta with `npm install -g @kodax-ai/kodax@beta`.
+
+### Added
+
+- Attach images to `prompt.ephemeral` for one Run without saving them to the
+  Session history. Upload them with `blob.begin({ ephemeral: true })` after
+  negotiating `kodax/2` revision 12 or higher.
+- At revision 13, set `budget.maxProviderAttempts` to bound requests per
+  model turn, including retries and recovery. The lower of the Session and
+  input limits wins. Follow retries in `activity.providerRetry`.
+
+### Fixed
+
+- Embedded SDK prompts, reminders and stall recovery now reflect the tools
+  available to the Worker. Host tools with built-in names keep their own identity.
+- Run status updates share one asynchronous index lock. Temporary Session
+  cleanup runs independently (ADR-114).
+- Temporary images stay with the original input across tool turns. If that
+  input disappears during compaction, the images and their captions are dropped
+  instead of being attached to another message.
+
+---
+
 ## [0.8.0-alpha.6] - 2026-12-24
 
 Sixth pre-release of the `v0.8.0` line. Host protocol `kodax/2` remains at

@@ -134,6 +134,19 @@ on one commit.
   refused. All CI and Release `npm ci` steps run with `--ignore-scripts` and
   root `package.json#allowScripts` explicitly denies `esbuild` and `fsevents`.
 
+## v0.8.0-beta.1 release preparation
+
+In `v0.8.0-beta.1`, clients can attach temporary images to a single Run
+(`kodax/2` revision 12) and limit provider requests per model turn with
+`budget.maxProviderAttempts` (revision 13). Check the negotiated revision
+before sending these fields. Track retries through `activity.providerRetry`.
+
+Dispatch `release.yml` on `main` with `target=all` and `release_tag=v0.8.0-beta.1`.
+Full CI, five platform builds and the universal package audit gate tag creation.
+Verify the tag points to the tested commit, compare the archives, protocol
+files and npm tarball against `SHA256SUMS`, and verify npm provenance and
+the `beta` dist-tag. Keep `latest` on the stable line.
+
 ## v0.8.0-alpha.6 release preparation
 
 Release run [51590785346](https://github.com/icetomoyo/KodaX/actions/runs/51590785346)
