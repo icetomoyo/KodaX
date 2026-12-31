@@ -136,6 +136,19 @@ on one commit.
 
 ## v0.8.0-beta.1 release preparation
 
+[Release run 52921034799](https://github.com/icetomoyo/KodaX/actions/runs/52921034799)
+passed all 22 jobs on attempt 1 on 2026-12-31. The [pre-release](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-beta.1)
+tags `1980ddd99` with feature designs at `61cebfb`. All 17 assets were downloaded
+and verified against GitHub digests. The five platform archives, revision 13
+contract and conformance files, and universal tarball also matched their
+individual checksums and `SHA256SUMS`.
+
+The registry served `@kodax-ai/kodax@0.8.0-beta.1` on `beta` with SLSA v1
+provenance. Consumer installation and signature checks passed. The npm and
+GitHub tarballs both had SHA-256
+`7c9e4574ead576582f952c1fb92cbc37a90127ddbc17bf85dfe6de39048a1347`.
+The stable `latest` tag remained at `0.7.97`.
+
 In `v0.8.0-beta.1`, clients can attach temporary images to a single Run
 (`kodax/2` revision 12) and limit provider requests per model turn with
 `budget.maxProviderAttempts` (revision 13). Check the negotiated revision
