@@ -58,7 +58,7 @@ function isActionSideEffect(effect: ToolSideEffect | undefined): boolean {
   return effect !== 'readonly' && effect !== 'reads-network';
 }
 
-function sanitizeSidecarTools(
+function filterVisibleSidecarTools(
   availableTools: readonly StallSidecarToolSpec[],
 ): readonly StallSidecarToolSpec[] {
   const seen = new Set<string>();
@@ -75,9 +75,15 @@ function sanitizeSidecarTools(
     seen.add(tool.name);
     out.push(tool);
   }
-  if (out.length <= MAX_SIDECAR_CANDIDATE_TOOLS) return out;
-  // Preserve non-builtin/host tools and action tools first if capping a large tool table.
-  const prioritized = [...out].sort((left, right) => {
+  return out;
+}
+
+function capSidecarCandidateTools(
+  visibleTools: readonly StallSidecarToolSpec[],
+): readonly StallSidecarToolSpec[] {
+  if (visibleTools.length <= MAX_SIDECAR_CANDIDATE_TOOLS) return visibleTools;
+  // Preserve non-builtin/host tools and action tools first when capping a large dynamic tool table.
+  const prioritized = [...visibleTools].sort((left, right) => {
     const leftCustom = getBuiltinRegisteredToolDefinition(left.name) === undefined ? 0 : 1;
     const rightCustom = getBuiltinRegisteredToolDefinition(right.name) === undefined ? 0 : 1;
     if (leftCustom !== rightCustom) return leftCustom - rightCustom;
@@ -89,30 +95,39 @@ function sanitizeSidecarTools(
   return prioritized.slice(0, MAX_SIDECAR_CANDIDATE_TOOLS);
 }
 
+function isDefaultVisibleCodingSurface(
+  visibleTools: readonly StallSidecarToolSpec[],
+): boolean {
+  const names = new Set(visibleTools.map((tool) => tool.name));
+  if (!DEFAULT_CODING_CORE_TOOLS.every((name) => names.has(name))) return false;
+  return visibleTools.every(
+    (tool) => getBuiltinRegisteredToolDefinition(tool.name) !== undefined || tool.name === 'script_exec',
+  );
+}
+
 /**
  * True when the Run uses the standard coding-only builtin tool surface (or when
  * tool inventory is omitted in unit/eval calls), preserving F178 byte-identity.
+ * Evaluated on the filtered, uncapped visible tool set so default coding Workers
+ * with >32 builtin tools never lose `read` to dynamic candidate capping.
  */
 export function isDefaultCodingToolSurface(
   availableTools: readonly StallSidecarToolSpec[] | undefined,
 ): boolean {
   if (availableTools === undefined) return true;
-  const names = new Set(availableTools.map((tool) => tool.name));
-  if (!DEFAULT_CODING_CORE_TOOLS.every((name) => names.has(name))) return false;
-  return availableTools.every(
-    (tool) => getBuiltinRegisteredToolDefinition(tool.name) !== undefined || tool.name === 'script_exec',
-  );
+  return isDefaultVisibleCodingSurface(filterVisibleSidecarTools(availableTools));
 }
 
 export function resolveSidecarCandidateTools(
   availableTools: readonly StallSidecarToolSpec[] | undefined,
 ): readonly string[] {
   if (availableTools === undefined) return ALLOWED_SUGGESTED_TOOLS;
-  if (isDefaultCodingToolSurface(availableTools)) {
-    const live = new Set(availableTools.map((tool) => tool.name));
+  const visible = filterVisibleSidecarTools(availableTools);
+  if (isDefaultVisibleCodingSurface(visible)) {
+    const live = new Set(visible.map((tool) => tool.name));
     return ALLOWED_SUGGESTED_TOOLS.filter((name) => live.has(name));
   }
-  return sanitizeSidecarTools(availableTools).map((tool) => tool.name);
+  return capSidecarCandidateTools(visible).map((tool) => tool.name);
 }
 
 function buildDynamicSidecarSystemPrompt(options: {
@@ -174,8 +189,8 @@ export function buildSidecarSystemPrompt(
   availableTools?: readonly StallSidecarToolSpec[],
 ): string {
   if (availableTools === undefined) return SIDECAR_SYSTEM_PROMPT;
-  const sanitized = sanitizeSidecarTools(availableTools);
-  if (isDefaultCodingToolSurface(sanitized)) {
+  const visible = filterVisibleSidecarTools(availableTools);
+  if (isDefaultVisibleCodingSurface(visible)) {
     return SIDECAR_SYSTEM_PROMPT;
   }
   const rawNames = new Set(availableTools.map((tool) => tool.name));
@@ -189,11 +204,11 @@ export function buildSidecarReportTool(
   availableTools?: readonly StallSidecarToolSpec[],
 ): KodaXToolDefinition {
   if (availableTools === undefined) return REPORT_TOOL;
-  const sanitized = sanitizeSidecarTools(availableTools);
-  if (isDefaultCodingToolSurface(sanitized)) {
+  const visible = filterVisibleSidecarTools(availableTools);
+  if (isDefaultVisibleCodingSurface(visible)) {
     return REPORT_TOOL;
   }
-  return buildDynamicSidecarReportTool(sanitized.map((tool) => tool.name));
+  return buildDynamicSidecarReportTool(capSidecarCandidateTools(visible).map((tool) => tool.name));
 }
 
 /** Main-agent-facing frame for a blocked repeat; the nudge text follows it. */
@@ -367,12 +382,13 @@ export function buildSidecarRequestSpec(params: {
       allowEmptySuggestedTool: false,
     };
   }
-  // Check hidden-UI tools (such as todo_update) before sanitizeSidecarTools strips them,
-  // and classify default-vs-dynamic ONCE on the sanitized visible set to prevent flip-flop.
+  // Check hidden-UI tools (such as todo_update) before filterVisibleSidecarTools strips them,
+  // and classify default-vs-dynamic ONCE on the uncapped visible set so default coding Workers
+  // with >32 builtin tools never lose `read` to the dynamic 32-tool cap.
   const rawNames = new Set(availableTools.map((tool) => tool.name));
-  const sanitized = sanitizeSidecarTools(availableTools);
-  if (isDefaultCodingToolSurface(sanitized)) {
-    const live = new Set(sanitized.map((tool) => tool.name));
+  const visible = filterVisibleSidecarTools(availableTools);
+  if (isDefaultVisibleCodingSurface(visible)) {
+    const live = new Set(visible.map((tool) => tool.name));
     return {
       systemPrompt: defaultSystemPrompt,
       reportTool: defaultReportTool,
@@ -381,7 +397,8 @@ export function buildSidecarRequestSpec(params: {
       allowEmptySuggestedTool: false,
     };
   }
-  const candidateNames = sanitized.map((tool) => tool.name);
+  const capped = capSidecarCandidateTools(visible);
+  const candidateNames = capped.map((tool) => tool.name);
   return {
     systemPrompt: buildDynamicSidecarSystemPrompt({
       hasRead: rawNames.has('read'),
@@ -390,7 +407,7 @@ export function buildSidecarRequestSpec(params: {
     reportTool: buildDynamicSidecarReportTool(candidateNames),
     userMessage: [
       signalEnvelope,
-      formatAvailableToolsLine(sanitized),
+      formatAvailableToolsLine(capped),
       '',
       renderTranscript(recentMessages),
       '',
@@ -411,9 +428,9 @@ export function buildSidecarUserMessage(params: {
 }): string {
   const parts: string[] = [params.signalEnvelope];
   if (params.availableTools !== undefined) {
-    const sanitized = sanitizeSidecarTools(params.availableTools);
-    if (!isDefaultCodingToolSurface(sanitized)) {
-      parts.push(formatAvailableToolsLine(sanitized));
+    const visible = filterVisibleSidecarTools(params.availableTools);
+    if (!isDefaultVisibleCodingSurface(visible)) {
+      parts.push(formatAvailableToolsLine(capSidecarCandidateTools(visible)));
     }
   }
   parts.push(

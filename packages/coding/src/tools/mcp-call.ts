@@ -12,7 +12,12 @@ import {
 } from './capability-result.js';
 import { admitRunToolImages } from './tool-image-admission.js';
 import type { ToolResult } from './types.js';
-import { assertMcpCapabilityAllowed, extractMcpServerId, isMcpServerAllowed } from './mcp-visibility.js';
+import {
+  assertMcpCapabilityAllowed,
+  extractMcpServerId,
+  findRunScopedMcpTool,
+  isMcpServerAllowed,
+} from './mcp-visibility.js';
 
 function omitRepeatedMetadata(
   metadata: Record<string, unknown> | undefined,
@@ -35,9 +40,7 @@ export async function isReadOnlyMcpCall(
   const id = readOptionalString(input, 'id');
   if (!id || !runtime) return false;
   const capabilityId = normalizeMcpCapabilityId(id);
-  const runTool = runtime.listRunTools?.('mcp').find(
-    tool => tool.capabilityId === capabilityId || normalizeMcpCapabilityId(tool.capabilityId) === capabilityId,
-  );
+  const runTool = findRunScopedMcpTool(capabilityId, runtime);
   const isHost = runTool ? isHostRunScopedTool(runTool) : isHostToolCapabilityId(capabilityId);
   if (allowedMcpServers !== undefined && !isHost) {
     const serverId = extractMcpServerId(capabilityId);
@@ -90,13 +93,9 @@ export async function toolMcpCall(
       throw new Error('id is required.');
     }
     const capabilityId = normalizeMcpCapabilityId(id);
-    const runTool = ctx.extensionRuntime.listRunTools?.('mcp').find(
-      tool => tool.capabilityId === capabilityId || normalizeMcpCapabilityId(tool.capabilityId) === capabilityId,
-    );
+    assertMcpCapabilityAllowed(capabilityId, ctx);
+    const runTool = findRunScopedMcpTool(capabilityId, ctx.extensionRuntime);
     const isHost = runTool ? isHostRunScopedTool(runTool) : isHostToolCapabilityId(capabilityId);
-    if (!isHost) {
-      assertMcpCapabilityAllowed(capabilityId, ctx);
-    }
 
     const args = input.args && typeof input.args === 'object' && !Array.isArray(input.args)
       ? input.args as Record<string, unknown>

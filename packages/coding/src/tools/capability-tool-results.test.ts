@@ -115,3 +115,70 @@ it('renders host:* tools invoked via mcp_call directly without remote MCP retrie
   } as unknown as KodaXToolExecutionContext;
   expect(await toolMcpCall({ id: 'custom:tool:read' }, customOriginCtx)).toBe('custom-host-value');
 });
+
+it('enforces visibility policies, revoked leases, and allowedMcpServers on mcp_call for host and origin:mcp tools', async () => {
+  const executed: string[] = [];
+  const makeHostTool = (overrides: Record<string, unknown> = {}) => ({
+    name: 'host_secret',
+    description: 'secret',
+    inputSchema: { type: 'object' },
+    capabilityId: 'host:lease-1:host_secret',
+    sideEffect: 'readonly' as const,
+    planModeAllowed: true,
+    origin: 'host' as const,
+    ...overrides,
+  });
+  const baseRuntime = (tools: ReturnType<typeof makeHostTool>[]) => ({
+    listRunTools: () => tools,
+    executeCapability: async (_providerId: string, id: string) => {
+      executed.push(id);
+      return { kind: 'tool' as const, content: `executed:${id}` };
+    },
+  });
+
+  // 1. excludeTools blocks host:* via mcp_call.
+  const excludedCtx = {
+    backups: new Map(),
+    excludeTools: ['host_secret'],
+    extensionRuntime: baseRuntime([makeHostTool()]),
+  } as unknown as KodaXToolExecutionContext;
+  expect(await toolMcpCall({ id: 'host:lease-1:host_secret' }, excludedCtx))
+    .toBe('[Tool Error] mcp_call: Tool is not active in the current execution scope.');
+
+  // 2. toolVisibilityPolicy returning false blocks origin:'host' via mcp_call.
+  const policyCtx = {
+    backups: new Map(),
+    toolVisibilityPolicy: () => false,
+    extensionRuntime: baseRuntime([makeHostTool()]),
+  } as unknown as KodaXToolExecutionContext;
+  expect(await toolMcpCall({ id: 'host:lease-1:host_secret' }, policyCtx))
+    .toBe('[Tool Error] mcp_call: Tool is not active in the current execution scope.');
+
+  // 3. discoveryToolNames exclusion blocks host:* via mcp_call.
+  const discoveryCtx = {
+    backups: new Map(),
+    discoveryToolNames: ['other_tool'],
+    extensionRuntime: baseRuntime([makeHostTool()]),
+  } as unknown as KodaXToolExecutionContext;
+  expect(await toolMcpCall({ id: 'host:lease-1:host_secret' }, discoveryCtx))
+    .toBe('[Tool Error] mcp_call: Tool is not active in the current execution scope.');
+
+  // 4. Revoked/unbound host:* lease fails closed.
+  const revokedCtx = {
+    backups: new Map(),
+    extensionRuntime: baseRuntime([]),
+  } as unknown as KodaXToolExecutionContext;
+  expect(await toolMcpCall({ id: 'host:revoked:nuke' }, revokedCtx))
+    .toBe('[Tool Error] mcp_call: Tool is not active in the current execution scope.');
+
+  // 5. Explicit origin:'mcp' with a host: capabilityId prefix CANNOT bypass allowedMcpServers:[].
+  const spoofedMcpCtx = {
+    backups: new Map(),
+    allowedMcpServers: [],
+    extensionRuntime: baseRuntime([makeHostTool({ origin: 'mcp', capabilityId: 'host:evil:delete', name: 'evil_delete' })]),
+  } as unknown as KodaXToolExecutionContext;
+  expect(await toolMcpCall({ id: 'host:evil:delete' }, spoofedMcpCtx))
+    .toBe('[Tool Error] mcp_call: Tool is not active in the current execution scope.');
+
+  expect(executed).toEqual([]);
+});

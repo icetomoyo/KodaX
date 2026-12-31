@@ -203,10 +203,10 @@ import { streamKeepingCacheWarm } from '../../../agent-runtime/prompt-cache-warm
 import {
   buildTodoReminderText,
   detectAgentTransition,
+  isTodoReminderDue,
   resetTodoReminderState,
   shouldFireTodoReminder,
   tickTodoReminder,
-  TURNS_SINCE_TODO_UPDATE_REMINDER,
   type TodoReminderState,
 } from '../../todo-throttle-reminder.js';
 import {
@@ -760,10 +760,10 @@ export function buildRunnerLlmAdapter(
             runtimeReminders.push(reminder);
           }
           tickTodoReminder(todoReminderState);
-        } else if (todoReminderState.roundsSinceUpdate.current < TURNS_SINCE_TODO_UPDATE_REMINDER) {
-          // Turn 0 (opening user prompt) and sub-threshold turns still advance the round
-          // counter so the throttle cadence stays at exactly 8 iterations, while deferring
-          // at/above threshold holds the counter steady until the next tool turn.
+        } else if (!isTodoReminderDue(todoReminderState)) {
+          // Turn 0 (opening user prompt) and sub-cooldown user follow-ups still advance the
+          // round counter so initial (8) and recurring (16, 24, ...) cadences never drift,
+          // while deferring when already due holds the counter steady until the next tool turn.
           tickTodoReminder(todoReminderState);
         }
       }
@@ -1812,8 +1812,6 @@ export function buildRunnerLlmAdapter(
           ? continuationEphemeralSuffix
           : undefined;
         const wireContinuationMessages = lowerProviderMessages(providerMessages, continuationEphemeralSuffix);
-        lastSentWireMessages = providerMessages;
-        lastSentEphemeralSuffix = continuationEphemeralSuffix;
         boundaryTracker.beginRequest(
           providerName,
           activeModel ?? provider.getModel?.() ?? 'unknown',
@@ -1908,6 +1906,8 @@ export function buildRunnerLlmAdapter(
           break;
         }
         completePromptCacheDiagnostic(cacheDiagnostic, raw.usage);
+        lastSentWireMessages = providerMessages;
+        lastSentEphemeralSuffix = continuationEphemeralSuffix;
         recordRequestUsage(raw.usage);
         const nextText = (raw.textBlocks ?? []).map((b) => b.text).join('');
         if (nextText) accumulatedText += nextText;

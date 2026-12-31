@@ -1181,6 +1181,122 @@ describe('buildRunnerLlmAdapter (via overrideStream)', () => {
     expect(capturedSuffixes[1]).toContain('You have not called todo_update in 8 iterations');
   });
 
+  it('preserves recurring 8-turn todo throttle cadence across mid-run real user follow-ups', async () => {
+    const todoStore = createTodoStore();
+    todoStore.init([{ id: 'todo_1', subject: 'Finish patch' }]);
+    todoStore.updateStatus('todo_1', 'in_progress');
+    const reminderState = createTodoReminderState();
+    const firedTurns: number[] = [];
+    const adapter = buildRunnerLlmAdapter(
+      makeOptions(),
+      async (_transcript, _tools, _system, ephemeralSuffix) => {
+        if (ephemeralSuffix?.content.includes('todo_update')) {
+          firedTurns.push(turnIndex);
+        }
+        return { textBlocks: [{ text: 'ok' }], toolBlocks: [] };
+      },
+      undefined,
+      undefined,
+      undefined,
+      todoStore,
+      reminderState,
+    );
+    const todoAgent = {
+      name: 'worker',
+      instructions: 'ignored',
+      tools: [{
+        name: 'todo_update',
+        description: 'Update todo',
+        input_schema: { type: 'object' as const, properties: {} },
+        execute: async () => ({ content: '{"ok":true}' }),
+      }],
+    };
+    const userTurn: KodaXMessage[] = [
+      { role: 'system', content: 'sys-text' },
+      { role: 'user', content: 'Check the status.' },
+    ];
+    const toolTurn: KodaXMessage[] = [
+      { role: 'system', content: 'sys-text' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'c1', name: 'read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'ok' }] },
+    ];
+
+    let turnIndex = 0;
+    for (; turnIndex <= 17; turnIndex += 1) {
+      // Turn 0 is initial user turn; Turn 12 is a mid-run real user follow-up inside cooldown (between 8 and 16).
+      const msgs = turnIndex === 0 || turnIndex === 12 ? userTurn : toolTurn;
+      await adapter(msgs, todoAgent);
+    }
+    expect(firedTurns).toEqual([8, 16]);
+  });
+
+  it('preserves Attempt 1 wireCalibrationRatio when a best-effort L5 continuation throws', async () => {
+    const { KodaXBaseProvider, registerModelProvider } = await import('@kodax-ai/llm');
+    const userPrompt = 'USER_CONTENT_'.repeat(300);
+    const partialAssistant = 'PARTIAL_ASSISTANT_OUTPUT_'.repeat(600);
+    const turn1Reminder = 'REMINDER_BLOCK_'.repeat(50);
+    const apiInput = Math.round((countTokens(userPrompt) + countTokens(turn1Reminder)) * 1.8);
+
+    const makeProvider = (name: string, throwOnL5: boolean) => {
+      let calls = 0;
+      return class L5CalibrationProvider extends KodaXBaseProvider {
+        readonly name = name;
+        readonly supportsThinking = false;
+        protected readonly config = {
+          apiKeyEnv: 'KODAX_L5_CALIBRATION_TEST_KEY',
+          model: name,
+          supportsThinking: false,
+        };
+        override supportsEphemeralSuffix(): boolean {
+          return true;
+        }
+        async stream(): Promise<KodaXStreamResult> {
+          calls += 1;
+          if (calls === 1) {
+            return {
+              textBlocks: [{ type: 'text', text: partialAssistant }],
+              thinkingBlocks: [],
+              toolBlocks: [],
+              stopReason: throwOnL5 ? 'max_tokens' : 'end_turn',
+              usage: { inputTokens: apiInput, outputTokens: 2000, totalTokens: apiInput + 2000 },
+            };
+          }
+          throw new Error('simulated L5 stream failure');
+        }
+      };
+    };
+
+    const throwProviderName = 'l5-calibration-throw-provider';
+    const okProviderName = 'l5-calibration-ok-provider';
+    const unregisterThrow = registerModelProvider(throwProviderName, () => new (makeProvider(throwProviderName, true))());
+    const unregisterOk = registerModelProvider(okProviderName, () => new (makeProvider(okProviderName, false))());
+    try {
+      const snapThrow: NonNullable<Parameters<typeof buildRunnerLlmAdapter>[4]> = { current: undefined };
+      const snapOk: NonNullable<Parameters<typeof buildRunnerLlmAdapter>[4]> = { current: undefined };
+      const messages: KodaXMessage[] = [{ role: 'user', content: userPrompt }];
+      const agent = { name: 'worker', instructions: 'ignored' };
+
+      await buildRunnerLlmAdapter(
+        { ...makeOptions(), provider: throwProviderName },
+        undefined, undefined, undefined, snapThrow, undefined, undefined, undefined, undefined, undefined,
+        () => ({ content: turn1Reminder }),
+        createUserInputDegradationCache(),
+      )(messages, agent);
+      await buildRunnerLlmAdapter(
+        { ...makeOptions(), provider: okProviderName },
+        undefined, undefined, undefined, snapOk, undefined, undefined, undefined, undefined, undefined,
+        () => ({ content: turn1Reminder }),
+        createUserInputDegradationCache(),
+      )(messages, agent);
+
+      expect(snapThrow.current?.wireCalibrationRatio).toBeDefined();
+      expect(snapThrow.current?.wireCalibrationRatio).toBe(snapOk.current?.wireCalibrationRatio);
+    } finally {
+      unregisterThrow();
+      unregisterOk();
+    }
+  });
+
   it('lowers runtime reminders onto a request-only wire copy without warming cache or re-sending on L5 continuation when supportsEphemeralSuffix() is false', async () => {
     const { KodaXBaseProvider, registerModelProvider } = await import('@kodax-ai/llm');
     const providerName = 'legacy-reminder-fallback-test-provider';

@@ -437,4 +437,25 @@ describe('run-scoped dispatch through executeToolCall', () => {
     expect(result).toMatch(/^\[Tool Error\]/);
     expect(result).toContain('not active');
   });
+
+  it('falls back cleanly when a host-origin tool returns whitespace-only multimodal text blocks', async () => {
+    const definition = hostDefinition({ name: 'host_blank', origin: 'host' });
+    const okCtx = ctxWith(fakeRuntime([definition], async () => ({
+      kind: 'tool',
+      content: [{ type: 'text', text: '   ' }],
+      isError: false,
+    })));
+    const okRes = await executeRunScopedTool(okCtx, definition, {});
+    expect(okRes.isError).toBeFalsy();
+    expect(okRes.content).toEqual([{ type: 'text', text: 'Completed host_blank.' }]);
+
+    const errCtx = ctxWith(fakeRuntime([definition], async () => ({
+      kind: 'tool',
+      content: [{ type: 'text', text: '   ' }],
+      isError: true,
+    })));
+    const errRes = await executeRunScopedTool(errCtx, definition, {});
+    expect(errRes.isError).toBe(true);
+    expect(errRes.content).toEqual([{ type: 'text', text: '[Tool Error] host_blank: tool returned an error.' }]);
+  });
 });

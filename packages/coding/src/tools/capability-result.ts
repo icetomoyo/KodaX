@@ -72,7 +72,7 @@ export function renderCapabilityToolResult(
   const structured = stringifyStructured(result.structuredContent);
   let output: ToolResult;
   if (result.content !== undefined && typeof result.content !== 'string') {
-    const items = result.content.filter((item) => item.type !== 'text' || item.text.length > 0);
+    const items = result.content.filter((item) => item.type !== 'text' || item.text.trim().length > 0);
     const includeStructured = Boolean(
       structured && !items.some((item) => item.type === 'text' && matchesStructuredContent(item.text, result.structuredContent)),
     );

@@ -106,6 +106,18 @@ function isOpenTodoItem(item: { readonly status: string }): boolean {
   return item.status === 'pending' || item.status === 'in_progress' || item.status === 'failed';
 }
 
+/** Whether the throttle counter has reached the initial threshold or recurring re-fire gap. */
+export function isTodoReminderDue(state: TodoReminderState): boolean {
+  if (state.roundsSinceUpdate.current < TURNS_SINCE_TODO_UPDATE_REMINDER) return false;
+  if (
+    state.lastFiredAtRound.current >= 0
+    && state.roundsSinceUpdate.current - state.lastFiredAtRound.current < TURNS_BETWEEN_REMINDERS
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Decide whether the reminder should fire for the upcoming adapter call.
  * Side effects when returning `true`:
@@ -138,17 +150,7 @@ export function shouldFireTodoReminder(
     if (hasOpen && !canUpdate) return false;
     if (!hasOpen && !canCreate) return false;
   }
-  if (state.roundsSinceUpdate.current < TURNS_SINCE_TODO_UPDATE_REMINDER) return false;
-  // Recurring with a dedup gap: after the first fire, stay quiet until
-  // TURNS_BETWEEN_REMINDERS more rounds of continued no-update have elapsed,
-  // then fire again. The gap prevents per-round spam while ensuring a model
-  // that ignores one nudge keeps getting periodic pressure.
-  if (
-    state.lastFiredAtRound.current >= 0
-    && state.roundsSinceUpdate.current - state.lastFiredAtRound.current < TURNS_BETWEEN_REMINDERS
-  ) {
-    return false;
-  }
+  if (!isTodoReminderDue(state)) return false;
   state.lastFiredAtRound.current = state.roundsSinceUpdate.current;
   return true;
 }

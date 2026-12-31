@@ -9,12 +9,16 @@ import type {
 } from '@kodax-ai/llm';
 import { KodaXBaseProvider } from '@kodax-ai/llm';
 import { createStallDetector } from '../../../multi-instance/stall-detector.js';
+import { listBuiltinToolDefinitions } from '../../../tools/registry.js';
 import { createStallOrchestrator } from './orchestrator.js';
 import { createStallSidecarToolObserver } from './index.js';
-import { STALL_NUDGE_FRAME } from './prompts.js';
 import {
+  buildSidecarRequestSpec,
+  isDefaultCodingToolSurface,
   REPORT_TOOL,
+  resolveSidecarCandidateTools,
   SIDECAR_SYSTEM_PROMPT,
+  STALL_NUDGE_FRAME,
 } from './prompts.js';
 
 const FAKE_REPORT_TOOL: KodaXToolDefinition = REPORT_TOOL;
@@ -934,6 +938,46 @@ describe('FEATURE_178 (v0.7.42): createStallOrchestrator', () => {
       const blocked = await handle.observer.beforeTool?.({ ...repeated, id: 'r4' });
       expect(String(blocked)).not.toContain('interrupt_agent');
       expect(String(blocked)).toContain('conclude directly');
+    });
+
+    it('keeps real >32-tool default Worker surfaces locked to F178 without dropping read and keeps direct helpers aligned with buildSidecarRequestSpec', () => {
+      const coreNames = new Set(['read', 'edit', 'write', 'multi_edit', 'grep', 'glob', 'bash', 'interrupt_agent']);
+      const allBuiltins = listBuiltinToolDefinitions();
+      const nonCoreBuiltins = allBuiltins
+        .filter((def) => !coreNames.has(def.name))
+        .slice(0, 40)
+        .map((def) => ({ name: def.name, sideEffect: def.sideEffect }));
+      expect(nonCoreBuiltins.length).toBeGreaterThanOrEqual(35);
+      // Place 35+ real non-core builtin tools BEFORE core coding tools so any premature 32-tool cap would drop `read`.
+      const realWorkerTools = [
+        ...nonCoreBuiltins,
+        { name: 'emit_managed_protocol', sideEffect: 'mutates-state' as const },
+        { name: 'script_exec', sideEffect: 'mutates-shell' as const },
+        { name: 'read', sideEffect: 'readonly' as const },
+        { name: 'edit', sideEffect: 'mutates-fs' as const },
+        { name: 'write', sideEffect: 'mutates-fs' as const },
+        { name: 'multi_edit', sideEffect: 'mutates-fs' as const },
+        { name: 'grep', sideEffect: 'readonly' as const },
+        { name: 'glob', sideEffect: 'readonly' as const },
+        { name: 'bash', sideEffect: 'mutates-shell' as const },
+        { name: 'interrupt_agent', sideEffect: 'mutates-state' as const },
+      ];
+      // Direct helpers and unified spec must agree on default surface even with hidden tools & >32 visible tools.
+      const spec = buildSidecarRequestSpec({
+        availableTools: realWorkerTools,
+        defaultSystemPrompt: SIDECAR_SYSTEM_PROMPT,
+        defaultReportTool: REPORT_TOOL,
+        signalEnvelope: 'L1_SIGNAL: exact_repeat',
+        recentMessages: [{ role: 'user', content: 'read a.ts' }],
+      });
+      expect(isDefaultCodingToolSurface(realWorkerTools)).toBe(true);
+      expect(spec.systemPrompt).toBe(SIDECAR_SYSTEM_PROMPT);
+      expect(spec.reportTool).toEqual(REPORT_TOOL);
+      expect(spec.userMessage).not.toContain('available_tools=');
+      expect(spec.allowEmptySuggestedTool).toBe(false);
+      expect(spec.allowedSuggestedTools).toContain('read');
+      expect(spec.allowedSuggestedTools).toContain('script_exec');
+      expect(resolveSidecarCandidateTools(realWorkerTools)).toEqual(spec.allowedSuggestedTools);
     });
   });
 });
