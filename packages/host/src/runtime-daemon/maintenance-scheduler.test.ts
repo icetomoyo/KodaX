@@ -151,7 +151,10 @@ it('runs alwaysSweep (ephemeral blob sweep) on busy Hosts even when full mainten
   const retain = vi.fn().mockResolvedValue({ examined: 0, removed: 0, retained: 0, passComplete: true });
   vi.spyOn(homeRetention, 'createHomeRetention').mockReturnValue({ runOnce: retain });
   const preflight = vi.fn(async (): Promise<RuntimeDaemonPreflight> => ({
-    runtimeId: 'Host', clientCount: 1, activeRuns: ['run-busy'], queuedRuns: [], activeWorkflows: [],
+    runtimeId: 'Host', clientCount: 1, activeRuns: [{
+      runId: 'run-busy', sessionId: 'session-busy', phase: 'running',
+      startedAt: '2026-11-06T00:00:00Z', provider: 'mock-provider',
+    }], queuedRuns: [], activeWorkflows: [],
     activeAgentTurns: [], pendingPermissions: [], pendingUserInputs: [],
     blockers: ['active_runs'], canStop: false, pendingBackgroundWork: 1,
   }));

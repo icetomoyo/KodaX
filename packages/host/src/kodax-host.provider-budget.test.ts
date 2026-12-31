@@ -398,7 +398,7 @@ describe('kodax/2 rev 13 budget.maxProviderAttempts and activity.providerRetry (
     const directResult = await runKodaX({
       provider: providerName,
       model: 'mock-model',
-      agentMode: 'direct',
+      toolMode: 'direct',
       maxProviderAttempts: 1,
       context: {
         gitRoot: workspace,
