@@ -121,6 +121,7 @@ export function createHostShutdown({
     const attempt = (async (): Promise<void> => {
       await beginShutdown();
       await runService.retryShellCleanups();
+      await runService.drainTemporarySessionCleanups();
       await Promise.all([...compactionControls.values()].map(control => control.settled));
       beginCloseTranscriptSnapshots?.();
       await sessionOperations.close();

@@ -651,4 +651,6 @@ export interface RuntimeSessionService {
   archive(sessionId: string): Promise<void>;
   unarchive(sessionId: string): Promise<void>;
   delete(sessionId: string): Promise<void>;
+  /** Sweeps unobserved orphan `temporary: true` Sessions with no active Runs. */
+  sweepTemporary?(options?: { readonly minIdleMs?: number; readonly signal?: AbortSignal }): Promise<number>;
 }

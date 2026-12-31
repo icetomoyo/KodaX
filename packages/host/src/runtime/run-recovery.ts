@@ -24,7 +24,7 @@ export async function recoverPersistedRuns({
 }): Promise<void> {
   const recoveredSessionOrders = new Map<string, number>();
   const persistedStatuses = [
-    ...recentRunStatuses(persistence.loadRunStatuses()),
+    ...recentRunStatuses(await persistence.loadRunStatusesAsync()),
   ].sort((left, right) =>
     compareRunStatusRecency(left.status, right.status)
   );
@@ -119,6 +119,7 @@ export async function recoverPersistedRuns({
       recordFromPersistedStatus(recovered, false, persisted.owner, persisted.actor),
     );
   }
+  await persistence.flushRunStatusIndex();
 }
 
 export async function recoverPersistedShellCleanups(status: RuntimeRunStatus, persistence: RuntimePersistence): Promise<boolean> {

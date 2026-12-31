@@ -1,5 +1,7 @@
 import { createRuntimePersistence } from './persistence.js';
+import { runtimeSessionActiveRunOwner } from './run-state.js';
 import type { RuntimeRunStatus } from './types.js';
+import { setKodaXDiagnosticSink, type KodaXDiagnostic } from '@kodax-ai/agent';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -43,6 +45,7 @@ describe('run-status-index performance and consistency', () => {
         expect(indexDuring.pendingRunStatuses).toEqual([]);
 
         store.saveRunStatus(makeRun(runId, 'completed', { sessionOrder: i + 1 }));
+        await store.flushRunStatusIndex();
         const indexAfter = JSON.parse(
           await readFile(path.join(store.runtimeDir, 'run-status-index.json'), 'utf8'),
         ) as { requiresRescan: boolean; activeRunIds: string[]; recentRunIds: string[] };
@@ -56,7 +59,7 @@ describe('run-status-index performance and consistency', () => {
       const all = await store.loadRunStatusesAsync();
       expect(all).toHaveLength(15);
     } finally {
-      store.close();
+      await store.close();
       await rm(configHome, { recursive: true, force: true });
     }
   });
@@ -84,7 +87,7 @@ describe('run-status-index performance and consistency', () => {
       const active = await store.loadRunStatusesAsync({ activeOnly: true });
       expect(active.map((entry) => entry.status.runId).sort()).toEqual(['run-foreign', 'run-local']);
     } finally {
-      store.close();
+      await store.close();
       await rm(configHome, { recursive: true, force: true });
     }
   });
@@ -108,7 +111,7 @@ describe('run-status-index performance and consistency', () => {
       const active = await store.loadRunStatusesAsync({ activeOnly: true });
       expect(active.map((entry) => entry.status.runId).sort()).toEqual([...ids].sort());
     } finally {
-      store.close();
+      await store.close();
       await rm(configHome, { recursive: true, force: true });
     }
   });
@@ -153,7 +156,7 @@ describe('run-status-index performance and consistency', () => {
       store.saveRunStatus(makeRun('live-run', 'completed'));
       expect(await store.loadRunStatusesAsync({ activeOnly: true })).toEqual([]);
     } finally {
-      store.close();
+      await store.close();
       await rm(configHome, { recursive: true, force: true });
     }
   });
@@ -181,7 +184,7 @@ describe('run-status-index performance and consistency', () => {
       expect(authoritative.phase).toBe('completed');
       expect(conflictCommits).toBe(0);
     } finally {
-      store.close();
+      await store.close();
       await rm(configHome, { recursive: true, force: true });
     }
   });
@@ -203,7 +206,86 @@ describe('run-status-index performance and consistency', () => {
       }
       expect(await store.loadRunStatusesAsync({ activeOnly: true })).toEqual([]);
     } finally {
-      store.close();
+      await store.close();
+      await rm(configHome, { recursive: true, force: true });
+    }
+  });
+
+  it('never collides on run-status-index.json.lock when terminal writes, active-owner checks, and locked index reconciliation overlap', async () => {
+    const configHome = await mkdtemp(path.join(tmpdir(), 'kodax-run-index-no-collision-'));
+    const owner = { ownerId: 'owner-1', runtimeId: 'runtime-1', pid: process.pid, startedAt: new Date().toISOString() };
+    const store = createRuntimePersistence({ configHome }, owner);
+    const diagnostics: KodaXDiagnostic[] = [];
+    const restore = setKodaXDiagnosticSink((diagnostic) => diagnostics.push(diagnostic));
+    try {
+      const seedIds = Array.from({ length: 40 }, (_, idx) => `seed-${idx}`);
+      for (const [i, runId] of seedIds.entries()) {
+        await store.admitRunStatus(makeRun(runId, 'running', { sessionId: `s-${i}`, sessionOrder: i + 1 }));
+      }
+      // Remove index file so loadRunStatusesAsync enters the locked async rebuild path.
+      await rm(path.join(store.runtimeDir, 'run-status-index.json'), { force: true });
+
+      const rebuild1 = store.loadRunStatusesAsync({ activeOnly: true });
+      const rebuild2 = store.loadRunStatusesAsync();
+      const ownerChecks: Array<Promise<unknown>> = [];
+      for (const [i, runId] of seedIds.entries()) {
+        store.saveRunStatus(makeRun(runId, 'completed', { sessionId: `s-${i}`, sessionOrder: i + 1 }));
+        ownerChecks.push(runtimeSessionActiveRunOwner(`s-${i}`, new Map(), store));
+      }
+      await Promise.all([rebuild1, rebuild2, ...ownerChecks]);
+      await store.flushRunStatusIndex();
+
+      expect(await store.loadRunStatusesAsync({ activeOnly: true })).toEqual([]);
+      expect(await runtimeSessionActiveRunOwner('s-0', new Map(), store)).toBeUndefined();
+      expect(diagnostics.filter((d) =>
+        d.source === 'runtime.status.lock'
+        || (d.source === 'runtime.persistence' && d.message.includes('run-status index could not be updated')),
+      )).toEqual([]);
+    } finally {
+      restore();
+      await store.close();
+      await rm(configHome, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps requiresRescan false on direct saveRunStatus dir creation, retries failed flushes, and emits no post-close writes', async () => {
+    const configHome = await mkdtemp(path.join(tmpdir(), 'kodax-run-index-resilience-'));
+    const owner = { ownerId: 'owner-1', runtimeId: 'runtime-1', pid: process.pid, startedAt: new Date().toISOString() };
+    const store = createRuntimePersistence({ configHome }, owner);
+    const diagnostics: KodaXDiagnostic[] = [];
+    const restore = setKodaXDiagnosticSink((diagnostic) => diagnostics.push(diagnostic));
+    try {
+      expect(await store.loadRunStatusesAsync({ activeOnly: true })).toEqual([]);
+      store.saveRunStatus(makeRun('sync-created', 'running', { sessionOrder: 1 }));
+      await store.flushRunStatusIndex();
+      const index1 = JSON.parse(
+        await readFile(path.join(store.runtimeDir, 'run-status-index.json'), 'utf8'),
+      ) as { requiresRescan: boolean; activeRunIds: string[] };
+      expect(index1.requiresRescan).toBe(false);
+      expect(index1.activeRunIds).toEqual(['sync-created']);
+
+      const lockPath = path.join(store.runtimeDir, 'run-status-index.json.lock');
+      await writeFile(lockPath, JSON.stringify({ pid: process.pid, token: 'external-busy', createdAt: Date.now() }), 'utf8');
+      store.saveRunStatus(makeRun('sync-created', 'completed', { sessionOrder: 1 }));
+      await store.flushRunStatusIndex();
+      await rm(lockPath, { force: true });
+
+      await store.flushRunStatusIndex();
+      const index2 = JSON.parse(
+        await readFile(path.join(store.runtimeDir, 'run-status-index.json'), 'utf8'),
+      ) as { activeRunIds: string[] };
+      expect(index2.activeRunIds).toEqual([]);
+
+      const closing = store.close();
+      store.saveRunStatus(makeRun('late-after-close', 'completed', { sessionOrder: 2 }));
+      await closing;
+      const snapshotAfterClose = await readFile(path.join(store.runtimeDir, 'run-status-index.json'), 'utf8');
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const snapshotLater = await readFile(path.join(store.runtimeDir, 'run-status-index.json'), 'utf8');
+      expect(snapshotLater).toBe(snapshotAfterClose);
+    } finally {
+      restore();
+      await store.close();
       await rm(configHome, { recursive: true, force: true });
     }
   });

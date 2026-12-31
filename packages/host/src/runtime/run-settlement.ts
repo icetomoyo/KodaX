@@ -33,6 +33,101 @@ export function createRunSettlement(deps: Pick<RuntimeRunServiceDeps,
     resolveRunStart,
   } = owners.ownership;
   const { maybeScheduleNextStepSuggestion } = owners.suggestions;
+  const pendingTemporaryCleanups = new Set<Promise<void>>();
+  const pendingObservedTemporarySessions = new Set<string>();
+  const temporaryExecutorSettledWaiters = new Set<() => void>();
+
+  const notifyTemporaryExecutorSettled = (): void => {
+    for (const wake of [...temporaryExecutorSettledWaiters]) wake();
+  };
+
+  const hasUnwindingTemporaryRuns = (): boolean =>
+    [...deps.runs.values()].some((run) =>
+      run.ownedByRuntime
+      && run.independentActorRef === undefined
+      && run.admittedSessionContext?.runtimeInfo?.temporary === true
+      && !run.generationSuspended
+      && !owners.actors.executorPromiseSettled(run),
+    );
+
+  const scheduleObservedTemporaryDeletion = (sessionId: string): void => {
+    if (pendingObservedTemporarySessions.has(sessionId)) return;
+    pendingObservedTemporarySessions.add(sessionId);
+    void deps.sessionViews.unobserved(sessionId).then(() => {
+      if (!pendingObservedTemporarySessions.delete(sessionId)) return;
+      return runTemporarySessionDeletion(sessionId);
+    });
+  };
+
+  const runTemporarySessionDeletion = (
+    sessionId: string,
+    options?: { readonly ignoreObserved?: boolean },
+    attempt = 0,
+  ): Promise<void> => {
+    pendingObservedTemporarySessions.delete(sessionId);
+    const deletion = deps.deleteTemporarySession(sessionId, options)
+      .then((outcome) => {
+        if (outcome !== 'observed' || options?.ignoreObserved === true) return;
+        // A new observer attached while deletion was queued: re-arm for when it
+        // disconnects, or retry if it already disconnected before this turn.
+        if (deps.sessionViews.isObserved(sessionId)) {
+          scheduleObservedTemporaryDeletion(sessionId);
+        } else if (attempt < 3) {
+          return runTemporarySessionDeletion(sessionId, options, attempt + 1);
+        }
+      })
+      .catch((error: unknown) => emitKodaXDiagnostic({
+        source: "runtime.temporary-session",
+        level: "error",
+        message: `Temporary Session cleanup failed: ${sessionId}`,
+        detail: normalizeError(error),
+      }));
+    pendingTemporaryCleanups.add(deletion);
+    void deletion.finally(() => { pendingTemporaryCleanups.delete(deletion); });
+    return deletion;
+  };
+
+  const drainTemporarySessionCleanups = async (timeoutMs = 5_000): Promise<void> => {
+    const deadline = Date.now() + timeoutMs;
+    // Give cancelled active temporary Runs a short bounded grace window to
+    // unwind their executor and enqueue cleanup before sessionOperations closes.
+    const unwindDeadline = Math.min(deadline, Date.now() + 500);
+    while (hasUnwindingTemporaryRuns() && Date.now() < unwindDeadline) {
+      const remaining = Math.max(1, unwindDeadline - Date.now());
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let wake: () => void = () => undefined;
+      const settled = new Promise<void>((resolve) => {
+        wake = resolve;
+        temporaryExecutorSettledWaiters.add(resolve);
+        timer = setTimeout(resolve, remaining);
+      });
+      try {
+        await settled;
+      } finally {
+        temporaryExecutorSettledWaiters.delete(wake);
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    }
+    // Runtime is closing and client views will shut down immediately after;
+    // loop so any in-flight deletion that re-armed into pendingObservedTemporarySessions
+    // is also reclaimed with ignoreObserved before sessionOperations closes.
+    while ((pendingTemporaryCleanups.size > 0 || pendingObservedTemporarySessions.size > 0) && Date.now() < deadline) {
+      for (const sessionId of [...pendingObservedTemporarySessions]) {
+        void runTemporarySessionDeletion(sessionId, { ignoreObserved: true });
+      }
+      if (pendingTemporaryCleanups.size === 0) break;
+      const remaining = Math.max(1, deadline - Date.now());
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled([...pendingTemporaryCleanups]),
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, remaining); }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    }
+  };
 
   const maybeDrainProductQueue = (record: RuntimeRunRecord): void => {
     const redirected = record.stop?.reason === RUNTIME_REDIRECT_STOP_REASON;
@@ -92,25 +187,17 @@ export function createRunSettlement(deps: Pick<RuntimeRunServiceDeps,
     runSettlementCleanupStep(record, "active-run cleanup", () => {
       releaseActiveRun(record);
     });
+    resolveRunStart(record, result);
     if (temporary) {
-      // A client still watching the Session may still read its items, so it
-      // goes when the last one stops watching. Without one, the Run's result
-      // waits for the deletion and carries its failure.
-      const watched = deps.sessionViews.isObserved(record.sessionId);
-      const completion = deps.sessionViews.unobserved(record.sessionId)
-        .then(() => deps.deleteTemporarySession(record.sessionId))
-        .then(() => result);
-      // Keep a failed deletion visible even when the submitting client detached.
-      const observed = record.start === undefined || watched ? completion : record.result;
-      void observed.catch((error: unknown) => emitKodaXDiagnostic({
-        source: "runtime.temporary-session",
-        level: "error",
-        message: `Temporary Session cleanup failed: ${record.sessionId}`,
-        detail: normalizeError(error),
-      }));
-      resolveRunStart(record, watched ? result : completion);
-    } else {
-      resolveRunStart(record, result);
+      // Run settlement and temporary Session cleanup are decoupled: the Run
+      // always settles with its committed terminal result, while deletion runs
+      // asynchronously once unobserved and reports failures via diagnostics.
+      if (deps.sessionViews.isObserved(record.sessionId)) {
+        scheduleObservedTemporaryDeletion(record.sessionId);
+      } else {
+        void runTemporarySessionDeletion(record.sessionId);
+      }
+      notifyTemporaryExecutorSettled();
     }
     runSettlementCleanupStep(record, "terminal-record pruning", () => {
       pruneTerminalRuns(deps.runs);
@@ -297,5 +384,5 @@ export function createRunSettlement(deps: Pick<RuntimeRunServiceDeps,
       ...(record.stop !== undefined ? { stop: record.stop } : {}),
     });
   };
-  return { finishRunSettlementFailure, finishUnconfirmedRun, finishRun };
+  return { finishRunSettlementFailure, finishUnconfirmedRun, finishRun, drainTemporarySessionCleanups };
 }

@@ -5,7 +5,7 @@ import { isStoredSubmitInput, SessionInputQueue } from '../session-input-queue.j
 import { parseSessionSchedules, type SessionSchedule } from '../session-schedules.js';
 import { parseSessionWakeState, type SessionWakeState } from '../session-wake.js';
 import { SideChats } from '../side-chat.js';
-import { createRuntimeConflictError, normalizeError } from './errors.js';
+import { createRuntimeConflictError, normalizeError, RuntimeStatusLockTimeoutError } from './errors.js';
 import { renameRuntimeAtomicSync } from './atomic-writes.js';
 import { withRuntimeStatusFileLock, withRuntimeStatusFileLockAsync, writeRuntimeJsonAtomic, writeRuntimeJsonAtomicAsync } from './file-locks.js';
 import type { RuntimeGenerationRecovery, RuntimePersistence } from './internal-types.js';
@@ -332,25 +332,48 @@ export function createRuntimePersistence(
       const dir = runDir(status.runId);
       await prepareRunDirectoryAsync(status.runId, dir);
       const file = statusFile(status.runId);
+      const deadline = performance.now() + 2_000;
+      let committedStatus: RuntimeRunStatus | undefined;
       let publishAsync: (() => Promise<void>) | undefined;
-      const result = await withRuntimeStatusFileLockAsync(file, async () => {
-        const plan = prepareStatus(file, status, actor);
-        if (plan.value) {
-          // Register the owned run synchronously on the same turn that
-          // status.json becomes visible on disk, so concurrent runs.await()
-          // cannot observe the persisted running status before deps.runs has
-          // the in-memory record.
-          await writeRuntimeJsonAtomicAsync(file, plan.value, (temporary) => {
-            renameRuntimeAtomicSync(temporary, file);
-            onCommitted?.();
-            return true;
-          });
-          publishAsync = plan.publishAsync;
+      for (let delay = 5;; delay = Math.min(100, delay * 2)) {
+        const initialPlan = prepareStatus(file, status, actor);
+        if (!initialPlan.value) return initialPlan.status;
+        try {
+          // Write and flush the temporary status file outside the per-run lock,
+          // then hold the synchronous lock only for re-validation, atomic rename,
+          // and onCommitted. Per-run status.json therefore never holds a disk
+          // lock across an await.
+          await writeRuntimeJsonAtomicAsync(file, initialPlan.value, (temporary) =>
+            withRuntimeStatusFileLock(file, () => {
+              const plan = prepareStatus(file, status, actor);
+              if (!plan.value) {
+                committedStatus = plan.status;
+                return false;
+              }
+              if (isDeepStrictEqual(plan.value, initialPlan.value)) {
+                renameRuntimeAtomicSync(temporary, file);
+                onCommitted?.();
+                committedStatus = plan.status;
+                publishAsync = plan.publishAsync;
+                return true;
+              }
+              writeRuntimeJsonAtomic(file, plan.value);
+              onCommitted?.();
+              committedStatus = plan.status;
+              publishAsync = plan.publishAsync;
+              return false;
+            }),
+          );
+          break;
+        } catch (error: unknown) {
+          if (!(error instanceof RuntimeStatusLockTimeoutError) || performance.now() >= deadline) {
+            throw error;
+          }
+          await new Promise((resolve) => setTimeout(resolve, delay));
         }
-        return plan.status;
-      });
+      }
       await publishAsync?.();
-      return result;
+      return committedStatus ?? status;
     },
     saveGenerationRecovery(runId, recovery) {
       withRuntimeStatusFileLock(statusFile(runId), () => {
@@ -420,7 +443,8 @@ export function createRuntimePersistence(
     },
     requestRunStop(runId, reason, ownedUnknownOwnerId, source = "user") {
       const file = statusFile(runId);
-      return withRuntimeStatusFileLock(file, () => {
+      let finalizedStatus: RuntimeRunStatus | undefined;
+      const stopResult = withRuntimeStatusFileLock(file, () => {
         const existing = readPersistedRuntimeRunStatus(file);
         if (existing === undefined) {
           throw new Error(`Runtime run not found: ${runId}`);
@@ -525,7 +549,7 @@ export function createRuntimePersistence(
               ...(existing.shellCleanups !== undefined ? { shellCleanups: existing.shellCleanups } : {}),
           },
         });
-        finalizeRunStatusIndex(next);
+        finalizedStatus = next;
         return {
           accepted: true,
           effectDeliveryAllowed: exactLocalOwner,
@@ -533,6 +557,8 @@ export function createRuntimePersistence(
           revision,
         };
       });
+      if (finalizedStatus !== undefined) finalizeRunStatusIndex(finalizedStatus);
+      return stopResult;
     },
     loadSessionSettingsVersioned(sessionId) {
       const file = sessionSettingsFile(sessionId);

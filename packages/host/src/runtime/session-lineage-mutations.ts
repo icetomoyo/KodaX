@@ -130,7 +130,7 @@ export function createSessionLineageMutations(deps: Pick<RuntimeSessionServiceDe
     },
   ): Promise<T> =>
     mutateActiveSession(sessionId, async (data) => {
-      assertSessionMutationAllowed(sessionId, sessionMutationOwner);
+      await assertSessionMutationAllowed(sessionId, sessionMutationOwner);
       if (data.lineage === undefined) {
         throw sessionCommandError(
           "conflict",
@@ -192,69 +192,98 @@ export function createSessionLineageMutations(deps: Pick<RuntimeSessionServiceDe
     persistence.sideChats.remove(binding);
   };
 
-  const deleteSession = async (sessionId: string, temporaryOnly: boolean): Promise<void> => {
-    await sessionOperations.run(sessionId, async () => {
+  const ABORT_TEMPORARY_DELETE_OBSERVED = Symbol('abort-temporary-delete-observed');
+
+  const deleteSession = async (
+    sessionId: string,
+    temporaryOnly: boolean,
+    options?: { readonly ignoreObserved?: boolean },
+  ): Promise<'deleted' | 'observed' | 'skipped'> => {
+    const ignoreObserved = options?.ignoreObserved === true;
+    const isBlockedByObserver = (): boolean =>
+      temporaryOnly && !ignoreObserved && sessionViews.isObserved(sessionId);
+    return sessionOperations.run(sessionId, async () => {
       if (!temporaryOnly) ensureOpen();
+      if (isBlockedByObserver()) return 'observed';
       const session = await admission.loadRequired(sessionId);
-      if (temporaryOnly && session.runtimeInfo?.temporary !== true) return;
-      assertSessionMutationAllowed(sessionId, sessionMutationOwner);
+      if (temporaryOnly && session.runtimeInfo?.temporary !== true) return 'skipped';
+      if (isBlockedByObserver()) return 'observed';
+      await assertSessionMutationAllowed(sessionId, sessionMutationOwner);
+      if (isBlockedByObserver()) return 'observed';
       const children = await readSideChildrenForDelete(sessionId);
-      for (const child of children) assertSessionMutationAllowed(child.id, sessionMutationOwner);
+      for (const child of children) await assertSessionMutationAllowed(child.id, sessionMutationOwner);
       for (const child of children) {
         if (child.preparing) await manager.storage.delete(child.id);
         else await sideRequester.exit(() => deleteSession(child.id, false));
         persistence.sideChats.remove(child);
       }
       await sessionViews.flush(sessionId);
-      await withActorSessionFileMutation(sessionId, "delete", async (ownerId) => {
-        if (!ownerId) {
-          throw new Error(`Actor owner is unavailable for Session deletion: ${sessionId}`);
-        }
-        const running = (await manager.listRunningSessions()).find(
-          (instance) => instance.sessionId === sessionId,
-        );
-        if (running) {
-          assertDeleteSucceeded(sessionId, {
-            error: {
-              code: "session_running",
-              runningProcess: {
-                pid: running.pid,
-                startedAt: running.startedAt,
-              },
-            },
-          });
-        }
-        await integrations.releaseSession(sessionId);
-        bus.retireSessionEvents(sessionId);
-        try {
-          await manager.storage.deleteOwned(sessionId, ownerId);
-        } catch (error: unknown) {
-          if (
-            isRecord(error)
-            && (
-              error.code === "actor_owner_conflict"
-              || error.code === "actor_owner_unknown"
-            )
-          ) {
-            throw error;
+      if (isBlockedByObserver()) return 'observed';
+      try {
+        await withActorSessionFileMutation(sessionId, "delete", async (ownerId) => {
+          // Throw a sentinel rather than returning early so actorRegistry keeps
+          // the live Actor owner intact instead of disposing it without deletion.
+          if (isBlockedByObserver()) throw ABORT_TEMPORARY_DELETE_OBSERVED;
+          if (!ownerId) {
+            throw new Error(`Actor owner is unavailable for Session deletion: ${sessionId}`);
           }
-          emitKodaXDiagnostic({
-            source: "runtime.sessions",
-            level: "error",
-            message: "Owned Session deletion failed.",
-            detail: { sessionId, error },
+          const running = (await manager.listRunningSessions()).find(
+            (instance) => instance.sessionId === sessionId,
+          );
+          if (isBlockedByObserver()) throw ABORT_TEMPORARY_DELETE_OBSERVED;
+          if (running) {
+            assertDeleteSucceeded(sessionId, {
+              error: {
+                code: "session_running",
+                runningProcess: {
+                  pid: running.pid,
+                  startedAt: running.startedAt,
+                },
+              },
+            });
+          }
+          if (isBlockedByObserver()) throw ABORT_TEMPORARY_DELETE_OBSERVED;
+          await integrations.releaseSession(sessionId);
+          await sessionViews.withDeletionFence(sessionId, async () => {
+            bus.retireSessionEvents(sessionId);
+            try {
+              await manager.storage.deleteOwned(sessionId, ownerId);
+            } catch (error: unknown) {
+              if (
+                isRecord(error)
+                && (
+                  error.code === "actor_owner_conflict"
+                  || error.code === "actor_owner_unknown"
+                )
+              ) {
+                throw error;
+              }
+              emitKodaXDiagnostic({
+                source: "runtime.sessions",
+                level: "error",
+                message: "Owned Session deletion failed.",
+                detail: { sessionId, error },
+              });
+              assertDeleteSucceeded(sessionId, {
+                error: { code: "delete_failed" },
+              });
+            }
+            // Clear cached Session view before releasing the deletion fence so
+            // any observe() queued behind the fence hits disk and gets not_found.
+            sessionViews.release(sessionId);
           });
-          assertDeleteSucceeded(sessionId, {
-            error: { code: "delete_failed" },
-          });
-        }
-      });
+        });
+      } catch (error: unknown) {
+        if (error === ABORT_TEMPORARY_DELETE_OBSERVED) return 'observed';
+        throw error;
+      }
       invalidateMaterializedSessionCapture(sessionId);
       settingsOwner.release(sessionId);
       sessionMcpStore.remove(sessionId);
       onSessionDeleted(sessionId);
       // After onSessionDeleted: releasing the input queue rewrites an empty pending file.
       removeDeletedSessionRuntimeState(sessionId);
+      return 'deleted';
     });
   };
   return {

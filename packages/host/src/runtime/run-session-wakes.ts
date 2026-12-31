@@ -42,13 +42,22 @@ export function createRunSessionWakes(deps: Pick<RuntimeRunServiceDeps,
   const { activeRunBySession, productQueue, sessionSchedules, wakeInbox } = owners.inputState;
   const { startRun } = owners.admission;
 
-  /** The newest Run a requester started in a Session, the evidence of how their turns there run. */
-  /** The Session's newest Run for this requester, or for anyone when requester is 'any'. */
-  const lastSessionRunStatus = (sessionId: string, requester: RuntimeRequester | undefined | 'any'): RuntimeRunStatus | undefined => {
+  const newestInMemorySessionRunStatus = (
+    sessionId: string,
+    requester: RuntimeRequester | undefined | 'any',
+  ): RuntimeRunStatus | undefined => {
     const matches = (origin: RuntimeRequester | undefined) => requester === 'any' || sameRequester(origin, requester);
     const newest = [...deps.runs.values()].filter(run => run.sessionId === sessionId && matches(run.origin))
       .sort((a, b) => b.sessionOrder - a.sessionOrder)[0];
-    return newest ? (deps.persistence.loadRunStatus(newest.runId)?.status ?? statusFromRecord(newest)) : deps.persistence.loadRunStatuses()
+    return newest ? (deps.persistence.loadRunStatus(newest.runId)?.status ?? statusFromRecord(newest)) : undefined;
+  };
+
+  /** The Session's newest Run for this requester, or for anyone when requester is 'any'. */
+  const lastSessionRunStatus = async (sessionId: string, requester: RuntimeRequester | undefined | 'any'): Promise<RuntimeRunStatus | undefined> => {
+    const inMemory = newestInMemorySessionRunStatus(sessionId, requester);
+    if (inMemory !== undefined) return inMemory;
+    const matches = (origin: RuntimeRequester | undefined) => requester === 'any' || sameRequester(origin, requester);
+    return (await deps.persistence.loadRunStatusesAsync())
       .map(run => run.status).filter(run => run.sessionId === sessionId && matches(run.origin))
       .sort((a, b) => (b.sessionOrder ?? 0) - (a.sessionOrder ?? 0))[0];
   };
@@ -61,7 +70,7 @@ export function createRunSessionWakes(deps: Pick<RuntimeRunServiceDeps,
   const resolveWakeExecution = async (sessionId: string, requester: RuntimeRequester | undefined): Promise<ProductExecutionContext | undefined> => {
     const leased = await owners.inputState.wakeExecution?.(sessionId, requester);
     if (leased !== undefined) return leased;
-    const last = lastSessionRunStatus(sessionId, requester);
+    const last = await lastSessionRunStatus(sessionId, requester);
     if (last?.sideWakeWithHostDefaults === true) return undefined;
     throw Object.assign(new Error(last === undefined ? 'the first input in this Session'
       : 'the next input from the client that lends this Session its key'), { code: 'execution_binding_unavailable' });
@@ -109,32 +118,70 @@ export function createRunSessionWakes(deps: Pick<RuntimeRunServiceDeps,
    * now and a restart does not publish it again. The turn it starts acts for
    * whoever ran the Session last.
    */
+  const pendingRootMailMove = new Map<string, Promise<void>>();
+
   const moveRootMailToWakes = (sessionId: string): void => {
     if (deps.isClosed() || activeRunBySession.has(sessionId) || !deps.actorRegistry.ownsAdmittedSession(sessionId)) return;
-    const mail = getMessageQueue().dequeue({ agentId: actorQueueId(sessionId, '/root'), maxPriority: 'background',
-      predicate: message => message.mode === 'task-notification' || message.mode === 'agent-message' });
-    if (mail.length === 0) return;
-    const requester = lastRequester(sessionId);
-    const completed: string[] = [];
-    for (const message of mail) {
-      const turnId = message.taskResult?.source === 'child_task' ? message.taskResult.taskId : undefined;
-      if (turnId !== undefined) completed.push(turnId);
-      if (isClientWorkflowEnd(message.taskResult)) continue;
-      // Queue ids restart with the process, so a message is named by when it came and what it says.
-      const id = turnId === undefined
-        ? `agent-message:${message.enqueuedAt}:${createHash('sha256').update(message.content).digest('hex').slice(0, 16)}`
-        : `agent:${turnId}`;
-      wakeInbox.add(sessionId, { id, source: 'agent', text: message.content, createdAt: message.enqueuedAt,
-        ...(message.taskResult === undefined ? {} : { taskResult: message.taskResult }),
-        ...(requester === undefined ? {} : { requester }) });
+    const filter = {
+      agentId: actorQueueId(sessionId, '/root'),
+      maxPriority: 'background' as const,
+      predicate: (message: { readonly mode?: string }) =>
+        message.mode === 'task-notification' || message.mode === 'agent-message',
+    };
+    if (!getMessageQueue().has(filter)) return;
+    const drainAndEnqueue = (requester: RuntimeRequester | undefined, allowWhileRunStarting: boolean): void => {
+      if (deps.isClosed() || (!allowWhileRunStarting && activeRunBySession.has(sessionId)) || !deps.actorRegistry.ownsAdmittedSession(sessionId)) return;
+      const mail = getMessageQueue().dequeue(filter);
+      if (mail.length === 0) return;
+      const completed: string[] = [];
+      for (const message of mail) {
+        const turnId = message.taskResult?.source === 'child_task' ? message.taskResult.taskId : undefined;
+        if (turnId !== undefined) completed.push(turnId);
+        if (isClientWorkflowEnd(message.taskResult)) continue;
+        // Queue ids restart with the process, so a message is named by when it came and what it says.
+        const id = turnId === undefined
+          ? `agent-message:${message.enqueuedAt}:${createHash('sha256').update(message.content).digest('hex').slice(0, 16)}`
+          : `agent:${turnId}`;
+        wakeInbox.add(sessionId, { id, source: 'agent', text: message.content, createdAt: message.enqueuedAt,
+          ...(message.taskResult === undefined ? {} : { taskResult: message.taskResult }),
+          ...(requester === undefined ? {} : { requester }) });
+      }
+      if (completed.length > 0) {
+        void deps.actorRegistry.root(sessionId).then(root => root.acknowledgeCompletions(completed)).catch((error: unknown) =>
+          emitKodaXDiagnostic({ source: 'runtime.session-wake', level: 'warn',
+            message: `Child results moved to the wake inbox of ${sessionId} but were not acknowledged; a restart publishes them again and the inbox drops the repeats.`,
+            detail: normalizeError(error) }));
+      }
+      wakeSessionSoon(sessionId);
+    };
+    const inMemory = newestInMemorySessionRunStatus(sessionId, 'any');
+    if (inMemory !== undefined) {
+      drainAndEnqueue(requesterFromOrigin(inMemory.origin), false);
+      return;
     }
-    if (completed.length > 0) {
-      void deps.actorRegistry.root(sessionId).then(root => root.acknowledgeCompletions(completed)).catch((error: unknown) =>
-        emitKodaXDiagnostic({ source: 'runtime.session-wake', level: 'warn',
-          message: `Child results moved to the wake inbox of ${sessionId} but were not acknowledged; a restart publishes them again and the inbox drops the repeats.`,
-          detail: normalizeError(error) }));
+    const cachedPersisted = deps.persistence.peekCachedRunStatuses?.();
+    if (cachedPersisted !== undefined) {
+      const cachedNewest = cachedPersisted
+        .map(run => run.status)
+        .filter(run => run.sessionId === sessionId)
+        .sort((a, b) => (b.sessionOrder ?? 0) - (a.sessionOrder ?? 0))[0];
+      drainAndEnqueue(requesterFromOrigin(cachedNewest?.origin), false);
+      return;
     }
-    wakeSessionSoon(sessionId);
+    // Keep messages in the queue until requester lookup succeeds; a lookup error
+    // or concurrent shutdown must neither drop mail nor mutate state post-close.
+    // Track the in-flight move so joinSessionWakes awaits it if a Run starts concurrently.
+    let move: Promise<void> | undefined;
+    move = lastRequester(sessionId)
+      .then((requester) => drainAndEnqueue(requester, true))
+      .catch((error: unknown) => emitKodaXDiagnostic({
+        source: 'runtime.session-wake', level: 'error',
+        message: `Could not resolve requester for Session wakes: ${sessionId}`, detail: normalizeError(error),
+      }))
+      .finally(() => {
+        if (pendingRootMailMove.get(sessionId) === move) pendingRootMailMove.delete(sessionId);
+      });
+    pendingRootMailMove.set(sessionId, move);
   };
 
   /**
@@ -147,14 +194,15 @@ export function createRunSessionWakes(deps: Pick<RuntimeRunServiceDeps,
     return runId !== undefined && (deps.runs.has(runId) || deps.persistence.loadRunStatus(runId) !== undefined);
   };
 
-  /** Who ran the Session last; a turn a wake starts acts for them. */
-  const lastRequester = (sessionId: string): RuntimeRequester | undefined => {
-    const origin = lastSessionRunStatus(sessionId, 'any')?.origin;
-    return origin === undefined ? undefined : {
+  const requesterFromOrigin = (origin: RuntimeRequester | undefined): RuntimeRequester | undefined =>
+    origin === undefined ? undefined : {
       ...(origin.principalId === undefined ? {} : { principalId: origin.principalId }),
       ...(origin.subject === undefined ? {} : { subject: origin.subject }),
     };
-  };
+
+  /** Who ran the Session last; a turn a wake starts acts for them. */
+  const lastRequester = async (sessionId: string): Promise<RuntimeRequester | undefined> =>
+    requesterFromOrigin((await lastSessionRunStatus(sessionId, 'any'))?.origin);
 
   /**
    * The background shell commands of each Session. A command outlives the Run
@@ -167,9 +215,24 @@ export function createRunSessionWakes(deps: Pick<RuntimeRunServiceDeps,
     if (existing !== undefined) return existing;
     const wake = (id: string, source: 'background_shell' | 'monitor', text: string): void => {
       if (deps.isClosed()) return;
-      const requester = lastRequester(sessionId);
-      wakeInbox.add(sessionId, { id, source, text, createdAt: Date.now(), ...(requester === undefined ? {} : { requester }) });
-      wakeSessionSoon(sessionId);
+      const deliver = (requester: RuntimeRequester | undefined): void => {
+        if (deps.isClosed()) return;
+        wakeInbox.add(sessionId, { id, source, text, createdAt: Date.now(), ...(requester === undefined ? {} : { requester }) });
+        wakeSessionSoon(sessionId);
+      };
+      const inMemory = newestInMemorySessionRunStatus(sessionId, 'any');
+      if (inMemory !== undefined) {
+        deliver(requesterFromOrigin(inMemory.origin));
+        return;
+      }
+      void lastRequester(sessionId).then(deliver, (error: unknown) => {
+        emitKodaXDiagnostic({
+          source: 'runtime.session-wake', level: 'warn',
+          message: `Could not resolve requester for background shell wake; delivering without requester: ${sessionId}`,
+          detail: normalizeError(error),
+        });
+        deliver(undefined);
+      });
     };
     let monitorBatches = 0;
     const shells = new SessionBackgroundShells({
@@ -237,10 +300,12 @@ export function createRunSessionWakes(deps: Pick<RuntimeRunServiceDeps,
   });
 
   /** A running turn takes the wakes of its requester at its next step. */
-  const joinSessionWakes = (record: RuntimeRunRecord, persist: (messages: readonly KodaXMessage[]) => Promise<void>): Promise<boolean> => {
+  const joinSessionWakes = async (record: RuntimeRunRecord, persist: (messages: readonly KodaXMessage[]) => Promise<void>): Promise<boolean> => {
+    const pendingMove = pendingRootMailMove.get(record.sessionId);
+    if (pendingMove !== undefined) await pendingMove;
     const mine = () => record.independentActorRef === undefined
       ? wakeInbox.ready(record.sessionId, true).filter(wake => sameRequester(wake.requester, record.origin)) : [];
-    if (mine().length === 0) return Promise.resolve(false);
+    if (mine().length === 0) return false;
     return deps.sessionOperations.run(record.sessionId, async () => {
       if (activeRunBySession.get(record.sessionId) !== record.runId || record.stop || record.abortController?.signal.aborted) return false;
       const wakes = mine();

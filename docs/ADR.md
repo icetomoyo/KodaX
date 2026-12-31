@@ -11437,3 +11437,24 @@ See the [design record](designs/capability-gated-agent-prompt-and-ephemeral-cont
 - **Static tool-level `stopGroupOnError: true` halting on every `isError: true`.** Breaks legitimate in-cell conditional recovery (`if (r.isError) { await fallback(); }`). Distinguishing `outcomeUnknown` and explicit `haltSerialScope: true` from ordinary recoverable errors prevents cascading state corruption without disabling branching.
 
 See [CLIENT_CONTRACT.md](CLIENT_CONTRACT.md) and [v0.8.0 test guide](test-guides/v0.8.0_TEST_GUIDE.md#script_exec-host-tool-typing-serialscope-and-warm-worker-rev-11).
+
+## ADR-114: Single-Track Async Runtime Status Index Locking & Decoupled Temporary Session Cleanup
+
+**Status**: Accepted (2026-12-31), `v0.8.0`.
+
+**Context**:
+- `run-status-index.json` mixed in-process `withRuntimeStatusFileLockAsync` (`loadRunStatusesAsync`, `prepareRunDirectoryAsync`, `updateRunStatusIndexAsync`, holding the disk `.lock` across `await` I/O) with synchronous fail-closed `withRuntimeStatusFileLock` (`finalizeRunStatusIndex`, `updateRunStatusIndex`, `loadRunStatuses`, `close`). Whenever a Run settled during an active async index read/reconcile, the synchronous terminal index update threw `RuntimeStatusLockTimeoutError`, leaving the Run in `activeRunIds`; the ensuing `HostDocument` refresh re-entered locked async reconciliation and collided head-on with `deleteTemporarySession` -> `runtimeSessionActiveRunOwner` -> synchronous `loadRunStatuses()`. Per-run `status.json` also had a smaller sync/async window in `admitRunStatus`.
+- Simultaneously, `finishRun` coupled unobserved `temporary: true` Session deletion (`deleteTemporarySession(sessionId).then(() => result)`) into the `run.wait` settlement Promise. A transient cleanup error rejected `run.wait` with a scrubbed `HostProtocolError(internal)` even after the Run's terminal outcome had already been durably committed, diverging from the `watched === true` and late-cleanup paths.
+
+**Decision**:
+- **Strict per-file lock discipline (no same-process sync/async mixing)**:
+  - `file-locks.ts` tracks active in-process async locks (`activeAsyncLocks`) and fails closed with a `runtime.status.lock` error diagnostic if a synchronous lock ever targets a file currently held asynchronously.
+  - `run-status-index.json` is strictly async-only: synchronous `loadRunStatuses()` is removed (all runtime callers — `runtimeSessionActiveRunOwner`, `run-admission`, `run-session-wakes`, `run-recovery`, `run-shutdown` — use `loadRunStatusesAsync`, with `runtimeSessionActiveRunOwner` using `{ activeOnly: true }`), `persistence.close()` is async, and synchronous `saveRunStatus` / `requestRunStop` schedule coalesced updates onto a single async flush queue (released outside the per-run lock) that `loadRunStatusesAsync()` and `close()` drain before reading.
+  - Per-run `runs/<runId>/status.json` never holds a disk lock across `await`: `admitRunStatus` writes and flushes its temp file outside the lock, then takes only a brief synchronous commit lock for re-validation, atomic rename, and synchronous `onCommitted()`.
+- **Decoupled `temporary: true` cleanup with maintenance sweep closure**:
+  - `finishRun` always resolves `run.wait` / `runs.await()` immediately with the committed terminal `RuntimeRunResult`, regardless of whether the Session is observed.
+  - Temporary Session deletion runs asynchronously once unobserved (starting immediately when unobserved), logs `runtime.temporary-session` error diagnostics on failure without `unhandledRejection`, is drained with a bounded timeout on `runtime.close()`, and any leftover orphan `temporary: true` Sessions (settled with a terminal Run, or never-run past an idle grace period, unobserved and with no active Runs) are reclaimed during idle Host maintenance (`sessions.sweepTemporary` wired into `startRuntimeDaemonHostMaintenance`).
+
+**Rejected alternatives**:
+- **Keeping `deleteTemporarySession` coupled to `run.wait` (or awaiting it before resolving `run.wait`)**: Conflates Run execution outcome with garbage-collection I/O, splits observed vs. unobserved semantics, delays `run.wait` on slow storage, and leaves clients unable to act on a scrubbed `internal` error.
+- **Reintroducing blocking `Atomics.wait` spin-loops in synchronous `acquireRuntimeStatusLock`**: Deadlocks same-process async lock holders on the single JS thread and stalls the Host event loop.

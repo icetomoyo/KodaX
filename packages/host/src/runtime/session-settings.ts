@@ -601,16 +601,16 @@ export async function assertModePatchAllowed(
   patch: RuntimeSessionSettingsPatch,
   readCurrent: () => Promise<RuntimeSessionSettings>,
   locked: boolean,
-  requireIdle: () => void,
+  requireIdle: () => void | Promise<void>,
 ): Promise<void> {
   if (patch.workMode !== undefined || patch.toolMode !== undefined) {
     const current = await readCurrent();
     if (patch.workMode !== undefined && (current.workMode ?? 'coding') !== (patch.workMode ?? 'coding')) {
-      requireIdle();
+      await requireIdle();
       assertWorkModeUnchanged(locked, current.workMode ?? 'coding', patch.workMode ?? 'coding');
     }
     if (patch.toolMode !== undefined && (current.toolMode ?? 'script') !== (patch.toolMode ?? 'script')) {
-      requireIdle();
+      await requireIdle();
     }
   }
   if (patch.toolMode !== undefined && (patch.toolMode ?? 'script') !== 'direct') {
@@ -618,13 +618,13 @@ export async function assertModePatchAllowed(
   }
 }
 
-export function assertSessionMutationAllowed(
+export async function assertSessionMutationAllowed(
   sessionId: string,
   activeRunOwner: (
     candidateSessionId: string,
-  ) => "local" | "foreign" | undefined,
-): void {
-  const owner = activeRunOwner(sessionId);
+  ) => Promise<"local" | "foreign" | undefined> | "local" | "foreign" | undefined,
+): Promise<void> {
+  const owner = await activeRunOwner(sessionId);
   if (owner === undefined) return;
   const error = new Error(
     `Session has an active run and cannot be mutated: ${sessionId}`,

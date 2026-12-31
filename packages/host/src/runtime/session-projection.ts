@@ -15,9 +15,9 @@ export function createSessionProjection(deps: Pick<RuntimeSessionServiceDeps,
   // FEATURE_298 T31 — in-flight manual compactions register occupancy so
   // same-Session writers reject with the standard busy conflict instead of
   // interleaving with the ungated compaction model call.
-  const sessionMutationOwner = (
+  const sessionMutationOwner = async (
     sessionId: string,
-  ): "local" | "foreign" | undefined =>
+  ): Promise<"local" | "foreign" | undefined> =>
     activeCompactions.has(sessionId) ? "local" : activeRunOwner(sessionId);
   // Runs after the Session file is gone: a failure only leaves the leftovers
   // every delete left before, so it is reported instead of failing the delete.

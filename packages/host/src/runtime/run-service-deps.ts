@@ -27,7 +27,10 @@ import type { SessionManager } from '../headless.js';
 
 export interface RuntimeRunServiceDeps {
   readonly executionFacts: ExecutionFactsStore;
-  readonly deleteTemporarySession: (sessionId: string) => Promise<void>;
+  readonly deleteTemporarySession: (
+    sessionId: string,
+    options?: { readonly ignoreObserved?: boolean },
+  ) => Promise<'deleted' | 'observed' | 'skipped'>;
   readonly onFirstUserInputAccepted?: (sessionId: string, text: string) => void;
   /** FEATURE_298 T37 — trusted Skill preparation for queued inputs. */
   readonly invocations: RuntimeInvocationService;

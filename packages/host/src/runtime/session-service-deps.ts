@@ -32,7 +32,7 @@ export interface RuntimeSessionServiceDeps {
   readonly ensureOpen: () => void;
   readonly activeRunOwner: (
     sessionId: string,
-  ) => "local" | "foreign" | undefined;
+  ) => Promise<"local" | "foreign" | undefined>;
   readonly settingsOwner: RuntimeSessionSettingsOwner;
   readonly listRuns: (sessionId: string) => Promise<readonly RuntimeRunStatus[]>;
   readonly inspectRuns: (sessionId: string) => Promise<readonly RuntimeRunStatus[]>;
@@ -91,6 +91,9 @@ export type PreparedConversationPage = NonNullable<Awaited<
 export type SessionCreationRequest = NonNullable<KodaXSessionRuntimeInfo["creationRequest"]>;
 
 export type RuntimeSessionOperations = RuntimeSessionService & {
-  deleteTemporary(sessionId: string): Promise<void>;
+  deleteTemporary(
+    sessionId: string,
+    options?: { readonly ignoreObserved?: boolean },
+  ): Promise<'deleted' | 'observed' | 'skipped'>;
   scheduleAutoTitle(sessionId: string, userText: string): void;
 };

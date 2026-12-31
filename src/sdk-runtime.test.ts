@@ -96,6 +96,7 @@ const mutableNodeFs = createRequire(import.meta.url)("node:fs") as {
   appendFileSync: typeof nodeFs.appendFileSync;
   linkSync: typeof nodeFs.linkSync;
   openSync: typeof nodeFs.openSync;
+  promises: typeof nodeFs.promises;
   readFileSync: typeof nodeFs.readFileSync;
   readSync: typeof nodeFs.readSync;
   closeSync: typeof nodeFs.closeSync;
@@ -1315,10 +1316,10 @@ describe("createKodaXRuntime", () => {
       )) as { readonly requiresRescan?: unknown };
       expect(cleanIndex.requiresRescan).toBe(false);
 
-      const statSync = mutableNodeFs.statSync;
+      const statAsync = mutableNodeFs.promises.stat;
       let lockedIndexIdentityChecks = 0;
       let unlockedIndexIdentityChecks = 0;
-      mutableNodeFs.statSync = ((file, options) => {
+      mutableNodeFs.promises.stat = (async (file, options) => {
         if (String(file) === runStatusIndexFile) {
           if (nodeFs.existsSync(`${runStatusIndexFile}.lock`)) {
             lockedIndexIdentityChecks += 1;
@@ -1326,8 +1327,8 @@ describe("createKodaXRuntime", () => {
             unlockedIndexIdentityChecks += 1;
           }
         }
-        return statSync(file, options);
-      }) as typeof nodeFs.statSync;
+        return statAsync(file, options);
+      }) as typeof nodeFs.promises.stat;
       syncBuiltinESMExports();
       try {
         finishRun?.({
@@ -1337,8 +1338,9 @@ describe("createKodaXRuntime", () => {
           sessionId: session.id,
         });
         await handle.result;
+        await expect.poll(() => lockedIndexIdentityChecks, { timeout: 2_000 }).toBeGreaterThan(0);
       } finally {
-        mutableNodeFs.statSync = statSync;
+        mutableNodeFs.promises.stat = statAsync;
         syncBuiltinESMExports();
       }
       expect(lockedIndexIdentityChecks).toBeGreaterThan(0);
@@ -1381,18 +1383,18 @@ describe("createKodaXRuntime", () => {
     await Promise.all(Array.from({ length: 1_001 }, (_, index) =>
       fs.mkdir(path.join(runsDir, `pending-${index}`), { recursive: true })));
 
-    const readdirSync = mutableNodeFs.readdirSync;
+    const readdirAsync = mutableNodeFs.promises.readdir;
     let runsDirectoryReads = 0;
-    mutableNodeFs.readdirSync = ((directory, options) => {
+    mutableNodeFs.promises.readdir = (async (directory, options) => {
       if (String(directory) === runsDir) runsDirectoryReads += 1;
-      return Reflect.apply(readdirSync, mutableNodeFs, [directory, options]);
-    }) as typeof nodeFs.readdirSync;
+      return Reflect.apply(readdirAsync, mutableNodeFs.promises, [directory, options]);
+    }) as typeof nodeFs.promises.readdir;
     syncBuiltinESMExports();
     let runtime: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
     try {
       runtime = await createKodaXRuntime({ homeDir: tempRoot });
     } finally {
-      mutableNodeFs.readdirSync = readdirSync;
+      mutableNodeFs.promises.readdir = readdirAsync;
       syncBuiltinESMExports();
       await runtime?.close();
     }
@@ -13930,7 +13932,7 @@ describe("createKodaXRuntime", () => {
         state: "confirmed",
         outcome: "cancelled",
       });
-      expect(indexLockFailures).toBeGreaterThan(0);
+      await expect.poll(() => indexLockFailures, { timeout: 2_000 }).toBeGreaterThan(0);
       await expect(runtime.runs.get(queued.runId)).resolves.toMatchObject({
         runId: queued.runId,
         phase: "cancelled",

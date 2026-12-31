@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setKodaXDiagnosticSink, type KodaXDiagnostic } from '@kodax-ai/agent';
 import {
   KodaXBaseProvider,
   clearRuntimeModelProviders,
@@ -261,7 +262,7 @@ it('deletes a temporary Session after its task settles even when the client disc
     client.close();
     release();
     expect((await runtime.runs.await(input.runId!)).phase).toBe('completed');
-    expect(await storage.load(session.id)).toBeNull();
+    await expect.poll(() => storage.load(session.id), { timeout: 3_000 }).toBeNull();
     expect(await runtime.sessions.list()).not.toContainEqual(expect.objectContaining({ id: session.id }));
     const later = await connect();
     try {
@@ -272,14 +273,170 @@ it('deletes a temporary Session after its task settles even when the client disc
   }
 });
 
-it('reports temporary Session cleanup failure instead of claiming successful deletion', async () => {
-  const session = await runtime.sessions.create({ title: '', projectPath: homeDir, temporary: true });
+function requireRunId(runId: string | undefined): string {
+  expect(runId).toEqual(expect.any(String));
+  return runId ?? '';
+}
+
+function sweepTemporarySessions(options?: { readonly minIdleMs?: number }): Promise<number> {
+  if (!runtime.sessions.sweepTemporary) throw new Error('Expected runtime.sessions.sweepTemporary to be defined');
+  return runtime.sessions.sweepTemporary(options);
+}
+
+it('resolves the committed Run outcome when temporary Session cleanup fails, logs a diagnostic, and sweeps the orphan later', async () => {
+  const diagnostics: KodaXDiagnostic[] = [];
+  const restoreDiagnostics = setKodaXDiagnosticSink((diagnostic) => diagnostics.push(diagnostic));
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const session = await runtime.sessions.create({ title: '', projectPath: homeDir, temporary: true });
+    const freshUnused = await runtime.sessions.create({ title: 'fresh', projectPath: homeDir, temporary: true });
+    await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+    const deleteSpy = vi.spyOn(FileSessionStorage.prototype, 'deleteOwned').mockRejectedValue(new Error('Injected delete failure'));
+    const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'cleanup-failure', text: 'Finish then clean up.' });
+    const settled = await runtime.runs.await(requireRunId(accepted.runId));
+    expect(settled.phase).toBe('completed');
+    await expect.poll(() => diagnostics.find((diagnostic) => diagnostic.source === 'runtime.temporary-session'), {
+      timeout: 3_000,
+    }).toMatchObject({
+      level: 'error',
+      message: `Temporary Session cleanup failed: ${session.id}`,
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(unhandled).toEqual([]);
+    expect((await storage.load(session.id))?.runtimeInfo?.temporary).toBe(true);
+    expect(requests).toBe(1);
+
+    deleteSpy.mockRestore();
+    expect(await sweepTemporarySessions()).toBe(1);
+    expect(await storage.load(session.id)).toBeNull();
+    expect((await storage.load(freshUnused.id))?.runtimeInfo?.temporary).toBe(true);
+
+    expect(await sweepTemporarySessions({ minIdleMs: 0 })).toBe(1);
+    expect(await storage.load(freshUnused.id)).toBeNull();
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    restoreDiagnostics();
+  }
+});
+
+it('sweeps orphan temporary Sessions beyond the 10-session list limit and protects caller-owned actor temporary Sessions', async () => {
+  const orphan = await runtime.sessions.create({ title: 'old-orphan', projectPath: homeDir, temporary: true });
+  const actorOwned = await runtime.sessions.create({ title: 'actor-owned', projectPath: homeDir, temporary: true });
+  // Create 12 newer regular sessions so the orphan falls past FileSessionStorage.list's default 10-item cap.
+  for (let i = 0; i < 12; i += 1) {
+    await runtime.sessions.create({ title: `regular-${i}`, projectPath: homeDir });
+  }
+  const actorRunDir = path.join(homeDir, '.kodax', 'runtime', 'profiles', 'default', 'runs', 'actor-run-1');
+  const { mkdir } = await import('node:fs/promises');
+  await mkdir(actorRunDir, { recursive: true });
+  const now = new Date().toISOString();
+  await writeFile(
+    path.join(actorRunDir, 'status.json'),
+    JSON.stringify({
+      sessionId: actorOwned.id,
+      runId: 'actor-run-1',
+      provider: 'product-input-test',
+      startedAt: now,
+      endedAt: now,
+      phase: 'completed',
+      _runtime: {
+        revision: 1,
+        owner: { ownerId: 'test', runtimeId: runtime.identity.runtimeId, pid: process.pid, startedAt: now },
+        actor: { actorPath: '/root/worker', turnId: 'turn-1', createdAt: now },
+      },
+    }),
+    'utf8',
+  );
+
+  expect(await sweepTemporarySessions()).toBe(0);
+  expect(await storage.load(actorOwned.id)).not.toBeNull();
+
+  expect(await sweepTemporarySessions({ minIdleMs: 0 })).toBe(2);
+  expect(await storage.load(orphan.id)).toBeNull();
+});
+
+it('preserves a temporary Session during observer handoff and cleans it up once the new observer leaves', async () => {
+  const session = await runtime.sessions.create({ title: 'handoff-temp', projectPath: homeDir, temporary: true });
   await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-  vi.spyOn(FileSessionStorage.prototype, 'deleteOwned').mockRejectedValue(new Error('Injected delete failure'));
-  const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'cleanup-failure', text: 'Finish then clean up.' });
-  await expect(runtime.runs.await(accepted.runId!)).rejects.toThrow();
-  expect((await storage.load(session.id))?.runtimeInfo?.temporary).toBe(true);
-  expect(requests).toBe(1);
+  const obs1 = await runtime.sessions.observeView(session.id, () => undefined);
+  const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'handoff-1', text: 'Run once.' });
+  expect((await runtime.runs.await(requireRunId(accepted.runId))).phase).toBe('completed');
+
+  const obs2Statuses: unknown[] = [];
+  obs1.close();
+  const obs2 = await runtime.sessions.observeView(session.id, () => undefined, {
+    onStatus: (status) => obs2Statuses.push(status),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(obs2Statuses).toEqual([{ state: 'live' }]);
+  expect(await storage.load(session.id)).not.toBeNull();
+
+  obs2.close();
+  await expect.poll(() => storage.load(session.id), { timeout: 3_000 }).toBeNull();
+});
+
+it('serializes sessions.fork and sessions.recover against concurrent input.submit without copying torn turns', async () => {
+  const session = await runtime.sessions.create({ title: 'derive-race', projectPath: homeDir });
+  await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+  const first = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'turn-1', text: 'Initial message.' });
+  expect((await runtime.runs.await(requireRunId(first.runId))).phase).toBe('completed');
+
+  let releaseSecond: () => void = () => undefined;
+  const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+  onRequest = () => secondGate;
+  try {
+    const forkPromise = runtime.sessions.fork({ sessionId: session.id, title: 'forked' });
+    const submitPromise = runtime.runs.acceptInput({
+      sessionId: session.id,
+      inputId: 'turn-2',
+      text: 'IN-FLIGHT MESSAGE',
+    });
+    const [forked, submitted] = await Promise.allSettled([forkPromise, submitPromise]);
+    if (forked.status === 'fulfilled' && forked.value !== null) {
+      const forkedData = await storage.load(forked.value.id);
+      const hasTorn = forkedData?.messages.some((m) => m.content === 'IN-FLIGHT MESSAGE') === true;
+      expect(hasTorn).toBe(false);
+    }
+    releaseSecond();
+    if (submitted.status === 'fulfilled' && submitted.value.runId) {
+      await runtime.runs.await(submitted.value.runId);
+    }
+  } finally {
+    releaseSecond();
+  }
+});
+
+it('reclaims observed settled temporary Sessions during host/runtime shutdown', async () => {
+  const session = await runtime.sessions.create({ title: 'observed-on-close', projectPath: homeDir, temporary: true });
+  await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+  const obs = await runtime.sessions.observeView(session.id, () => undefined);
+  const accepted = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'obs-close-1', text: 'Finish before close.' });
+  expect((await runtime.runs.await(requireRunId(accepted.runId))).phase).toBe('completed');
+  expect(await storage.load(session.id)).not.toBeNull();
+
+  await runtime.close();
+  obs.close();
+  expect(await storage.load(session.id)).toBeNull();
+});
+
+it('rejects concurrent forks targeting the same explicit newSessionId without overwriting', async () => {
+  const session = await runtime.sessions.create({ title: 'fork-src', projectPath: homeDir });
+  await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+  const first = await runtime.runs.acceptInput({ sessionId: session.id, inputId: 'fork-turn', text: 'Seed message.' });
+  expect((await runtime.runs.await(requireRunId(first.runId))).phase).toBe('completed');
+
+  const targetId = `fork-target-${randomUUID()}`;
+  const [r1, r2] = await Promise.allSettled([
+    runtime.sessions.fork({ sessionId: session.id, newSessionId: targetId, title: 'First' }),
+    runtime.sessions.fork({ sessionId: session.id, newSessionId: targetId, title: 'Second' }),
+  ]);
+  const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
+  const rejected = [r1, r2].filter((r) => r.status === 'rejected');
+  expect(fulfilled).toHaveLength(1);
+  expect(rejected).toHaveLength(1);
+  expect((await storage.load(targetId))?.title).toBe('First');
 });
 
 it('delivers a busy queued image to the next Provider request', async () => {

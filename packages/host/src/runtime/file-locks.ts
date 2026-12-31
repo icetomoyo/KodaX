@@ -15,14 +15,21 @@ import path from 'node:path';
 import { writeRuntimeTextAtomic } from './atomic-writes.js';
 
 const writers = new Map<string, Promise<void>>();
+const activeAsyncLocks = new Set<string>();
+
+function runtimeLockKey(file: string): string {
+  const resolved = path.resolve(file);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
 
 export async function withRuntimeStatusFileLockAsync<T>(
   file: string, operation: () => Promise<T>,
 ): Promise<T> {
-  const previous = writers.get(file);
+  const key = runtimeLockKey(file);
+  const previous = writers.get(key);
   let done!: () => void;
   const turn = new Promise<void>(resolve => { done = resolve; });
-  writers.set(file, turn);
+  writers.set(key, turn);
   try {
     await previous;
     const deadline = performance.now() + 2000;
@@ -34,11 +41,15 @@ export async function withRuntimeStatusFileLockAsync<T>(
         await new Promise(resolve => setTimeout(resolve, delay));
       }
     }
+    activeAsyncLocks.add(key);
     try { return await operation(); }
-    finally { release(); }
+    finally {
+      activeAsyncLocks.delete(key);
+      release();
+    }
   } finally {
     done();
-    if (writers.get(file) === turn) writers.delete(file);
+    if (writers.get(key) === turn) writers.delete(key);
   }
 }
 
@@ -48,6 +59,16 @@ export function withRuntimeStatusFileLock<T>(
   statusFile: string,
   operation: () => T,
 ): T {
+  if (activeAsyncLocks.has(runtimeLockKey(statusFile))) {
+    const lockFile = `${statusFile}.lock`;
+    emitKodaXDiagnostic({
+      source: 'runtime.status.lock',
+      level: 'error',
+      message: 'Synchronous runtime status lock requested while an async lock is held in the same process.',
+      detail: { statusFile, lockFile },
+    });
+    throw new RuntimeStatusLockTimeoutError(lockFile);
+  }
   const release = acquireRuntimeStatusLock(statusFile);
   let result: T;
   try { result = operation(); }

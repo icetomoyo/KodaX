@@ -66,7 +66,7 @@ export function createHostProductCommands({
     withIdleSession: (sessionId, execute) => sessionOperations.run(sessionId, async () => {
       ensureOpen();
       const session = await sessionAdmission.loadExecutable(sessionId);
-      assertSessionMutationAllowed(sessionId, (id) => runtimeSessionActiveRunOwner(id, runs, persistence));
+      await assertSessionMutationAllowed(sessionId, (id) => runtimeSessionActiveRunOwner(id, runs, persistence));
       if (activeCompactions.has(sessionId)) throw createRuntimeConflictError('Session is compacting.', 0);
       const settings = (await settingsOwner.read(sessionId)).value;
       const projectRoot = resolveSessionPreparationRoot(session, settings);

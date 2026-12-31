@@ -476,11 +476,11 @@ export function assertRuntimeOwnsRun(
   );
 }
 
-export function runtimeSessionActiveRunOwner(
+export async function runtimeSessionActiveRunOwner(
   sessionId: string,
   runs: ReadonlyMap<string, RuntimeRunRecord>,
   persistence: RuntimePersistence,
-): "local" | "foreign" | undefined {
+): Promise<"local" | "foreign" | undefined> {
   const localActive = [...runs.values()].some(
     (run) =>
       run.sessionId === sessionId
@@ -501,7 +501,7 @@ export function runtimeSessionActiveRunOwner(
       ),
   );
   if (localActive) return "local";
-  const foreignActive = persistence.loadRunStatuses().some(
+  const foreignActive = (await persistence.loadRunStatusesAsync({ activeOnly: true })).some(
     ({ status }) =>
       status.sessionId === sessionId
       && (

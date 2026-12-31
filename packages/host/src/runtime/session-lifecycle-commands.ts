@@ -68,7 +68,7 @@ export function createSessionLifecycleCommands(deps: Pick<RuntimeSessionServiceD
           promoteSessionMetadata(request.sessionId, current, request);
           return;
         }
-        assertSessionMutationAllowed(request.sessionId, sessionMutationOwner);
+        await assertSessionMutationAllowed(request.sessionId, sessionMutationOwner);
         if (await manager.storage.isArchived(request.sessionId)) throw createSessionArchivedError(request.sessionId);
         await withActorSessionFileMutation(request.sessionId, 'mutate', async ownerId => {
           if (!await manager.storage.promoteOwned(request.sessionId, ownerId, request)) throw new Error('Session no longer exists.');
@@ -85,7 +85,7 @@ export function createSessionLifecycleCommands(deps: Pick<RuntimeSessionServiceD
       return sessionOperations.run(sessionId, async () => {
         ensureOpen();
         const session = await admission.loadExecutable(sessionId);
-        assertSessionMutationAllowed(sessionId, sessionMutationOwner);
+        await assertSessionMutationAllowed(sessionId, sessionMutationOwner);
         const workspace = session.runtimeInfo?.workspaceRoot ?? session.gitRoot ?? process.cwd();
         return deps.sessionMcpStore.update(sessionId, workspace, servers, manager.storage.isDraft(sessionId));
       });

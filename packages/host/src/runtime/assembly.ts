@@ -343,7 +343,7 @@ async function createKodaXRuntimeInternal(
       activeCompactions,
       extensionRuntime: (sessionId) => integrations.forSession(sessionId),
       executionFacts,
-      deleteTemporarySession: (sessionId) => sessionService.deleteTemporary(sessionId),
+      deleteTemporarySession: (sessionId, options) => sessionService.deleteTemporary(sessionId, options),
       onFirstUserInputAccepted: (sessionId, text) => sessionService.scheduleAutoTitle(sessionId, text),
       sessionViews,
       bus,

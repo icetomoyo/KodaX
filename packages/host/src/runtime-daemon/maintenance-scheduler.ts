@@ -13,6 +13,8 @@ export function startRuntimeDaemonHostMaintenance(
   onError: (error: unknown) => void,
   /** The Host's blobs, whose abandoned uploads and unused blobs go with the other temporary files. */
   blobs?: Pick<HostBlobStore, 'sweep' | 'sweepEphemeral'>,
+  /** Sweeps unobserved orphan `temporary: true` Sessions left behind by failed cleanups or crashes. */
+  sweepTemporarySessions?: (signal: AbortSignal) => Promise<number>,
 ): { close(): Promise<void> } {
   const collector = createRuntimeDaemonMaintenance(paths, owner);
   const retention = createHomeRetention(paths.configHome);
@@ -50,6 +52,11 @@ export function startRuntimeDaemonHostMaintenance(
       if (unused > 0) emitKodaXDiagnostic({
         source: 'runtime.daemon.maintenance', level: 'info',
         message: 'Blob uploads nobody finished and blobs nobody used for a day were removed.', detail: { removed: unused },
+      });
+      const orphanTemporarySessions = await sweepTemporarySessions?.(signal) ?? 0;
+      if (orphanTemporarySessions > 0) emitKodaXDiagnostic({
+        source: 'runtime.daemon.maintenance', level: 'info',
+        message: 'Orphan temporary Sessions were removed.', detail: { removed: orphanTemporarySessions },
       });
     },
     onError,

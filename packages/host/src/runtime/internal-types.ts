@@ -443,6 +443,8 @@ export interface RuntimeRunServiceInternal extends RuntimeRunService {
   settleIndependentActor(record: RuntimeRunRecord, turn?: AgentTurn): void;
   /** Stops the execution of `record` when the time limit of its options passes. */
   stopAtTimeLimit(record: RuntimeRunRecord, execution: Promise<unknown>): void;
+  /** Waits (bounded) for in-flight temporary Session deletions triggered by Run settlement. */
+  drainTemporarySessionCleanups(timeoutMs?: number): Promise<void>;
   cleanupClientWork(principalId: string): Promise<ClientWorkCleanup>;
   startAdmitted(input: RuntimeTrustedStartRunInput): Promise<RuntimeRunHandle>;
   startPreparedInvocation(input: ClientCommandInput, invocation: RuntimeCommandInvocation): Promise<RuntimeRunHandle>;
@@ -566,7 +568,8 @@ export interface RuntimePersistence {
   saveSchedules(sessionId: string, schedules: readonly SessionSchedule[]): void;
   loadSchedules(): ReadonlyMap<string, readonly SessionSchedule[]>;
   removeDeletedSessionState(sessionId: string): void;
-  close(): void;
+  close(): Promise<void>;
+  flushRunStatusIndex(): Promise<void>;
   nextSessionOrder(sessionId: string): Promise<number>;
   saveRunProgress(status: RuntimeRunStatus): Promise<void>;
   admitRunStatus(
@@ -587,7 +590,8 @@ export interface RuntimePersistence {
     source?: RuntimeCancellationSource,
   ): PersistedRuntimeRunStop;
   loadRunStatus(runId: string): PersistedRuntimeRunStatus | undefined;
-  loadRunStatuses(): readonly PersistedRuntimeRunStatus[];
+  /** Lock-free in-memory snapshot of cached Run statuses when the index cache is warm and complete. */
+  peekCachedRunStatuses?(): readonly PersistedRuntimeRunStatus[] | undefined;
   loadRunStatusesAsync(options?: { readonly activeOnly?: boolean }): Promise<readonly PersistedRuntimeRunStatus[]>;
   loadSessionSettings(sessionId: string): RuntimeSessionSettings;
   saveSessionSettings(

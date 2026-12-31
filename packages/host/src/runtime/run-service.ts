@@ -81,6 +81,7 @@ export async function createRuntimeRunService(deps: RuntimeRunServiceDeps): Prom
     ...inspection,
     ...control,
     ...shutdown,
+    drainTemporarySessionCleanups: settlement.drainTemporarySessionCleanups,
     isEphemeralBlobReferenced: inputState.isEphemeralBlobReferenced,
     setEphemeralBlobRemover: inputState.setEphemeralBlobRemover,
   };

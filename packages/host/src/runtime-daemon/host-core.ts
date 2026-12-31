@@ -379,7 +379,14 @@ export function createRuntimeHostCore(options: RuntimeHostCoreOptions): RuntimeH
       // Load only after successful readiness; maintenance must not delay client attach.
       maintenanceReady = loadHostMaintenance().then(({ startRuntimeDaemonHostMaintenance }) => {
         if (maintenanceStopping || stopPending) return undefined;
-        return startRuntimeDaemonHostMaintenance(options.paths, options.lock.owner, management, reportMaintenanceError, blobs);
+        return startRuntimeDaemonHostMaintenance(
+          options.paths,
+          options.lock.owner,
+          management,
+          reportMaintenanceError,
+          blobs,
+          (signal) => options.runtime.sessions.sweepTemporary?.({ signal }) ?? Promise.resolve(0),
+        );
       }).catch((error: unknown) => { reportMaintenanceError(error); return undefined; });
       scheduleStop = () => {
         try {

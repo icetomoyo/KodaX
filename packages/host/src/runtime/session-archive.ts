@@ -1,7 +1,10 @@
 import { buildConversationTitlePrompt, sanitizeSessionTitle, TITLE_TIMEOUT_MS } from '../session-title.js';
 import { isSideId } from '../side-chat.js';
 import { createSessionArchivedError, normalizeError } from './errors.js';
+import { isTerminalRunPhase } from './run-state.js';
 import { assertSessionMutationAllowed } from './session-settings.js';
+import { isRecord } from './validation.js';
+import { emitKodaXDiagnostic } from '@kodax-ai/agent';
 import { cancelPromptCacheWarming } from '@kodax-ai/coding';
 import type { RuntimeSessionServiceDeps } from './session-service-deps.js';
 import type { createSessionLineageMutations } from './session-lineage-mutations.js';
@@ -22,7 +25,7 @@ export function createSessionArchive(deps: Pick<RuntimeSessionServiceDeps,
   'admission' | 'ensureOpen' | 'integrations' | 'manager' | 'persistence' | 'sessionListChanged'
   | 'sessionMcpStore' | 'sessionOperations' | 'sessionViews' | 'stopBackground' | 'withActorSessionFileMutation'
 >, owners: ArchiveDependencies): Pick<RuntimeSessionOperations,
-  'rename' | 'archive' | 'unarchive' | 'delete' | 'deleteTemporary' | 'scheduleAutoTitle'
+  'rename' | 'archive' | 'unarchive' | 'delete' | 'deleteTemporary' | 'sweepTemporary' | 'scheduleAutoTitle'
 > {
   const {
     admission,
@@ -125,7 +128,7 @@ export function createSessionArchive(deps: Pick<RuntimeSessionServiceDeps,
         await admission.loadRequired(sessionId);
         // Archiving names a state, so a repeat finds it reached and changes nothing.
         if (await manager.storage.isArchived(sessionId)) return;
-        assertSessionMutationAllowed(sessionId, sessionMutationOwner);
+        await assertSessionMutationAllowed(sessionId, sessionMutationOwner);
         // An archived Session cannot run a turn, so nothing would hear its background work end.
         await stopBackground({ sessionId });
         await withActorSessionFileMutation(
@@ -157,7 +160,7 @@ export function createSessionArchive(deps: Pick<RuntimeSessionServiceDeps,
         ensureOpen();
         await admission.loadRequired(sessionId);
         if (!(await manager.storage.isArchived(sessionId))) return;
-        assertSessionMutationAllowed(sessionId, sessionMutationOwner);
+        await assertSessionMutationAllowed(sessionId, sessionMutationOwner);
         await withActorSessionFileMutation(
           sessionId,
           "unarchive",
@@ -194,7 +197,60 @@ export function createSessionArchive(deps: Pick<RuntimeSessionServiceDeps,
         sessionViews.changed(side.parent, true);
       });
     },
-    deleteTemporary: (sessionId) => deleteSession(sessionId, true),
+    deleteTemporary: (sessionId, options) => deleteSession(sessionId, true, options),
+    async sweepTemporary(options = {}) {
+      const DEFAULT_ORPHAN_TEMPORARY_IDLE_MS = 10 * 60 * 1000;
+      const minIdleMs = options.minIdleMs ?? DEFAULT_ORPHAN_TEMPORARY_IDLE_MS;
+      const signal = options.signal;
+      if (signal?.aborted) return 0;
+      const summaries = await manager.storage.list(undefined, {
+        includeArchived: true,
+        limit: Number.MAX_SAFE_INTEGER,
+      });
+      const temporaryCandidates = summaries.filter((summary) =>
+        summary.runtimeInfo?.temporary === true && admission.admitsSummary(summary),
+      );
+      if (temporaryCandidates.length === 0) return 0;
+      const persistedRuns = await persistence.loadRunStatusesAsync();
+      const sessionsWithActiveRuns = new Set<string>();
+      const sessionsWithTerminalRuns = new Set<string>();
+      for (const persisted of persistedRuns) {
+        const { status, actor } = persisted;
+        if (isTerminalRunPhase(status.phase)) {
+          // Independent actor runs live on caller-owned temporary Sessions
+          // and must not trigger 0ms post-settlement reclamation.
+          if (actor === undefined) sessionsWithTerminalRuns.add(status.sessionId);
+        } else {
+          sessionsWithActiveRuns.add(status.sessionId);
+        }
+      }
+      const now = Date.now();
+      let removed = 0;
+      for (const summary of temporaryCandidates) {
+        if (signal?.aborted) break;
+        const sessionId = summary.id;
+        if (sessionViews.isObserved(sessionId)) continue;
+        if (sessionsWithActiveRuns.has(sessionId)) continue;
+        if (await sessionMutationOwner(sessionId) !== undefined) continue;
+        if (!sessionsWithTerminalRuns.has(sessionId) && minIdleMs > 0) {
+          const activityTs = summary.lastMessageAt ?? summary.createdAt;
+          const parsedTs = activityTs === undefined ? Number.NaN : Date.parse(activityTs);
+          if (!Number.isFinite(parsedTs) || now - parsedTs < minIdleMs) continue;
+        }
+        try {
+          if (await deleteSession(sessionId, true) === 'deleted') removed += 1;
+        } catch (error: unknown) {
+          if (isRecord(error) && error.code === 'not_found') continue;
+          emitKodaXDiagnostic({
+            source: 'runtime.temporary-session',
+            level: 'warn',
+            message: `Orphan temporary Session sweep failed: ${sessionId}`,
+            detail: normalizeError(error),
+          });
+        }
+      }
+      return removed;
+    },
     scheduleAutoTitle,
   };
 }

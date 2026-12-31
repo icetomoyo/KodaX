@@ -165,7 +165,7 @@ export function createRunShutdown(deps: Pick<RuntimeRunServiceDeps,
         catch (error: unknown) { emitKodaXDiagnostic({ source: 'runtime.input-queue', level: 'error',
           message: `Another client's queued input could not be submitted after client exit: ${sessionId}`, detail: error }); }
       }
-      for (const persisted of deps.persistence.loadRunStatuses()) {
+      for (const persisted of await deps.persistence.loadRunStatusesAsync()) {
         if (persisted.status.origin?.principalId !== principalId || !Array.isArray(persisted.shellCleanups)
           || persisted.shellCleanups.length === 0 || deps.runs.get(persisted.status.runId)?.ownedByRuntime) continue;
         try {

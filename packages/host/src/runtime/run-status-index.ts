@@ -1,8 +1,6 @@
 import { normalizeError, runtimeErrorCode } from './errors.js';
 import {
-  withRuntimeStatusFileLock,
   withRuntimeStatusFileLockAsync,
-  writeRuntimeJsonAtomic,
   writeRuntimeJsonAtomicAsync,
 } from './file-locks.js';
 import type {
@@ -150,7 +148,7 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
     return undefined;
   };
 
-  const readRuntimePathIdentity = (file: string): RuntimePathIdentity | null => {
+  const readRuntimePathIdentitySync = (file: string): RuntimePathIdentity | null => {
     try {
       const stat = fs.statSync(file, { bigint: true });
       return {
@@ -182,38 +180,6 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
     readonly pendingRunStatuses: readonly RuntimePendingRunStatus[];
     readonly pendingOverflow: boolean;
   }
-
-  const scanAllRunStatuses = (): RuntimeRunStatusScan => {
-    if (!fs.existsSync(runsDir)) {
-      return { statuses: [], pendingRunStatuses: [], pendingOverflow: false };
-    }
-    const statuses: PersistedRuntimeRunStatus[] = [];
-    const pendingRunStatuses: RuntimePendingRunStatus[] = [];
-    let pendingOverflow = false;
-    for (const entry of fs.readdirSync(runsDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      let runId: string;
-      try {
-        runId = decodeURIComponent(entry.name);
-      } catch {
-        continue;
-      }
-      const persisted = readIndexedRunStatus(runId);
-      if (persisted !== undefined) {
-        statuses.push(persisted);
-        continue;
-      }
-      if (pendingRunStatuses.length >= MAX_RUNTIME_PENDING_RUN_STATUSES) {
-        pendingOverflow = true;
-        continue;
-      }
-      pendingRunStatuses.push({
-        runId,
-        identity: readRuntimePathIdentity(statusFile(runId)),
-      });
-    }
-    return { statuses, pendingRunStatuses, pendingOverflow };
-  };
 
   const boundedRunIds = (
     runIds: readonly string[],
@@ -389,13 +355,6 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
     }
   };
 
-  const pendingRunStatusesUnchanged = (
-    pending: readonly RuntimePendingRunStatus[],
-  ): boolean => pending.every((candidate) => sameRuntimePathIdentity(
-    candidate.identity,
-    readRuntimePathIdentity(statusFile(candidate.runId)),
-  ));
-
   const pendingRunStatusesUnchangedAsync = async (
     pending: readonly RuntimePendingRunStatus[],
   ): Promise<boolean> => {
@@ -411,14 +370,6 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
     }
     return true;
   };
-
-  const runStatusIndexIsCurrent = (index: RuntimeRunStatusIndex): boolean =>
-    !index.requiresRescan
-    && sameRuntimePathIdentity(
-      index.runsDirectory,
-      readRuntimePathIdentity(runsDir),
-    )
-    && pendingRunStatusesUnchanged(index.pendingRunStatuses);
 
   const runStatusIndexIsCurrentAsync = async (index: RuntimeRunStatusIndex): Promise<boolean> =>
     !index.requiresRescan
@@ -473,38 +424,6 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
     return { statuses, pendingRunStatuses, pendingOverflow };
   };
 
-  const rebuildRunStatusIndexLocked = (): RuntimeRunStatusIndex => {
-    let latest: RuntimeRunStatusIndex | undefined;
-    let pendingOverflowObserved = false;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const before = readRuntimePathIdentity(runsDir);
-      const scan = scanAllRunStatuses();
-      pendingOverflowObserved ||= scan.pendingOverflow;
-      const after = readRuntimePathIdentity(runsDir);
-      const stable = sameRuntimePathIdentity(before, after)
-        && pendingRunStatusesUnchanged(scan.pendingRunStatuses);
-      latest = createRunStatusIndex(scan, after, !stable || scan.pendingOverflow);
-      if (stable) break;
-    }
-    if (latest === undefined) {
-      latest = createRunStatusIndex(
-        { statuses: [], pendingRunStatuses: [], pendingOverflow: true },
-        readRuntimePathIdentity(runsDir),
-        true,
-      );
-    }
-    if (pendingOverflowObserved) {
-      emitKodaXDiagnostic({
-        source: "runtime.persistence",
-        level: "warn",
-        message: "Runtime run-status recovery found more than 1000 missing or malformed status files; startup performed one fail-closed compatibility scan",
-        detail: { runsDir, trackedPendingLimit: MAX_RUNTIME_PENDING_RUN_STATUSES },
-      });
-    }
-    writeRuntimeJsonAtomic(runStatusIndexFile, latest);
-    return latest;
-  };
-
   const rebuildRunStatusIndexLockedAsync = async (): Promise<RuntimeRunStatusIndex> => {
     let latest: RuntimeRunStatusIndex | undefined;
     let pendingOverflowObserved = false;
@@ -537,13 +456,6 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
     return latest;
   };
 
-  const ensureRunStatusIndexLocked = (): RuntimeRunStatusIndex => {
-    const existing = readRunStatusIndex();
-    return existing !== undefined && runStatusIndexIsCurrent(existing)
-      ? existing
-      : rebuildRunStatusIndexLocked();
-  };
-
   const ensureRunStatusIndexLockedAsync = async (): Promise<RuntimeRunStatusIndex> => {
     const existing = await readRunStatusIndexAsync();
     return existing !== undefined && await runStatusIndexIsCurrentAsync(existing)
@@ -552,14 +464,6 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
   };
 
   const pendingTerminalRunStatuses = new Map<string, RuntimeRunStatus>();
-
-  const rememberRunStatusIndexState = (
-    index: RuntimeRunStatusIndex,
-    indexFileIdentity = readRuntimePathIdentity(runStatusIndexFile),
-    runsDirIdentity = readRuntimePathIdentity(runsDir),
-  ): void => {
-    cachedIndex = { index, indexFileIdentity, runsDirIdentity };
-  };
 
   const rememberRunStatusIndexStateAsync = async (
     index: RuntimeRunStatusIndex,
@@ -591,23 +495,41 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
     };
   };
 
-  const prepareRunDirectory = (runId: string, dir: string): void => {
+  // Tracks unlocked synchronous runsDir directory creations (e.g. direct
+  // saveRunStatus without prior admitRunStatus) so an accounted-for mtime
+  // transition advances current.runsDirectory without poisoning requiresRescan,
+  // while any unaccounted external change still fails closed to a rescan.
+  let knownSyncDirTransition: {
+    readonly before: RuntimePathIdentity | null;
+    readonly after: RuntimePathIdentity | null;
+  } | undefined;
+
+  const isAccountedRunsDirectory = (
+    indexed: RuntimePathIdentity | null,
+    observed: RuntimePathIdentity | null,
+  ): boolean => {
+    if (sameRuntimePathIdentity(observed, indexed)) return true;
+    return knownSyncDirTransition !== undefined
+      && sameRuntimePathIdentity(indexed, knownSyncDirTransition.before)
+      && sameRuntimePathIdentity(observed, knownSyncDirTransition.after);
+  };
+
+  const clearAccountedSyncDirTransition = (observed: RuntimePathIdentity | null): void => {
+    if (knownSyncDirTransition !== undefined && sameRuntimePathIdentity(observed, knownSyncDirTransition.after)) {
+      knownSyncDirTransition = undefined;
+    }
+  };
+
+  const prepareRunDirectory = (_runId: string, dir: string): void => {
     if (fs.existsSync(dir)) return;
-    fs.mkdirSync(runtimeDir, { recursive: true });
-    withRuntimeStatusFileLock(runStatusIndexFile, () => {
-      if (fs.existsSync(dir)) return;
-      const current = readRunStatusIndex();
-      const before = readRuntimePathIdentity(runsDir);
-      fs.mkdirSync(dir, { recursive: true });
-      if (current === undefined) {
-        cachedIndex = undefined;
-        return;
-      }
-      const after = readRuntimePathIdentity(runsDir);
-      const next = buildPendingDirectoryIndex(current, runId, before, after);
-      writeRuntimeJsonAtomic(runStatusIndexFile, next);
-      rememberRunStatusIndexState(next);
-    });
+    const before = readRuntimePathIdentitySync(runsDir);
+    fs.mkdirSync(dir, { recursive: true });
+    const after = readRuntimePathIdentitySync(runsDir);
+    if (knownSyncDirTransition !== undefined && sameRuntimePathIdentity(knownSyncDirTransition.after, before)) {
+      knownSyncDirTransition = { before: knownSyncDirTransition.before, after };
+    } else {
+      knownSyncDirTransition = { before, after };
+    }
   };
 
   const prepareRunDirectoryAsync = async (runId: string, dir: string): Promise<void> => {
@@ -664,7 +586,7 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
       ),
     );
     const requiresRescan = current.requiresRescan
-      || !sameRuntimePathIdentity(runsDirectory, current.runsDirectory);
+      || !isAccountedRunsDirectory(current.runsDirectory, runsDirectory);
     const unchanged =
       activeRunIds.length === current.activeRunIds.length
       && recentRunIds.length === current.recentRunIds.length
@@ -687,37 +609,135 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
     };
   };
 
+  interface PendingIndexUpdate {
+    readonly status: RuntimeRunStatus;
+    readonly terminalCommitted: boolean;
+  }
+
+  const pendingIndexUpdates = new Map<string, PendingIndexUpdate>();
+  let pendingIndexFlush: Promise<void> | undefined;
+  let closed = false;
+
+  const applyPendingIndexBatchAsync = async (
+    batch: readonly PendingIndexUpdate[],
+  ): Promise<boolean> => {
+    try {
+      await fs.promises.mkdir(runtimeDir, { recursive: true });
+      await withRuntimeStatusFileLockAsync(runStatusIndexFile, async () => {
+        let current = await readRunStatusIndexAsync() ?? await rebuildRunStatusIndexLockedAsync();
+        const runsDirectory = await readRuntimePathIdentityAsync(runsDir);
+        let changed = false;
+        const clearedTerminals = new Set<string>();
+        for (const item of batch) {
+          const persistedOnDisk = item.terminalCommitted
+            ? undefined
+            : await readIndexedRunStatusAsync(item.status.runId);
+          const effectiveTerminal = item.terminalCommitted
+            || (persistedOnDisk !== undefined && isTerminalRunPhase(persistedOnDisk.status.phase));
+          const { next, unchanged, terminalStatuses } = computeUpdatedIndex(
+            current,
+            item.status,
+            effectiveTerminal,
+            runsDirectory,
+          );
+          if (!unchanged) {
+            current = next;
+            changed = true;
+          }
+          for (const terminalStatus of terminalStatuses) {
+            clearedTerminals.add(terminalStatus.runId);
+          }
+          if (effectiveTerminal) {
+            clearedTerminals.add(item.status.runId);
+          }
+        }
+        if (changed) {
+          await writeRuntimeJsonAtomicAsync(runStatusIndexFile, current);
+        }
+        clearAccountedSyncDirTransition(runsDirectory);
+        await rememberRunStatusIndexStateAsync(current);
+        for (const runId of clearedTerminals) {
+          pendingTerminalRunStatuses.delete(runId);
+        }
+      });
+      return true;
+    } catch (error: unknown) {
+      const hasTerminal = batch.some((item) => item.terminalCommitted);
+      emitKodaXDiagnostic({
+        source: "runtime.persistence",
+        level: "warn",
+        message: hasTerminal
+          ? "Runtime terminal status committed, but its derived run-status index could not be updated"
+          : "Runtime status committed, but its derived run-status index could not be updated",
+        detail: { runIds: batch.map((item) => item.status.runId), error },
+      });
+      return false;
+    }
+  };
+
+  const requeueFailedIndexBatch = (batch: readonly PendingIndexUpdate[]): void => {
+    for (const item of batch) {
+      const newer = pendingIndexUpdates.get(item.status.runId);
+      if (newer === undefined) {
+        pendingIndexUpdates.set(item.status.runId, item);
+      } else if (item.terminalCommitted && !newer.terminalCommitted) {
+        pendingIndexUpdates.set(item.status.runId, {
+          status: item.status,
+          terminalCommitted: true,
+        });
+      }
+    }
+  };
+
+  const flushPendingIndexUpdates = async (): Promise<void> => {
+    while (pendingIndexFlush !== undefined || pendingIndexUpdates.size > 0) {
+      if (pendingIndexFlush !== undefined) {
+        await pendingIndexFlush;
+        continue;
+      }
+      let flush: Promise<void> | undefined;
+      let batchFailed = false;
+      flush = (async (): Promise<void> => {
+        try {
+          while (pendingIndexUpdates.size > 0) {
+            const batch = [...pendingIndexUpdates.values()];
+            pendingIndexUpdates.clear();
+            const ok = await applyPendingIndexBatchAsync(batch);
+            if (!ok) {
+              requeueFailedIndexBatch(batch);
+              batchFailed = true;
+              break;
+            }
+          }
+        } finally {
+          if (pendingIndexFlush === flush) pendingIndexFlush = undefined;
+        }
+      })();
+      pendingIndexFlush = flush;
+      await flush;
+      // Avoid tight-looping on a persistent error; failed entries stay queued
+      // in pendingIndexUpdates for the next flushRunStatusIndex/load/update.
+      if (batchFailed) break;
+    }
+  };
+
   const updateRunStatusIndex = (
     status: RuntimeRunStatus,
     terminalCommitted: boolean,
   ): void => {
+    if (closed) return;
     statusCache.delete(status.runId);
-    fs.mkdirSync(runtimeDir, { recursive: true });
-    withRuntimeStatusFileLock(runStatusIndexFile, () => {
-      const current = readRunStatusIndex() ?? rebuildRunStatusIndexLocked();
-      const persistedOnDisk = terminalCommitted ? undefined : readIndexedRunStatus(status.runId);
-      const effectiveTerminal = terminalCommitted
-        || (persistedOnDisk !== undefined && isTerminalRunPhase(persistedOnDisk.status.phase));
-      const runsDirectory = readRuntimePathIdentity(runsDir);
-      const { next, unchanged, terminalStatuses } = computeUpdatedIndex(
-        current,
-        status,
-        effectiveTerminal,
-        runsDirectory,
-      );
-      if (unchanged) {
-        rememberRunStatusIndexState(current);
-        for (const terminalStatus of terminalStatuses) {
-          pendingTerminalRunStatuses.delete(terminalStatus.runId);
-        }
-        return;
-      }
-      writeRuntimeJsonAtomic(runStatusIndexFile, next);
-      rememberRunStatusIndexState(next);
-      for (const terminalStatus of terminalStatuses) {
-        pendingTerminalRunStatuses.delete(terminalStatus.runId);
-      }
+    const effectiveTerminal = terminalCommitted || isTerminalRunPhase(status.phase);
+    if (effectiveTerminal) {
+      pendingTerminalRunStatuses.delete(status.runId);
+      pendingTerminalRunStatuses.set(status.runId, status);
+    }
+    const existing = pendingIndexUpdates.get(status.runId);
+    pendingIndexUpdates.set(status.runId, {
+      status: existing?.terminalCommitted && !effectiveTerminal ? existing.status : status,
+      terminalCommitted: effectiveTerminal || existing?.terminalCommitted === true,
     });
+    void flushPendingIndexUpdates();
   };
 
   const updateRunStatusIndexAsync = async (
@@ -739,6 +759,7 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
         runsDirectory,
       );
       if (unchanged) {
+        clearAccountedSyncDirTransition(runsDirectory);
         await rememberRunStatusIndexStateAsync(current);
         for (const terminalStatus of terminalStatuses) {
           pendingTerminalRunStatuses.delete(terminalStatus.runId);
@@ -746,6 +767,7 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
         return;
       }
       await writeRuntimeJsonAtomicAsync(runStatusIndexFile, next);
+      clearAccountedSyncDirTransition(runsDirectory);
       await rememberRunStatusIndexStateAsync(next);
       for (const terminalStatus of terminalStatuses) {
         pendingTerminalRunStatuses.delete(terminalStatus.runId);
@@ -755,20 +777,7 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
 
   const finalizeRunStatusIndex = (status: RuntimeRunStatus): void => {
     if (!isTerminalRunPhase(status.phase)) return;
-    statusCache.delete(status.runId);
-    pendingTerminalRunStatuses.delete(status.runId);
-    pendingTerminalRunStatuses.set(status.runId, status);
-    try {
-      updateRunStatusIndex(status, true);
-      pendingTerminalRunStatuses.delete(status.runId);
-    } catch (error: unknown) {
-      emitKodaXDiagnostic({
-        source: "runtime.persistence",
-        level: "warn",
-        message: "Runtime terminal status committed, but its derived run-status index could not be updated",
-        detail: { runId: status.runId, error },
-      });
-    }
+    updateRunStatusIndex(status, true);
   };
 
   const finalizeRunStatusIndexAsync = async (status: RuntimeRunStatus): Promise<void> => {
@@ -844,82 +853,46 @@ export function createRunStatusIndexStore(runtimeDir: string, runsDir: string, s
     return changed ? { ...index, activeRunIds, recentRunIds } : undefined;
   };
 
-  const reader: Pick<RuntimePersistence, 'close' | 'loadRunStatus' | 'loadRunStatuses' | 'loadRunStatusesAsync'> = {
-    close() {
-      fs.mkdirSync(runtimeDir, { recursive: true });
-      withRuntimeStatusFileLock(runStatusIndexFile, () => {
-        rememberRunStatusIndexState(rebuildRunStatusIndexLocked());
+  const reader: Pick<RuntimePersistence, 'close' | 'flushRunStatusIndex' | 'loadRunStatus' | 'peekCachedRunStatuses' | 'loadRunStatusesAsync'> = {
+    async close() {
+      closed = true;
+      await flushPendingIndexUpdates();
+      await fs.promises.mkdir(runtimeDir, { recursive: true });
+      await withRuntimeStatusFileLockAsync(runStatusIndexFile, async () => {
+        await rememberRunStatusIndexStateAsync(await rebuildRunStatusIndexLockedAsync());
       });
+      // Drain any flush that had started right before `closed = true` took effect.
+      if (pendingIndexFlush !== undefined) await pendingIndexFlush;
+      pendingIndexUpdates.clear();
       pendingTerminalRunStatuses.clear();
+      knownSyncDirTransition = undefined;
       statusCache.clear();
     },
+    flushRunStatusIndex: flushPendingIndexUpdates,
     loadRunStatus(runId) {
       return readIndexedRunStatus(runId);
     },
-    loadRunStatuses() {
-      fs.mkdirSync(runtimeDir, { recursive: true });
-      return withRuntimeStatusFileLock(runStatusIndexFile, () => {
-        const index = ensureRunStatusIndexLocked();
-        const runIds = [...new Set([
-          ...index.activeRunIds,
-          ...index.recentRunIds,
-        ])];
-        const statuses = runIds.flatMap((runId) => {
-          const persisted = readIndexedRunStatus(runId);
-          return persisted === undefined ? [] : [persisted];
-        });
-        const byRunId = new Map(statuses.map((persisted) => [
-          persisted.status.runId,
-          persisted,
-        ]));
-        const activeRunIds = index.activeRunIds.filter((runId) => {
-          const persisted = byRunId.get(runId);
-          return persisted !== undefined
-            && !isTerminalRunPhase(persisted.status.phase);
-        });
-        const terminalizedActive = index.activeRunIds.flatMap((runId) => {
-          const persisted = byRunId.get(runId);
-          return persisted !== undefined
-            && isTerminalRunPhase(persisted.status.phase)
-            ? [persisted]
-            : [];
-        }).sort((left, right) => compareRunStatusRecency(
-          left.status,
-          right.status,
-        ));
-        const terminalizedIds = new Set(
-          terminalizedActive.map((persisted) => persisted.status.runId),
-        );
-        const recentRunIds = boundedRunIds([
-          ...index.recentRunIds.filter((runId) => (
-            byRunId.has(runId) && !terminalizedIds.has(runId)
-          )),
-          ...terminalizedActive.map((persisted) => persisted.status.runId),
-        ], MAX_RUNTIME_RECENT_PERSISTED_RUNS);
-        if (
-          activeRunIds.length !== index.activeRunIds.length
-          || recentRunIds.length !== index.recentRunIds.length
-          || activeRunIds.some((runId, position) => (
-            runId !== index.activeRunIds[position]
-          ))
-          || recentRunIds.some((runId, position) => (
-            runId !== index.recentRunIds[position]
-          ))
-        ) {
-          const next = {
-            ...index,
-            activeRunIds,
-            recentRunIds,
-          } satisfies RuntimeRunStatusIndex;
-          writeRuntimeJsonAtomic(runStatusIndexFile, next);
-          rememberRunStatusIndexState(next);
-        } else {
-          rememberRunStatusIndexState(index);
-        }
-        return statuses;
-      });
+    peekCachedRunStatuses() {
+      if (
+        cachedIndex === undefined
+        || cachedIndex.index.requiresRescan
+        || cachedIndex.index.pendingRunStatuses.length > 0
+        || pendingIndexUpdates.size > 0
+      ) return undefined;
+      const runIds = [...new Set([
+        ...cachedIndex.index.activeRunIds,
+        ...cachedIndex.index.recentRunIds,
+      ])];
+      const statuses: PersistedRuntimeRunStatus[] = [];
+      for (const runId of runIds) {
+        const cached = statusCache.get(runId);
+        if (cached === undefined) return undefined;
+        statuses.push(cached.persisted);
+      }
+      return statuses;
     },
     async loadRunStatusesAsync(options) {
+      await flushPendingIndexUpdates();
       const activeOnly = options?.activeOnly === true;
       if (
         cachedIndex !== undefined

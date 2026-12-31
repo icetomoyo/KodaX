@@ -21,7 +21,7 @@ function createCommandsForManager(
   };
   const commands = createSessionLineageCommands(
     {
-      activeRunOwner: () => undefined,
+      activeRunOwner: async () => undefined,
       admission,
       bus: { emit: vi.fn() } as unknown as RuntimeSessionServiceDeps['bus'],
       configHome: process.cwd(),

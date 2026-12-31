@@ -67,7 +67,7 @@ export function createSessionHistoryMutations(deps: Pick<RuntimeSessionServiceDe
 
     async labelEntry(input) {
       const summary = await mutateActiveSession(input.sessionId, async (data) => {
-        assertSessionMutationAllowed(input.sessionId, sessionMutationOwner);
+        await assertSessionMutationAllowed(input.sessionId, sessionMutationOwner);
         if (data.lineage === undefined) {
           throw sessionCommandError("conflict", "Session lineage is unavailable for label commands.");
         }
@@ -96,7 +96,7 @@ export function createSessionHistoryMutations(deps: Pick<RuntimeSessionServiceDe
 
     async appendNotice(input) {
       return mutateActiveSession(input.sessionId, async () => {
-        assertSessionMutationAllowed(input.sessionId, sessionMutationOwner);
+        await assertSessionMutationAllowed(input.sessionId, sessionMutationOwner);
         const entry = await manager.appendClientNotice(input.sessionId, {
           content: input.content,
           ...(input.source !== undefined ? { source: input.source } : {}),
@@ -119,7 +119,7 @@ export function createSessionHistoryMutations(deps: Pick<RuntimeSessionServiceDe
     async confirmIdentityAlias(input) {
       const confirmation = structuredClone(input);
       return mutateActiveSession(confirmation.sessionId, async (_data, ownerId) => {
-        assertSessionMutationAllowed(confirmation.sessionId, activeRunOwner);
+        await assertSessionMutationAllowed(confirmation.sessionId, activeRunOwner);
         const { delivery } = confirmation;
         // The durable event journal was retired (T26); the persisted Run
         // status projection is the delivery receipt. A delivered interrupt
@@ -170,7 +170,7 @@ export function createSessionHistoryMutations(deps: Pick<RuntimeSessionServiceDe
         input = { ...input, historyBoundary: runtimeTurnBoundary(input.sessionId, input.turn), expectedHead: input.turn.expectedHead };
       }
       return mutateActiveSession(input.sessionId, async (current) => {
-        assertSessionMutationAllowed(input.sessionId, sessionMutationOwner);
+        await assertSessionMutationAllowed(input.sessionId, sessionMutationOwner);
         await sessionViews.flush(input.sessionId);
         if (input.expectedHead !== undefined && input.expectedHead !== (current.lineage?.activeEntryId ?? null)) {
           throw createRuntimeResyncError('Session head changed; select again.', 'head_changed');
@@ -216,7 +216,7 @@ export function createSessionHistoryMutations(deps: Pick<RuntimeSessionServiceDe
     async setActiveEntry(input) {
       cancelPromptCacheWarming(input.sessionId);
       return mutateActiveSession(input.sessionId, async (current) => {
-        assertSessionMutationAllowed(input.sessionId, sessionMutationOwner);
+        await assertSessionMutationAllowed(input.sessionId, sessionMutationOwner);
         await sessionViews.flush(input.sessionId);
         if (current.lineage !== undefined && !branchSwitchApplies(current.lineage, input)) {
           throw createRuntimeResyncError('Session head changed; select again.', 'head_changed');
@@ -275,7 +275,7 @@ export function createSessionHistoryMutations(deps: Pick<RuntimeSessionServiceDe
           };
           return { done };
         }
-        assertSessionMutationAllowed(input.sessionId, sessionMutationOwner);
+        await assertSessionMutationAllowed(input.sessionId, sessionMutationOwner);
         const trustedInput = input as RuntimeTrustedCompactSessionInput;
         const settings = (await settingsOwner.read(input.sessionId)).value;
         // A Session that chose no provider and never ran is summarised by the one its Runs would use.

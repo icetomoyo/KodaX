@@ -299,9 +299,11 @@ export function createRunAdmission(deps: Pick<RuntimeRunServiceDeps,
         // for such a parent must come from its own client on the next run.
         const previous = [...deps.runs.values()].filter(r => r.sessionId === binding.parent)
           .sort((a, b) => b.sessionOrder - a.sessionOrder)[0];
-        const previousStatus = previous ? (deps.persistence.loadRunStatus(previous.runId)?.status ?? statusFromRecord(previous)) : deps.persistence.loadRunStatuses()
-          .map(r => r.status).filter(r => r.sessionId === binding.parent)
-          .sort((a, b) => (b.sessionOrder ?? 0) - (a.sessionOrder ?? 0))[0];
+        const previousStatus = previous
+          ? (deps.persistence.loadRunStatus(previous.runId)?.status ?? statusFromRecord(previous))
+          : (await deps.persistence.loadRunStatusesAsync())
+              .map(r => r.status).filter(r => r.sessionId === binding.parent)
+              .sort((a, b) => (b.sessionOrder ?? 0) - (a.sessionOrder ?? 0))[0];
         const pending = await Promise.all([deps.permissions.service.listPending({ sessionId: binding.parent }),
           deps.userInputs.service.listPending({ sessionId: binding.parent })]);
         if (pending.some(items => items.length) || previousStatus?.stop ||

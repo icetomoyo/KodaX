@@ -117,7 +117,13 @@ export async function writeRuntimeJsonAtomicAsync(
       flag: 'wx', mode: 0o600, flush: true,
     });
     if (!commit) await renameRuntimeAtomicAsync(temporary, file);
-    else if (!commit(temporary)) await fs.promises.rm(temporary);
+    else if (!commit(temporary)) {
+      // Once commit() returns false, the caller either observed a conflict or
+      // committed via a fallback write; temp cleanup must stay best-effort so a
+      // transient AV/scanner handle cannot reject an already-committed write.
+      try { await fs.promises.rm(temporary, { force: true }); }
+      catch { /* abandoned temporary files are reclaimed by daemon maintenance */ }
+    }
   } catch (error) {
     try { await fs.promises.rm(temporary, { force: true }); }
     catch (cleanup) { throw new AggregateError([error, cleanup], 'Runtime write and cleanup failed'); }

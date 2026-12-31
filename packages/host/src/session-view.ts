@@ -167,6 +167,8 @@ export function committedSessionOutputIds(data: KodaXSessionData, conversation: 
 export class SessionViewOwner {
   private readonly sessions = new Map<string, ObservedSession>();
   private readonly pendingReads = new Set<Promise<unknown>>();
+  private readonly pendingObservers = new Map<string, number>();
+  private readonly activeDeletions = new Map<string, Promise<void>>();
   private readonly unobservedWaiters = new Map<string, Array<() => void>>();
   private closing = false;
   private closeAttempt?: Promise<void>;
@@ -666,35 +668,59 @@ export class SessionViewOwner {
   }
 
   async observe(sessionId: string, listener: (view: ClientSessionView) => void, options: SessionViewObserveOptions = {}): Promise<ClientObservation> {
-    const state = this.state(sessionId);
-    await this.refresh(sessionId, state);
-    this.assertOpen();
-    if (!state.view) throw new Error('Session view was not available.');
-    if (options.bounds === 'item') this.itemBounded.add(listener);
-    // No await separates registering from capturing the latest state.
-    listener(structuredClone(this.itemBounded.has(listener) ? itemBoundedView(state) : state.view));
-    this.assertOpen();
-    let lastState: ClientObservationStatus['state'] | undefined;
-    const report = (status: ClientObservationStatus): void => {
-      if (lastState === status.state) return;
-      lastState = status.state;
-      try { options.onStatus?.(status); }
-      catch (error: unknown) {
-        emitKodaXDiagnostic({ source: 'session.view', level: 'warn', message: 'Session observation status listener failed.', detail: error });
-      }
-    };
-    state.listeners.set(listener, report);
-    report({ state: 'live' });
-    if (state.dirty) this.changed(sessionId);
-    return { close: () => {
-      if (!state.listeners.delete(listener)) return;
-      report({ state: 'closed', reason: 'client' });
-      if (state.listeners.size === 0) this.notifyUnobserved(sessionId);
-    } };
+    const activeDeletion = this.activeDeletions.get(sessionId);
+    if (activeDeletion !== undefined) await activeDeletion;
+    this.pendingObservers.set(sessionId, (this.pendingObservers.get(sessionId) ?? 0) + 1);
+    try {
+      const state = this.state(sessionId);
+      await this.refresh(sessionId, state);
+      this.assertOpen();
+      if (!state.view) throw new Error('Session view was not available.');
+      if (options.bounds === 'item') this.itemBounded.add(listener);
+      // No await separates registering from capturing the latest state.
+      listener(structuredClone(this.itemBounded.has(listener) ? itemBoundedView(state) : state.view));
+      this.assertOpen();
+      let lastState: ClientObservationStatus['state'] | undefined;
+      const report = (status: ClientObservationStatus): void => {
+        if (lastState === status.state) return;
+        lastState = status.state;
+        try { options.onStatus?.(status); }
+        catch (error: unknown) {
+          emitKodaXDiagnostic({ source: 'session.view', level: 'warn', message: 'Session observation status listener failed.', detail: error });
+        }
+      };
+      state.listeners.set(listener, report);
+      report({ state: 'live' });
+      if (state.dirty) this.changed(sessionId);
+      return { close: () => {
+        if (!state.listeners.delete(listener)) return;
+        report({ state: 'closed', reason: 'client' });
+        if (!this.isObserved(sessionId)) this.notifyUnobserved(sessionId);
+      } };
+    } finally {
+      const next = (this.pendingObservers.get(sessionId) ?? 1) - 1;
+      if (next <= 0) this.pendingObservers.delete(sessionId);
+      else this.pendingObservers.set(sessionId, next);
+      if (!this.isObserved(sessionId)) this.notifyUnobserved(sessionId);
+    }
+  }
+
+  /** Serializes late observe() attempts against an irreversible Session delete commit. */
+  async withDeletionFence<T>(sessionId: string, action: () => Promise<T>): Promise<T> {
+    let done: () => void = () => undefined;
+    const fence = new Promise<void>((resolve) => { done = resolve; });
+    this.activeDeletions.set(sessionId, fence);
+    try {
+      return await action();
+    } finally {
+      if (this.activeDeletions.get(sessionId) === fence) this.activeDeletions.delete(sessionId);
+      done();
+    }
   }
 
   isObserved(sessionId: string): boolean {
-    return (this.sessions.get(sessionId)?.listeners.size ?? 0) > 0;
+    return (this.sessions.get(sessionId)?.listeners.size ?? 0) > 0
+      || (this.pendingObservers.get(sessionId) ?? 0) > 0;
   }
 
   /** Resolves once no client observes the Session, at once when none does. */
@@ -910,6 +936,7 @@ export class SessionViewOwner {
         catch (error: unknown) {
           state.listeners.delete(listener);
           report({ state: 'closed', reason: 'unavailable' });
+          if (!this.isObserved(sessionId)) this.notifyUnobserved(sessionId);
           emitKodaXDiagnostic({ source: 'session.view', level: 'warn', message: 'Session view observer failed and was detached.', detail: error });
         }
       }
