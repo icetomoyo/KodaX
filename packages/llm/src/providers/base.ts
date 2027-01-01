@@ -714,7 +714,12 @@ export abstract class KodaXBaseProvider {
     return (
       message.includes('unknown parameter') ||
       message.includes('invalid parameter') ||
-      message.includes('unsupported')
+      message.includes('unsupported') ||
+      message.includes('not supported') ||
+      message.includes('not enabled') ||
+      message.includes('unrecognized request argument') ||
+      message.includes('not permitted') ||
+      message.includes('must be >=')
     );
   }
 
@@ -805,18 +810,28 @@ export abstract class KodaXBaseProvider {
    * explicit `tool_choice` rejection messages so unrelated 400/422 and 5xx errors
    * respect the physical attempt ceiling.
    */
-  protected shouldFallbackForToolChoiceNoneError(error: unknown, singleAttempt = false): boolean {
-    if (this.isContextOverflowError(error)) return false;
+  protected isExplicitToolChoiceRejection(error: unknown): boolean {
     const message = getErrorMessage(error);
-    const status = extractHttpStatus(error);
-    if (status === 401 || status === 403 || status === 429) return false;
-    if (
+    return (
       message.includes('tool_choice')
       || message.includes('tool choice')
       || message.includes('toolchoice')
       || message.includes('auto-tool-choice')
       || message.includes('tool_call_parser')
+    );
+  }
+
+  protected shouldFallbackForToolChoiceNoneError(error: unknown, singleAttempt = false): boolean {
+    if (this.isContextOverflowError(error)) return false;
+    if (
+      this.isRateLimitError(error)
+      || this.providerErrorMetadata(error).upstreamCode === 'rate_limit_exceeded'
     ) {
+      return false;
+    }
+    const status = extractHttpStatus(error);
+    if (status === 401 || status === 403 || status === 429) return false;
+    if (this.isExplicitToolChoiceRejection(error)) {
       return true;
     }
     if (singleAttempt) return false;
@@ -1160,6 +1175,7 @@ export abstract class KodaXBaseProvider {
   }
 
   protected isContextOverflowError(error: unknown): boolean {
+    if (error instanceof KodaXContextOverflowError) return true;
     if (extractHttpStatus(error) === 429) return false;
     return isContextOverflowMessage(getErrorMessage(error))
       || this.providerErrorMetadata(error).upstreamCode === 'context_length_exceeded';

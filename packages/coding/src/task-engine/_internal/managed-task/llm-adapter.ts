@@ -1252,6 +1252,10 @@ export function buildRunnerLlmAdapter(
       const canonicalInputEstimate = estimateTokens(providerMessages, wireEstimateOpts);
       let requestMaxOutputTokens = provider.getEffectiveMaxOutputTokens(activeModel);
       if (recoveryContextWindow !== undefined) {
+        const anchorIdxBeforeDegrade = runAnchorUserMessage !== undefined
+          ? providerMessages.indexOf(runAnchorUserMessage)
+          : -1;
+        const countBeforeDegrade = providerMessages.length;
         providerMessages = await degradeIrreducibleUserInputs(
           providerMessages,
           userInputSpillCtx,
@@ -1267,6 +1271,14 @@ export function buildRunnerLlmAdapter(
               onUsage: recordRequestUsage,
             }) },
         );
+        if (
+          anchorIdxBeforeDegrade >= 0
+          && providerMessages.length >= countBeforeDegrade
+          && providerMessages[anchorIdxBeforeDegrade]?.role === 'user'
+          && !providerMessages[anchorIdxBeforeDegrade]?._synthetic
+        ) {
+          runAnchorUserMessage = providerMessages[anchorIdxBeforeDegrade];
+        }
         requestMaxOutputTokens = applyContextCapacityReserveOverride(provider, {
           ...(activeModel !== undefined ? { model: activeModel } : {}),
           contextWindow: recoveryContextWindow,

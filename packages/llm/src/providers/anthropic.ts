@@ -1007,13 +1007,13 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
   }
   private reasoningFallbackTerms(capability: string): readonly string[] {
     return capability === 'profile'
-      ? ['thinking', 'reasoning_effort', 'budget_tokens', 'adaptive']
+      ? ['thinking', 'reasoning_effort', 'budget_tokens', 'adaptive', 'output_config']
       : capability === 'native-budget'
         ? ['budget_tokens', 'thinking']
         : capability === 'native-toggle'
           ? ['thinking']
           : capability === 'native-adaptive'
-            ? ['adaptive', 'thinking']
+            ? ['adaptive', 'thinking', 'output_config']
             : [];
   }
 
@@ -1213,9 +1213,11 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const learned = this.learnRejectedControl(error, request, model, trackedOptions);
             const fallbackTerms = this.reasoningFallbackTerms(capability);
+            const isSpecificReasoningError = !this.isExplicitToolChoiceRejection(error)
+              && this.shouldFallbackForSpecificReasoningError(error, ...fallbackTerms);
             if (
               !learned
-              && !this.shouldFallbackForSpecificReasoningError(error, ...fallbackTerms)
+              && !isSpecificReasoningError
               && shouldDisableToolChoice
               && !signal?.aborted
               && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)
@@ -1744,9 +1746,11 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const learned = this.learnRejectedControl(error, request, model, trackedOptions);
             const fallbackTerms = this.reasoningFallbackTerms(capability);
+            const isSpecificReasoningError = !this.isExplicitToolChoiceRejection(error)
+              && this.shouldFallbackForSpecificReasoningError(error, ...fallbackTerms);
             if (
               !learned
-              && !this.shouldFallbackForSpecificReasoningError(error, ...fallbackTerms)
+              && !isSpecificReasoningError
               && shouldDisableToolChoice
               && !signal?.aborted
               && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)

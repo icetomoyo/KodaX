@@ -466,8 +466,8 @@ export function createRunProductInput(deps: Pick<RuntimeRunServiceDeps,
         { code: 'ephemeral_media_unsupported' as const },
       );
     }
-    // Mixed media + standalone text-only ephemeral entries also require native ephemeralSuffix
-    // so independent text references stay on the suffix channel instead of silently lowering into messages.
+    // Mixed media + standalone text-only ephemeral entries still require the rev-10/12
+    // ephemeral capability opt-in (`supportsEphemeralSuffix()`) before admission.
     if (renderEphemeralContextSuffix(input.runOptions?.prompt) !== undefined) {
       const supportsSuffix = typeof provider.supportsEphemeralSuffix === 'function'
         && provider.supportsEphemeralSuffix();

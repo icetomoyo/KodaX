@@ -288,4 +288,23 @@ it('propagates response.failed error details over WebSocket so tool_choice="none
   expect(autoRes.textBlocks.map(b => b.text).join('')).toBe('ok');
   expect(wsFactory).toHaveBeenCalledTimes(1);
   expect(http).toHaveBeenCalledTimes(2);
+
+  // 3. Status-less WebSocket rate_limit_exceeded mentioning tool_choice must NOT trigger tool_choice fallback under singleAttempt=true.
+  const rateLimitedLink = socket([
+    {
+      type: 'response.failed',
+      response: {
+        id: 'resp_ws_rl',
+        status: 'failed',
+        error: { code: 'rate_limit_exceeded', message: 'Rate limit exceeded for tool_choice' },
+        output: [],
+      },
+    },
+    complete,
+  ]);
+  await expect(runWithProviderCredential(config.name, 'fixture', () => provider.stream(
+    [{ role: 'user', content: 'Wrap up.' }], tools, 'System', undefined,
+    { transport: 'websocket', toolChoice: 'none', singleAttempt: true, webSocketFactory: async () => rateLimitedLink },
+  ))).rejects.toThrow(/rate limit/i);
+  expect(rateLimitedLink.send).toHaveBeenCalledTimes(1);
 });

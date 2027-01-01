@@ -23,6 +23,10 @@ import {
 import type { RuntimeContextBudgetSnapshot } from '../../../agent-runtime/context-budget.js';
 import type { KodaXPromptCacheDiagnosticEvent } from '../../../types.js';
 import { buildRunnerLlmAdapter } from './llm-adapter.js';
+import {
+  cleanupUserInputDegradationCache,
+  createUserInputDegradationCache,
+} from '../../../capacity-recovery.js';
 
 const PROVIDER_NAME = 'managed-diagnostic-fail-open';
 const PROVIDER_KEY_ENV = 'MANAGED_DIAGNOSTIC_FAIL_OPEN_KEY';
@@ -303,6 +307,100 @@ describe('managed LLM adapter context diagnostics', () => {
       } else {
         process.env.KODAX_DEBUG_RESILIENCE = prevDebugResilience;
       }
+    }
+  });
+
+  it('retains Run-start prompt.ephemeral when degradeIrreducibleUserInputs clones an oversized opening user message without inputId or turnId', async () => {
+    const PAGING_PROVIDER = 'managed-diagnostic-paging-ephemeral';
+    const observedMessages: KodaXMessage[][] = [];
+
+    class PagingEphemeralProvider extends KodaXBaseProvider {
+      readonly name = PAGING_PROVIDER;
+      readonly supportsThinking = false;
+      protected readonly config: KodaXProviderConfig = {
+        apiKeyEnv: PROVIDER_KEY_ENV,
+        model: 'paging-ephemeral-model',
+        supportsThinking: false,
+        contextWindow: 12_000,
+        maxOutputTokens: 512,
+      };
+      override supportsEphemeralSuffix(): boolean {
+        return true;
+      }
+      override supportsEphemeralMedia(): boolean {
+        return true;
+      }
+      async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[]): Promise<KodaXStreamResult> {
+        if (tools.length === 0) {
+          return {
+            textBlocks: [{ type: 'text', text: '["LINE_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ"]' }],
+            toolBlocks: [],
+            thinkingBlocks: [],
+            usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 },
+          };
+        }
+        observedMessages.push(structuredClone(messages));
+        return {
+          textBlocks: [{ type: 'text', text: 'ok' }],
+          toolBlocks: [],
+          thinkingBlocks: [],
+          usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 },
+        };
+      }
+    }
+
+    registerModelProvider(PAGING_PROVIDER, () => new PagingEphemeralProvider());
+    const agent: Agent = {
+      name: 'kodax/role/worker',
+      instructions: 'Be concise.',
+      tools: [{
+        name: 'read',
+        description: 'Read a file.',
+        inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+        execute: async () => 'ok',
+      }],
+      reasoning: { default: 'none', max: 'none' },
+    };
+    const degradationCache = createUserInputDegradationCache();
+    try {
+      const adapter = buildRunnerLlmAdapter(
+        {
+          provider: PAGING_PROVIDER,
+          effort: 'none',
+          context: {
+            executionCwd: process.cwd(),
+            gitRoot: process.cwd(),
+            prompt: {
+              ephemeral: [{ key: 'window', text: 'EPHEMERAL_SURVIVES_CLONE_999' }],
+            },
+          },
+          tools: [{ name: 'read', description: 'Read a file.', input_schema: { type: 'object', properties: {} } }],
+        },
+        undefined,
+        undefined,
+        undefined,
+        { contextWindow: 12_000 },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        degradationCache,
+      );
+
+      const hugeOpeningUser = `Analyze this dump:\n${'LINE_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ\n'.repeat(1200)}`;
+      await adapter([
+        { role: 'system', content: 'Be concise.' },
+        { role: 'user', content: hugeOpeningUser },
+      ], agent);
+
+      expect(observedMessages).toHaveLength(1);
+      const wireJson = JSON.stringify(observedMessages[0]);
+      expect(wireJson).toMatch(/read reference|Verbatim task memory/);
+      expect(wireJson).toContain('EPHEMERAL_SURVIVES_CLONE_999');
+    } finally {
+      cleanupUserInputDegradationCache(degradationCache);
     }
   });
 });
