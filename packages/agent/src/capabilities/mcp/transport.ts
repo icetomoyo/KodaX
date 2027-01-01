@@ -747,6 +747,17 @@ export function createStreamableHttpTransport(config: {
         const reader = (response.body as ReadableStream<Uint8Array>).getReader();
         const decoder = new TextDecoder();
         let remainder = '';
+        const throwRequestAbort = (): never => {
+          const reason = requestSignal?.reason;
+          const message = reason instanceof Error
+            ? reason.message
+            : typeof reason === 'string' && reason.length > 0
+              ? reason
+              : 'MCP transport request aborted.';
+          const abortError = new Error(message);
+          abortError.name = 'AbortError';
+          throw abortError;
+        };
         const onRequestAbort = (): void => {
           void reader.cancel().catch(() => undefined);
         };
@@ -754,14 +765,18 @@ export function createStreamableHttpTransport(config: {
         try {
           if (requestSignal?.aborted) {
             await reader.cancel().catch(() => undefined);
-            return;
+            throwRequestAbort();
           }
           while (true) {
             if (requestSignal?.aborted) {
               await reader.cancel().catch(() => undefined);
-              return;
+              throwRequestAbort();
             }
             const { done, value } = await reader.read();
+            if (requestSignal?.aborted) {
+              await reader.cancel().catch(() => undefined);
+              throwRequestAbort();
+            }
             if (done) {
               break;
             }
@@ -779,7 +794,7 @@ export function createStreamableHttpTransport(config: {
         } catch (error) {
           if (requestSignal?.aborted) {
             await reader.cancel().catch(() => undefined);
-            return;
+            throwRequestAbort();
           }
           throw error;
         } finally {

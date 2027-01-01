@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setKodaXDiagnosticSink, type KodaXDiagnostic } from '@kodax-ai/agent';
 import type { KodaXToolUseBlock } from '@kodax-ai/llm';
 import type { KodaXEvents, KodaXToolExecutionContext } from '../types.js';
 import { CANCELLED_TOOL_RESULT_MESSAGE } from '../constants.js';
@@ -317,5 +318,82 @@ describe('FEATURE_346 H03: runToolDispatch parallel & scoped sibling isolation',
     const byId = new Map(post.toolResults.map((r) => [r.tool_use_id, r]));
     expect(byId.get('pre-abort')?.metadata?.cancelled).toBe(true);
     expect(byId.get('pre-abort')?.metadata?.outcomeUnknown).toBeUndefined();
+  });
+
+  it('preserves genuine non-abort exceptions with outcomeUnknown and diagnostic warning even when abortSignal is active', async () => {
+    const diagnostics: KodaXDiagnostic[] = [];
+    const restoreDiagnostics = setKodaXDiagnosticSink((entry) => {
+      diagnostics.push(entry);
+    });
+    const controller = new AbortController();
+    const crashingToolName = 'f346_h03_non_abort_crash';
+    disposers.push(registerTool({
+      name: crashingToolName,
+      description: 'Tool whose post-execution guardrail throws a real non-abort crash after abort fires',
+      input_schema: { type: 'object', properties: {} },
+      sideEffect: 'mutates-fs',
+      toClassifierInput: () => crashingToolName,
+      handler: async () => {
+        controller.abort();
+        return 'mutated-on-disk';
+      },
+    }));
+
+    try {
+      const blocks = [toolBlock('crash-1', crashingToolName)];
+      const state = buildRuntimeSessionState({
+        activeTools: [crashingToolName],
+        modelSelection: {},
+      });
+      const ctx: KodaXToolExecutionContext = { backups: new Map() };
+      const events: KodaXEvents = { beforeToolExecute: allowAll };
+
+      const resultMap = await runToolDispatch({
+        toolBlocks: blocks,
+        events,
+        ctx,
+        runtimeSessionState: state,
+        activeToolNames: [crashingToolName],
+        abortSignal: controller.signal,
+        toolGuardrails: [
+          {
+            kind: 'tool',
+            name: 'crashing-after',
+            afterTool: async () => {
+              throw new TypeError('real-guardrail-bug');
+            },
+          },
+        ],
+        guardrailContext: {
+          agent: { name: 'test', instructions: '' },
+          messages: [],
+        },
+      });
+
+      const content = String(resultMap.get('crash-1'));
+      expect(content).toContain(`[Tool Error] ${crashingToolName}: real-guardrail-bug`);
+      expect(content).not.toContain('[Cancelled]');
+
+      const post = await applyPostToolProcessing({
+        toolBlocks: blocks,
+        resultMap,
+        events,
+        emitActiveExtensionEvent: fakeEmitter(),
+        ctx,
+        runtimeSessionState: state,
+      });
+      expect(post.toolResults[0]).toMatchObject({
+        tool_use_id: 'crash-1',
+        is_error: true,
+        metadata: { outcomeUnknown: true },
+      });
+      expect(post.toolResults[0]?.metadata?.cancelled).toBeUndefined();
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        source: 'coding:tool-dispatch',
+        level: 'warn',
+      }));
+    } finally {
+      restoreDiagnostics();
+    }
   });
 });

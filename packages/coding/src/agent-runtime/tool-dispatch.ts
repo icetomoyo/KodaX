@@ -403,7 +403,6 @@ export async function executeToolCall(
     events, nestedToolCall(toolCall, name, input), ctx, runtimeSessionState, activeToolNames, abortSignal, allowMcpFallback,
   ));
 
-  toolExecution(toolCall).executionStarted = true;
   events.onToolExecutionStart?.(
     { id: toolCall.id, name: toolCall.name },
     toolMeta,
@@ -411,16 +410,19 @@ export async function executeToolCall(
   let result: ToolResult;
   try {
     let executionCall = toolCall;
-    const executeNative = () => executeWithToolAfter({
-      name: executionCall.name,
-      input: executionCall.input ?? {},
-      toolCallId: executionCall.id,
-      ctx: ctxWithToolHooks,
-      runScopedDefinition,
-      allowMcpFallback,
-      abortSignal,
-      executionRecordTarget: toolCall,
-    });
+    const executeNative = () => {
+      toolExecution(toolCall).executionStarted = true;
+      return executeWithToolAfter({
+        name: executionCall.name,
+        input: executionCall.input ?? {},
+        toolCallId: executionCall.id,
+        ctx: ctxWithToolHooks,
+        runScopedDefinition,
+        allowMcpFallback,
+        abortSignal,
+        executionRecordTarget: toolCall,
+      });
+    };
     const beforeInvoke = ctxWithToolHooks.beforeToolInvoke;
     const execute = beforeInvoke ? async () => {
       executionCall = { ...toolCall, input: structuredClone(toolCall.input ?? {}) };
@@ -681,14 +683,14 @@ async function executeBridgeToolCall(input: {
   const runScopedTarget = getToolDefinition(targetName) === undefined
     ? lookupRunScopedTool(input.ctx.extensionRuntime, targetName)
     : undefined;
-  toolExecution(input.bridgeCall).executionStarted = true;
-  toolExecution(targetCall).executionStarted = true;
   input.events.onToolExecutionStart?.(
     { id: targetCall.id, name: targetName },
     toolMeta,
   );
   let result: ToolResult;
   try {
+    toolExecution(input.bridgeCall).executionStarted = true;
+    toolExecution(targetCall).executionStarted = true;
     result = await executeInExtensionScope(targetCall, ctxWithToolHooks, input.abortSignal, input.events, () => (
       executeWithToolAfter({
         name: targetName,
@@ -949,7 +951,9 @@ export async function runToolDispatch(
       const content = await executePreparedToolCall(input, prepared.call);
       resultMap.set(exec.resultKey, content);
     } catch (error) {
-      if (input.abortSignal?.aborted || input.ctx.abortSignal?.aborted) {
+      const abortedWithError = (input.abortSignal?.aborted && isAbortLikeError(error, input.abortSignal))
+        || (input.ctx.abortSignal?.aborted && isAbortLikeError(error, input.ctx.abortSignal));
+      if (abortedWithError) {
         const bridge = resolveToolBridgeTarget(prepared.call);
         const toolName = bridge?.ok ? bridge.call.name : prepared.call.name;
         resultMap.set(
@@ -959,6 +963,15 @@ export async function runToolDispatch(
         return;
       }
       exec.isErrorOverride = true;
+      if (exec.executionStarted) {
+        exec.outcomeUnknown = true;
+      }
+      emitKodaXDiagnostic({
+        source: 'coding:tool-dispatch',
+        level: 'warn',
+        message: `Unexpected tool dispatch error for "${prepared.call.name}".`,
+        detail: error,
+      });
       const message = error instanceof Error ? error.message : String(error);
       resultMap.set(exec.resultKey, `[Tool Error] ${prepared.call.name}: ${message}`);
     }
@@ -1074,11 +1087,21 @@ async function prepareToolBlock(
 const BASH_CANCEL_GRACE_MS = 3_000;
 const DEFAULT_CANCEL_GRACE_MS = 750;
 
+function isAbortLikeError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted && error === signal.reason) return true;
+  return (
+    typeof error === 'object'
+    && error !== null
+    && (error as { readonly name?: unknown }).name === 'AbortError'
+  );
+}
+
 function resolveAbortedPreparedToolCall(
   input: RunToolDispatchInput,
   call: RunnerToolCall,
   name: string,
   entered: boolean,
+  cancelGraceMs?: number,
 ): ToolResult {
   const execution = toolExecution(call);
   execution.cancelled = true;
@@ -1095,7 +1118,10 @@ function resolveAbortedPreparedToolCall(
   }
   execution.outcomeUnknown = true;
   execution.isErrorOverride = true;
-  return `[Tool Error] ${name}: Operation was interrupted while running — its outcome is unknown and it may still be running or have partially modified state. Inspect files, processes, or external state and wait or stop any running work before retrying.`;
+  const prefix = cancelGraceMs !== undefined
+    ? `Cancellation timed out after ${cancelGraceMs}ms while the tool was running`
+    : 'Operation was interrupted while running';
+  return `[Tool Error] ${name}: ${prefix} — its outcome is unknown and it may still be running or have partially modified state. Inspect files, processes, or external state and wait or stop any running work before retrying.`;
 }
 
 async function executePreparedToolCall(
@@ -1126,28 +1152,7 @@ async function executePreparedToolCall(
           // Cooperative tools return their own receipt during cancellation.
           // Script detaches first and records an unknown effect for stuck calls.
           timer = setTimeout(() => {
-            const execution = toolExecution(call);
-            execution.cancelled = true;
-            execution.stopTurn = true;
-            if (!execution.executionStarted) {
-              resolve(CANCELLED_TOOL_RESULT_MESSAGE);
-              return;
-            }
-            const mutating = isToolMutation(
-              name,
-              runScopedToolMap(listRunScopedTools(input.ctx.extensionRuntime)),
-            );
-            if (!mutating) {
-              resolve(
-                `[Cancelled] ${name}: Operation cancelled while running (read-only tool; no state modified).`,
-              );
-              return;
-            }
-            execution.outcomeUnknown = true;
-            execution.isErrorOverride = true;
-            resolve(
-              `[Tool Error] ${name}: Cancellation timed out after ${cancelGraceMs}ms while the tool was running — its outcome is unknown and it may still be running or have partially modified state. Inspect files, processes, or external state and wait or stop any running work before retrying.`,
-            );
+            resolve(resolveAbortedPreparedToolCall(input, call, name, true, cancelGraceMs));
           }, cancelGraceMs);
         };
         signal.addEventListener('abort', onCancel, { once: true });
@@ -1174,7 +1179,7 @@ async function executePreparedToolCall(
       }
     });
   } catch (error) {
-    if (signal.aborted) {
+    if (signal.aborted && isAbortLikeError(error, signal)) {
       return resolveAbortedPreparedToolCall(input, call, name, entered);
     }
     throw error;

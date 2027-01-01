@@ -72,7 +72,7 @@ it('pages back to the original query when the saved tail is a tool call without 
   // Exercise the durable page cache as well as its first preparation.
   for (let read = 0; read < 2; read += 1) {
     const newest = await runtime.sessions.readHistory(session.id, { limit: 1 });
-    expect(newest.items.find(item => item.tool?.callId === 'pending-call')?.tool?.status).toBe('cancelled');
+    expect(newest.items.find(item => item.tool?.callId === 'pending-call')?.tool?.status).toBe('error');
     expect(newest.nextCursor).toBeDefined();
     const oldest = await runtime.sessions.readHistory(session.id, { cursor: newest.nextCursor, limit: 1 });
     expect(oldest.items).toMatchObject([{ type: 'user', inputId: 'original-query', text: 'Review the changes' }]);

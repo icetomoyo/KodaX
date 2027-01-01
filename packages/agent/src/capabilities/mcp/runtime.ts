@@ -82,6 +82,17 @@ function createMcpCancelledError(
   return error;
 }
 
+function createMcpTimedOutError(
+  serverId: string,
+  method: string,
+): Error & { readonly code: 'mcp_timed_out_in_flight' } {
+  const error = new Error(
+    `MCP request timed out for ${serverId}:${method}; advisory notifications/cancelled sent, remote execution outcome is unknown and may still be running.`,
+  ) as Error & { code: 'mcp_timed_out_in_flight' };
+  error.code = 'mcp_timed_out_in_flight';
+  return error;
+}
+
 interface JsonRpcResponseError {
   code?: number;
   message?: string;
@@ -1477,7 +1488,7 @@ export class McpServerRuntime {
       };
       const onTimeout = (): void => {
         cancelOnServer(`Client request timed out after ${timeoutMs}ms`);
-        record.reject(new Error(`MCP request timed out for ${this.serverId}:${method}`));
+        record.reject(createMcpTimedOutError(this.serverId, method));
         requestAbort.abort();
       };
       const onAbort = (): void => {

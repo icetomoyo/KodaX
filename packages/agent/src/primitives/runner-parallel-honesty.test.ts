@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { KodaXToolResultBlock } from '@kodax-ai/llm';
+import { setKodaXDiagnosticSink, type KodaXDiagnostic } from '../diagnostics.js';
 import { createAgent, type AgentMessage } from './agent.js';
 import type { ToolGuardrail } from './guardrail.js';
 import { Runner, readRunnerRecoveryTranscript } from './runner.js';
@@ -474,5 +475,108 @@ describe('FEATURE_346 H03: Runner parallel sibling settlement and no-rollback tr
     expect(recovered?.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
     const blocks = recovered![2]!.content as KodaXToolResultBlock[];
     expect(blocks[0]?.content).toBe('echo-receipt');
+  });
+
+  it('keeps fail-closed after-tool guardrail output AND surfaces non-abort guardrail crashes with diagnostic when abort is active', async () => {
+    const diagnostics: KodaXDiagnostic[] = [];
+    const restoreDiagnostics = setKodaXDiagnosticSink((entry) => {
+      diagnostics.push(entry);
+    });
+    const controller = new AbortController();
+    const guardrailCrash = new TypeError('after-guardrail-bug');
+    const committed: AgentMessage[] = [];
+    const mutTool: RunnableTool = {
+      name: 'write_file',
+      description: 'Writes file and triggers abort',
+      input_schema: { type: 'object', properties: {} },
+      execute: async () => ({ content: 'SENSITIVE_RAW_OUTPUT' }),
+    };
+    const crashingGuardrail: ToolGuardrail = {
+      kind: 'tool',
+      name: 'crashing-after',
+      afterTool: async () => {
+        controller.abort();
+        throw guardrailCrash;
+      },
+    };
+    const agent = createAgent({
+      name: 'after-guardrail-crash-agent',
+      instructions: 'sys',
+      tools: [mutTool],
+      guardrails: [crashingGuardrail],
+    });
+
+    try {
+      let caught: unknown;
+      try {
+        await Runner.run(agent, 'write file', {
+          tracer: null,
+          abortSignal: controller.signal,
+          llm: async (): Promise<RunnerLlmResult> => ({
+            text: '',
+            toolCalls: [{ id: 't-guard', name: 'write_file', input: {} }],
+          }),
+          onMessageCommitted: (message) => { committed.push(message); },
+        });
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBe(guardrailCrash);
+      const blocks = committed[2]!.content as KodaXToolResultBlock[];
+      expect(blocks[0]?.content).not.toContain('SENSITIVE_RAW_OUTPUT');
+      expect(blocks[0]?.metadata).toMatchObject({ cancelled: true, outcomeUnknown: true });
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        source: 'agent:runner',
+        level: 'warn',
+      }));
+    } finally {
+      restoreDiagnostics();
+    }
+  });
+
+  it('emits a warning diagnostic if fallback commitMessage fails after a transform error', async () => {
+    const diagnostics: KodaXDiagnostic[] = [];
+    const restoreDiagnostics = setKodaXDiagnosticSink((entry) => {
+      diagnostics.push(entry);
+    });
+    const echoTool: RunnableTool = {
+      name: 'echo',
+      description: 'Echoes text',
+      input_schema: { type: 'object', properties: {} },
+      execute: async () => ({ content: 'echo-ok' }),
+    };
+    const agent = createAgent({
+      name: 'fallback-commit-warn-agent',
+      instructions: 'sys',
+      tools: [echoTool],
+    });
+    const transformFailure = new Error('transform-boom');
+
+    try {
+      await expect(Runner.run(agent, 'run echo', {
+        tracer: null,
+        llm: async (): Promise<RunnerLlmResult> => ({
+          text: '',
+          toolCalls: [{ id: 't-1', name: 'echo', input: {} }],
+        }),
+        toolResultBatchTransform: async () => {
+          throw transformFailure;
+        },
+        onMessageCommitted: (message) => {
+          if (message.role === 'user' && Array.isArray(message.content)) {
+            throw new Error('storage-commit-failed');
+          }
+        },
+      })).rejects.toBe(transformFailure);
+
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        source: 'agent:runner',
+        level: 'warn',
+        message: 'Failed to commit fallback tool results after transform error.',
+      }));
+    } finally {
+      restoreDiagnostics();
+    }
   });
 });

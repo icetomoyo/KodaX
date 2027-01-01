@@ -1136,7 +1136,7 @@ describe('Streamable HTTP notification stream resumption', () => {
 
       // Abort ONLY the slow request.
       requestAbort.abort();
-      await slowSend.catch(() => undefined);
+      await expect(slowSend).rejects.toMatchObject({ name: 'AbortError' });
 
       // The shared transport remains connected and sibling requests succeed.
       expect(transport.connected).toBe(true);

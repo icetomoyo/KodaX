@@ -69,6 +69,7 @@ import {
   replaceSystemMessage,
 } from './runner-handoff.js';
 import { ContextCapacityError, GenerationSuspensionError } from '../context-capacity.js';
+import { emitKodaXDiagnostic } from '../diagnostics.js';
 import { KodaXContextOverflowError, prepareHistoryImages } from '@kodax-ai/llm';
 import { estimateTokens } from '../tokenizer.js';
 import { foldRollingSlotImages } from '../runtime-middleware/rolling-image-retention.js';
@@ -1666,6 +1667,15 @@ async function genericRun<TData>(
               if (opts.abortSignal?.aborted) {
                 result = buildAbortedAfterGuardrailResult(call.name);
                 callHaltReasons.set(index, 'outcome_unknown');
+                if (!isAbortLikeError(err, opts.abortSignal)) {
+                  emitKodaXDiagnostic({
+                    source: 'agent:runner',
+                    level: 'warn',
+                    message: `After-tool guardrail threw a non-abort error for "${call.name}" while abort was active.`,
+                    detail: err,
+                  });
+                  firstFatalError ??= err;
+                }
               } else {
                 throw err;
               }
@@ -1836,8 +1846,13 @@ async function genericRun<TData>(
         transcript.push(fallbackMessage);
         try {
           await commitMessage(opts, fallbackMessage, transcript);
-        } catch {
-          // Best-effort commit so recovery transcript always preserves executed tools.
+        } catch (commitError: unknown) {
+          emitKodaXDiagnostic({
+            source: 'agent:runner',
+            level: 'warn',
+            message: 'Failed to commit fallback tool results after transform error.',
+            detail: commitError,
+          });
         }
         if (error instanceof Error) {
           attachRunnerRecoveryTranscript(error, toRecoverableTranscript(transcript));

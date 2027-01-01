@@ -36,9 +36,15 @@ export async function createRunInputState(deps: Pick<RuntimeRunServiceDeps,
           ...(cursor !== undefined ? { cursor } : {}),
         });
         facts.push(...page.items);
-        if (!page.nextCursor || page.nextCursor === cursor) break;
+        if (!page.nextCursor || page.nextCursor === cursor) return facts;
         cursor = page.nextCursor;
       }
+      emitKodaXDiagnostic({
+        source: 'host:run-input-state',
+        level: 'warn',
+        message: 'Execution-facts recovery pagination reached MAX_EXECUTION_FACT_PAGES before exhausting all pages.',
+        detail: { sessionId, maxPages: MAX_EXECUTION_FACT_PAGES, loadedFacts: facts.length, nextCursor: cursor },
+      });
       return facts;
     };
     try {

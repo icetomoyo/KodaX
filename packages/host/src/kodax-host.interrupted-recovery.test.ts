@@ -47,7 +47,7 @@ describe('FEATURE_346 H05 / HC-02: 0ms execution-facts WAL crash recovery & hone
 
   it('HC-02: recovers WAL-only started tool facts past the 500-row page cap when SIGKILL hits before uiHistory flushes', async () => {
     const rootDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kodax-hc02-wal-')));
-    cleanups.push(() => rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => undefined));
+    cleanups.push(() => rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
     const home = path.join(rootDir, '.kodax');
     const providerName = `hc02-wal-provider-${randomUUID().slice(0, 8)}`;
@@ -215,7 +215,7 @@ describe('FEATURE_346 H05 / HC-02: 0ms execution-facts WAL crash recovery & hone
 
   it('HC-02: run.stop during an uncooperative mutating host_tool records state unknown instead of completed in stats.tools', async () => {
     const rootDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kodax-hc02-stop-')));
-    cleanups.push(() => rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => undefined));
+    cleanups.push(() => rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
     const home = path.join(rootDir, '.kodax');
     const providerName = `hc02-stop-provider-${randomUUID().slice(0, 8)}`;

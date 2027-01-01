@@ -1215,9 +1215,15 @@ export class AgentActorController {
         const nextArtifacts = result?.artifacts && result.artifacts.length > 0
           ? [...new Set([...(turn.artifacts ?? []), ...result.artifacts])]
           : turn.artifacts;
-        const nextArtifactDetails = result?.artifactDetails && result.artifactDetails.length > 0
-          ? [...(turn.artifactDetails ?? []), ...result.artifactDetails]
-          : turn.artifactDetails;
+        let nextArtifactDetails = turn.artifactDetails;
+        if (result?.artifactDetails && result.artifactDetails.length > 0) {
+          const deduped = new Map<string, AgentArtifactDescriptor>();
+          for (const item of [...(turn.artifactDetails ?? []), ...result.artifactDetails]) {
+            const key = item.uri ?? item.name ?? JSON.stringify(item);
+            if (!deduped.has(key)) deduped.set(key, item);
+          }
+          nextArtifactDetails = [...deduped.values()];
+        }
         const stopConfirmed = error === undefined;
         const metadataChanged = turn.metadata?.stopConfirmed !== stopConfirmed;
         const outputChanged = nextOutput !== turn.output;

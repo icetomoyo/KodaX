@@ -146,6 +146,7 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
         let observerEndRun: { readonly reason?: string } | undefined;
         let observerWrapUpRun: RunnerWrapUpSignal | undefined;
         let admittedParallel = false;
+        let admissionError: unknown;
         const resolveSerialScope = (toolName: string): string | undefined => (
           scoped.get(toolName)?.serialScope ?? registrations.get(toolName)?.serialScope
         );
@@ -159,15 +160,20 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
           ...(dispatch.ctx.visualObservationOwner ? { visualSource: { ...dispatch.ctx.visualSource,
             imageOrdinal: 0, leafReceiptId: sequence } } : {}),
           beforeToolInvoke: async (call: { readonly id: string; readonly name: string; readonly input: Record<string, unknown> }) => {
-            await dispatch.ctx.beforeToolInvoke?.(call);
-            if (call.id === block.id) {
-              if (admittedParallel && !canParallel(call)) throw new Error('Hook changed Script call to require serial execution; retry explicitly after this cell settles.');
-              await prepare({ id: sequence, name: call.name, input: call.input });
-              const updated: KodaXToolUseBlock = { type: 'tool_use', ...call };
-              inheritToolExecution(updated, finalToolBlocks.get(block.id) ?? block);
-              finalToolBlocks.set(block.id, updated);
-              signal.throwIfAborted();
-              assertActive(call.name);
+            try {
+              await dispatch.ctx.beforeToolInvoke?.(call);
+              if (call.id === block.id) {
+                if (admittedParallel && !canParallel(call)) throw new Error('Hook changed Script call to require serial execution; retry explicitly after this cell settles.');
+                await prepare({ id: sequence, name: call.name, input: call.input });
+                const updated: KodaXToolUseBlock = { type: 'tool_use', ...call };
+                inheritToolExecution(updated, finalToolBlocks.get(block.id) ?? block);
+                finalToolBlocks.set(block.id, updated);
+                signal.throwIfAborted();
+                assertActive(call.name);
+              }
+            } catch (error) {
+              if (call.id === block.id) admissionError = error;
+              throw error;
             }
           },
           recordToolResultProjection: (id: string, value: ToolResultProjection) => {
@@ -249,6 +255,7 @@ export function createScriptPilot(dispatch: PilotDispatch, budget: KodaXManagedW
             );
           },
         });
+        if (admissionError !== undefined) throw admissionError;
         const canonical = finalToolBlocks.get(block.id) ?? block;
         // One block per dispatch, so this leaf's result key is its own call id.
         const dispatched = resultMap.get(block.id);

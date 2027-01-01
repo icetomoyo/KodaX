@@ -109,7 +109,7 @@ function toolResultPlainText(block: KodaXToolResultBlock): string {
 export function isSyntheticInterruptedToolResult(block: unknown): boolean {
   if (!isToolResultContentBlock(block)) return false;
   if (block.metadata?.syntheticInterrupted === true) return true;
-  return toolResultPlainText(block).startsWith(KODAX_INTERRUPTED_TOOL_RESULT_MARKER);
+  return toolResultPlainText(block).trimStart().startsWith(KODAX_INTERRUPTED_TOOL_RESULT_MARKER);
 }
 
 /** Fast check for whether a transcript carries any synthesized interrupted placeholder. */

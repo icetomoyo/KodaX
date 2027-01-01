@@ -940,7 +940,10 @@ async function runManagedTaskViaRunnerInContext(
     // write `messages: []`, which wiped the user's conversation on any
     // permanent error (e.g., deepseek thinking-mode 400) and made the
     // next prompt start as a fresh session.
-    if (optionsWithSessionId.session?.storage) {
+    if (
+      optionsWithSessionId.session?.storage
+      && !(aborted && optionsWithSessionId.session.persistedByHost === true)
+    ) {
       try {
         const resolvedInitial = recovery.initial;
         // If loading itself failed, do not replace an unknown saved history.

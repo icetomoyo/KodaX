@@ -1008,5 +1008,39 @@ describe('MCP retrieval tools', () => {
       stopTurn: true,
       metadata: { outcomeUnknown: true, cancelled: true },
     });
+
+    // 5. In-flight timeout: mutating -> outcomeUnknown (NO cancelled, NO stopTurn); read-only -> plain [Tool Error]
+    const createTimeoutError = (): Error & { code: string } => {
+      const error = new Error(
+        'MCP request timed out for alpha:tools/call; advisory notifications/cancelled sent, remote execution outcome is unknown and may still be running.',
+      ) as Error & { code: string };
+      error.code = 'mcp_timed_out_in_flight';
+      return error;
+    };
+
+    const timedOutMutate = await toolMcpCallStructured(
+      { id: 'mcp:alpha:tool:write_tool', args: {} },
+      makeCtx(createTimeoutError()),
+    );
+    expect(timedOutMutate).toMatchObject({
+      isError: true,
+      metadata: { outcomeUnknown: true },
+    });
+    expect(timedOutMutate.stopTurn).toBeUndefined();
+    expect(timedOutMutate.metadata?.cancelled).toBeUndefined();
+    expect(textOf(timedOutMutate.content)).toMatch(/^\[Tool Error\].*timed out in flight/i);
+    expect(textOf(timedOutMutate.content)).toMatch(/notifications\/cancelled/i);
+    expect(textOf(timedOutMutate.content)).toMatch(/wait or stop/i);
+
+    const timedOutRead = await toolMcpCallStructured(
+      { id: 'mcp:alpha:tool:read_tool', args: {} },
+      makeCtx(createTimeoutError()),
+    );
+    expect(timedOutRead).toMatchObject({
+      isError: true,
+    });
+    expect(timedOutRead.stopTurn).toBeUndefined();
+    expect(timedOutRead.metadata).toBeUndefined();
+    expect(textOf(timedOutRead.content)).toMatch(/^\[Tool Error\] mcp_call: .*timed out/i);
   });
 });

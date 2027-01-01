@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { startRuntimeFixtureProcess } from './fixtures/runtime-fixture-process.mjs';
-import { KodaXBaseProvider, registerModelProvider } from '../dist/sdk-llm.js';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER, KodaXBaseProvider, registerModelProvider } from '../dist/sdk-llm.js';
 import { runKodaX, awaitNoteWork } from '../dist/sdk-coding.js';
 import { FileSessionStorage } from '../dist/sdk-repl.js';
 import { ensureKodaXHostClient } from '../dist/sdk-client.js';
@@ -33,7 +33,12 @@ if (process.argv[2] === '--run-fixture') {
       if (mode === 'crash') throw new Error('offline-provider-crash');
       assert.ok(messages.some(message => message.content === 'Original user intent'));
       const blocks = messages.flatMap(message => Array.isArray(message.content) ? message.content : []);
-      assert.ok(!blocks.some(block => block.type === 'tool_use' && block.id === 'orphan'));
+      assert.ok(blocks.some(block => block.type === 'tool_use' && block.id === 'orphan'));
+      assert.ok(blocks.some(block => block.type === 'tool_result'
+        && block.tool_use_id === 'orphan'
+        && block.is_error === true
+        && typeof block.content === 'string'
+        && block.content.includes(KODAX_INTERRUPTED_TOOL_RESULT_MARKER)));
       return { textBlocks: [{ type: 'text', text: 'History restored without replay.' }], toolBlocks: [], thinkingBlocks: [], stopReason: 'end_turn' };
     }
   }
@@ -92,7 +97,13 @@ if (process.argv[2] === '--run-fixture') {
       assert.equal(crashed.title, 'Preserved original title');
       assert.deepEqual(crashed.extensionState, { fixture: { visits: 7 } });
       assert.equal(crashed.extensionRecords[0].id, 'record-1');
-      assert.ok(!JSON.stringify(crashed.messages).includes('"id":"orphan"'));
+      const blocks = crashed.messages.flatMap(message => Array.isArray(message.content) ? message.content : []);
+      assert.ok(blocks.some(block => block.type === 'tool_use' && block.id === 'orphan'));
+      assert.ok(blocks.some(block => block.type === 'tool_result'
+        && block.tool_use_id === 'orphan'
+        && block.is_error === true
+        && typeof block.content === 'string'
+        && block.content.includes(KODAX_INTERRUPTED_TOOL_RESULT_MARKER)));
       assert.ok(JSON.stringify(crashed.messages).includes('Previously completed evidence'));
     }
     const resumed = await execute('resume');
@@ -122,7 +133,8 @@ if (process.argv[2] === '--run-fixture') {
         if (!review) {
           wireInputs.push(input);
           assert.ok(body.includes('Previously completed evidence'));
-          assert.ok(!body.includes('must-not-replay.txt'));
+          assert.ok(body.includes('must-not-replay.txt'));
+          assert.ok(body.includes(KODAX_INTERRUPTED_TOOL_RESULT_MARKER));
           if (rejectPrimary) {
             response.writeHead(400, { 'content-type': 'application/json' });
             response.end(JSON.stringify({ error: { message: 'offline-cold-host-failure' } }));
@@ -200,7 +212,13 @@ if (process.argv[2] === '--run-fixture') {
     await stopHost();
     const failed = await storage.load(sessionId);
     assert.ok(failed.errorMetadata.consecutiveErrors > 0);
-    assert.ok(!JSON.stringify(failed.messages).includes('must-not-replay.txt'));
+    const failedBlocks = failed.messages.flatMap(message => Array.isArray(message.content) ? message.content : []);
+    assert.ok(failedBlocks.some(block => block.type === 'tool_use' && block.id === 'orphan'));
+    assert.ok(failedBlocks.some(block => block.type === 'tool_result'
+      && block.tool_use_id === 'orphan'
+      && block.is_error === true
+      && typeof block.content === 'string'
+      && block.content.includes(KODAX_INTERRUPTED_TOOL_RESULT_MARKER)));
     assert.equal(failed.title, 'Original durable title');
     await startHost();
     assert.notEqual(client.handshake.host.id, originalRuntimeId);

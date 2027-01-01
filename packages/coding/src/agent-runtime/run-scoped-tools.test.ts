@@ -556,5 +556,29 @@ describe('run-scoped dispatch through executeToolCall', () => {
       stopTurn: true,
       metadata: { outcomeUnknown: true, cancelled: true },
     });
+
+    // 5. In-flight MCP timeout: mutating -> outcomeUnknown without cancelled/stopTurn; read-only -> plain [Tool Error]
+    const timedOutMutate = await executeRunScopedTool(
+      ctxWith(fakeRuntime([mutatingDef], async () => { throw codedError('mcp_timed_out_in_flight', 'MCP request timed out'); })),
+      mutatingDef,
+      {},
+    );
+    expect(timedOutMutate).toMatchObject({
+      isError: true,
+      metadata: { outcomeUnknown: true },
+    });
+    expect(timedOutMutate.stopTurn).toBeUndefined();
+    expect(timedOutMutate.metadata?.cancelled).toBeUndefined();
+    expect(String(timedOutMutate.content)).toMatch(/^\[Tool Error\].*timed out in flight/i);
+
+    const timedOutRead = await executeRunScopedTool(
+      ctxWith(fakeRuntime([readOnlyDef], async () => { throw codedError('mcp_timed_out_in_flight', 'MCP request timed out'); })),
+      readOnlyDef,
+      {},
+    );
+    expect(timedOutRead).toMatchObject({ isError: true });
+    expect(timedOutRead.stopTurn).toBeUndefined();
+    expect(timedOutRead.metadata).toBeUndefined();
+    expect(String(timedOutRead.content)).toMatch(/^\[Tool Error\] remote_status: MCP request timed out/);
   });
 });

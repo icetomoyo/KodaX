@@ -117,6 +117,19 @@ export async function classifyMcpExecutionError(
     };
   }
   const message = error instanceof Error ? error.message : String(error);
+  if (code === 'mcp_timed_out_in_flight') {
+    if (await isReadOnly()) {
+      return {
+        content: `[Tool Error] ${toolLabel}: ${message}`,
+        isError: true,
+      };
+    }
+    return {
+      content: `[Tool Error] ${toolLabel}: timed out in flight after dispatch; advisory notifications/cancelled sent, remote server may still be executing or have applied side effects. Check remote state and wait or stop before retrying.`,
+      isError: true,
+      metadata: { outcomeUnknown: true },
+    };
+  }
   if (code === 'host_tool_unknown') {
     return {
       content: `[Tool Error] ${toolLabel}: ${message}`,

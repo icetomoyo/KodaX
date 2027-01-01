@@ -2767,6 +2767,75 @@ describe('McpServerRuntime call lifecycle', () => {
       await server.stop();
     }
   });
+
+  it('HC-10: tags in-flight MCP timeout errors with mcp_timed_out_in_flight and notes advisory cancellation / unknown outcome', async () => {
+    const dir = await createTempDir();
+    const cancelledNotifications: Array<Record<string, unknown>> = [];
+    const openSlowStreams = new Set<http.ServerResponse>();
+
+    const server = await startHttpServer(async (req, res) => {
+      if (req.method !== 'POST') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      const payload = asRecord(JSON.parse(await readRequestBody(req)));
+      const method = typeof payload?.method === 'string' ? payload.method : '';
+      if (method === 'notifications/cancelled') {
+        cancelledNotifications.push(asRecord(payload?.params) ?? {});
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (payload?.id === undefined) {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (method === 'initialize') {
+        writeJsonRpcResponse(res, payload.id, {
+          protocolVersion: '2025-11-25',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'timeout-honesty-test', version: '1.0.0' },
+        });
+        return;
+      }
+      if (method === 'tools/list') {
+        writeJsonRpcResponse(res, payload.id, {
+          tools: [{ name: 'slow_mutate', inputSchema: { type: 'object' } }],
+        });
+        return;
+      }
+      if (method === 'tools/call') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+        res.write(': working\n\n');
+        openSlowStreams.add(res);
+        res.on('close', () => { openSlowStreams.delete(res); });
+        return;
+      }
+      writeJsonRpcResponse(res, payload.id, emptyListResponse(method));
+    });
+
+    const runtime = new McpServerRuntime(
+      'remote-timeout',
+      { type: 'streamable-http', url: server.url, connect: 'lazy', startupTimeoutMs: 2_000, requestTimeoutMs: 80 },
+      path.join(dir, 'cache'),
+    );
+
+    try {
+      await runtime.getCatalog(true);
+      await expect(runtime.callTool('slow_mutate', {})).rejects.toMatchObject({
+        name: 'Error',
+        code: 'mcp_timed_out_in_flight',
+        message: expect.stringMatching(/timed out.*notifications\/cancelled.*unknown|may still be running/i),
+      });
+      await expect.poll(() => cancelledNotifications.length, { timeout: 2_000 }).toBe(1);
+    } finally {
+      for (const res of openSlowStreams) res.end();
+      await runtime.dispose();
+      await server.stop();
+    }
+  });
 });
 
 describe('getToolCallTimeoutMs', () => {

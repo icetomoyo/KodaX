@@ -386,7 +386,7 @@ export async function serveDaemonCommand(input: {
         : Promise.race([hostClosed, testParentWatch.exited.then(shutdown)]);
     try {
       await waitForShutdownSignal(shutdown, externallyClosed, {
-        handleSighup: shouldHandleHostServeSighup(),
+        sighupMode: resolveHostServeSighupMode(),
       });
     } finally {
       testParentWatch?.close();
@@ -531,20 +531,24 @@ export function createDaemonHostCloseDeadline(): <T>(step: Promise<T>) => Promis
   };
 }
 
+export type HostServeSighupMode = 'shutdown' | 'ignore' | 'none';
+
 export interface WaitForShutdownSignalOptions {
-  readonly handleSighup?: boolean;
+  readonly sighupMode?: HostServeSighupMode;
 }
 
 /**
- * Foreground POSIX `kodax host serve` shuts down cleanly on `SIGHUP`, while
- * detached daemons (`KODAX_DAEMON_SERVE === '1'`) and Windows explicitly skip
- * `SIGHUP` registration so terminal hangup cannot kill a background daemon.
+ * Foreground POSIX `kodax host serve` shuts down cleanly on `SIGHUP`, detached
+ * POSIX daemons (`KODAX_DAEMON_SERVE === '1'`) explicitly ignore `SIGHUP` so
+ * terminal hangup does not trigger `SIG_DFL` termination, and Windows skips
+ * `SIGHUP` registration.
  */
-export function shouldHandleHostServeSighup(
+export function resolveHostServeSighupMode(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  return platform !== 'win32' && env.KODAX_DAEMON_SERVE !== '1';
+): HostServeSighupMode {
+  if (platform === 'win32') return 'none';
+  return env.KODAX_DAEMON_SERVE === '1' ? 'ignore' : 'shutdown';
 }
 
 export function waitForShutdownSignal(
@@ -552,13 +556,15 @@ export function waitForShutdownSignal(
   hostClosed?: Promise<void>,
   options?: WaitForShutdownSignalOptions,
 ): Promise<void> {
-  const handleSighup = options?.handleSighup === true;
+  const sighupMode: HostServeSighupMode = options?.sighupMode ?? 'none';
   return new Promise((resolve, reject) => {
     let closing = false;
+    const ignoreSighup = (): void => {};
     const cleanup = (): void => {
       process.off('SIGINT', close);
       process.off('SIGTERM', close);
-      if (handleSighup) process.off('SIGHUP', close);
+      if (sighupMode === 'shutdown') process.off('SIGHUP', close);
+      if (sighupMode === 'ignore') process.off('SIGHUP', ignoreSighup);
     };
     const finish = (): void => {
       cleanup();
@@ -575,7 +581,8 @@ export function waitForShutdownSignal(
     };
     process.once('SIGINT', close);
     process.once('SIGTERM', close);
-    if (handleSighup) process.once('SIGHUP', close);
+    if (sighupMode === 'shutdown') process.once('SIGHUP', close);
+    if (sighupMode === 'ignore') process.on('SIGHUP', ignoreSighup);
     void hostClosed?.then(finish, fail);
   });
 }
