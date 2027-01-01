@@ -612,6 +612,9 @@ export {
 export {
   cleanupIncompleteToolCalls,
   validateAndFixToolHistory,
+  isSyntheticInterruptedToolResult,
+  hasSyntheticInterruptedToolResult,
+  wouldDowngradeRealToolResult,
   foldRollingSlotImages,
   DEFAULT_ROLLING_VIDEO_TRIGGER_BYTES,
   DEFAULT_ROLLING_VIDEO_TRIGGER_COUNT,

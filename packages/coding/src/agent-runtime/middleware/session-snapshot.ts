@@ -43,7 +43,12 @@ import { exec } from 'child_process';
 import path from 'path';
 import { promisify } from 'util';
 
-import { assertNoGitInstallPrompt, emitKodaXDiagnostic } from '@kodax-ai/agent';
+import {
+  assertNoGitInstallPrompt,
+  emitKodaXDiagnostic,
+  hasSyntheticInterruptedToolResult,
+  wouldDowngradeRealToolResult,
+} from '@kodax-ai/agent';
 import type { KodaXContentBlock, KodaXMessage } from '@kodax-ai/llm';
 import type { KodaXSessionData, KodaXSessionLineage, KodaXSessionRuntimeInfo } from '@kodax-ai/agent';
 
@@ -294,6 +299,36 @@ async function saveSessionSnapshotWithPolicy(
         if (required) throw storageError;
         return;
       }
+    }
+  } else if (
+    data.errorMetadata
+    && !useAtomicHostSave
+    && hasSyntheticInterruptedToolResult(data.messages)
+    && typeof options.session.storage.load === 'function'
+  ) {
+    // Guard against an error snapshot carrying a synthesized interrupted
+    // placeholder downgrading an already-persisted real tool_result for the
+    // same (outputId/turnId, tool_use_id). Atomic saveHostOwnedSnapshot runs
+    // the exact same check under the writer lock without an extra load().
+    try {
+      const existing = await options.session.storage.load(sessionId);
+      if (existing && wouldDowngradeRealToolResult(data.messages, existing.messages)) {
+        shouldUseRuntimeSessionSnapshot = false;
+        messagesToPersist = existing.messages;
+        titleToPersist = existing.title || data.title;
+        lineageToPreserve = existing.lineage;
+        extensionStateToPersist = existing.extensionState
+          ? structuredClone(existing.extensionState)
+          : undefined;
+        extensionRecordsToPersist = existing.extensionRecords?.map((record) => ({ ...record }));
+      }
+    } catch (storageError) {
+      emitKodaXDiagnostic({ source: 'coding:session-snapshot', level: 'error',
+        message: 'Authoritative history could not be read; error snapshot was not written.',
+        detail: { sessionId, errorName: storageError instanceof Error ? storageError.name : typeof storageError },
+      });
+      if (required) throw storageError;
+      return;
     }
   }
 

@@ -26,6 +26,9 @@
 export {
   cleanupIncompleteToolCalls,
   validateAndFixToolHistory,
+  isSyntheticInterruptedToolResult,
+  hasSyntheticInterruptedToolResult,
+  wouldDowngradeRealToolResult,
 } from './history-cleanup.js';
 
 export {

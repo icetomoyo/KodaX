@@ -1,23 +1,23 @@
 /**
  * Contract test for CAP-002: cleanupIncompleteToolCalls + validateAndFixToolHistory
+ * (Upgraded to 1A retain+synthesize in FEATURE_346 H01 / ADR-115)
  *
  * Inventory entry:
  * docs/features/v0.7.29-capability-inventory.md#cap-002
  *
- * Test obligations declared in inventory:
- * - CAP-HISTORY-CLEANUP-001 (orphan tool_use removed)
+ * Test obligations:
+ * - CAP-HISTORY-CLEANUP-001 (orphan tool_use retained + paired synthetic tool_result)
  * - CAP-HISTORY-CLEANUP-002 (interleaved tool_use/tool_result preserved)
- *
- * Risk classification: HIGH_RISK_PARITY — this capability was lost when
- * FEATURE_084 routed AMA around runKodaX and patched back at runner-driven.ts:2408.
- *
- * STATUS: ACTIVE since FEATURE_100 P2 (CAP-002 first-migration). The two
- * functions were extracted from `agent.ts` to `agent-runtime/history-cleanup.ts`;
- * this contract test pins their behavior so any future change is caught.
+ * - CAP-HISTORY-CLEANUP-003 (validateAndFixToolHistory retains orphan tool_use + synthesizes result)
+ * - CAP-HISTORY-CLEANUP-004 (validateAndFixToolHistory removes orphan tool_result)
+ * - CAP-HISTORY-CLEANUP-005 (Kimi guard: empty-id stripping + non-substantive assistant gets empty-text marker)
+ * - CAP-HISTORY-CLEANUP-006 (mid-history all-orphan assistant turn retained + paired synthetic tool_result)
+ * - CAP-HISTORY-CLEANUP-007 (user turn emptied of only orphan tool_result held with empty-text marker)
+ * - CAP-HISTORY-CLEANUP-008 (cross-turn reused tool_use_id regression — HC-01)
  */
 
 import { describe, expect, it } from 'vitest';
-import type { KodaXMessage } from '@kodax-ai/llm';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER, type KodaXMessage } from '@kodax-ai/llm';
 
 import {
   cleanupIncompleteToolCalls,
@@ -25,7 +25,7 @@ import {
 } from '@kodax-ai/agent';
 
 describe('CAP-002: history cleanup contract', () => {
-  it('CAP-HISTORY-CLEANUP-001: orphan tool_use is removed before next provider call', () => {
+  it('CAP-HISTORY-CLEANUP-001: orphan tool_use is retained and paired with a synthetic interrupted tool_result', () => {
     const messages: KodaXMessage[] = [
       { role: 'user', content: 'do x' },
       {
@@ -40,21 +40,31 @@ describe('CAP-002: history cleanup contract', () => {
 
     const cleaned = cleanupIncompleteToolCalls(messages);
 
-    // Orphan tool_use removed
-    const lastMsg = cleaned[cleaned.length - 1]!;
-    expect(lastMsg.role).toBe('assistant');
-    expect(lastMsg.content).not.toContainEqual(
+    expect(cleaned).toHaveLength(3);
+    expect(cleaned[1]!.role).toBe('assistant');
+    expect(cleaned[1]!.content).toContainEqual(
       expect.objectContaining({ type: 'tool_use', id: 'call_1' }),
     );
+    expect(cleaned[2]).toEqual({
+      role: 'user',
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: 'call_1',
+          content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+          is_error: true,
+          metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+        },
+      ],
+    });
     // Original messages array NOT mutated (immutability contract)
-    const originalAssistant = messages[1]!;
-    expect(Array.isArray(originalAssistant.content)).toBe(true);
-    expect(originalAssistant.content).toContainEqual(
+    expect(messages).toHaveLength(2);
+    expect(messages[1]!.content).toContainEqual(
       expect.objectContaining({ type: 'tool_use', id: 'call_1' }),
     );
   });
 
-  it('CAP-HISTORY-CLEANUP-002: interleaved tool_use/tool_result pairs preserved', () => {
+  it('CAP-HISTORY-CLEANUP-002: interleaved tool_use/tool_result pairs preserved with referential identity', () => {
     const messages: KodaXMessage[] = [
       { role: 'user', content: 'do x' },
       {
@@ -75,11 +85,11 @@ describe('CAP-002: history cleanup contract', () => {
 
     const cleaned = cleanupIncompleteToolCalls(messages);
 
-    // Both pairs preserved (no orphans)
-    expect(cleaned).toEqual(messages);
+    expect(cleaned).toBe(messages);
+    expect(validateAndFixToolHistory(messages)).toBe(messages);
   });
 
-  it('CAP-HISTORY-CLEANUP-003: validateAndFixToolHistory removes orphan tool_use in assistant message', () => {
+  it('CAP-HISTORY-CLEANUP-003: validateAndFixToolHistory retains orphan tool_use and synthesizes paired tool_result', () => {
     const messages: KodaXMessage[] = [
       { role: 'user', content: 'do x' },
       {
@@ -100,14 +110,24 @@ describe('CAP-002: history cleanup contract', () => {
 
     const fixed = validateAndFixToolHistory(messages);
     const assistantBlock = fixed[1]!;
+    const userBlock = fixed[2]!;
 
-    // Orphaned tool_use call_2 stripped; matched call_1 retained.
     expect(assistantBlock.content).toContainEqual(
       expect.objectContaining({ type: 'tool_use', id: 'call_1' }),
     );
-    expect(assistantBlock.content).not.toContainEqual(
+    expect(assistantBlock.content).toContainEqual(
       expect.objectContaining({ type: 'tool_use', id: 'call_2' }),
     );
+    expect(userBlock.content).toEqual([
+      { type: 'tool_result', tool_use_id: 'call_1', content: 'result_1' },
+      {
+        type: 'tool_result',
+        tool_use_id: 'call_2',
+        content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+        is_error: true,
+        metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+      },
+    ]);
   });
 
   it('CAP-HISTORY-CLEANUP-004: validateAndFixToolHistory removes orphan tool_result in user message', () => {
@@ -140,38 +160,49 @@ describe('CAP-002: history cleanup contract', () => {
     );
   });
 
-  it('CAP-HISTORY-CLEANUP-005: assistant message with only non-substantive blocks (e.g. empty thinking) gets an empty-text marker', () => {
-    // Provider compatibility: Kimi rejects empty assistant messages with 400.
-    // Microcompaction can clear thinking text in-place (`thinking: ''`); after
-    // tool_use stripping the message may have content blocks that are all
-    // non-substantive. The guard injects an EMPTY text block `{ text: '' }`
-    // (honest in-history marker); the wire serializer synthesizes '...' only
-    // when a gateway rejects empty content. A persisted '...' would leak to
-    // the SDK/REPL as a fabricated reply, so it must NOT reach history.
-    const messages: KodaXMessage[] = [
+  it('CAP-HISTORY-CLEANUP-005: assistant message emptied by empty-id stripping + non-substantive thinking gets empty-text marker', () => {
+    const emptyIdMessages: KodaXMessage[] = [
       { role: 'user', content: 'do x' },
       {
         role: 'assistant',
         content: [
           { type: 'thinking', thinking: '' }, // non-substantive (compacted)
-          { type: 'tool_use', id: 'call_1', name: 'tool_a', input: {} }, // will be stripped (orphan)
+          { type: 'tool_use', id: '', name: 'tool_a', input: {} }, // empty id stripped
         ],
       },
-      // No tool_result for call_1 → orphan stripped, leaving only empty thinking
     ];
 
-    const fixed = validateAndFixToolHistory(messages);
-    const assistantBlock = fixed[1]!;
+    const fixedEmpty = validateAndFixToolHistory(emptyIdMessages);
+    expect(fixedEmpty[1]!.role).toBe('assistant');
+    expect(fixedEmpty[1]!.content).toEqual([{ type: 'text', text: '' }]);
 
-    expect(assistantBlock.role).toBe('assistant');
-    expect(assistantBlock.content).toEqual([{ type: 'text', text: '' }]);
+    // Valid-id orphan tool_use is substantive and retained with a paired synthetic result.
+    const validOrphanMessages: KodaXMessage[] = [
+      { role: 'user', content: 'do x' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: '' },
+          { type: 'tool_use', id: 'call_1', name: 'tool_a', input: {} },
+        ],
+      },
+    ];
+    const fixedValid = validateAndFixToolHistory(validOrphanMessages);
+    expect(fixedValid).toHaveLength(3);
+    expect(fixedValid[1]!.content).toContainEqual(
+      expect.objectContaining({ type: 'tool_use', id: 'call_1' }),
+    );
+    expect(fixedValid[2]!.content).toContainEqual(
+      expect.objectContaining({
+        type: 'tool_result',
+        tool_use_id: 'call_1',
+        is_error: true,
+        metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+      }),
+    );
   });
 
-  it('CAP-HISTORY-CLEANUP-006: an all-orphan assistant turn is held with an empty marker, not dropped (preserves alternation)', () => {
-    // An assistant turn that is ONLY an orphan tool_use (no text/thinking),
-    // sitting between two user messages. Dropping it would yield user,user —
-    // which Anthropic rejects (400, role alternation). It must be replaced
-    // with an empty-text marker so the role sequence stays user,assistant,user.
+  it('CAP-HISTORY-CLEANUP-006: an all-orphan valid-id assistant turn is retained and paired before the following user message', () => {
     const messages: KodaXMessage[] = [
       { role: 'user', content: 'go' },
       { role: 'assistant', content: [{ type: 'tool_use', id: 'orphan_1', name: 'read', input: {} }] },
@@ -180,8 +211,19 @@ describe('CAP-002: history cleanup contract', () => {
 
     const fixed = validateAndFixToolHistory(messages);
 
-    expect(fixed.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
-    expect(fixed[1]!.content).toEqual([{ type: 'text', text: '' }]);
+    expect(fixed).toHaveLength(4);
+    expect(fixed.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'user']);
+    expect(fixed[1]!.content).toEqual([{ type: 'tool_use', id: 'orphan_1', name: 'read', input: {} }]);
+    expect(fixed[2]!.content).toEqual([
+      {
+        type: 'tool_result',
+        tool_use_id: 'orphan_1',
+        content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+        is_error: true,
+        metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+      },
+    ]);
+    expect(fixed[3]).toEqual({ role: 'user', content: 'never mind' });
   });
 
   it('CAP-HISTORY-CLEANUP-007: a user turn emptied of its only (orphan) tool_result is held with a marker, not dropped', () => {
@@ -195,5 +237,36 @@ describe('CAP-002: history cleanup contract', () => {
 
     expect(fixed.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
     expect(fixed[2]!.content).toEqual([{ type: 'text', text: '' }]);
+  });
+
+  it('CAP-HISTORY-CLEANUP-008: cross-turn reused tool_use_id is NOT masked by an earlier turn tool_result (HC-01)', () => {
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: 'turn 1' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'call_reused', name: 'read', input: { path: 'a.ts' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_reused', content: 'ok' }] },
+      { role: 'user', content: 'turn 2' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'call_reused', name: 'bash', input: { command: 'deploy' } }] },
+    ];
+    const snapshot = structuredClone(messages);
+
+    const cleaned = cleanupIncompleteToolCalls(messages);
+
+    expect(cleaned).toHaveLength(6);
+    expect(cleaned[4]!.content).toEqual([
+      { type: 'tool_use', id: 'call_reused', name: 'bash', input: { command: 'deploy' } },
+    ]);
+    expect(cleaned[5]).toEqual({
+      role: 'user',
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: 'call_reused',
+          content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+          is_error: true,
+          metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+        },
+      ],
+    });
+    expect(messages).toEqual(snapshot);
   });
 });

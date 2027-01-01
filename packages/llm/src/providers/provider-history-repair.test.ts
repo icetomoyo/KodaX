@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from '../constants.js';
 import type { KodaXMessage } from '../types.js';
 import { KodaXAnthropicCompatProvider } from './anthropic.js';
+import { repairCloudToolHistory } from './cloud-history.js';
 import { KodaXOpenAICompatProvider } from './openai.js';
 import { createCustomProvider } from './custom-provider.js';
 import { KODAX_PROVIDERS } from './registry.js';
+import { projectResponsesMessages } from './responses-messages.js';
 
 // Exercise the public request boundary for every shared-channel provider.
 // CLI transports delegate conversation serialization to their external CLI.
@@ -101,3 +104,50 @@ describe.each(factories.filter(([, factory]) => factory() instanceof KodaXOpenAI
     });
   },
 );
+
+describe('interrupted tool result honesty across serializers (FEATURE_346 H01)', () => {
+  const orphanHistory: KodaXMessage[] = [
+    { role: 'user', content: 'run deploy' },
+    {
+      role: 'assistant',
+      content: [{ type: 'tool_use', id: 'call_deploy', name: 'bash', input: { command: 'npm run deploy' } }],
+    },
+  ];
+
+  it('KODAX_INTERRUPTED_TOOL_RESULT_MARKER warns work may still be running and to wait or stop before retrying', () => {
+    expect(KODAX_INTERRUPTED_TOOL_RESULT_MARKER).toContain('execution status is unknown');
+    expect(KODAX_INTERRUPTED_TOOL_RESULT_MARKER).toContain('may still be running');
+    expect(KODAX_INTERRUPTED_TOOL_RESULT_MARKER).toMatch(/wait or stop/i);
+    expect(KODAX_INTERRUPTED_TOOL_RESULT_MARKER).not.toContain('Tool execution was interrupted; no result is available.');
+  });
+
+  it('projectResponsesMessages emits bare marker without over-asserting interruption suffix', () => {
+    const projected = projectResponsesMessages(
+      orphanHistory,
+      { provider: 'openai', api: 'openai-responses', model: 'gpt-5' },
+      () => [],
+    );
+    const outputItem = projected.find(
+      (item) => 'type' in item && item.type === 'function_call_output' && item.call_id === 'call_deploy',
+    );
+    expect(outputItem).toBeDefined();
+    expect((outputItem as { output: string }).output).toBe(KODAX_INTERRUPTED_TOOL_RESULT_MARKER);
+    expect((outputItem as { output: string }).output).not.toContain('Tool execution was interrupted; no result is available.');
+  });
+
+  it('repairCloudToolHistory emits bare marker and stamps syntheticInterrupted + outcomeUnknown metadata', () => {
+    const repaired = repairCloudToolHistory(orphanHistory);
+    expect(repaired).toHaveLength(3);
+    const syntheticUser = repaired[2]!;
+    expect(syntheticUser.role).toBe('user');
+    expect(syntheticUser.content).toEqual([
+      {
+        type: 'tool_result',
+        tool_use_id: 'call_deploy',
+        content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+        is_error: true,
+        metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+      },
+    ]);
+  });
+});

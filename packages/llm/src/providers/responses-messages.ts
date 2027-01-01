@@ -31,7 +31,7 @@ export function projectResponsesMessages(
   const seen = new Set<string>();
   const settleMissing = (): void => {
     for (const [call_id, kind] of pending) input.push({ type: kind === 'custom' ? 'custom_tool_call_output' : 'function_call_output', call_id,
-      output: `${KODAX_INTERRUPTED_TOOL_RESULT_MARKER} Tool execution was interrupted; no result is available.` });
+      output: KODAX_INTERRUPTED_TOOL_RESULT_MARKER });
     pending.clear();
   };
   for (const message of withoutReplayArtifacts(messages)) {

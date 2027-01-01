@@ -1,3 +1,4 @@
+import { isSyntheticInterruptedToolResult } from '@kodax-ai/agent';
 import type {
   KodaXInterruptedRunEvidence,
   KodaXInterruptedRunOperation,
@@ -34,8 +35,12 @@ function collectActiveTurnIds(history: readonly KodaXMessage[]): Set<string> {
     message.turnId !== undefined && message._synthetic !== true ? [message.turnId] : []));
 }
 
-/** Per turn, how many results formal history holds for each call id. */
-type RecordedResults = Map<string, Map<string, number>>;
+/** Per turn, how many real vs synthetic results formal history holds for each call id. */
+interface RecordedToolResultCounts {
+  realCount: number;
+  syntheticCount: number;
+}
+type RecordedResults = Map<string, Map<string, RecordedToolResultCounts>>;
 
 /** A message saved without a turn stamp belongs to the turn it follows. */
 function messagesByTurn(history: readonly KodaXMessage[]): Array<[string, KodaXMessage]> {
@@ -49,14 +54,27 @@ function messagesByTurn(history: readonly KodaXMessage[]): Array<[string, KodaXM
   return owned;
 }
 
+function recordToolResultCount(
+  counts: Map<string, RecordedToolResultCounts>,
+  block: Extract<Exclude<KodaXMessage['content'], string>[number], { type: 'tool_result' }>,
+): void {
+  const entry = counts.get(block.tool_use_id) ?? { realCount: 0, syntheticCount: 0 };
+  if (isSyntheticInterruptedToolResult(block)) {
+    entry.syntheticCount += 1;
+  } else {
+    entry.realCount += 1;
+  }
+  counts.set(block.tool_use_id, entry);
+}
+
 /** Call ids repeat across turns, so results are counted per owning turn. */
 function collectRecordedToolResults(history: readonly KodaXMessage[]): RecordedResults {
   const recorded: RecordedResults = new Map();
   for (const [turnId, message] of messagesByTurn(history)) {
     if (!Array.isArray(message.content)) continue;
-    const counts = recorded.get(turnId) ?? new Map<string, number>();
+    const counts = recorded.get(turnId) ?? new Map<string, RecordedToolResultCounts>();
     for (const block of message.content) {
-      if (block.type === 'tool_result') counts.set(block.tool_use_id, (counts.get(block.tool_use_id) ?? 0) + 1);
+      if (block.type === 'tool_result') recordToolResultCount(counts, block);
     }
     if (counts.size > 0) recorded.set(turnId, counts);
   }
@@ -69,9 +87,9 @@ function collectOutputToolResults(history: readonly KodaXMessage[]): RecordedRes
   for (const message of history) {
     if (message.role === 'assistant') outputId = message.outputId;
     if (!outputId || !Array.isArray(message.content)) continue;
-    const counts = recorded.get(outputId) ?? new Map<string, number>();
+    const counts = recorded.get(outputId) ?? new Map<string, RecordedToolResultCounts>();
     for (const block of message.content) {
-      if (block.type === 'tool_result') counts.set(block.tool_use_id, (counts.get(block.tool_use_id) ?? 0) + 1);
+      if (block.type === 'tool_result') recordToolResultCount(counts, block);
     }
     if (counts.size) recorded.set(outputId, counts);
   }
@@ -112,7 +130,10 @@ function missingReplies(
 /**
  * Operations whose results history does not hold. Each recorded result
  * accounts for one invocation of its turn, earliest first, so a reused call
- * id can never hide a later invocation. Consumes from `recorded`.
+ * id can never hide a later invocation. Synthetic interrupted placeholders in
+ * formal history deduplicate unknown-only items (`result === undefined`) but
+ * NEVER suppress richer `uiHistory` results (`result !== undefined`).
+ * Consumes from `recorded`.
  */
 function takeMissingOperations(
   run: KodaXInterruptedRunEvidence,
@@ -123,10 +144,27 @@ function takeMissingOperations(
     const turnId = operation.turnId ?? run.turnId;
     const counts = operation.assistantOutputId ? recordedOutputs.get(operation.assistantOutputId)
       : turnId ? recorded.get(turnId) : undefined;
-    const remaining = counts?.get(operation.toolUseId) ?? 0;
-    if (remaining === 0) return true;
-    counts!.set(operation.toolUseId, remaining - 1);
-    return false;
+    const entry = counts?.get(operation.toolUseId);
+    if (!entry) return true;
+    if (operation.result !== undefined) {
+      if (entry.realCount > 0) {
+        entry.realCount -= 1;
+        return false;
+      }
+      if (entry.syntheticCount > 0) {
+        entry.syntheticCount -= 1;
+      }
+      return true;
+    }
+    if (entry.realCount > 0) {
+      entry.realCount -= 1;
+      return false;
+    }
+    if (entry.syntheticCount > 0) {
+      entry.syntheticCount -= 1;
+      return false;
+    }
+    return true;
   });
 }
 
@@ -196,13 +234,13 @@ function renderRun({ evidence, excerptCount }: RunPlan): string {
       'earlier recorded operations',
     ),
     ...renderOperationSection(
-      'Result unknown: these operations started, but the Run stopped before a result was recorded, so they may or may not have taken effect:',
+      'Result unknown: these operations started, but the Run stopped before a result was recorded, so they may still be running or may have already taken effect:',
       unknown,
       MAX_UNKNOWN_LINES,
       'earlier unknown-result operations',
     ),
     ...(unknown.length > 0
-      ? ['Check the current files or processes before relying on an operation whose result is unknown, because repeating it blindly can duplicate or overwrite work.']
+      ? ['Check the current files or processes and wait or stop any still-running work before retrying an operation whose result is unknown, because repeating it blindly can duplicate or overwrite work.']
       : []),
     ...renderExcerptSection(replies, excerptCount),
   ].join('\n');

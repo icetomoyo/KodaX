@@ -1,38 +1,33 @@
 /**
- * History cleanup middleware — CAP-002
+ * History cleanup middleware — CAP-002 (upgraded to 1A retain+synthesize in FEATURE_346)
  *
  * Capability inventory: docs/features/v0.7.29-capability-inventory.md#cap-002
  *
  * Two pure functions that maintain the assistant↔user `tool_use`/`tool_result`
  * pairing invariant the provider expects. Both functions take a message array
- * and return a new array (immutable — never mutate the input).
+ * and never mutate the input (preserving referential identity when no repair
+ * is required).
  *
- *   - `cleanupIncompleteToolCalls`: when a stream is interrupted mid-flight,
+ *   - `cleanupIncompleteToolCalls`: when a run/stream is interrupted mid-flight,
  *     the last assistant message may carry orphan `tool_use` blocks with no
- *     matching `tool_result`. The next provider call would 400 with
- *     "tool_call_id not found". This function strips those orphans before
- *     the next request.
+ *     matching `tool_result` after it. Retains valid-id `tool_use` blocks and
+ *     synthesizes paired error `tool_result` blocks carrying
+ *     `KODAX_INTERRUPTED_TOOL_RESULT_MARKER` and
+ *     `metadata: { syntheticInterrupted: true, outcomeUnknown: true }`.
  *
  *   - `validateAndFixToolHistory`: deeper pass that walks the full message
- *     history and fixes mis-pairings on both sides — orphan `tool_use` in
- *     assistant messages, orphan `tool_result` in user messages, and ensures
- *     no message becomes empty after stripping (Kimi specifically rejects
- *     empty assistant messages with 400, so we inject an EMPTY text-block
- *     marker when stripping would empty an assistant message — the visible
- *     `'...'` is synthesized wire-only by the provider serializer, never
- *     persisted into history).
- *
- * Migration history: extracted from `agent.ts` (originally lines 517–758)
- * during FEATURE_100 P2. Both `agent.ts` and `task-engine/runner-driven.ts`
- * already consume these via the package re-export (`@kodax-ai/coding`).
- *
- * Type guards are inlined here rather than imported from agent.ts because
- * the migration's whole point is to remove dependencies on agent.ts. If
- * additional agent-runtime modules need the same guards in the future,
- * extract them to `agent-runtime/content-blocks.ts`.
+ *     history, hoists scoped `tool_result` carriers next to their owning
+ *     assistant, retains valid-id orphan `tool_use` blocks with synthesized
+ *     paired `tool_result`s, strips empty-id `tool_use` and foreign/empty
+ *     `tool_result` blocks, and preserves the Kimi empty-assistant guard
+ *     (`[{ type: 'text', text: '' }]`).
  */
 
-import type { KodaXMessage } from '@kodax-ai/llm';
+import {
+  KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+  type KodaXMessage,
+  type KodaXToolResultBlock,
+} from '@kodax-ai/llm';
 import { emitKodaXDiagnostic } from '../diagnostics.js';
 
 type MessageContentBlock = Exclude<KodaXMessage['content'], string>[number];
@@ -62,11 +57,147 @@ function isToolResultContentBlock(
   return isTypedContentBlock(block) && block.type === 'tool_result';
 }
 
+function hasValidToolId(id: unknown): id is string {
+  return typeof id === 'string' && id.trim().length > 0;
+}
+
+function createSyntheticInterruptedToolResult(toolUseId: string): KodaXToolResultBlock {
+  return {
+    type: 'tool_result',
+    tool_use_id: toolUseId,
+    content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+    is_error: true,
+    metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+  };
+}
+
+function hasSubstantiveAssistantContent(content: readonly MessageContentBlock[]): boolean {
+  return content.some((block) => {
+    if (!block || typeof block !== 'object' || !('type' in block)) return false;
+    const b = block as { type: string; text?: string; thinking?: string };
+    if (b.type === 'tool_use') return true;
+    if (b.type === 'text') return !!b.text;
+    if (b.type === 'thinking') return !!b.thinking;
+    return true; // preserve unknown block types
+  });
+}
+
+function insertSyntheticAfterToolResults(
+  content: readonly MessageContentBlock[],
+  syntheticBlocks: readonly KodaXToolResultBlock[],
+): MessageContentBlock[] {
+  let insertAt = 0;
+  for (let i = 0; i < content.length; i += 1) {
+    if (isToolResultContentBlock(content[i])) {
+      insertAt = i + 1;
+    }
+  }
+  return [
+    ...content.slice(0, insertAt),
+    ...syntheticBlocks,
+    ...content.slice(insertAt),
+  ];
+}
+
+function toolResultPlainText(block: KodaXToolResultBlock): string {
+  return typeof block.content === 'string'
+    ? block.content
+    : block.content.flatMap((item) => (item.type === 'text' ? [item.text] : [])).join('\n');
+}
+
+/** True when a content block is a synthesized interrupted-tool placeholder. */
+export function isSyntheticInterruptedToolResult(block: unknown): boolean {
+  if (!isToolResultContentBlock(block)) return false;
+  if (block.metadata?.syntheticInterrupted === true) return true;
+  return toolResultPlainText(block).startsWith(KODAX_INTERRUPTED_TOOL_RESULT_MARKER);
+}
+
+/** Fast check for whether a transcript carries any synthesized interrupted placeholder. */
+export function hasSyntheticInterruptedToolResult(messages: readonly KodaXMessage[]): boolean {
+  for (const message of messages) {
+    if (typeof message.content === 'string' || !Array.isArray(message.content)) continue;
+    for (const block of message.content) {
+      if (isSyntheticInterruptedToolResult(block)) return true;
+    }
+  }
+  return false;
+}
+
+interface ScopedResultCounts {
+  realCount: number;
+  syntheticCount: number;
+}
+
+function collectScopedToolResultCounts(
+  messages: readonly KodaXMessage[],
+): Map<string, ScopedResultCounts> {
+  const counts = new Map<string, ScopedResultCounts>();
+  let currentTurnId: string | undefined;
+  let currentOutputId: string | undefined;
+  let assistantOrdinal = 0;
+
+  for (const message of messages) {
+    if (message.turnId !== undefined && message._synthetic !== true) {
+      currentTurnId = message.turnId;
+    }
+    if (message.role === 'assistant') {
+      assistantOrdinal += 1;
+      currentOutputId = message.outputId;
+      continue;
+    }
+    if (message.role !== 'user' || typeof message.content === 'string' || !Array.isArray(message.content)) {
+      continue;
+    }
+    const turnId = message.turnId ?? currentTurnId;
+    const scopePrefix = currentOutputId !== undefined
+      ? `output:${currentOutputId}`
+      : turnId !== undefined
+        ? `turn:${turnId}`
+        : `ord:${assistantOrdinal}`;
+
+    for (const block of message.content) {
+      if (!isToolResultContentBlock(block) || !hasValidToolId(block.tool_use_id)) continue;
+      const key = `${scopePrefix}:${block.tool_use_id}`;
+      const entry = counts.get(key) ?? { realCount: 0, syntheticCount: 0 };
+      if (isSyntheticInterruptedToolResult(block)) {
+        entry.syntheticCount += 1;
+      } else {
+        entry.realCount += 1;
+      }
+      counts.set(key, entry);
+    }
+  }
+
+  return counts;
+}
+
+/**
+ * Guard against an error snapshot's synthesized interrupted placeholder
+ * downgrading an already-persisted real `tool_result` for the same
+ * `(outputId / turnId, tool_use_id)` scope.
+ */
+export function wouldDowngradeRealToolResult(
+  incoming: readonly KodaXMessage[],
+  existing: readonly KodaXMessage[],
+): boolean {
+  if (!hasSyntheticInterruptedToolResult(incoming)) return false;
+  const incomingCounts = collectScopedToolResultCounts(incoming);
+  const existingCounts = collectScopedToolResultCounts(existing);
+  for (const [key, inc] of incomingCounts) {
+    if (inc.syntheticCount === 0) continue;
+    const prev = existingCounts.get(key);
+    if (prev && prev.realCount > inc.realCount) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function toolUseIds(message: KodaXMessage | undefined): Set<string> {
   const ids = new Set<string>();
   if (message?.role !== 'assistant' || !Array.isArray(message.content)) return ids;
   for (const block of message.content) {
-    if (isToolUseContentBlock(block) && block.id) ids.add(block.id);
+    if (isToolUseContentBlock(block) && hasValidToolId(block.id)) ids.add(block.id);
   }
   return ids;
 }
@@ -85,8 +216,12 @@ function answersAnyCall(message: KodaXMessage, callIds: ReadonlySet<string>): bo
  * any interposed message, such as an internal context envelope, follows them.
  * Scopes whose answers are already adjacent keep their exact order.
  */
-function hoistScopedToolResults(messages: KodaXMessage[]): KodaXMessage[] {
+function hoistScopedToolResults(messages: KodaXMessage[]): {
+  readonly messages: KodaXMessage[];
+  readonly reordered: boolean;
+} {
   const ordered: KodaXMessage[] = [];
+  let reordered = false;
   let index = 0;
   while (index < messages.length) {
     const message = messages[index]!;
@@ -96,38 +231,46 @@ function hoistScopedToolResults(messages: KodaXMessage[]): KodaXMessage[] {
     if (callIds.size === 0) continue;
     const answers: KodaXMessage[] = [];
     const interposed: KodaXMessage[] = [];
+    let sawInterposed = false;
     while (index < messages.length && messages[index]?.role !== 'assistant') {
       const scoped = messages[index]!;
-      (answersAnyCall(scoped, callIds) ? answers : interposed).push(scoped);
+      if (answersAnyCall(scoped, callIds)) {
+        if (sawInterposed) reordered = true;
+        answers.push(scoped);
+      } else {
+        sawInterposed = true;
+        interposed.push(scoped);
+      }
       index += 1;
     }
     ordered.push(...answers, ...interposed);
   }
-  return ordered;
+  return { messages: reordered ? ordered : messages, reordered };
 }
 
 /**
- * Walk the message history and remove mis-paired `tool_use` / `tool_result`
- * blocks. Never mutates input; message count is preserved.
+ * Walk the message history and repair mis-paired `tool_use` / `tool_result`
+ * blocks without deleting valid-id `tool_use` calls (1A retain+synthesize).
+ * Never mutates input; preserves referential identity when no repair is needed.
  *
  * Rules enforced (scope = an assistant plus every message before the next
  * assistant):
  *   - result carriers move next to their assistant (see
  *     `hoistScopedToolResults`), so an interposed internal message cannot
  *     break a pair
- *   - assistant `tool_use` with no matching `tool_result` in its scope →
- *     removed
+ *   - assistant `tool_use` with valid id and no matching `tool_result` in its
+ *     scope → retained and paired with a synthesized interrupted `tool_result`
  *   - assistant `tool_use` with empty / missing id → removed
  *   - user `tool_result` with no matching `tool_use` in the scope's
  *     assistant → removed
  *   - user `tool_result` with empty / missing tool_use_id → removed
- *   - assistant message that becomes content-empty after stripping → inject
- *     an EMPTY text-block marker (preserves message-alternation invariant
- *     downstream providers like Kimi require; the visible '...' is added
- *     wire-only by the serializer, never persisted)
+ *   - message that becomes content-empty (or assistant with only
+ *     non-substantive blocks) → inject an EMPTY text-block marker (preserves
+ *     message-alternation invariant for providers like Kimi; wire-only '...'
+ *     is synthesized by the serializer, never persisted)
  */
 export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[] {
-  const messages = hoistScopedToolResults(input);
+  const { messages, reordered } = hoistScopedToolResults(input);
   if (process.env.KODAX_DEBUG_TOOL_HISTORY) {
     reportToolHistoryDiagnostic('Validating messages.', { count: messages.length });
     for (let i = 0; i < messages.length; i++) {
@@ -147,13 +290,19 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
   }
 
   const fixedMessages: KodaXMessage[] = [];
+  let mutated = reordered;
   // Call ids of the assistant that owns the current pairing scope.
   let scopeCallIds = new Set<string>();
+  let pendingSyntheticIds: string[] = [];
 
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
     if (!msg) continue;
-    if (msg.role === 'assistant') scopeCallIds = toolUseIds(msg);
+
+    if (msg.role === 'assistant') {
+      scopeCallIds = new Set<string>();
+      pendingSyntheticIds = [];
+    }
 
     if (typeof msg.content === 'string' || !Array.isArray(msg.content)) {
       fixedMessages.push(msg);
@@ -161,192 +310,239 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
     }
 
     const content = msg.content;
-    const fixedContent: typeof content = [];
+    const fixedContent: MessageContentBlock[] = [];
+    let blockChanged = false;
 
     if (msg.role === 'assistant') {
       const resultIds = new Set<string>();
-
       for (let j = i + 1; j < messages.length && messages[j]?.role !== 'assistant'; j++) {
         const scoped = messages[j];
         if (scoped?.role !== 'user' || !Array.isArray(scoped.content)) continue;
         for (const block of scoped.content) {
-          if (isToolResultContentBlock(block) && block.tool_use_id) {
+          if (isToolResultContentBlock(block) && hasValidToolId(block.tool_use_id)) {
             resultIds.add(block.tool_use_id);
           }
         }
       }
 
+      const validCallIds: string[] = [];
       for (const block of content) {
         if (!isTypedContentBlock(block)) {
-          fixedContent.push(block as typeof content[number]);
+          fixedContent.push(block as MessageContentBlock);
           continue;
         }
 
         if (block.type === 'tool_use') {
-          if (!block.id || typeof block.id !== 'string' || block.id.trim() === '') {
+          if (!hasValidToolId(block.id)) {
             reportToolHistoryDiagnostic('Removed tool_use with empty id.');
+            blockChanged = true;
             continue;
           }
-
-          if (!resultIds.has(block.id)) {
-            reportToolHistoryDiagnostic('Removed orphaned tool_use.', { id: block.id });
-            continue;
+          if (!scopeCallIds.has(block.id)) {
+            scopeCallIds.add(block.id);
+            validCallIds.push(block.id);
           }
-
           fixedContent.push(block);
         } else {
           fixedContent.push(block);
         }
       }
-    } else if (msg.role === 'user') {
+
+      if (fixedContent.length === 0 || !hasSubstantiveAssistantContent(fixedContent)) {
+        const alreadyEmptyTextMarker = content.length === 1
+          && isTypedContentBlock(content[0])
+          && content[0].type === 'text'
+          && content[0].text === '';
+        if (alreadyEmptyTextMarker) {
+          fixedMessages.push(msg);
+        } else {
+          mutated = true;
+          fixedMessages.push({ ...msg, content: [{ type: 'text', text: '' }] });
+        }
+      } else if (blockChanged) {
+        mutated = true;
+        fixedMessages.push({ ...msg, content: fixedContent });
+      } else {
+        fixedMessages.push(msg);
+      }
+
+      const missingCallIds = validCallIds.filter((id) => !resultIds.has(id));
+      if (missingCallIds.length > 0) {
+        mutated = true;
+        reportToolHistoryDiagnostic('Synthesized interrupted tool_result for orphaned tool_use.', {
+          ids: missingCallIds,
+        });
+        const hasMatchingCarrier = validCallIds.some((id) => resultIds.has(id));
+        if (hasMatchingCarrier) {
+          pendingSyntheticIds = missingCallIds;
+        } else {
+          fixedMessages.push({
+            role: 'user',
+            content: missingCallIds.map(createSyntheticInterruptedToolResult),
+            ...(msg.turnId !== undefined ? { turnId: msg.turnId } : {}),
+          });
+        }
+      }
+      continue;
+    }
+
+    if (msg.role === 'user') {
+      let keptMatchingResult = false;
       for (const block of content) {
         if (!isTypedContentBlock(block)) {
-          fixedContent.push(block as typeof content[number]);
+          fixedContent.push(block as MessageContentBlock);
           continue;
         }
 
         if (block.type === 'tool_result') {
-          if (!block.tool_use_id || typeof block.tool_use_id !== 'string' || block.tool_use_id.trim() === '') {
+          if (!hasValidToolId(block.tool_use_id)) {
             reportToolHistoryDiagnostic('Removed tool_result with empty tool_use_id.');
+            blockChanged = true;
             continue;
           }
 
           if (!scopeCallIds.has(block.tool_use_id)) {
             reportToolHistoryDiagnostic('Removed orphaned tool_result.', { toolUseId: block.tool_use_id });
+            blockChanged = true;
             continue;
           }
 
+          keptMatchingResult = true;
           fixedContent.push(block);
         } else {
           fixedContent.push(block);
         }
       }
-    } else {
-      fixedContent.push(...content);
-    }
 
-    // A message fully emptied by orphan stripping must NOT be dropped: removing
-    // a mid-conversation turn breaks user/assistant alternation (e.g.
-    // user, [dropped all-orphan assistant], user → user,user → Anthropic 400).
-    // Hold the slot with an EMPTY text marker instead — this mirrors the
-    // provider-side `repairToolCallHistory`, which already replaces an emptied
-    // turn with a wire-only '...' for exactly this reason. The empty marker is
-    // honest in history (a persisted '...' would leak to SDK/REPL as a
-    // fabricated reply); the serializer synthesizes the wire-only '...' when a
-    // gateway (e.g. Kimi) rejects empty content.
-    if (fixedContent.length === 0) {
-      fixedMessages.push({ ...msg, content: [{ type: 'text', text: '' }] });
-      continue;
-    }
+      if (pendingSyntheticIds.length > 0 && keptMatchingResult) {
+        const mergedContent = insertSyntheticAfterToolResults(
+          fixedContent,
+          pendingSyntheticIds.map(createSyntheticInterruptedToolResult),
+        );
+        pendingSyntheticIds = [];
+        mutated = true;
+        fixedMessages.push({ ...msg, content: mergedContent });
+        continue;
+      }
 
-    // Guard: after tool_use removal + microcompaction clearing thinking text,
-    // an assistant message might only contain cleared thinking blocks (thinking: '')
-    // and/or empty text blocks (text: ''). Providers like Kimi reject these as
-    // "empty" (400 error). Inject minimal placeholder to preserve message alternation
-    // — dropping the message would orphan adjacent tool_result blocks.
-    if (msg.role === 'assistant') {
-      const hasSubstantiveContent = fixedContent.some((block) => {
-        if (!block || typeof block !== 'object' || !('type' in block)) return false;
-        const b = block as { type: string; text?: string; thinking?: string };
-        if (b.type === 'tool_use') return true;
-        if (b.type === 'text') return !!b.text;
-        if (b.type === 'thinking') return !!b.thinking;
-        return true; // preserve unknown block types
-      });
-      if (!hasSubstantiveContent) {
-        // Inject an EMPTY text block, not a persisted '...'. The empty
-        // marker preserves message alternation (dropping would orphan
-        // adjacent tool_result blocks) while keeping history honest — a
-        // persisted '...' leaks to SDK/REPL as a fabricated reply. The
-        // provider serializer synthesizes a wire-only '...' if the
-        // gateway (e.g. Kimi) rejects empty content.
+      if (fixedContent.length === 0) {
+        mutated = true;
         fixedMessages.push({ ...msg, content: [{ type: 'text', text: '' }] });
         continue;
       }
+
+      if (blockChanged) {
+        mutated = true;
+        fixedMessages.push({ ...msg, content: fixedContent });
+      } else {
+        fixedMessages.push(msg);
+      }
+      continue;
     }
-    fixedMessages.push({ ...msg, content: fixedContent });
+
+    fixedMessages.push(msg);
   }
 
-  // Note: message count is preserved — a fully-emptied turn is held with an
-  // empty-text marker (to keep role alternation), not dropped — so we no longer
-  // log a removed-message count here. Per-block removals are logged inline above.
-
-  return fixedMessages;
+  return mutated ? fixedMessages : input;
 }
 
 /**
- * Strip orphan `tool_use` blocks from the LAST assistant message only.
+ * Repair orphan `tool_use` blocks in the LAST assistant message only (1A
+ * retain+synthesize). Scans strictly forward from the last assistant message
+ * so a reused `tool_use_id` answered in an earlier turn never masks a tail
+ * orphan.
  *
- * Used as a quick pre-stream guard when a previous turn was interrupted
- * (Issue 072): the last assistant message has unanswered tool_use blocks,
- * and the next provider request would 400 with "tool_call_id not found".
- *
- * Cheaper than `validateAndFixToolHistory` because it only touches the tail.
+ * Preserves referential identity (`result === messages`) when no repair is
+ * needed; never mutates the input.
  */
 export function cleanupIncompleteToolCalls(messages: KodaXMessage[]): KodaXMessage[] {
   if (messages.length === 0) return messages;
 
-  const lastMsg = messages[messages.length - 1];
-  if (lastMsg?.role !== 'assistant') return messages;
-
-  if (typeof lastMsg.content !== 'string' && Array.isArray(lastMsg.content)) {
-    const content = lastMsg.content;
-
-    const toolUseIds = new Set<string>();
-    for (let i = 0; i < content.length; i++) {
-      const block = content[i];
-      if (block && typeof block === 'object' && 'type' in block) {
-        if (block.type === 'tool_use' && 'id' in block) {
-          toolUseIds.add(block.id);
-        }
-      }
+  let lastAssistantIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === 'assistant') {
+      lastAssistantIndex = i;
+      break;
     }
+  }
+  if (lastAssistantIndex === -1) return messages;
 
-    if (toolUseIds.size === 0) return messages;
+  const lastAssistant = messages[lastAssistantIndex]!;
+  if (typeof lastAssistant.content === 'string' || !Array.isArray(lastAssistant.content)) {
+    return messages;
+  }
 
-    const toolResultIds = new Set<string>();
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i];
-      if (!msg || msg.role !== 'user') continue;
+  const content = lastAssistant.content;
+  const validToolUseIds: string[] = [];
+  const validToolUseIdSet = new Set<string>();
+  let hasEmptyIdToolUse = false;
 
-      const userContent = msg.content;
-      if (typeof userContent === 'string' || !Array.isArray(userContent)) continue;
-
-      for (const block of userContent) {
-        if (block && typeof block === 'object' && 'type' in block) {
-          if (block.type === 'tool_result' && 'tool_use_id' in block) {
-            toolResultIds.add(block.tool_use_id);
-          }
-        }
-      }
+  for (const block of content) {
+    if (!isToolUseContentBlock(block)) continue;
+    if (!hasValidToolId(block.id)) {
+      hasEmptyIdToolUse = true;
+      continue;
     }
-
-    const orphanedToolUseIds = new Set<string>();
-    for (const id of toolUseIds) {
-      if (!toolResultIds.has(id)) {
-        orphanedToolUseIds.add(id);
-      }
-    }
-
-    if (orphanedToolUseIds.size > 0) {
-      const cleanedContent = content.filter((block) => {
-        if (!block || typeof block !== 'object') return true;
-        if (!('type' in block)) return true;
-        const typedBlock = block as { type: string; id?: string };
-        if (typedBlock.type !== 'tool_use') return true;
-        return !orphanedToolUseIds.has(typedBlock.id ?? '');
-      });
-
-      if (cleanedContent.length === 0) {
-        return messages.slice(0, -1);
-      }
-
-      return [
-        ...messages.slice(0, -1),
-        { ...lastMsg, content: cleanedContent },
-      ];
+    if (!validToolUseIdSet.has(block.id)) {
+      validToolUseIdSet.add(block.id);
+      validToolUseIds.push(block.id);
     }
   }
 
-  return messages;
+  if (validToolUseIds.length === 0 && !hasEmptyIdToolUse) {
+    return messages;
+  }
+
+  // Strictly scan AFTER the last assistant so prior-turn results with the same
+  // tool_use_id can never falsely satisfy a tail orphan.
+  const resultIds = new Set<string>();
+  let firstResultCarrierIndex = -1;
+  for (let i = lastAssistantIndex + 1; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (!msg || msg.role !== 'user' || typeof msg.content === 'string' || !Array.isArray(msg.content)) {
+      continue;
+    }
+    for (const block of msg.content) {
+      if (!isToolResultContentBlock(block) || !hasValidToolId(block.tool_use_id)) continue;
+      resultIds.add(block.tool_use_id);
+      if (firstResultCarrierIndex === -1 && validToolUseIdSet.has(block.tool_use_id)) {
+        firstResultCarrierIndex = i;
+      }
+    }
+  }
+
+  const missingCallIds = validToolUseIds.filter((id) => !resultIds.has(id));
+  if (missingCallIds.length === 0 && !hasEmptyIdToolUse) {
+    return messages;
+  }
+
+  const updated = messages.slice();
+
+  if (hasEmptyIdToolUse) {
+    const cleanedContent = content.filter((block) => !isToolUseContentBlock(block) || hasValidToolId(block.id));
+    updated[lastAssistantIndex] = cleanedContent.length === 0 || !hasSubstantiveAssistantContent(cleanedContent)
+      ? { ...lastAssistant, content: [{ type: 'text', text: '' }] }
+      : { ...lastAssistant, content: cleanedContent };
+  }
+
+  if (missingCallIds.length > 0) {
+    const syntheticBlocks = missingCallIds.map(createSyntheticInterruptedToolResult);
+    if (firstResultCarrierIndex !== -1) {
+      const carrier = updated[firstResultCarrierIndex]!;
+      const carrierContent = Array.isArray(carrier.content) ? carrier.content : [];
+      updated[firstResultCarrierIndex] = {
+        ...carrier,
+        content: insertSyntheticAfterToolResults(carrierContent, syntheticBlocks),
+      };
+    } else {
+      const syntheticUserMessage: KodaXMessage = {
+        role: 'user',
+        content: syntheticBlocks,
+        ...(lastAssistant.turnId !== undefined ? { turnId: lastAssistant.turnId } : {}),
+      };
+      updated.splice(lastAssistantIndex + 1, 0, syntheticUserMessage);
+    }
+  }
+
+  return updated;
 }

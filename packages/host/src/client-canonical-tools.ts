@@ -1,5 +1,6 @@
 import type { KodaXMessage, KodaXSessionUiHistoryItem, KodaXToolResultBlock } from '@kodax-ai/agent';
 import type { ClientViewItem } from '@kodax-ai/coding/client-contract';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from '@kodax-ai/llm';
 
 /** Textual tool content is never a display preview. Offsets use JS UTF-16 units. */
 export function toolResultText(content: KodaXToolResultBlock['content']): string {
@@ -30,7 +31,8 @@ export function toolResultFileChange(result: KodaXToolResultBlock | undefined): 
 }
 
 function resultStatus(result: KodaXToolResultBlock | undefined): NonNullable<ClientViewItem['tool']>['status'] {
-  if (!result) return 'cancelled';
+  if (!result) return 'error';
+  if (result.metadata?.outcomeUnknown === true || result.metadata?.syntheticInterrupted === true) return 'error';
   if (result.metadata?.cancelled === true) return 'cancelled';
   const text = toolResultText(result.content).trimStart();
   // Only old records without an explicit cancellation fact need this fallback.
@@ -82,7 +84,7 @@ export function canonicalTools(messages: readonly KodaXMessage[]): ReadonlyMap<s
       if (block.type === 'tool_use') {
         const key = canonicalToolKey(block.id, message.outputId);
         tools.set(key, { id: message.outputId ? `output:${message.outputId}:tool:${block.id}` : `tool:${block.id}`, type: 'tool',
-          text: '[Cancelled] Tool execution did not complete before the session ended.',
+          text: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
           ...(timestamp !== undefined ? { timestamp } : {}),
           tool: { assistantOutputId: message.outputId, callId: block.id, name: block.name, status: resultStatus(undefined),
             inputText: JSON.stringify(block.input), startedAt: timestamp } });

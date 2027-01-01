@@ -10,7 +10,7 @@ import { mergeVisualSessionRecords, readVisualObservationRecord, sessionVisualMe
 import chalk from 'chalk';
 import { compareSessionRecency, latestSessionMessageAt, validSessionTimestamp } from './session-recency.js';
 import { replaceFileWithRetry } from './replace-file.js';
-import { type AgentActorSaveAttempt, type AgentActorSnapshot, AgentActorStoreConflictError, AgentOwnerConflictError, AgentOwnerUnknownError, appendSessionLineageLabel, archiveOldIslands, cleanupIncompleteToolCalls, countActiveLineageMessages, createSessionLineage, findPreviousUserEntryId, forkSessionLineage, generateSessionId, getSessionLineagePath, getSessionMessagesFromLineage, type KodaXExtensionSessionRecord, type KodaXGoalState, type KodaXMessage, type KodaXSessionEntry, type KodaXSessionLineage, type KodaXSessionRuntimeInfo, type KodaXSessionScope, type KodaXSessionStorage, type KodaXSessionUiHistoryItem, promoteSessionMetadata, readLatestGoalState, rewindSessionLineage, setSessionLineageActiveEntry, withKodaXFileLock } from '@kodax-ai/agent';
+import { type AgentActorSaveAttempt, type AgentActorSnapshot, AgentActorStoreConflictError, AgentOwnerConflictError, AgentOwnerUnknownError, appendSessionLineageLabel, archiveOldIslands, cleanupIncompleteToolCalls, countActiveLineageMessages, createSessionLineage, findPreviousUserEntryId, forkSessionLineage, generateSessionId, getSessionLineagePath, getSessionMessagesFromLineage, hasSyntheticInterruptedToolResult, type KodaXExtensionSessionRecord, type KodaXGoalState, type KodaXMessage, type KodaXSessionEntry, type KodaXSessionLineage, type KodaXSessionRuntimeInfo, type KodaXSessionScope, type KodaXSessionStorage, type KodaXSessionUiHistoryItem, promoteSessionMetadata, readLatestGoalState, rewindSessionLineage, setSessionLineageActiveEntry, withKodaXFileLock, wouldDowngradeRealToolResult } from '@kodax-ai/agent';
 import type { SessionData } from './memory-storage.js';
 import { getGitRoot, KODAX_SESSIONS_DIR } from '../common/utils.js';
 import { inspectWorkspaceRuntime, isSameCanonicalRepo, resolveSessionRuntimeInfo } from './workspace-runtime.js';
@@ -2876,14 +2876,23 @@ export class FileSessionStorage implements KodaXSessionStorage {
       },
       lineage: createSessionLineage(cleaned, latest.data.lineage),
     };
-    const priorVisible = new Set(latest.data.lineage ? getSessionLineagePath(latest.data.lineage).map(entry => entry.id) : []);
+    const priorPath = latest.data.lineage ? getSessionLineagePath(latest.data.lineage) : [];
+    const priorVisible = new Set(priorPath.map(entry => entry.id));
     const cleanedVisible = new Set(getSessionLineagePath(next.lineage!).map(entry => entry.id));
+    const priorActiveId = latest.data.lineage?.activeEntryId ?? null;
+    const linearExtension = priorActiveId !== null && cleanedVisible.has(priorActiveId);
+    const interruptedAssistantId = [...priorPath].reverse().find(
+      (entry) => entry.type === 'message' && entry.message.role === 'assistant',
+    )?.id;
     const receipts = latest.data.extensionRecords ?? [];
     const recoveredImages = receipts.flatMap(record => {
       const observation = readVisualObservationRecord(record);
       const source = observation?.source;
-      if (!observation || observation.ownerId !== id || !source?.cellId || !priorVisible.has(observation.originEntryId)
-        || cleanedVisible.has(observation.originEntryId)) return [];
+      if (!observation || observation.ownerId !== id || !source?.cellId || !priorVisible.has(observation.originEntryId)) return [];
+      const belongsToRecoveredCall = linearExtension
+        ? observation.originEntryId === interruptedAssistantId
+        : !cleanedVisible.has(observation.originEntryId);
+      if (!belongsToRecoveredCall) return [];
       return receipts.some(candidate => {
         const value = candidate.data;
         return candidate.extensionId === 'kodax.script' && candidate.type === 'call.settled'
@@ -2891,14 +2900,39 @@ export class FileSessionStorage implements KodaXSessionStorage {
           && value.data && typeof value.data === 'object' && !Array.isArray(value.data) && value.data.id === source.leafReceiptId;
       }) ? [observation.observationId] : [];
     });
-    if (recoveredImages.length && next.lineage!.activeEntryId && latest.data.lineage?.activeEntryId) {
-      const recoveredLineage = setSessionLineageActiveEntry({ ...next.lineage!, activeEntryId: latest.data.lineage.activeEntryId },
-        next.lineage!.activeEntryId, { summarizeCurrentBranch: true });
-      const witness = recoveredLineage?.entries.find(entry => entry.id === recoveredLineage.activeEntryId);
-      if (witness?.type !== 'branch_summary') throw new Error('Visual Script recovery requires its canonical branch witness.');
-      witness.summary = 'Interrupted Script has committed historical image evidence. Use visual_history to recall it; do not replay settled leaves.';
-      witness.details = { visualRecoveryObservationIds: recoveredImages };
-      next.lineage = recoveredLineage!;
+    if (recoveredImages.length && next.lineage!.activeEntryId && priorActiveId) {
+      const witnessSummary = 'Interrupted Script has committed historical image evidence. Use visual_history to recall it; do not replay settled leaves.';
+      const witnessDetails = { visualRecoveryObservationIds: recoveredImages };
+      if (linearExtension) {
+        // Under 1A retain+synthesize, next.lineage extends linearly from
+        // priorActiveId, so setSessionLineageActiveEntry would see empty
+        // abandonedEntries and throw. Append the canonical branch_summary
+        // witness directly onto the active linear path.
+        const summaryEntryId = `entry_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        const summaryEntry: KodaXSessionEntry = {
+          type: 'branch_summary',
+          id: summaryEntryId,
+          parentId: next.lineage!.activeEntryId,
+          timestamp: new Date().toISOString(),
+          logicalId: summaryEntryId,
+          fromId: priorActiveId,
+          summary: witnessSummary,
+          details: witnessDetails,
+        };
+        next.lineage = {
+          version: 2,
+          activeEntryId: summaryEntry.id,
+          entries: [...next.lineage!.entries, summaryEntry],
+        };
+      } else {
+        const recoveredLineage = setSessionLineageActiveEntry({ ...next.lineage!, activeEntryId: priorActiveId },
+          next.lineage!.activeEntryId, { summarizeCurrentBranch: true });
+        const witness = recoveredLineage?.entries.find(entry => entry.id === recoveredLineage.activeEntryId);
+        if (witness?.type !== 'branch_summary') throw new Error('Visual Script recovery requires its canonical branch witness.');
+        witness.summary = witnessSummary;
+        witness.details = witnessDetails;
+        next.lineage = recoveredLineage!;
+      }
       next.messages = getSessionMessagesFromLineage(next.lineage);
     }
     const completeLineage = await this.completeConversationLineage(
@@ -3652,7 +3686,13 @@ export class FileSessionStorage implements KodaXSessionStorage {
       const owner = draft ?? existing?.data;
       if (!owner) return;
       found = true;
-      const snapshotToPersist: SessionData = options?.preserveAuthoritativeHistory
+      const preserveAuthoritativeHistory = options?.preserveAuthoritativeHistory === true
+        || (
+          data.errorMetadata !== undefined
+          && hasSyntheticInterruptedToolResult(data.messages)
+          && wouldDowngradeRealToolResult(data.messages, owner.messages)
+        );
+      const snapshotToPersist: SessionData = preserveAuthoritativeHistory
         ? {
             ...data,
             messages: owner.messages,

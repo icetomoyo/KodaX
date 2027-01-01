@@ -11,7 +11,8 @@ export function repairCloudToolHistory(messages: readonly KodaXMessage[]): KodaX
   const seen = new Set<string>();
   const settle = () => {
     if (pending.size) result.push({ role: 'user', content: [...pending].map(id => ({ type: 'tool_result', tool_use_id: id,
-      content: `${KODAX_INTERRUPTED_TOOL_RESULT_MARKER} Tool execution was interrupted; no result is available.`, is_error: true })) });
+      content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER, is_error: true,
+      metadata: { syntheticInterrupted: true, outcomeUnknown: true } })) });
     pending.clear();
   };
   for (const message of messages) {

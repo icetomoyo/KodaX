@@ -159,7 +159,7 @@ it('restores repeated tool IDs using the owning output without borrowing results
   const restored = restoreSessionViewItems('session', { title: 'Repeated calls', gitRoot: '.', messages, uiHistory }).filter(item => item.tool);
   expect(restored).toHaveLength(3);
   expect(restored.find(item => item.id === 'first-item')).toMatchObject({ text: 'FIRST', tool: { status: 'success', inputText: '{"path":"first.md"}' } });
-  expect(restored.find(item => item.id === 'second-item')).toMatchObject({ tool: { status: 'cancelled', inputText: '{"path":"second.md"}' } });
+  expect(restored.find(item => item.id === 'second-item')).toMatchObject({ tool: { status: 'error', inputText: '{"path":"second.md"}' } });
   expect(restored.find(item => item.id === 'second-item')?.text).not.toBe('FIRST');
   expect(restored.find(item => item.id === 'legacy-item')?.text).toBe('LEGACY');
   messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'reused', content: 'SECOND' }] });

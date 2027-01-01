@@ -119,10 +119,10 @@ describe('CAP-063: commitCompactedHistory — compaction fired this turn', () =>
     );
   });
 
-  it('CAP-COMPACT-COMMIT-002: validation runs unconditionally — orphan tool_use blocks are stripped via validateAndFixToolHistory (CAP-002 wiring)', async () => {
+  it('CAP-COMPACT-COMMIT-002: validation runs unconditionally — orphan tool_use blocks are paired via validateAndFixToolHistory (CAP-002 1A wiring)', async () => {
     // Inject an orphaned tool_use (no matching tool_result) — the
-    // validation pass MUST drop the orphan so the provider doesn't
-    // see a dangling tool_call_id.
+    // validation pass MUST retain the tool_use and pair it with a
+    // synthetic interrupted tool_result so no dangling tool_call_id survives.
     const orphan: KodaXMessage[] = [
       { role: 'user', content: 'hi' },
       {
@@ -143,25 +143,23 @@ describe('CAP-063: commitCompactedHistory — compaction fired this turn', () =>
       events: {},
     });
 
-    // Either the orphan tool_use is removed from the assistant's
-    // content blocks, or the entire assistant message is dropped.
-    // Both are valid outcomes per CAP-002. The pin is: no
-    // dangling `tool_use` survives the validation step.
-    const remainingToolUseIds: string[] = [];
+    const toolUseIds: string[] = [];
+    const syntheticResultIds: string[] = [];
     for (const msg of out.messages) {
       if (Array.isArray(msg.content)) {
         for (const block of msg.content) {
-          if (
-            typeof block === 'object'
-            && block !== null
-            && (block as { type?: string }).type === 'tool_use'
-          ) {
-            remainingToolUseIds.push((block as { id: string }).id);
+          if (typeof block !== 'object' || block === null) continue;
+          const typed = block as { type?: string; id?: string; tool_use_id?: string; metadata?: Record<string, unknown> };
+          if (typed.type === 'tool_use' && typed.id) {
+            toolUseIds.push(typed.id);
+          } else if (typed.type === 'tool_result' && typed.tool_use_id && typed.metadata?.syntheticInterrupted === true) {
+            syntheticResultIds.push(typed.tool_use_id);
           }
         }
       }
     }
-    expect(remainingToolUseIds).not.toContain('orphan-1');
+    expect(toolUseIds).toContain('orphan-1');
+    expect(syntheticResultIds).toContain('orphan-1');
   });
 
   it('waits for durable host acknowledgement before publishing the canonical finish event', async () => {

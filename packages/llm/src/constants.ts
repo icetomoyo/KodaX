@@ -38,7 +38,7 @@ export const KODAX_ESCALATED_MAX_OUTPUT_TOKENS = 64000;
  * incomplete-tool retry precedent in `coding/src/agent-runtime`.
  */
 export const KODAX_INTERRUPTED_TOOL_RESULT_MARKER =
-  '[Tool Error] No result was recorded for this tool call — its execution status is unknown (the turn may have been cancelled or the provider switched mid-run). Check whether the tool already produced side effects (files written, commits made) before re-issuing it.';
+  '[Tool Error] No result was recorded for this tool call — its execution status is unknown and it may still be running (the turn may have been interrupted or the provider switched mid-run). Check current state (files, processes, remote side effects) and wait or stop any running work before retrying.';
 
 // ============== API 速率控制 ==============
 

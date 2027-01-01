@@ -53,7 +53,7 @@ function makeOptions(save?: ReturnType<typeof vi.fn>): KodaXOptions {
 }
 
 describe('CAP-082: runCatchCleanup — history validation + persistence', () => {
-  it('CAP-CATCH-CLEANUP-001: history with orphan tool_use blocks → cleaned messages drop the orphan, snapshot save sees the cleaned version', async () => {
+  it('CAP-CATCH-CLEANUP-001: history with orphan tool_use blocks → cleaned messages retain orphan and pair with synthetic tool_result, snapshot save sees the cleaned version', async () => {
     const orphan: KodaXMessage[] = [
       { role: 'user', content: 'hi' },
       {
@@ -77,22 +77,25 @@ describe('CAP-082: runCatchCleanup — history validation + persistence', () => 
       runtimeSessionState: freshState(),
     });
 
-    // Orphan should be removed by the cleanup chain.
+    // Under 1A (FEATURE_346 H01), valid-id orphan tool_use is retained and
+    // paired with a synthetic interrupted tool_result.
     const remainingToolUseIds: string[] = [];
+    const syntheticResultIds: string[] = [];
     for (const msg of out.cleanedMessages) {
       if (Array.isArray(msg.content)) {
         for (const block of msg.content) {
-          if (
-            typeof block === 'object'
-            && block !== null
-            && (block as { type?: string }).type === 'tool_use'
-          ) {
-            remainingToolUseIds.push((block as { id: string }).id);
+          if (typeof block !== 'object' || block === null) continue;
+          const typed = block as { type?: string; id?: string; tool_use_id?: string; metadata?: Record<string, unknown> };
+          if (typed.type === 'tool_use' && typed.id) {
+            remainingToolUseIds.push(typed.id);
+          } else if (typed.type === 'tool_result' && typed.tool_use_id && typed.metadata?.syntheticInterrupted === true) {
+            syntheticResultIds.push(typed.tool_use_id);
           }
         }
       }
     }
-    expect(remainingToolUseIds).not.toContain('orphan-1');
+    expect(remainingToolUseIds).toContain('orphan-1');
+    expect(syntheticResultIds).toContain('orphan-1');
 
     // Snapshot save was called with the cleaned messages (not the dirty input).
     expect(save).toHaveBeenCalledOnce();

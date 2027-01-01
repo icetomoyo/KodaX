@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from '@kodax-ai/llm';
 
 import type { KodaXInterruptedRunEvidence, KodaXMessage } from '../../types.js';
 import { renderInterruptedRunRecovery } from './interrupted-run-recovery.js';
@@ -273,5 +274,59 @@ describe('renderInterruptedRunRecovery', () => {
     const first = renderInterruptedRunRecovery([journal()], anchoredHistory);
 
     expect(renderInterruptedRunRecovery([journal()], anchoredHistory)).toBe(first);
+  });
+
+  it('HC-03: synthetic placeholder in formal history never suppresses richer uiHistory result, while deduplicating unknown-only items', () => {
+    const history: KodaXMessage[] = [
+      anchoredHistory[0]!,
+      {
+        role: 'assistant',
+        turnId: 'turn_a',
+        outputId: 'out_1',
+        content: [
+          { type: 'tool_use', id: 'call_1', name: 'write', input: { path: 'a.ts' } },
+          { type: 'tool_use', id: 'call_2', name: 'bash', input: { command: 'npm test' } },
+        ],
+      },
+      {
+        role: 'user',
+        turnId: 'turn_a',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'call_1',
+            content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+            is_error: true,
+            metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+          },
+          {
+            type: 'tool_result',
+            tool_use_id: 'call_2',
+            content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+            is_error: true,
+            metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+          },
+        ],
+      },
+    ];
+    const interrupted = journal({
+      operations: [
+        { toolUseId: 'call_1', assistantOutputId: 'out_1', name: 'write', target: 'a.ts', result: 'File created: a.ts' },
+        { toolUseId: 'call_2', assistantOutputId: 'out_1', name: 'bash', target: 'npm test' },
+      ],
+    });
+
+    const text = renderInterruptedRunRecovery([interrupted], history);
+
+    expect(text).toBeDefined();
+    expect(text).toContain('write a.ts → File created: a.ts');
+    expect(text).not.toContain('npm test');
+  });
+
+  it('warns that unknown-result operations may still be running and to wait or stop before retrying', () => {
+    const text = renderInterruptedRunRecovery([journal()], anchoredHistory)!;
+
+    expect(text).toContain('may still be running');
+    expect(text).toMatch(/wait or stop/i);
   });
 });

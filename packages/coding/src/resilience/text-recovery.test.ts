@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { createCustomProvider, createProviderCredentialLeaseScope, runWithProviderCredentialLeaseScope,
-  withProviderRequestCredential, KodaXProviderError, type KodaXMessage } from '@kodax-ai/llm';
+  withProviderRequestCredential, KODAX_INTERRUPTED_TOOL_RESULT_MARKER, KodaXProviderError, type KodaXMessage } from '@kodax-ai/llm';
 import * as images from '../../../llm/src/providers/image-serialization.js';
 import * as videos from '../../../llm/src/providers/video-serialization.js';
 import { recordRejectedImage } from '../../../llm/src/providers/rejected-image.js';
@@ -232,8 +232,10 @@ it('does not erase a write whose execution status is unknown', async () => {
   input.messages = [{ role: 'user', content: 'Continue the existing task.' },
     { role: 'assistant', content: [{ type: 'tool_use', id: 'unfinished', name: 'write', input: { path: 'invoice' } }] }];
   const original = structuredClone(input.messages);
-  expect(await tryTextRecovery(input)).toBe(false);
-  expect(JSON.stringify(projectTextRecovery(input.messages, input.state))).toContain('unfinished');
+  expect(await tryTextRecovery(input)).toBe(true);
+  const projected = JSON.stringify(projectTextRecovery(input.messages, input.state));
+  expect(projected).toContain('unfinished');
+  expect(projected).toContain(KODAX_INTERRUPTED_TOOL_RESULT_MARKER);
   expect(input.messages).toEqual(original);
 });
 

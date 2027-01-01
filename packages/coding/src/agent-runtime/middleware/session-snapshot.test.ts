@@ -12,6 +12,7 @@
 
 import path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from '@kodax-ai/llm';
 import {
   setKodaXDiagnosticSink,
   type KodaXDiagnostic,
@@ -505,6 +506,118 @@ describe('saveSessionSnapshot — happy path with storage', () => {
     expect(persisted.messages).toEqual([]);
     expect(persisted.lineage).toBeUndefined();
     expect(persisted.errorMetadata?.lastError).toBe('zhipu 1214');
+  });
+
+  it('HC-12e: error snapshot with synthetic placeholder never downgrades an existing persisted real tool_result', async () => {
+    const existingLineage: KodaXSessionData['lineage'] = {
+      version: 2,
+      activeEntryId: 'entry_real',
+      entries: [],
+    };
+    const existingMessages: KodaXSessionData['messages'] = [
+      { role: 'user', content: 'run deploy', turnId: 'turn_1' },
+      {
+        role: 'assistant',
+        turnId: 'turn_1',
+        outputId: 'out_1',
+        content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: { command: 'deploy' } }],
+      },
+      {
+        role: 'user',
+        turnId: 'turn_1',
+        content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'deploy ok' }],
+      },
+    ];
+    const existing: KodaXSessionData = {
+      messages: existingMessages,
+      title: 'old',
+      gitRoot: '/repo',
+      lineage: existingLineage,
+    };
+    const saveMock = vi.fn().mockResolvedValue(undefined);
+    const loadMock = vi.fn().mockResolvedValue(existing);
+    const opts = {
+      provider: 'anthropic',
+      session: {
+        id: `synthetic-downgrade-${Date.now()}`,
+        storage: { save: saveMock, load: loadMock } as KodaXSessionStorage,
+      },
+    } as KodaXOptions;
+
+    await saveSessionSnapshot(opts, opts.session!.id!, {
+      messages: [
+        { role: 'user', content: 'run deploy', turnId: 'turn_1' },
+        {
+          role: 'assistant',
+          turnId: 'turn_1',
+          outputId: 'out_1',
+          content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: { command: 'deploy' } }],
+        },
+        {
+          role: 'user',
+          turnId: 'turn_1',
+          content: [{
+            type: 'tool_result',
+            tool_use_id: 'call_1',
+            content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+            is_error: true,
+            metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+          }],
+        },
+      ],
+      title: 'errored',
+      errorMetadata: { lastError: 'interrupted', lastErrorTime: 2, consecutiveErrors: 1 },
+    });
+
+    expect(loadMock).toHaveBeenCalledWith(opts.session!.id!);
+    expect(saveMock).toHaveBeenCalledTimes(1);
+    const persisted = saveMock.mock.calls[0]?.[1] as KodaXSessionData;
+    expect(persisted.messages).toBe(existingMessages);
+    expect(persisted.lineage).toBe(existingLineage);
+    expect(persisted.errorMetadata?.lastError).toBe('interrupted');
+  });
+
+  it('error snapshot with synthetic placeholder on a newer turn is persisted normally', async () => {
+    const existingMessages: KodaXSessionData['messages'] = [
+      { role: 'user', content: 'turn 1', turnId: 'turn_1' },
+      { role: 'assistant', turnId: 'turn_1', outputId: 'out_1', content: [{ type: 'tool_use', id: 'call_1', name: 'read', input: {} }] },
+      { role: 'user', turnId: 'turn_1', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'real 1' }] },
+    ];
+    const incomingMessages: KodaXSessionData['messages'] = [
+      ...existingMessages,
+      { role: 'user', content: 'turn 2', turnId: 'turn_2' },
+      { role: 'assistant', turnId: 'turn_2', outputId: 'out_2', content: [{ type: 'tool_use', id: 'call_1', name: 'write', input: {} }] },
+      {
+        role: 'user',
+        turnId: 'turn_2',
+        content: [{
+          type: 'tool_result',
+          tool_use_id: 'call_1',
+          content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+          is_error: true,
+          metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+        }],
+      },
+    ];
+    const saveMock = vi.fn().mockResolvedValue(undefined);
+    const loadMock = vi.fn().mockResolvedValue({ messages: existingMessages, title: 'old', gitRoot: '/repo' } satisfies KodaXSessionData);
+    const opts = {
+      provider: 'anthropic',
+      session: {
+        id: `synthetic-new-turn-${Date.now()}`,
+        storage: { save: saveMock, load: loadMock } as KodaXSessionStorage,
+      },
+    } as KodaXOptions;
+
+    await saveSessionSnapshot(opts, opts.session!.id!, {
+      messages: incomingMessages,
+      title: 'turn 2',
+      errorMetadata: { lastError: 'interrupted', lastErrorTime: 3, consecutiveErrors: 1 },
+    });
+
+    expect(saveMock).toHaveBeenCalledTimes(1);
+    const persisted = saveMock.mock.calls[0]?.[1] as KodaXSessionData;
+    expect(persisted.messages).toBe(incomingMessages);
   });
 
   it('absorbs storage.save errors via diagnostics (does NOT throw to caller)', async () => {

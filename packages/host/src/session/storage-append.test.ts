@@ -2,7 +2,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from '@kodax-ai/llm';
 import { appendGoalEntry, applySessionCompaction, createSessionLineage, persistCompactedSessionHistory, type KodaXGoalState, type KodaXMessage } from '@kodax-ai/agent';
+import { visualObservationRecord, visibleVisualObservations } from '@kodax-ai/agent/media';
 import { saveRequiredSessionSnapshot } from '../../../coding/src/agent-runtime/middleware/session-snapshot.js';
 import { FileSessionStorage } from './storage.js';
 import { deriveProjectKeyFromRoot } from './project-key.js';
@@ -537,7 +539,20 @@ it('recovers incomplete tool calls on saveRequiredSessionSnapshot when consecuti
   );
 
   const reloaded = await new FileSessionStorage({ sessionsDir }).load('host-recover-incomplete-tool');
-  expect(reloaded?.messages).toMatchObject([{ role: 'user', content: 'hello' }]);
+  expect(reloaded?.messages).toMatchObject([
+    { role: 'user', content: 'hello' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'tu-1', name: 'read', input: { path: 'a.ts' } }] },
+    {
+      role: 'user',
+      content: [{
+        type: 'tool_result',
+        tool_use_id: 'tu-1',
+        content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+        is_error: true,
+        metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+      }],
+    },
+  ]);
   expect(reloaded?.errorMetadata).toBeUndefined();
 
   // Active Actor owner still protects incomplete tool_use from premature cleanup.
@@ -1506,7 +1521,8 @@ it('does not bypass incomplete tool-call recovery on hot readGoalState when cons
   expect(await storage.readGoalState('goal-hot-error-recovery')).toEqual({ found: true, goal: null });
   const rawAfter = await readPersistedSessionFile(mainPath, true);
   expect(rawAfter?.meta?.errorMetadata?.consecutiveErrors ?? 0).toBe(0);
-  expect(rawAfter?.meta?.activeMessageCount).toBe(1);
+  // Under 1A retain+synthesize: user + assistant(tool_use) + user(synthetic tool_result).
+  expect(rawAfter?.meta?.activeMessageCount).toBe(3);
 });
 
 it('isolates goalStateCache from caller mutations on saved and loaded Goal objects', async () => {
@@ -2442,6 +2458,132 @@ it('rejects equal-length in-place body edits during synced snapshot fsync and pr
   );
   const loaded = (await new FileSessionStorage({ sessionsDir }).load(id))!;
   expect(loaded.messages[0]?.content).toBe('other');
+});
+
+it('HC-12d: recoverIncompleteToolCallsLocked appends a canonical linear branch_summary visual witness under 1A without throwing', async () => {
+  const id = 'script-visual-linear-witness';
+  const { storage, sessionsDir } = await setup(id);
+  const root = path.dirname(sessionsDir);
+  const messages: KodaXMessage[] = [
+    { role: 'user', content: 'read image in script' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'cell-1', name: 'script_exec', input: { code: 'return await tools.read({path:"a.png"})' } }] },
+  ];
+  await storage.save(id, {
+    gitRoot: root,
+    title: 'Display',
+    messages,
+    errorMetadata: { lastError: 'interrupted', lastErrorTime: 1, consecutiveErrors: 1 },
+  });
+  const savedBefore = (await new FileSessionStorage({ sessionsDir }).load(id))!;
+  // Note: above load had no visual records yet; write a fresh session with visual records before recovery!
+  const id2 = 'script-visual-linear-witness-2';
+  await storage.save(id2, {
+    gitRoot: root,
+    title: 'Display',
+    messages,
+    lineage: createSessionLineage(messages),
+  });
+  const seeded = (await storage.load(id2))!;
+  const assistantEntryId = seeded.lineage!.activeEntryId!;
+  const observationId = 'obs_11111111-1111-4111-8111-111111111111';
+  await storage.save(id2, {
+    gitRoot: root,
+    title: 'Display',
+    messages,
+    lineage: seeded.lineage,
+    errorMetadata: { lastError: 'outer cell failed', lastErrorTime: 2, consecutiveErrors: 1 },
+    extensionRecords: [
+      {
+        id: 'script-call-settled-1',
+        extensionId: 'kodax.script',
+        type: 'call.settled',
+        ts: 1,
+        data: { cellId: 'cell_a', runId: 'run_a', data: { id: 1 } },
+      },
+      visualObservationRecord({
+        observationId,
+        ownerId: id2,
+        sourceKey: 'read',
+        observedAt: '2027-01-01T00:00:00.000Z',
+        originEntryId: assistantEntryId,
+        sha256: 'a'.repeat(64),
+        mediaType: 'image/png',
+        source: { imageOrdinal: 0, cellId: 'cell_a', runId: 'run_a', leafReceiptId: 1 },
+      }),
+    ],
+  });
+
+  // Cold load triggers recoverIncompleteToolCallsLocked — must NOT throw and must append canonical witness.
+  const recovered = (await new FileSessionStorage({ sessionsDir }).load(id2))!;
+  expect(savedBefore.messages).toHaveLength(3);
+  expect(recovered.errorMetadata?.consecutiveErrors).toBe(0);
+  const activeEntry = recovered.lineage!.entries.find((e) => e.id === recovered.lineage!.activeEntryId);
+  expect(activeEntry?.type).toBe('branch_summary');
+  if (activeEntry?.type === 'branch_summary') {
+    expect(activeEntry.summary).toContain('visual_history');
+    expect(activeEntry.summary).toContain('do not replay settled leaves');
+    expect(activeEntry.details).toEqual({ visualRecoveryObservationIds: [observationId] });
+  }
+  const visible = visibleVisualObservations(id2, recovered.extensionRecords ?? [], recovered.lineage!);
+  expect(visible.map((o) => o.observationId)).toEqual([observationId]);
+});
+
+it('HC-12e: saveHostOwnedSnapshot never downgrades an existing real tool_result to a synthetic placeholder', async () => {
+  const id = 'host-atomic-no-synthetic-downgrade';
+  const { storage, sessionsDir } = await setup(id);
+  const root = path.dirname(sessionsDir);
+  const committedMessages: KodaXMessage[] = [
+    { role: 'user', content: 'run bash', turnId: 'turn_1' },
+    {
+      role: 'assistant',
+      turnId: 'turn_1',
+      outputId: 'out_1',
+      content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: { command: 'echo ok' } }],
+    },
+    {
+      role: 'user',
+      turnId: 'turn_1',
+      content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'real stdout: ok', is_error: false }],
+    },
+  ];
+  await storage.save(id, {
+    gitRoot: root,
+    title: 'Display',
+    messages: committedMessages,
+  });
+
+  await storage.saveHostOwnedSnapshot(id, {
+    gitRoot: root,
+    title: 'Display',
+    messages: [
+      { role: 'user', content: 'run bash', turnId: 'turn_1' },
+      {
+        role: 'assistant',
+        turnId: 'turn_1',
+        outputId: 'out_1',
+        content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: { command: 'echo ok' } }],
+      },
+      {
+        role: 'user',
+        turnId: 'turn_1',
+        content: [{
+          type: 'tool_result',
+          tool_use_id: 'call_1',
+          content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+          is_error: true,
+          metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+        }],
+      },
+    ],
+    errorMetadata: { lastError: 'interrupted', lastErrorTime: 5, consecutiveErrors: 1 },
+  });
+
+  const loaded = (await new FileSessionStorage({ sessionsDir }).load(id))!;
+  expect(loaded.messages[2]).toMatchObject({
+    role: 'user',
+    content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'real stdout: ok', is_error: false }],
+  });
+  expect(loaded.errorMetadata?.lastError).toBe('interrupted');
 });
 
 it.runIf(process.env.KODAX_HOST_STRESS === '1')('keeps append cost bounded through 200 script receipts', async () => {
