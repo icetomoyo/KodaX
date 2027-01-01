@@ -304,7 +304,7 @@ try {
 }
 ```
 
-The Host owns execution, settings and persistence (`kodax/2` protocol revision 11); the UI submits inputs and follows the Session view. Sessions default to `toolMode: 'script'` (toggleable with `--script` / `--no-script` or REPL `/script [on|off]`). See the [SDK overview](public_docs/sdk/overview.md), the [Host client guide](public_docs/sdk/host-client.md), the [Host protocol specification](public_docs/sdk/host-protocol-spec.md) and the [Host protocol reference](public_docs/sdk/host-protocol-reference.md).
+The Host owns execution, settings and persistence (`kodax/2` protocol revision 13); the UI submits inputs and follows the Session view. Sessions default to `toolMode: 'script'` (toggleable with `--script` / `--no-script` or REPL `/script [on|off]`). See the [SDK overview](public_docs/sdk/overview.md), the [Host client guide](public_docs/sdk/host-client.md), the [Host protocol specification](public_docs/sdk/host-protocol-spec.md) and the [Host protocol reference](public_docs/sdk/host-protocol-reference.md).
 
 ### SDK subpaths
 
@@ -433,7 +433,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contributor setup, architecture walkt
 
 ## Release notes
 
-The `v0.8.0-alpha.6` pre-release is available through `npm i -g @kodax-ai/kodax@alpha` and the [GitHub pre-release](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-alpha.6).
+The `v0.8.0-beta.1` pre-release is available through `npm i -g @kodax-ai/kodax@beta` and the [GitHub pre-release](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-beta.1).
+
+In `v0.8.0-beta.1`, clients can attach temporary images to a single Run
+(`kodax/2` revision 12) and limit provider requests per model turn with
+`budget.maxProviderAttempts` (revision 13). Check the negotiated revision
+before sending these fields. Track retries through `activity.providerRetry`.
 
 Per-release changes are in [CHANGELOG.md](CHANGELOG.md). SDK integrators upgrading across releases should follow the [SDK migration guide](docs/SDK_MIGRATION.md).
 

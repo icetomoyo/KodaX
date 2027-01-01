@@ -19,23 +19,26 @@ describe('CodexCLIExecutor', () => {
     expect(executor.buildArgsForTest({ prompt: 'ship it' })).toEqual([
       'exec',
       '--json',
-      '--full-auto',
+      '--sandbox',
+      'workspace-write',
       'ship it',
     ]);
 
     expect(executor.buildArgsForTest({ prompt: 'continue', sessionId: 'thread-1' })).toEqual([
       'exec',
+      '--json',
+      '--sandbox',
+      'workspace-write',
       'resume',
       'thread-1',
       'continue',
-      '--json',
-      '--full-auto',
     ]);
 
     expect(executor.buildArgsForTest({ prompt: 'ship it', model: 'gpt-5.4' })).toEqual([
       'exec',
       '--json',
-      '--full-auto',
+      '--sandbox',
+      'workspace-write',
       '-m',
       'gpt-5.4',
       'ship it',
@@ -43,19 +46,21 @@ describe('CodexCLIExecutor', () => {
 
     expect(executor.buildArgsForTest({ prompt: 'continue', sessionId: 'thread-1', model: 'gpt-5.4' })).toEqual([
       'exec',
-      'resume',
-      'thread-1',
+      '--json',
+      '--sandbox',
+      'workspace-write',
       '-m',
       'gpt-5.4',
+      'resume',
+      'thread-1',
       'continue',
-      '--json',
-      '--full-auto',
     ]);
 
     expect(executor.buildArgsForTest({ prompt: 'think harder', reasoningEffort: 'high' })).toEqual([
       'exec',
       '--json',
-      '--full-auto',
+      '--sandbox',
+      'workspace-write',
       '--config',
       'model_reasoning_effort="high"',
       'think harder',
@@ -67,22 +72,46 @@ describe('CodexCLIExecutor', () => {
       reasoningEffort: 'xhigh',
     })).toEqual([
       'exec',
-      'resume',
-      'thread-1',
+      '--json',
+      '--sandbox',
+      'workspace-write',
       '--config',
       'model_reasoning_effort="xhigh"',
+      'resume',
+      'thread-1',
       'resume hard',
-      '--json',
-      '--full-auto',
     ]);
 
     expect(executor.buildArgsForTest({ prompt: 'disable thinking', reasoningEffort: 'none' })).toEqual([
       'exec',
       '--json',
-      '--full-auto',
+      '--sandbox',
+      'workspace-write',
       '--config',
       'model_reasoning_effort="none"',
       'disable thinking',
+    ]);
+  });
+
+  it('keeps explicit exec options for resumed sessions', () => {
+    const baseArgs = ['exec', '--json', '--sandbox', 'read-only'];
+
+    const executor = new ExposedCodexCLIExecutor({ baseArgs });
+
+    expect(executor.buildArgsForTest({
+      prompt: 'continue',
+      sessionId: 'thread-1',
+      model: 'gpt-5.4',
+      reasoningEffort: 'high',
+    })).toEqual([
+      ...baseArgs,
+      '-m',
+      'gpt-5.4',
+      '--config',
+      'model_reasoning_effort="high"',
+      'resume',
+      'thread-1',
+      'continue',
     ]);
   });
 

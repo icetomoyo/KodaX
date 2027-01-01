@@ -32,6 +32,14 @@ provider's authentication behavior is unchanged.
 
 > Model snapshot date: 2026-12-23. Run `kodax setup --help` for the latest list.
 
+## Codex CLI sessions
+
+The `codex-cli` bridge defaults to `codex exec --json --sandbox workspace-write`.
+For an existing thread, it places the model, effort and sandbox options before
+`resume <thread-id>`. If you supply `CodexCLIExecutor` base arguments, replace
+the retired `--full-auto` flag. For read-only access, use
+`['exec', '--json', '--sandbox', 'read-only']` for both forms.
+
 ## 2026-12-23 catalog refresh highlights
 
 - **Anthropic**: added `claude-opus-5-6` and `claude-sonnet-5-6` (1M context,

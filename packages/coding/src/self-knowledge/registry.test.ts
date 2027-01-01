@@ -408,6 +408,7 @@ describe('FEATURE_218 manual registry', () => {
 
     expect(overview).toContain('the `codex-cli` provider bridge reads ~/.codex/config.toml');
     expect(providers).toContain('`anthropic` defaults to `claude-sonnet-5-5`');
+    expect(providers).toContain('codex exec --json --sandbox workspace-write');
     expect(providers).toContain('falls back to `gpt-6.2-sol` when ~/.codex/config.toml sets no model');
     expect(customProviders).toContain('bedrock');
     expect(customProviders).toContain('pi-messages');
@@ -946,7 +947,10 @@ describe('FEATURE_218 manual registry', () => {
     expect(sessions).toContain('includeTemporary: true');
     expect(compaction).toContain('boundCompactMemorySeed');
     expect(sdk).toContain('@kodax-ai/host');
-    expect(sdk).toContain('v0.8.0-alpha.6');
+    expect(sdk).toContain('v0.8.0-beta.1 (dist-tag beta)');
+    expect(sdk).toContain('budget.maxProviderAttempts');
+    expect(sdk).toContain('activity.providerRetry');
+    expect(sdk).toContain('blob.begin');
     expect(sdk).toContain('revision 8');
     expect(sdk).toContain('protocol/contract.json');
     expect(sdk).toContain('protocol/conformance.json');
@@ -995,8 +999,8 @@ describe('FEATURE_218 manual registry', () => {
   it('documents the v0.8.0-alpha.4 revision 11 serialScope, typed Script leaves, warm worker and Host v2 perf', () => {
     const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
 
-    // kodax/2 revision 11: the manual must not present revision 10 as the current one.
-    expect(topic('sdk')).toContain('(`kodax/2`, revision 11):');
+    // kodax/2 revision 13: the manual must not present revision 11 as the current one.
+    expect(topic('sdk')).toContain('(`kodax/2`, revision 13):');
     expect(topic('sdk')).toContain('Revision 11 additions (ADR-113)');
     expect(topic('sdk')).toContain('`HostTool.serialScope`');
     expect(topic('sdk')).toContain('`HostToolResult.haltSerialScope`');

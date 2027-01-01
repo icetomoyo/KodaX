@@ -1098,30 +1098,26 @@ describe("createKodaXRuntime", () => {
     );
     await fs.writeFile(indexedEventFile, '{"legacy":"terminal-event"}\n', "utf-8");
 
-    const originalReadFileSync = mutableNodeFs.readFileSync;
-    const statusReads: string[] = [];
-    const eventReads: string[] = [];
-    mutableNodeFs.readFileSync = ((file, options) => {
-      const resolvedFile = String(file);
-      if (resolvedFile.endsWith(`${path.sep}status.json`)) statusReads.push(resolvedFile);
-      if (resolvedFile === indexedEventFile) eventReads.push(resolvedFile);
-      return originalReadFileSync(file, options);
-    }) as typeof nodeFs.readFileSync;
+    // Status reads are synchronous on Windows and asynchronous on POSIX.
+    const syncReads = vi.spyOn(mutableNodeFs, "readFileSync");
+    const asyncReads = vi.spyOn(nodeFsPromises, "readFile");
     syncBuiltinESMExports();
     let restarted: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
     let startupStatusReads = 0;
     let startupEventReads = 0;
     try {
       restarted = await createKodaXRuntime({ homeDir: tempRoot });
-      startupStatusReads = statusReads.length;
-      startupEventReads = eventReads.length;
+      const files = [...syncReads.mock.calls, ...asyncReads.mock.calls].map(([file]) => String(file));
+      startupStatusReads = files.filter(file => file.endsWith(`${path.sep}status.json`)).length;
+      startupEventReads = files.filter(file => file === indexedEventFile).length;
       await expect(restarted.runs.list()).resolves.toHaveLength(200);
       await expect(restarted.runs.get("indexed-terminal-000")).resolves.toMatchObject({
         runId: "indexed-terminal-000",
         phase: "completed",
       });
     } finally {
-      mutableNodeFs.readFileSync = originalReadFileSync;
+      syncReads.mockRestore();
+      asyncReads.mockRestore();
       syncBuiltinESMExports();
       await restarted?.close();
     }

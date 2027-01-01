@@ -3958,6 +3958,17 @@ Commit `ef085fc` 把 V1 精简到 V2 时没区分"信息载体"和"脚手架"，
 
 ## Changelog
 
+### 2026-12-31 — v0.8.0-beta.1 published
+
+- [Release run 52921034799](https://github.com/icetomoyo/KodaX/actions/runs/52921034799)
+  passed all 22 jobs on its first attempt at `1980ddd99`. The tag includes
+  [PR #4](https://github.com/icetomoyo/KodaX/pull/4) for Codex CLI compatibility.
+- The [earlier candidate](https://github.com/icetomoyo/KodaX/actions/runs/52918104119)
+  recorded three model requests instead of two in the Node 22 Script denial
+  fixture with Host persistence. The same file passed five consecutive Linux
+  runs and the final matrix without changing the assertion. The cause remains
+  unconfirmed. The earlier candidate published nothing.
+
 ### 2026-12-24 — v0.8.0-alpha.6 published
 
 - Release run [51590785346](https://github.com/icetomoyo/KodaX/actions/runs/51590785346)

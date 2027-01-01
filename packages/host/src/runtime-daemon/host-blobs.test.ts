@@ -309,7 +309,7 @@ describe('the blobs a Host keeps for its Sessions', () => {
     homes.push(sessionsDir);
     const blobs = createHostBlobStore({
       sessionsDir,
-      limits: { ...LIMITS, blobQuotaBytes: 4096 },
+      limits: { ...LIMITS, blobQuotaBytes: Number.MAX_SAFE_INTEGER },
       unusedEphemeralBlobMs: 1_000,
     });
 
@@ -326,6 +326,7 @@ describe('the blobs a Host keeps for its Sessions', () => {
     await upload(blobs, 'session-1', bc.blobId, c.bytes);
 
     const ephDir = path.join(sessionVisualMediaDirectory(sessionsDir, 'session-1'), 'ephemeral');
+    // The fake directory can itself consume 4096 bytes on Linux, so leave quota unrestricted here.
     // Pick the lexicographically first data file to simulate a stuck/EBUSY file blocking the start of readdir.
     const sortedShas = [a.sha256, b.sha256, c.sha256].sort();
     const stuckSha = sortedShas[0]!;

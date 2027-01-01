@@ -302,7 +302,7 @@ try {
 }
 ```
 
-Host 使用 `kodax/2` 协议（revision 11）负责执行、设置和持久化；UI 提交输入并跟随 Session 视图。会话默认在 `toolMode: 'script'`（隔离的 QuickJS `script_exec` 单元）下运行，空闲时可通过 `--script` / `--no-script`、`/script [on|off]` 或 `session.settings.update` 切换为 `direct`。详见 [SDK 概览](public_docs/sdk/overview.zh-CN.md)、[Host 客户端指南](public_docs/sdk/host-client.zh-CN.md)、[Host 协议规范](public_docs/sdk/host-protocol-spec.zh-CN.md)和 [Client 契约](docs/CLIENT_CONTRACT.md)。
+Host 使用 `kodax/2` 协议（revision 13）负责执行、设置和持久化；UI 提交输入并跟随 Session 视图。会话默认在 `toolMode: 'script'`（隔离的 QuickJS `script_exec` 单元）下运行，空闲时可通过 `--script` / `--no-script`、`/script [on|off]` 或 `session.settings.update` 切换为 `direct`。详见 [SDK 概览](public_docs/sdk/overview.zh-CN.md)、[Host 客户端指南](public_docs/sdk/host-client.zh-CN.md)、[Host 协议规范](public_docs/sdk/host-protocol-spec.zh-CN.md)和 [Client 契约](docs/CLIENT_CONTRACT.md)。
 
 ### SDK 子路径
 
@@ -431,7 +431,9 @@ npm run build:binary:all      # 全部 5 个目标
 
 ## 发布说明
 
-可通过 `npm i -g @kodax-ai/kodax@alpha` 安装 `v0.8.0-alpha.6`，也可下载 [GitHub 预发布版](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-alpha.6)。
+可通过 `npm i -g @kodax-ai/kodax@beta` 安装 `v0.8.0-beta.1`，也可下载 [GitHub 预发布版](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-beta.1)。
+
+`v0.8.0-beta.1` 支持仅供本次 Run 使用的临时图片（`kodax/2` 修订版 12）。修订版 13 支持通过 `budget.maxProviderAttempts` 限制每轮模型生成的请求次数，并通过 `activity.providerRetry` 查看重试状态。发送新字段前请检查握手协商出的修订版。
 
 每个版本的改动见 [CHANGELOG.md](CHANGELOG.md)。跨版本升级的 SDK 集成者请遵循 [SDK 迁移指南](docs/SDK_MIGRATION.md)。
 
