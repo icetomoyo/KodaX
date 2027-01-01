@@ -146,23 +146,13 @@ function takeMissingOperations(
       : turnId ? recorded.get(turnId) : undefined;
     const entry = counts?.get(operation.toolUseId);
     if (!entry) return true;
-    if (operation.result !== undefined) {
-      if (entry.realCount > 0) {
-        entry.realCount -= 1;
-        return false;
-      }
-      if (entry.syntheticCount > 0) {
-        entry.syntheticCount -= 1;
-      }
-      return true;
-    }
     if (entry.realCount > 0) {
       entry.realCount -= 1;
       return false;
     }
     if (entry.syntheticCount > 0) {
       entry.syntheticCount -= 1;
-      return false;
+      return operation.result !== undefined;
     }
     return true;
   });

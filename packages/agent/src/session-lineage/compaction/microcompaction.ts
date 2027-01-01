@@ -125,8 +125,8 @@ export function microcompact(
       }
 
       const toolResult = block as KodaXToolResultBlock;
-      // FEATURE_346 (HC-12b): never clear interrupted or unknown-outcome tool
-      // results so unresolved side-effect warnings remain intact across long sessions.
+      // Never clear interrupted or unknown-outcome tool results so unresolved
+      // side-effect warnings remain intact across long sessions.
       if (
         toolResult.metadata?.outcomeUnknown === true
         || isSyntheticInterruptedToolResult(toolResult)

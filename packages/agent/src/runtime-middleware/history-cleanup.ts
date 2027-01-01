@@ -1,5 +1,5 @@
 /**
- * History cleanup middleware — CAP-002 (upgraded to 1A retain+synthesize in FEATURE_346)
+ * History cleanup middleware — CAP-002
  *
  * Capability inventory: docs/features/v0.7.29-capability-inventory.md#cap-002
  *
@@ -269,11 +269,10 @@ function isTierDowngraded(
   prev: { readonly realCount: number; readonly hadCleanReal: boolean },
   curr: { readonly realCount: number },
   inc: ScopedToolResultBucket,
-  checkStrayCleanReal: boolean,
 ): boolean {
   return (
     prev.realCount > curr.realCount
-    || (checkStrayCleanReal && inc.realCount > 0 && prev.hadCleanReal && curr.realCount <= prev.realCount)
+    || (inc.realCount > 0 && prev.hadCleanReal && curr.realCount <= prev.realCount)
   );
 }
 
@@ -282,7 +281,6 @@ function tierDowngradesReal(
   existingBuckets: readonly ScopedToolResultBucket[],
   incomingBuckets: readonly ScopedToolResultBucket[],
   matchId: (id: string) => boolean,
-  checkStrayCleanReal: boolean,
 ): boolean {
   if (inc.outputId !== undefined) {
     const prev = sumBucketCounts(
@@ -293,7 +291,7 @@ function tierDowngradesReal(
       incomingBuckets,
       (b) => matchId(b.toolUseId) && b.outputId === inc.outputId,
     );
-    if (isTierDowngraded(prev, curr, inc, checkStrayCleanReal)) {
+    if (isTierDowngraded(prev, curr, inc)) {
       return true;
     }
   }
@@ -329,7 +327,7 @@ function tierDowngradesReal(
       currTurnBuckets,
       (b) => hasUnanchoredPrev || b.outputId === undefined || prevOutputIds.has(b.outputId),
     );
-    if (isTierDowngraded(prev, curr, inc, checkStrayCleanReal)) {
+    if (isTierDowngraded(prev, curr, inc)) {
       return true;
     }
   }
@@ -339,6 +337,9 @@ function tierDowngradesReal(
     const currTotal = sumBucketCounts(incomingBuckets, (b) => matchId(b.toolUseId));
     if (currTotal.syntheticCount <= prevTotal.syntheticCount) {
       return false;
+    }
+    if (prevTotal.realCount > currTotal.realCount) {
+      return true;
     }
   }
 
@@ -350,7 +351,7 @@ function tierDowngradesReal(
     incomingBuckets,
     (b) => matchId(b.toolUseId) && b.ordinal === inc.ordinal && areToolResultScopesCompatible(inc, b),
   );
-  return isTierDowngraded(prevOrd, currOrd, inc, checkStrayCleanReal);
+  return isTierDowngraded(prevOrd, currOrd, inc);
 }
 
 /**
@@ -371,7 +372,7 @@ export function wouldDowngradeRealToolResult(
     if (inc.syntheticCount === 0) continue;
 
     const exactMatch = (id: string): boolean => id === inc.toolUseId;
-    if (tierDowngradesReal(inc, existingBuckets, incomingBuckets, exactMatch, true)) {
+    if (tierDowngradesReal(inc, existingBuckets, incomingBuckets, exactMatch)) {
       return true;
     }
 
@@ -384,20 +385,8 @@ export function wouldDowngradeRealToolResult(
           && areToolResultScopesCompatible(inc, prev),
       );
     const baseMatch = (id: string): boolean => stripDupSuffix(id) === baseId;
-    if (hasDupVariant && tierDowngradesReal(inc, existingBuckets, incomingBuckets, baseMatch, true)) {
+    if (hasDupVariant && tierDowngradesReal(inc, existingBuckets, incomingBuckets, baseMatch)) {
       return true;
-    }
-
-    // Unanchored synthetic placeholder (neither outputId nor turnId):
-    // catch compacted snapshots whose assistant ordinal shifted (e.g. 2 -> 1)
-    // only when a new synthetic placeholder actually appeared.
-    if (inc.outputId === undefined && inc.turnId === undefined) {
-      const matchId = hasDupVariant ? baseMatch : exactMatch;
-      const prevTotal = sumBucketCounts(existingBuckets, (b) => matchId(b.toolUseId));
-      const currTotal = sumBucketCounts(incomingBuckets, (b) => matchId(b.toolUseId));
-      if (prevTotal.realCount > currTotal.realCount && currTotal.syntheticCount > prevTotal.syntheticCount) {
-        return true;
-      }
     }
   }
   return false;
@@ -473,7 +462,7 @@ function hoistScopedToolResults(messages: KodaXMessage[]): {
 
 /**
  * Walk the message history and repair mis-paired `tool_use` / `tool_result`
- * blocks without deleting valid-id `tool_use` calls (1A retain+synthesize).
+ * blocks without deleting valid-id `tool_use` calls.
  * Never mutates input; preserves referential identity when no repair is needed.
  *
  * Rules enforced (scope = an assistant plus every message before the next
@@ -752,6 +741,7 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
         }
       }
 
+      let nextUserMsg: KodaXMessage = msg;
       if (pendingSyntheticIds.length > 0 && keptMatchingResult) {
         const mergedContent = insertSyntheticAfterToolResults(
           fixedContent,
@@ -759,26 +749,16 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
         );
         pendingSyntheticIds = [];
         mutated = true;
-        fixedMessages.push({ ...msg, content: mergedContent });
-        finalizeCurrentMessageRefs(fixedMessages.length - 1);
-        continue;
-      }
-
-      if (fixedContent.length === 0) {
+        nextUserMsg = { ...msg, content: mergedContent };
+      } else if (fixedContent.length === 0) {
         mutated = true;
-        fixedMessages.push({ ...msg, content: [{ type: 'text', text: '' }] });
-        finalizeCurrentMessageRefs(fixedMessages.length - 1);
-        continue;
-      }
-
-      if (blockChanged) {
+        nextUserMsg = { ...msg, content: [{ type: 'text', text: '' }] };
+      } else if (blockChanged) {
         mutated = true;
-        fixedMessages.push({ ...msg, content: fixedContent });
-        finalizeCurrentMessageRefs(fixedMessages.length - 1);
-      } else {
-        fixedMessages.push(msg);
-        finalizeCurrentMessageRefs(fixedMessages.length - 1);
+        nextUserMsg = { ...msg, content: fixedContent };
       }
+      fixedMessages.push(nextUserMsg);
+      finalizeCurrentMessageRefs(fixedMessages.length - 1);
       continue;
     }
 
@@ -789,10 +769,9 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
 }
 
 /**
- * Repair orphan `tool_use` blocks in the LAST assistant message only (1A
- * retain+synthesize). Scans strictly forward from the last assistant message
- * so a reused `tool_use_id` answered in an earlier turn never masks a tail
- * orphan.
+ * Repair orphan `tool_use` blocks in the LAST assistant message only. Scans
+ * strictly forward from the last assistant message so a reused `tool_use_id`
+ * answered in an earlier turn never masks a tail orphan.
  *
  * Preserves referential identity (`result === messages`) when no repair is
  * needed; never mutates the input.

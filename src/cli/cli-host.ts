@@ -7,7 +7,7 @@ import type { ReplLeases } from '../repl-host/leases.js';
 import { loadOneShotTask } from '../cli-lazy-components.js';
 
 /**
- * FEATURE_298 T35 / FEATURE_346 H06 — shared one-shot process ownership:
+ * FEATURE_298 T35 — shared one-shot process ownership:
  * SIGINT (and POSIX SIGHUP) requests a durable Host stop (a second signal
  * forces the conventional 130 / 129 exit) and the settled result maps to the
  * process exit code.

@@ -2927,9 +2927,9 @@ export class FileSessionStorage implements KodaXSessionStorage {
         witness.details = witnessDetails;
         next.lineage = recoveredLineage;
       } else {
-        // Under 1A retain+synthesize, next.lineage may extend linearly from
-        // priorActiveId (or otherwise have no abandoned branch entries), so
-        // append the canonical branch_summary witness directly onto the active path.
+        // next.lineage may extend linearly from priorActiveId (or otherwise
+        // have no abandoned branch entries), so append the canonical
+        // branch_summary witness directly onto the active path.
         const summaryEntryId = `entry_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
         const summaryEntry: KodaXSessionEntry = {
           type: 'branch_summary',

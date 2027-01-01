@@ -758,25 +758,21 @@ export function createStreamableHttpTransport(config: {
           abortError.name = 'AbortError';
           throw abortError;
         };
+        const abortIfRequested = async (): Promise<void> => {
+          if (!requestSignal?.aborted) return;
+          await reader.cancel().catch(() => undefined);
+          throwRequestAbort();
+        };
         const onRequestAbort = (): void => {
           void reader.cancel().catch(() => undefined);
         };
         requestSignal?.addEventListener('abort', onRequestAbort, { once: true });
         try {
-          if (requestSignal?.aborted) {
-            await reader.cancel().catch(() => undefined);
-            throwRequestAbort();
-          }
+          await abortIfRequested();
           while (true) {
-            if (requestSignal?.aborted) {
-              await reader.cancel().catch(() => undefined);
-              throwRequestAbort();
-            }
+            await abortIfRequested();
             const { done, value } = await reader.read();
-            if (requestSignal?.aborted) {
-              await reader.cancel().catch(() => undefined);
-              throwRequestAbort();
-            }
+            await abortIfRequested();
             if (done) {
               break;
             }
@@ -792,10 +788,7 @@ export function createStreamableHttpTransport(config: {
             });
           }
         } catch (error) {
-          if (requestSignal?.aborted) {
-            await reader.cancel().catch(() => undefined);
-            throwRequestAbort();
-          }
+          await abortIfRequested();
           throw error;
         } finally {
           requestSignal?.removeEventListener('abort', onRequestAbort);

@@ -496,7 +496,6 @@ export async function createLspClient(params: CreateLspClientParams): Promise<Ls
       const hardTimeout = setTimeout(finish, options.timeoutMs);
       if (options.signal) {
         options.signal.addEventListener('abort', finish, { once: true });
-        if (options.signal.aborted) finish();
       }
     });
   }

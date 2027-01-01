@@ -336,12 +336,6 @@ function collectCanonicalToolCounts(
   return counts;
 }
 
-function collectCanonicalToolIds(
-  items: readonly CreatableHistoryItem[],
-): ReadonlySet<string> {
-  return new Set(collectCanonicalToolCounts(items).keys());
-}
-
 function alignCanonicalWindow(
   persistedItems: readonly CreatableHistoryItem[],
   fullDerivedItems: readonly CreatableHistoryItem[],
@@ -601,6 +595,7 @@ function enrichCanonicalUiHistory(
   derivedItems: readonly CreatableHistoryItem[],
   fullDerivedItems: readonly CreatableHistoryItem[],
   windowStartIndex: number,
+  canonicalToolIds: ReadonlySet<string>,
   committedOutputs: ReadonlySet<string>,
   allowOrdinaryText: boolean,
 ): CreatableHistoryItem[] {
@@ -616,7 +611,7 @@ function enrichCanonicalUiHistory(
     alignment.anchors,
     alignment.outOfWindowPersistedIndices,
     canonicalItems,
-    collectCanonicalToolIds(fullDerivedItems),
+    canonicalToolIds,
     committedOutputs,
     allowOrdinaryText,
   );
@@ -657,7 +652,7 @@ export function restoreHistoryItemsFromSession(
 
   const inputAliases = new Map(input.messages.flatMap(message => message.inputId
     ? (message.inputIds ?? []).map(inputId => [inputId, message.inputId!] as const) : []));
-  const canonicalToolIds = collectCanonicalToolIds(fullDerivedItems);
+  const canonicalToolIds = new Set(canonicalToolCounts.keys());
   const persistedItems = dedupeToolGroups(persistedHistory
     .map(persistedUiHistoryItemToCreatableHistoryItem)
     .filter((item): item is CreatableHistoryItem => Boolean(item))
@@ -679,6 +674,7 @@ export function restoreHistoryItemsFromSession(
     derivedItems,
     fullDerivedItems,
     windowStartIndex,
+    canonicalToolIds,
     committedOutputs,
     input.messages.length === 0,
   ), canonicalToolCounts);

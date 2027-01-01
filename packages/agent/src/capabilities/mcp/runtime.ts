@@ -76,21 +76,19 @@ function createMcpCancelledError(
   const message = code === 'mcp_cancelled_in_flight'
     ? `MCP request cancelled in flight for ${serverId}:${method}; advisory notifications/cancelled sent, remote execution outcome is unknown and may still be running.`
     : `MCP request cancelled before send for ${serverId}:${method}`;
-  const error = new Error(message) as Error & { code: McpCancelledCode };
-  error.name = 'AbortError';
-  error.code = code;
-  return error;
+  return Object.assign(new Error(message), { name: 'AbortError', code });
 }
 
 function createMcpTimedOutError(
   serverId: string,
   method: string,
 ): Error & { readonly code: 'mcp_timed_out_in_flight' } {
-  const error = new Error(
-    `MCP request timed out for ${serverId}:${method}; advisory notifications/cancelled sent, remote execution outcome is unknown and may still be running.`,
-  ) as Error & { code: 'mcp_timed_out_in_flight' };
-  error.code = 'mcp_timed_out_in_flight';
-  return error;
+  return Object.assign(
+    new Error(
+      `MCP request timed out for ${serverId}:${method}; advisory notifications/cancelled sent, remote execution outcome is unknown and may still be running.`,
+    ),
+    { code: 'mcp_timed_out_in_flight' as const },
+  );
 }
 
 interface JsonRpcResponseError {

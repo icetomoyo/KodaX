@@ -1665,8 +1665,7 @@ async function genericRun<TData>(
             results[index] = blockedResult;
             return;
           }
-        }
-        if (opts.abortSignal?.aborted) {
+        } else if (opts.abortSignal?.aborted) {
           results[index] = buildCancelledPreStartResult();
           return;
         }

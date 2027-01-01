@@ -95,23 +95,28 @@ export function deriveInterruptedRunEvidence(
   }
   if (toolFacts && toolFacts.length > 0) {
     const seenToolIds = new Set(operations.map(operation => operation.toolUseId));
-    const turnTargetByCallId = run.turnId !== undefined
-      ? collectToolInputTargets(messages.filter(message => message.turnId === run.turnId))
-      : new Map<string, string>();
-    const inputTargetByCallId = collectToolInputTargets(messages);
-    for (const fact of toolFacts) {
-      if (!factBelongsToRun(fact, run.runId)) continue;
-      if (fact.state === 'prepared' || fact.state === 'not_executed') continue;
-      if (seenToolIds.has(fact.toolId)) continue;
+    const eligibleFacts = toolFacts.filter((fact) => {
+      if (!factBelongsToRun(fact, run.runId)) return false;
+      if (fact.state === 'prepared' || fact.state === 'not_executed') return false;
+      if (seenToolIds.has(fact.toolId)) return false;
       seenToolIds.add(fact.toolId);
-      const factTurnId = fact.target.kind === 'actor_turn' ? fact.target.turnId : run.turnId;
-      const resolvedTarget = turnTargetByCallId.get(fact.toolId) ?? inputTargetByCallId.get(fact.toolId);
-      operations.push({
-        toolUseId: fact.toolId,
-        ...(factTurnId !== undefined ? { turnId: factTurnId } : {}),
-        name: fact.name,
-        ...(resolvedTarget !== undefined ? { target: resolvedTarget } : {}),
-      });
+      return true;
+    });
+    if (eligibleFacts.length > 0) {
+      const turnTargetByCallId = run.turnId !== undefined
+        ? collectToolInputTargets(messages.filter(message => message.turnId === run.turnId))
+        : new Map<string, string>();
+      const inputTargetByCallId = collectToolInputTargets(messages);
+      for (const fact of eligibleFacts) {
+        const factTurnId = fact.target.kind === 'actor_turn' ? fact.target.turnId : run.turnId;
+        const resolvedTarget = turnTargetByCallId.get(fact.toolId) ?? inputTargetByCallId.get(fact.toolId);
+        operations.push({
+          toolUseId: fact.toolId,
+          ...(factTurnId !== undefined ? { turnId: factTurnId } : {}),
+          name: fact.name,
+          ...(resolvedTarget !== undefined ? { target: resolvedTarget } : {}),
+        });
+      }
     }
   }
   if (!operations.length && !replies.length) return undefined;

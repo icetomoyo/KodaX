@@ -84,11 +84,6 @@ function raceCallerAbort<T>(
       resolve(undefined);
     };
     signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) {
-      onAbort();
-      task.catch(() => undefined);
-      return;
-    }
     task.then(
       (value) => {
         if (settled) return;

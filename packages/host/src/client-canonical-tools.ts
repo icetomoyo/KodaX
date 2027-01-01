@@ -53,10 +53,6 @@ export function classifyToolResultStatus(
   return /^(?:Error:|\[Error\])/u.test(text) ? 'error' : 'success';
 }
 
-function resultStatus(result: KodaXToolResultBlock | undefined): NonNullable<ClientViewItem['tool']>['status'] {
-  return classifyToolResultStatus(result);
-}
-
 /**
  * Older builds saved an extension handler's internal calls as tool records
  * under the model-issued call's assistant output. Lineage proves such a record
@@ -111,7 +107,7 @@ export function canonicalTools(messages: readonly KodaXMessage[]): ReadonlyMap<s
         tools.set(key, { id: itemId, type: 'tool',
           text: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
           ...(timestamp !== undefined ? { timestamp } : {}),
-          tool: { assistantOutputId: message.outputId, callId: block.id, name: block.name, status: resultStatus(undefined),
+          tool: { assistantOutputId: message.outputId, callId: block.id, name: block.name, status: classifyToolResultStatus(undefined),
             inputText: JSON.stringify(block.input), startedAt: timestamp } });
         const queue = pending.get(block.id);
         if (queue) queue.push(key);
@@ -125,7 +121,7 @@ export function canonicalTools(messages: readonly KodaXMessage[]): ReadonlyMap<s
         const attachments = toolResultAttachments(block.content)!;
         tools.set(key, { ...item, text: toolResultText(block.content),
           ...(attachments.length > 0 ? { attachments } : {}), tool: { ...item.tool,
-          status: resultStatus(block), endedAt: timestamp,
+          status: classifyToolResultStatus(block), endedAt: timestamp,
           ...(toolResultOutputPath(block) ? { outputPath: toolResultOutputPath(block) } : {}),
           ...(toolResultFileChange(block) ? { fileChange: toolResultFileChange(block) } : {}) } });
       }

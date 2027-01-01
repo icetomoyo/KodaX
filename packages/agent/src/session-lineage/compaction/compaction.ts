@@ -1102,7 +1102,7 @@ export function truncateUserText(text: string): string {
  * `history-cleanup.ts`), so compaction cuts and map-reduce chunk boundaries
  * never split a tool pair across interposed synthetic/context messages.
  *
- * `validateAndFixToolHistory` still runs on compacted history under the 1A
+ * `validateAndFixToolHistory` still runs on compacted history under the
  * retain+synthesize invariant (retaining valid-id orphan `tool_use` blocks
  * with synthesized unknown-outcome `tool_result` pairs), so keeping the full
  * scope atomic here prevents artificial splits from synthesizing spurious

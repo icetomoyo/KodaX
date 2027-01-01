@@ -162,33 +162,27 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       ? meta.executionId
       : undefined;
     const queue = toolIdentityQueues.get(key) ?? [];
-    if (phase === 'begin') {
-      const id = explicitId ?? `execution_${randomUUID()}`;
+    const remember = (id: string): string => {
       if (!queue.includes(id)) queue.push(id);
       toolIdentityQueues.set(key, queue);
       return id;
+    };
+    if (phase === 'begin') {
+      return remember(explicitId ?? `execution_${randomUUID()}`);
     }
     if (phase === 'execute') {
       const id = explicitId
         ?? queue.find((candidate) => !startedToolExecutions.has(candidate) && !settledToolExecutions.has(candidate) && !endedToolExecutions.has(candidate))
         ?? `execution_${randomUUID()}`;
-      if (!queue.includes(id)) queue.push(id);
       startedToolExecutions.add(id);
-      toolIdentityQueues.set(key, queue);
-      return id;
+      return remember(id);
     }
     if (phase === 'observe') {
-      if (explicitId !== undefined) {
-        if (!queue.includes(explicitId)) queue.push(explicitId);
-        toolIdentityQueues.set(key, queue);
-        return explicitId;
-      }
-      const id = queue.find((candidate) => !endedToolExecutions.has(candidate) && !settledToolExecutions.has(candidate))
+      const id = explicitId
+        ?? queue.find((candidate) => !endedToolExecutions.has(candidate) && !settledToolExecutions.has(candidate))
         ?? queue[0]
         ?? `execution_${randomUUID()}`;
-      if (!queue.includes(id)) queue.push(id);
-      toolIdentityQueues.set(key, queue);
-      return id;
+      return remember(id);
     }
     if (phase === 'result') {
       const id = explicitId
@@ -198,7 +192,6 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       pruneToolIdentityQueue(key);
       return id;
     }
-    // phase === 'end'
     const id = explicitId
       ?? queue.find((candidate) => startedToolExecutions.has(candidate) && !endedToolExecutions.has(candidate))
       ?? queue.find((candidate) => !endedToolExecutions.has(candidate))
@@ -436,7 +429,6 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       if (remainingActive <= 0) {
         record.trustedTextApprovals?.revoke(tool.id);
       }
-      void meta;
       record.activeEffectCount = Math.max(0, (record.activeEffectCount ?? 0) - 1);
       if (tool.name === "bash" && record.shellEffectDrain !== undefined
         && --record.shellEffectDrain.count === 0) {
