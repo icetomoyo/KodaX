@@ -2,6 +2,7 @@
  * FEATURE_185 (v0.7.42) — pure-parser tests for result-side extractors.
  */
 import { describe, expect, it } from 'vitest';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from '@kodax-ai/llm';
 import {
   extractGrepHits,
   extractGlobPaths,
@@ -37,6 +38,30 @@ describe('recoverable tool-result markers', () => {
   it('keeps a compact recovery pointer when result content is replaced', () => {
     expect(preserveToolResultRecovery(`preview\n\n${incompleteMarker()}`, '[Pruned: generic tool]'))
       .toBe(`[Pruned: generic tool]\n[KODAX_RESULT_INCOMPLETE. Full output saved to: ${RECOVERABLE_OUTPUT_PATH}.]`);
+  });
+
+  it('HC-12c: preserves a concise unknown-outcome recovery notice when outcomeUnknown or syntheticInterrupted is present', () => {
+    const withMeta = preserveToolResultRecovery('huge partial output', '[Compacted oversized tool result]', {
+      outcomeUnknown: true,
+    });
+    expect(withMeta).toContain('[Compacted oversized tool result]');
+    expect(withMeta).toMatch(/\[Unknown outcome:/i);
+    expect(withMeta).toContain('wait or stop');
+
+    const withSynthetic = preserveToolResultRecovery(
+      KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+      '[Compacted oversized tool result]',
+      { syntheticInterrupted: true },
+    );
+    expect(withSynthetic).toMatch(/\[Unknown outcome:/i);
+
+    const withBoth = preserveToolResultRecovery(
+      `partial\n[Unknown] Descendants may still be running.\n\n${incompleteMarker()}`,
+      '[Compacted oversized tool result]',
+      { outcomeUnknown: true },
+    );
+    expect(withBoth).toContain(RECOVERABLE_OUTPUT_PATH);
+    expect(withBoth).toMatch(/\[Unknown outcome:/i);
   });
 });
 
@@ -162,6 +187,11 @@ describe('extractGrepHits', () => {
     expect(r).toBeUndefined();
   });
 
+  it('HC-12c: returns undefined for [Cancelled] and [Unknown] banners', () => {
+    expect(extractGrepHits('[Cancelled] Operation cancelled by user\nsrc/auth.ts:1: nope')).toBeUndefined();
+    expect(extractGrepHits('[Unknown] Process cleanup failed\nsrc/auth.ts:1: nope')).toBeUndefined();
+  });
+
   it('returns undefined for non-string input', () => {
     expect(extractGrepHits(undefined)).toBeUndefined();
     expect(extractGrepHits(null)).toBeUndefined();
@@ -222,6 +252,8 @@ describe('extractGlobPaths', () => {
 
   it('returns undefined for placeholder result', () => {
     expect(extractGlobPaths('[Cleared: glob "**/*.ts"]')).toBeUndefined();
+    expect(extractGlobPaths('[Cancelled] Operation cancelled by user\nsrc/auth.ts')).toBeUndefined();
+    expect(extractGlobPaths('[Unknown] Outcome unknown\nsrc/auth.ts')).toBeUndefined();
   });
 
   it('returns undefined for empty result', () => {
@@ -372,5 +404,25 @@ describe('extractBashResult', () => {
     expect(r?.exitCode).toBe(1);
     expect(r?.tail).toContain('[stderr]');
     expect(r?.tail).toContain('something went wrong');
+  });
+
+  it('HC-12c: extracts outcomeUnknown for KODAX_INTERRUPTED_TOOL_RESULT_MARKER before [Tool Error] rejection', () => {
+    const r = extractBashResult(KODAX_INTERRUPTED_TOOL_RESULT_MARKER);
+    expect(r).toBeDefined();
+    expect(r?.outcomeUnknown).toBe(true);
+    expect(r?.tail).toContain('may still be running');
+  });
+
+  it('HC-12c: extracts outcomeUnknown for [Unknown] bash cleanup banners (standalone and with Command header)', () => {
+    const standalone = extractBashResult('[Unknown] Shell cleanup could not be verified: EPERM');
+    expect(standalone?.outcomeUnknown).toBe(true);
+    expect(standalone?.tail).toContain('EPERM');
+
+    const withCommand = extractBashResult([
+      'Command: npm run deploy',
+      '[Unknown] Shell cleanup could not be verified: descendants may still be running.',
+    ].join('\n'));
+    expect(withCommand?.outcomeUnknown).toBe(true);
+    expect(withCommand?.tail).toContain('descendants may still be running');
   });
 });

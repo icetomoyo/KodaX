@@ -454,7 +454,7 @@ describe('FEATURE_346 H02: tiered cancel grace, stopTurn decoupling, and honest 
 
     const controller = new AbortController();
     controller.abort();
-    const managedWorkBudget = { spentBudget: 0 };
+    const managedWorkBudget = { totalBudget: 100, spentBudget: 0, currentHarness: 'H0_DIRECT' as const };
 
     const result = await runLeafAgent({
       provider: PROVIDER_NAME,

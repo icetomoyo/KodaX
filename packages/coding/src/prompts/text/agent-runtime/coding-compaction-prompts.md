@@ -22,6 +22,7 @@ You must keep:
 - key decisions WITH reasoning (not just the choice)
 - confirmed architectural, design, and style constraints (keep agreed minimalism and contracts)
 - rejected or over-engineered alternatives WITH why they were ruled out (avoid reintroducing them)
+- interrupted, cancelled, or unknown-outcome tool calls (including partial outputs, PIDs, recovery artifact paths, and unverified side effects that must be checked before retrying — never rewrite them as completed or never-started)
 
 CRITICAL: Every user REQUEST and DECISION must be preserved verbatim or near-verbatim.
 Never reduce "user asked to fix the 401 error on /api/auth/login by switching to JWT"
@@ -104,6 +105,7 @@ You must preserve or update:
 - key decisions WITH reasoning
 - confirmed architectural, design, and style constraints (keep agreed minimalism and contracts)
 - rejected or over-engineered alternatives WITH why they were ruled out (avoid reintroducing them)
+- interrupted, cancelled, or unknown-outcome tool calls (including partial outputs, PIDs, recovery artifact paths, and unverified side effects that must be checked before retrying — never rewrite them as completed or never-started)
 
 CRITICAL: Every user REQUEST and DECISION must be preserved verbatim or near-verbatim.
 

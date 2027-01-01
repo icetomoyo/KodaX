@@ -446,16 +446,21 @@ function buildArtifactEntry(
         // erase the configured value or surface a numeric flag).
         if (extracted.timeout) metadata.timedOut = true;
         if (extracted.captureCapped) metadata.captureCapped = true;
+        if (extracted.outcomeUnknown) metadata.outcomeUnknown = true;
         if (Number.isSafeInteger(extracted.exitCode)
           && !result?.isError
           && !extracted.cancelled
           && !extracted.timeout
+          && !extracted.outcomeUnknown
           && isVerificationCommand(command)) {
           metadata.checkVerdict = extracted.exitCode === 0 ? 'passed' : 'failed';
           metadata.checkEvidenceSource = 'tool';
           metadata.checkVerified = true;
         }
       }
+    }
+    if (result?.metadata?.outcomeUnknown === true || result?.metadata?.syntheticInterrupted === true) {
+      metadata.outcomeUnknown = true;
     }
     return createLedgerEntry(
       'command_scope',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { KodaXMessage, KodaXToolResultBlock } from '@kodax-ai/llm';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER, type KodaXMessage, type KodaXToolResultBlock } from '@kodax-ai/llm';
 import { extractArtifactLedger, mergeArtifactLedger } from './file-tracker.js';
 import { microcompact, DEFAULT_MICROCOMPACTION_CONFIG } from './microcompaction.js';
 
@@ -390,6 +390,30 @@ describe('FEATURE_185 (v0.7.42): result-side enrichment', () => {
     expect(ledger).toHaveLength(1);
     expect(ledger[0]!.metadata?.cancelled).toBe(true);
     expect(ledger[0]!.metadata?.exitCode).toBeUndefined();
+  });
+
+  it('HC-12c: bash ledger entry preserves outcomeUnknown for interrupted and [Unknown] results without stamping checkVerified', () => {
+    const interruptedLedger = extractArtifactLedger(buildToolPair({
+      toolUseId: 'tool_use_unknown_1',
+      toolName: 'bash',
+      input: { command: 'npm run deploy' },
+      resultContent: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+    }));
+
+    expect(interruptedLedger).toHaveLength(1);
+    expect(interruptedLedger[0]!.metadata?.outcomeUnknown).toBe(true);
+    expect(interruptedLedger[0]!.metadata?.checkVerified).toBeUndefined();
+
+    const cleanupFailLedger = extractArtifactLedger(buildToolPair({
+      toolUseId: 'tool_use_unknown_2',
+      toolName: 'bash',
+      input: { command: 'npm test' },
+      resultContent: 'Command: npm test\nExit: 0\n[Unknown] Shell cleanup could not be verified: EPERM',
+    }));
+
+    expect(cleanupFailLedger).toHaveLength(1);
+    expect(cleanupFailLedger[0]!.metadata?.outcomeUnknown).toBe(true);
+    expect(cleanupFailLedger[0]!.metadata?.checkVerified).toBeUndefined();
   });
 
   it('bash ledger entry flags timeout commands with tail', () => {

@@ -66,6 +66,14 @@ describe('CODING_SUMMARY_PROMPT byte-equivalence', () => {
       expect(prompt).toContain('rejected or over-engineered alternatives WITH why they were ruled out');
     }
   });
+
+  it('preserves interrupted, cancelled, or unknown-outcome tool calls across compaction (FEATURE_346 H06)', () => {
+    for (const prompt of [CODING_SUMMARY_PROMPT, CODING_UPDATE_SUMMARY_PROMPT]) {
+      expect(prompt).toContain('interrupted, cancelled, or unknown-outcome tool calls');
+      expect(prompt).toContain('partial outputs, PIDs, recovery artifact paths');
+      expect(prompt).toContain('never rewrite them as completed or never-started');
+    }
+  });
 });
 
 describe('buildCompactionPromptSnapshot — coding path byte-equivalence', () => {

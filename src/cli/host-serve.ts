@@ -385,7 +385,9 @@ export async function serveDaemonCommand(input: {
         ? hostClosed
         : Promise.race([hostClosed, testParentWatch.exited.then(shutdown)]);
     try {
-      await waitForShutdownSignal(shutdown, externallyClosed);
+      await waitForShutdownSignal(shutdown, externallyClosed, {
+        handleSighup: shouldHandleHostServeSighup(),
+      });
     } finally {
       testParentWatch?.close();
       try {
@@ -529,15 +531,34 @@ export function createDaemonHostCloseDeadline(): <T>(step: Promise<T>) => Promis
   };
 }
 
+export interface WaitForShutdownSignalOptions {
+  readonly handleSighup?: boolean;
+}
+
+/**
+ * Foreground POSIX `kodax host serve` shuts down cleanly on `SIGHUP`, while
+ * detached daemons (`KODAX_DAEMON_SERVE === '1'`) and Windows explicitly skip
+ * `SIGHUP` registration so terminal hangup cannot kill a background daemon.
+ */
+export function shouldHandleHostServeSighup(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return platform !== 'win32' && env.KODAX_DAEMON_SERVE !== '1';
+}
+
 export function waitForShutdownSignal(
   onShutdown: () => Promise<void>,
   hostClosed?: Promise<void>,
+  options?: WaitForShutdownSignalOptions,
 ): Promise<void> {
+  const handleSighup = options?.handleSighup === true;
   return new Promise((resolve, reject) => {
     let closing = false;
     const cleanup = (): void => {
       process.off('SIGINT', close);
       process.off('SIGTERM', close);
+      if (handleSighup) process.off('SIGHUP', close);
     };
     const finish = (): void => {
       cleanup();
@@ -554,6 +575,7 @@ export function waitForShutdownSignal(
     };
     process.once('SIGINT', close);
     process.once('SIGTERM', close);
+    if (handleSighup) process.once('SIGHUP', close);
     void hostClosed?.then(finish, fail);
   });
 }

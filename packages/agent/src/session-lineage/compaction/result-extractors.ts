@@ -22,6 +22,8 @@
  *    caps further.
  */
 
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from '@kodax-ai/llm';
+
 /** Single hit captured from a search-tool result. */
 export interface SearchHit {
   /** File path (absolute or repo-relative, as the tool emitted it). */
@@ -76,10 +78,13 @@ export const MAX_GLOB_PATHS_PER_ENTRY = 80;
 /** FEATURE_185 (v0.7.42): per-bash-entry tail cap in characters. */
 export const BASH_TAIL_MAX_CHARS = 240;
 
-const PLACEHOLDER_PREFIXES = ['[Cleared:', '[Pruned:', '[Tool Error]'];
+const PLACEHOLDER_PREFIXES = ['[Cleared:', '[Pruned:', '[Tool Error]', '[Cancelled]', '[Unknown]'];
+const CLEARED_PLACEHOLDER_PREFIXES = ['[Cleared:', '[Pruned:'];
 const TRUNCATION_MARKER = '[Grep output truncated:';
 const INCOMPLETE_MARKER = '[KODAX_RESULT_INCOMPLETE.';
 const SAVED_OUTPUT_LABEL = 'Full output saved to:';
+const UNKNOWN_OUTCOME_RECOVERY_NOTICE =
+  '[Unknown outcome: tool execution was interrupted or could not be verified; check current state and wait or stop any running work before retrying.]';
 
 /**
  * Parse the generic recovery marker without importing the coding package.
@@ -114,7 +119,41 @@ export function extractToolResultRecovery(rawResult: unknown): ToolResultRecover
   return artifactPath ? { marker, artifactPath } : { marker };
 }
 
-/** Keep an incomplete result recoverable after its preview is cleared/pruned. */
+function rawResultText(rawResult: unknown): string | undefined {
+  if (typeof rawResult === 'string') return rawResult;
+  if (!Array.isArray(rawResult)) return undefined;
+  const parts: string[] = [];
+  for (const item of rawResult) {
+    if (typeof item === 'string') {
+      parts.push(item);
+    } else if (
+      item
+      && typeof item === 'object'
+      && 'type' in item
+      && item.type === 'text'
+      && 'text' in item
+      && typeof (item as { text: unknown }).text === 'string'
+    ) {
+      parts.push((item as { text: string }).text);
+    }
+  }
+  return parts.length > 0 ? parts.join('\n') : undefined;
+}
+
+function hasUnknownOutcomeSignal(
+  rawResult: unknown,
+  metadata?: Record<string, unknown>,
+): boolean {
+  if (metadata?.outcomeUnknown === true || metadata?.syntheticInterrupted === true) {
+    return true;
+  }
+  const text = rawResultText(rawResult);
+  if (!text) return false;
+  const trimmed = text.trimStart();
+  return trimmed.startsWith(KODAX_INTERRUPTED_TOOL_RESULT_MARKER) || /\[Unknown\]/.test(text);
+}
+
+/** Keep an incomplete or unknown-outcome result recoverable after its preview is cleared/pruned. */
 export function preserveToolResultRecovery(
   rawResult: unknown,
   placeholder: string,
@@ -128,11 +167,18 @@ export function preserveToolResultRecovery(
     ? metadata.outputPath
     : undefined;
   const artifactPath = structuredPath ?? recovery?.artifactPath;
-  if (!artifactPath && !recovery) return placeholder;
-  const marker = artifactPath
-    ? `[KODAX_RESULT_INCOMPLETE. Full output saved to: ${artifactPath}.]`
-    : recovery!.marker;
-  return `${placeholder}\n${marker}`;
+  const notices: string[] = [];
+  if (artifactPath || recovery) {
+    notices.push(
+      artifactPath
+        ? `[KODAX_RESULT_INCOMPLETE. Full output saved to: ${artifactPath}.]`
+        : recovery!.marker,
+    );
+  }
+  if (hasUnknownOutcomeSignal(rawResult, metadata)) {
+    notices.push(UNKNOWN_OUTCOME_RECOVERY_NOTICE);
+  }
+  return notices.length > 0 ? `${placeholder}\n${notices.join('\n')}` : placeholder;
 }
 
 function prepareResult(rawResult: unknown): {
@@ -323,6 +369,8 @@ export interface BashResultExtraction {
   readonly timeout?: boolean;
   /** True when stdout/stderr capture exceeded the bash tool's internal limit. */
   readonly captureCapped?: boolean;
+  /** True when the result carried `[Unknown]` or the interrupted-tool marker. */
+  readonly outcomeUnknown?: boolean;
 }
 
 /**
@@ -337,23 +385,47 @@ export interface BashResultExtraction {
  * Result shape on abort:
  *   `[Cancelled] Operation cancelled by user`
  *
+ * Result shape on unknown outcome / interrupted tool call:
+ *   `KODAX_INTERRUPTED_TOOL_RESULT_MARKER` (starts with `[Tool Error]`) or
+ *   `[Unknown] ...`
+ *
  * Background mode emits a different shape (PID + output file path) which
  * carries no exit-code semantics; we treat it as an empty result.
  *
  * @returns `undefined` if the input is a placeholder / non-string;
  *          a populated `BashResultExtraction` otherwise (even on
- *          cancelled/timeout — those flags ARE the result signal).
+ *          cancelled/timeout/unknown — those flags ARE the result signal).
  */
 export function extractBashResult(rawResult: unknown): BashResultExtraction | undefined {
-  const prepared = prepareResult(rawResult);
-  if (!prepared) return undefined;
-  const { content } = prepared;
+  if (typeof rawResult !== 'string') return undefined;
+  const trimmed = rawResult.trimStart();
+  if (trimmed.length === 0) return undefined;
+  for (const prefix of CLEARED_PLACEHOLDER_PREFIXES) {
+    if (trimmed.startsWith(prefix)) return undefined;
+  }
+
+  const recovery = extractToolResultRecovery(rawResult);
+  const content = recovery ? rawResult.replace(recovery.marker, '').trimEnd() : rawResult;
+
+  // Check interrupted/unknown/cancelled markers BEFORE rejectPlaceholder because
+  // KODAX_INTERRUPTED_TOOL_RESULT_MARKER starts with `[Tool Error]` and
+  // `[Cancelled]`/`[Unknown]` are filtered for search/glob hit extractors.
+  const isInterruptedMarker = content.trimStart().startsWith(KODAX_INTERRUPTED_TOOL_RESULT_MARKER);
+  const hasUnknownMarker = /\[Unknown\]/.test(content);
+  const hasCancelledMarker = /\[Cancelled\]/.test(content);
+
+  if (!isInterruptedMarker && !hasUnknownMarker && !hasCancelledMarker && rejectPlaceholder(rawResult) === null) {
+    return undefined;
+  }
 
   const out: {
     -readonly [K in keyof BashResultExtraction]: BashResultExtraction[K];
   } = {};
 
-  if (/\[Cancelled\]/.test(content)) {
+  if (isInterruptedMarker || hasUnknownMarker) {
+    out.outcomeUnknown = true;
+  }
+  if (hasCancelledMarker) {
     out.cancelled = true;
   }
   if (/\[Timeout\]\s+Command interrupted/.test(content)) {

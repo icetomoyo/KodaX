@@ -69,7 +69,7 @@ describe('FEATURE_346 H05 / HC-02: 0ms execution-facts WAL crash recovery & hone
           return { textBlocks: [{ type: 'text', text: '{"isStuck":false}' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
         }
         observedPrompts.push(flattenMessages(messages));
-        observedSuffixes.push(streamOptions?.ephemeralSuffix ?? '');
+        observedSuffixes.push(streamOptions?.ephemeralSuffix?.content ?? '');
         return {
           textBlocks: [{ type: 'text', text: 'I see the interrupted bash deployment and will check before retrying.' }],
           thinkingBlocks: [],
@@ -148,7 +148,7 @@ describe('FEATURE_346 H05 / HC-02: 0ms execution-facts WAL crash recovery & hone
 
     // Persist the crashed Run status under deadOwner so Host 2 sees it as interrupted (daemon_crashed).
     const deadPersistence = createRuntimePersistence(
-      { configHome: home, stateHome: home, sharedDaemonHost: true },
+      { configHome: home, sharedDaemonHost: true },
       deadOwner,
     );
     try {

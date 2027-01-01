@@ -7,9 +7,10 @@ import type { ReplLeases } from '../repl-host/leases.js';
 import { loadOneShotTask } from '../cli-lazy-components.js';
 
 /**
- * FEATURE_298 T35 — shared one-shot process ownership: SIGINT requests a
- * durable Host stop (a second SIGINT forces the conventional 130 exit) and
- * the settled result maps to the process exit code.
+ * FEATURE_298 T35 / FEATURE_346 H06 — shared one-shot process ownership:
+ * SIGINT (and POSIX SIGHUP) requests a durable Host stop (a second signal
+ * forces the conventional 130 / 129 exit) and the settled result maps to the
+ * process exit code.
  */
 async function runOneShotOwnedProcess(
   execute: (abortSignal: AbortSignal) => Promise<KodaXResult>,
@@ -19,13 +20,20 @@ async function runOneShotOwnedProcess(
     if (controller.signal.aborted) process.exit(130);
     controller.abort();
   };
+  const onSighup = (): void => {
+    if (controller.signal.aborted) process.exit(129);
+    controller.abort();
+  };
+  const handleSighup = process.platform !== 'win32';
   process.on('SIGINT', onSigint);
+  if (handleSighup) process.on('SIGHUP', onSighup);
   try {
     const result = await execute(controller.signal);
     process.exitCode = exitCodeForOneShotResult(result);
     return result;
   } finally {
     process.removeListener('SIGINT', onSigint);
+    if (handleSighup) process.removeListener('SIGHUP', onSighup);
   }
 }
 

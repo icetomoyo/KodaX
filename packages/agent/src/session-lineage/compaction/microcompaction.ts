@@ -20,6 +20,7 @@
  */
 
 import type { KodaXMessage, KodaXContentBlock, KodaXToolResultBlock } from '@kodax-ai/llm';
+import { isSyntheticInterruptedToolResult } from '../../runtime-middleware/history-cleanup.js';
 import { buildToolContextMap, PROTECTED_TOOL_NAMES } from './compaction.js';
 import { preserveToolResultRecovery } from './result-extractors.js';
 
@@ -124,6 +125,14 @@ export function microcompact(
       }
 
       const toolResult = block as KodaXToolResultBlock;
+      // FEATURE_346 (HC-12b): never clear interrupted or unknown-outcome tool
+      // results so unresolved side-effect warnings remain intact across long sessions.
+      if (
+        toolResult.metadata?.outcomeUnknown === true
+        || isSyntheticInterruptedToolResult(toolResult)
+      ) {
+        return block;
+      }
       const hasImage = Array.isArray(toolResult.content)
         && toolResult.content.some((item) => item.type === 'image');
       const hasVideo = Array.isArray(toolResult.content)

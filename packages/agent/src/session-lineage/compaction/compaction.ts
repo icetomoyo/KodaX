@@ -1096,19 +1096,17 @@ export function truncateUserText(text: string): string {
 }
 
 /**
- * Group an assistant `tool_use` turn with its immediately-following user
- * `tool_result` turn so the LLM-summarization cut never splits a tool pair.
+ * Group an assistant `tool_use` turn with every scoped message through the
+ * last `user` message before the next `assistant` that answers any valid
+ * `tool_use` ID in that scope (mirroring `hoistScopedToolResults` in
+ * `history-cleanup.ts`), so compaction cuts and map-reduce chunk boundaries
+ * never split a tool pair across interposed synthetic/context messages.
  *
- * Adjacency assumption: KodaX's agent loop always pushes ALL tool_results for
- * one assistant turn into a SINGLE user message placed immediately after it
- * (see `pushToolResultsAndSettle`), so the `messages[i+1]` check covers every
- * pair the loop produces. Non-adjacent / multi-message tool_results are not a
- * shape KodaX emits; if one ever arose (hand-built history, external caller),
- * the cut could split it — but `commitCompactedHistory` runs
- * `validateAndFixToolHistory` on the compaction output every turn before the
- * provider call, which strips any orphan that resulted. This function is an
- * optimization (avoid splitting), not the correctness guarantee; the backstop
- * is the validator (covered by CAP-002 contract tests).
+ * `validateAndFixToolHistory` still runs on compacted history under the 1A
+ * retain+synthesize invariant (retaining valid-id orphan `tool_use` blocks
+ * with synthesized unknown-outcome `tool_result` pairs), so keeping the full
+ * scope atomic here prevents artificial splits from synthesizing spurious
+ * interrupted-tool placeholders.
  */
 function getAtomicBlocks(messages: KodaXMessage[]): Array<{ start: number; end: number; tokens: number }> {
   const atomicBlocks: Array<{ start: number; end: number; tokens: number }> = [];
@@ -1117,23 +1115,36 @@ function getAtomicBlocks(messages: KodaXMessage[]): Array<{ start: number; end: 
     const msg = messages[i];
     if (!msg) continue;
 
-    const hasToolUse = msg.role === 'assistant'
-      && Array.isArray(msg.content)
-      && msg.content.some((b: KodaXContentBlock) => b.type === 'tool_use');
+    const callIds = new Set<string>();
+    if (msg.role === 'assistant' && Array.isArray(msg.content)) {
+      for (const block of msg.content) {
+        if (block.type === 'tool_use' && typeof block.id === 'string' && block.id.trim().length > 0) {
+          callIds.add(block.id);
+        }
+      }
+    }
 
-    if (hasToolUse) {
-      const nextMsg = messages[i + 1];
-      const hasNextToolResult = nextMsg?.role === 'user'
-        && Array.isArray(nextMsg.content)
-        && nextMsg.content.some((b: KodaXContentBlock) => b.type === 'tool_result');
+    if (callIds.size > 0) {
+      let lastAnswerIndex = -1;
+      for (let j = i + 1; j < messages.length && messages[j]?.role !== 'assistant'; j++) {
+        const candidate = messages[j];
+        const answersScope = candidate?.role === 'user'
+          && Array.isArray(candidate.content)
+          && candidate.content.some(
+            (b: KodaXContentBlock) => b.type === 'tool_result' && callIds.has(b.tool_use_id),
+          );
+        if (answersScope) {
+          lastAnswerIndex = j;
+        }
+      }
 
-      if (hasNextToolResult) {
+      if (lastAnswerIndex > i) {
         atomicBlocks.push({
           start: i,
-          end: i + 1,
-          tokens: estimateTokens([msg, nextMsg]),
+          end: lastAnswerIndex,
+          tokens: estimateTokens(messages.slice(i, lastAnswerIndex + 1)),
         });
-        i++;
+        i = lastAnswerIndex;
         continue;
       }
     }

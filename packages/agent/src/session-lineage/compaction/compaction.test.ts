@@ -1185,4 +1185,108 @@ describe('FEATURE_183 (v0.7.42): PROTECTED_TOOL_NAMES whitelist expansion', () =
     );
     expect(hasPrunedGrep, 'large compaction no longer installs lossy prune placeholders').toBe(false);
   });
+
+  it('HC-12a: keeps non-adjacent scoped tool_use and tool_result atomic across interposed messages', async () => {
+    const provider = new FakeSummaryProvider();
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: makeLongText('prefixuser', 1_200) },
+      { role: 'assistant', content: makeLongText('prefixassistant', 1_200) },
+      // Scoped tool turn with an interposed synthetic context message between
+      // assistant(tool_use) and user(tool_result).
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'call_scoped_1',
+            name: 'bash',
+            input: { command: 'npm run deploy' },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        content: makeLongText('interposed', 600),
+        _synthetic: true,
+        _source: 'managed-run-context',
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'call_scoped_1',
+            content: makeLongText('resultbody', 400),
+          },
+        ],
+      },
+      { role: 'assistant', content: 'Acknowledged.' },
+    ];
+
+    // Effective trigger = 5_000 -> protectionTokens = 1_000.
+    // The trailing assistant + tool_result fit within 1_000 tokens, whereas the
+    // interposed message pushes the combined scope over 1_000 tokens. An
+    // adjacent-only getAtomicBlocks would cut between the interposed message
+    // and tool_result, leaving an orphan tool_result in the protected tail.
+    const result = await compact(
+      messages,
+      { enabled: true, triggerPercent: 50 },
+      provider,
+      10_000,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+
+    expect(result.compacted).toBe(true);
+    const hasScopedToolUse = result.messages.some(
+      (m) => m.role === 'assistant'
+        && Array.isArray(m.content)
+        && m.content.some((b) => b.type === 'tool_use' && b.id === 'call_scoped_1'),
+    );
+    const hasScopedToolResult = result.messages.some(
+      (m) => m.role === 'user'
+        && Array.isArray(m.content)
+        && m.content.some((b) => b.type === 'tool_result' && b.tool_use_id === 'call_scoped_1'),
+    );
+    expect(hasScopedToolUse).toBe(hasScopedToolResult);
+
+    // Also verify when the non-adjacent scope IS the newest block, all three
+    // messages stay intact together in the protected tail.
+    const tailMessages = messages.slice(0, -1);
+    const tailResult = await compact(
+      tailMessages,
+      { enabled: true, triggerPercent: 50 },
+      provider,
+      10_000,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(tailResult.compacted).toBe(true);
+    const tailHasUse = tailResult.messages.some(
+      (m) => m.role === 'assistant'
+        && Array.isArray(m.content)
+        && m.content.some((b) => b.type === 'tool_use' && b.id === 'call_scoped_1'),
+    );
+    const tailHasInterposed = tailResult.messages.some(
+      (m) => m.role === 'user' && m._source === 'managed-run-context',
+    );
+    const tailHasResult = tailResult.messages.some(
+      (m) => m.role === 'user'
+        && Array.isArray(m.content)
+        && m.content.some((b) => b.type === 'tool_result' && b.tool_use_id === 'call_scoped_1'),
+    );
+    expect(tailHasUse).toBe(true);
+    expect(tailHasInterposed).toBe(true);
+    expect(tailHasResult).toBe(true);
+  });
 });

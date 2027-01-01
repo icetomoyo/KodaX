@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { KodaXMessage } from '@kodax-ai/llm';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER, type KodaXMessage } from '@kodax-ai/llm';
 import { microcompact, DEFAULT_MICROCOMPACTION_CONFIG } from './microcompaction.js';
 
 const ACTIVE_MICROCOMPACTION_CONFIG = {
@@ -663,5 +663,35 @@ describe('FEATURE_183 (v0.7.42): microcompact respects PROTECTED_TOOL_NAMES via 
     expect(toolResult?.content.startsWith('[Cleared:')).toBe(true);
     // Preview should include the path:pattern format from buildToolContextMap.
     expect(toolResult?.content).toContain('grep');
+  });
+
+  it('HC-12b: never clears aged tool_result blocks with outcomeUnknown, syntheticInterrupted, or interrupted marker', () => {
+    const unknownText = 'Command: npm run deploy\n[Unknown] Shell cleanup could not be verified: EPERM';
+    const syntheticMetaText = 'Synthetic placeholder with metadata only';
+    const messages: KodaXMessage[] = [
+      createToolUseMessage('bash', 'call_unknown_meta', { command: 'npm run deploy' }),
+      createToolResultMessage('call_unknown_meta', unknownText, { outcomeUnknown: true }),
+      createToolUseMessage('bash', 'call_synth_meta', { command: 'npm run migrate' }),
+      createToolResultMessage('call_synth_meta', syntheticMetaText, { syntheticInterrupted: true }),
+      createToolUseMessage('bash', 'call_marker_only', { command: 'npm run publish' }),
+      createToolResultMessage('call_marker_only', KODAX_INTERRUPTED_TOOL_RESULT_MARKER),
+      createToolUseMessage('bash', 'call_normal', { command: 'echo ok' }),
+      createToolResultMessage('call_normal', 'Command: echo ok\nExit: 0\nok'),
+      ...filler(DEFAULT_MICROCOMPACTION_CONFIG.maxAge + 2),
+    ];
+
+    const result = microcompact(messages, {
+      enabled: true,
+      maxAge: 1,
+      protectedTools: [],
+    });
+
+    const getResultContent = (idx: number) =>
+      (result[idx]?.content as { type: string; content: string }[])[0]?.content;
+
+    expect(getResultContent(1)).toBe(unknownText);
+    expect(getResultContent(3)).toBe(syntheticMetaText);
+    expect(getResultContent(5)).toBe(KODAX_INTERRUPTED_TOOL_RESULT_MARKER);
+    expect(getResultContent(7)?.startsWith('[Cleared:')).toBe(true);
   });
 });

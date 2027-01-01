@@ -2166,9 +2166,14 @@ Keyboard Shortcuts:
   });
 
   // Handle cleanup on exit
-
-  // Handle cleanup on exit
+  let cleanedUp = false;
+  const handleSighup = process.platform !== 'win32';
   const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    process.off('exit', cleanup);
+    process.off('SIGTERM', cleanup);
+    if (handleSighup) process.off('SIGHUP', onSighup);
     planeDisplayClosed = true;
     observedStopBinding?.close();
     if (attachRetry !== undefined) clearTimeout(attachRetry);
@@ -2182,9 +2187,27 @@ Keyboard Shortcuts:
     void teamModeHandle?.shutdown();
     rl.close();
   };
+  const onSighup = () => {
+    const stop = activeStop ?? (context.sessionId === planeDisplaySessionId ? observedStop : undefined);
+    if (stop) {
+      void stop.request().catch((error: unknown) => {
+        emitKodaXDiagnostic({
+          source: 'repl:stop',
+          level: 'error',
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
+    } else if (activePlaneAbort !== undefined) {
+      activePlaneAbort.abort();
+    }
+    cleanup();
+  };
 
   process.on('exit', cleanup);
   process.on('SIGTERM', cleanup);
+  if (handleSighup) {
+    process.once('SIGHUP', onSighup);
+  }
 
   const startWorkflowInvocation = async (
     workflow: CommandWorkflowInvocationRequest,
