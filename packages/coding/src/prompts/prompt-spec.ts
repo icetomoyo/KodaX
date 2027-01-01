@@ -2,9 +2,10 @@
  * Admission and rendering for `context.prompt`, the application prompt
  * customization of a managed Run. Rules and references render as Managed Run
  * Context sections, one per entry, so retention can diff them by key.
- * Ephemeral text-only entries render into the per-turn `ephemeralSuffix`;
- * ephemeral runs with images project wire-only turn-start observation blocks
- * onto the Run's opening user message so chronology stays accurate across tool loops.
+ * All `prompt.ephemeral` entries (standalone text and image-bearing) project
+ * wire-only turn-start blocks onto the Run's opening user message so chronology
+ * stays accurate across tool loops; `renderEphemeralContextSuffix` remains for
+ * CLI-bridge providers that forward only the latest message + `ephemeralSuffix`.
  */
 import type { KodaXContentBlock, KodaXEphemeralSuffix, KodaXMessage } from '@kodax-ai/llm';
 import type {
@@ -259,9 +260,9 @@ export function renderApplicationRules(spec: KodaXPromptSpec | undefined): strin
 
 /**
  * Untrusted per-turn text-only reference entries rendered for `ephemeralSuffix`; never persisted.
- * Image-bearing entries are projected onto the Run's opening user turn via
- * `buildRunEphemeralObservationBlocks` instead, so independent text references remain available
- * even if mid-Run compaction drops the opening user turn and its image captions.
+ * Used as the `ephemeralSuffix` fallback on CLI-bridge (`last-user-message`) providers and for
+ * capability-gate detection of standalone text entries. Full-history HTTP providers project all
+ * `prompt.ephemeral` entries onto the Run's opening user turn via `buildRunEphemeralObservationBlocks`.
  */
 export function renderEphemeralContextSuffix(spec: KodaXPromptSpec | undefined): KodaXEphemeralSuffix | undefined {
   const entries = spec?.ephemeral;
@@ -277,16 +278,34 @@ export function renderEphemeralContextSuffix(spec: KodaXPromptSpec | undefined):
 }
 
 /**
- * Build stable wire-only turn-start observation blocks once per Run for `prompt.ephemeral`
- * entries that carry images (paired with their entry captions). Independent text-only entries
- * stay on `renderEphemeralContextSuffix`. Reusing the same `KodaXImageBlock` object instances
- * across tool iterations lets `withPreparedImageHistory` prepare each image at most once per Run.
+ * Build stable wire-only Run-start ephemeral blocks once per Run for all `prompt.ephemeral`
+ * entries (both standalone text-only and image-bearing). Text-only entries emit a single
+ * `<ephemeral-turn-context>` group using `application-context.ephemeral-reference` and
+ * `<ephemeral-reference>` elements; specs containing any images emit one group using
+ * `application-context.ephemeral-observation` with `<ephemeral-observation>` for image
+ * entries and `<ephemeral-reference>` for text-only entries. Reusing the same `KodaXImageBlock`
+ * object instances across tool iterations lets `withPreparedImageHistory` prepare each image
+ * at most once per Run.
  */
 export function buildRunEphemeralObservationBlocks(
   spec: KodaXPromptSpec | undefined,
 ): readonly KodaXContentBlock[] | undefined {
   const entries = spec?.ephemeral;
-  if (!entries || entries.length === 0 || !hasEphemeralMedia(spec)) return undefined;
+  if (!entries || entries.length === 0) return undefined;
+  if (!hasEphemeralMedia(spec)) {
+    const rendered = entries
+      .filter((entry): entry is KodaXEphemeralContextEntry & { readonly text: string } =>
+        typeof entry.text === 'string' && entry.text.trim().length > 0)
+      .map(({ key, text }) =>
+        `<ephemeral-reference key="${key}">\n${escapeWrapperTags(text.trim(), EPHEMERAL_WRAPPER_TAGS)}\n</ephemeral-reference>`);
+    if (rendered.length === 0) return undefined;
+    return [
+      {
+        type: 'text',
+        text: `\n<ephemeral-turn-context trust="untrusted">\n${staticText('application-context.ephemeral-reference')}\n\n${rendered.join('\n\n')}\n</ephemeral-turn-context>`,
+      },
+    ];
+  }
   const blocks: KodaXContentBlock[] = [
     {
       type: 'text',
@@ -294,10 +313,18 @@ export function buildRunEphemeralObservationBlocks(
     },
   ];
   for (const entry of entries) {
-    if (!entry.images || entry.images.length === 0) continue;
     const escapedText = entry.text !== undefined
       ? escapeWrapperTags(entry.text.trim(), EPHEMERAL_WRAPPER_TAGS)
       : undefined;
+    if (!entry.images || entry.images.length === 0) {
+      if (escapedText !== undefined && escapedText.length > 0) {
+        blocks.push({
+          type: 'text',
+          text: `\n<ephemeral-reference key="${entry.key}">\n${escapedText}\n</ephemeral-reference>`,
+        });
+      }
+      continue;
+    }
     const header = escapedText !== undefined && escapedText.length > 0
       ? `\n<ephemeral-observation key="${entry.key}">\n${escapedText}`
       : `\n<ephemeral-observation key="${entry.key}">`;

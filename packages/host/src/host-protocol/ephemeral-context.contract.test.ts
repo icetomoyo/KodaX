@@ -205,26 +205,35 @@ describe('FEATURE_345 §5 headless KodaXHostClient example contract (kodax/2 rev
     expect(systemPrompt).not.toContain('Text edits use host write roots');
     expect(systemPrompt).not.toContain('Shell runs on the host without a sandbox');
 
-    // Ephemeral delivery and strictly append-only persistent history (Phase 2).
-    expect(provider.observedEphemeralSuffixes).toHaveLength(2);
-    expect(provider.observedEphemeralSuffixes[0]).toContain('<ephemeral-reference key="viewport">');
-    expect(provider.observedEphemeralSuffixes[0]).toContain('Primary CTA: Upgrade Plan');
-    expect(provider.observedEphemeralSuffixes[1]).toContain('Table rows: 3');
-    expect(provider.observedEphemeralSuffixes[1]).not.toContain('Upgrade Plan');
+    // Ephemeral delivery via unified Run-start projection and clean canonical history (Phase 2 / FEATURE_347 E03).
+    const messageText = (msg: KodaXMessage | undefined): string => {
+      if (!msg) return '';
+      if (typeof msg.content === 'string') return msg.content;
+      return msg.content
+        .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n');
+    };
+    expect(provider.observedEphemeralSuffixes).toEqual([undefined, undefined]);
 
     const wirePrefix = (msgs: readonly KodaXMessage[]) => msgs.map(({ role, content }) => ({ role, content }));
     const turn1Messages = provider.observedMessages[0]!;
     const turn2Messages = provider.observedMessages[1]!;
+    const turn1OpeningIdx = turn1Messages.length - 1;
+    expect(messageText(turn1Messages[turn1OpeningIdx])).toContain('<ephemeral-reference key="viewport">');
+    expect(messageText(turn1Messages[turn1OpeningIdx])).toContain('Primary CTA: Upgrade Plan');
+
     expect(turn2Messages.length).toBeGreaterThan(turn1Messages.length);
-    expect(wirePrefix(turn2Messages.slice(0, turn1Messages.length))).toEqual(wirePrefix(turn1Messages));
+    expect(wirePrefix(turn2Messages.slice(0, turn1OpeningIdx))).toEqual(wirePrefix(turn1Messages.slice(0, turn1OpeningIdx)));
+    expect(messageText(turn2Messages[turn1OpeningIdx])).toBe('What does the top primary button on this page do?');
+    expect(messageText(turn2Messages.at(-1))).toContain('<ephemeral-reference key="viewport">');
+    expect(messageText(turn2Messages.at(-1))).toContain('Table rows: 3');
+    expect(JSON.stringify(turn2Messages)).not.toContain('Upgrade Plan');
 
-    const allPersistentJson = JSON.stringify(turn2Messages);
-    expect(allPersistentJson).not.toContain('Upgrade Plan');
-    expect(allPersistentJson).not.toContain('Table rows: 3');
-
-    const turn2TailJson = JSON.stringify(turn2Messages.slice(turn1Messages.length));
-    expect(turn2TailJson).not.toContain('No longer available');
-    expect(turn2TailJson).not.toContain('Runtime state refresh:');
+    const turn2BetweenJson = JSON.stringify(turn2Messages.slice(turn1Messages.length, -1));
+    expect(turn2BetweenJson).not.toContain('No longer available');
+    expect(turn2BetweenJson).not.toContain('Runtime state refresh:');
+    expect(turn2BetweenJson).not.toContain('Table rows: 3');
 
     const history = await client.call('history.read', { sessionId: session.id });
     const historyJson = JSON.stringify(history);

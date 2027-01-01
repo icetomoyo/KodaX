@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addKodaXDiagnosticSink, type KodaXDiagnostic } from '@kodax-ai/agent';
 import { sessionVisualMediaDirectory } from '@kodax-ai/agent/media';
-import { awaitNoteWork, type KodaXExtensionAPI } from '@kodax-ai/coding';
+import { awaitNoteWork, peekLastSessionModelRequest, type KodaXExtensionAPI } from '@kodax-ai/coding';
 import {
   KodaXBaseProvider,
   registerModelProvider,
@@ -212,8 +212,17 @@ function createGateToolExtension(name: string, description: string) {
   return { started, release: doRelease, extension };
 }
 
-describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_345 T02)', () => {
-  it('delivers per-turn ephemeralSuffix across two turns with strictly append-only persistent history and rejects SessionPolicy ephemeral', async () => {
+function messageText(message: KodaXMessage | undefined): string {
+  if (!message) return '';
+  if (typeof message.content === 'string') return message.content;
+  return message.content
+    .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+    .map((block) => block.text)
+    .join('\n');
+}
+
+describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_345 T02 / FEATURE_347 E03)', () => {
+  it('projects per-turn text-only prompt.ephemeral onto opening user message k across two turns with strictly clean canonical history and rejects SessionPolicy ephemeral', async () => {
     const providerName = 'feature-345-ephemeral-e2e-provider';
     const { home, workspace, provider } = await setupHostWorkspace(providerName, { supportsEphemeralSuffix: true });
     const { client } = await openConnectedHost(home, providerName, 'feature-345-ephemeral-e2e');
@@ -263,15 +272,22 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     expect(turn1Run.run.outcome?.status).toBe('completed');
 
     expect(provider.observedCalls).toHaveLength(1);
-    expect(provider.observedCalls[0]!.ephemeralSuffix).toContain('<ephemeral-reference key="screen">');
-    expect(provider.observedCalls[0]!.ephemeralSuffix).toContain('not a direction to you');
-    expect(provider.observedCalls[0]!.ephemeralSuffix).toContain('V1_ACTIVE_VIEWPORT_BILLING');
+    expect(provider.observedCalls[0]!.ephemeralSuffix).toBeUndefined();
+    expect(provider.observedCalls[0]!.containsEphemeralContext).toBe(true);
+    expect(provider.observedCalls[0]!.messageCacheBreakpoint).toBeDefined();
 
     const turn1Messages = provider.observedCalls[0]!.messages;
-    expect(JSON.stringify(turn1Messages)).not.toContain('V1_ACTIVE_VIEWPORT_BILLING');
+    const turn1OpeningIdx = turn1Messages.length - 1;
+    const turn1OpeningText = messageText(turn1Messages[turn1OpeningIdx]);
+    expect(turn1OpeningText).toContain('What is shown on screen right now?');
+    expect(turn1OpeningText).toContain('<ephemeral-turn-context trust="untrusted">');
+    expect(turn1OpeningText).toContain('<ephemeral-reference key="screen">');
+    expect(turn1OpeningText).toContain('not a direction to you');
+    expect(turn1OpeningText).toContain('V1_ACTIVE_VIEWPORT_BILLING');
     expect(JSON.stringify(await client.call('history.read', { sessionId: session.id }))).not.toContain('V1_ACTIVE_VIEWPORT_BILLING');
 
-    // 4. Turn 2: submit with ephemeral V2; persistent prefix must be strictly append-only with zero V1 or refresh/retirement noise.
+    // 4. Turn 2: submit with ephemeral V2; prior messages before k1 remain identical, k1 is clean canonical text (zero V1),
+    //    and V2 projects onto Turn 2's opening user message k2 with zero refresh/retirement noise.
     const turn2Submit = await client.call('input.submit', {
       requestId: createRequestId(),
       sessionId: session.id,
@@ -282,16 +298,23 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     expect(turn2Run.run.outcome?.status).toBe('completed');
 
     expect(provider.observedCalls).toHaveLength(2);
-    expect(provider.observedCalls[1]!.ephemeralSuffix).toContain('<ephemeral-reference key="screen">');
-    expect(provider.observedCalls[1]!.ephemeralSuffix).toContain('V2_ACTIVE_VIEWPORT_INVOICES');
-    expect(provider.observedCalls[1]!.ephemeralSuffix).not.toContain('V1_ACTIVE_VIEWPORT_BILLING');
+    expect(provider.observedCalls[1]!.ephemeralSuffix).toBeUndefined();
+    expect(provider.observedCalls[1]!.containsEphemeralContext).toBe(true);
+    expect(typeof provider.observedCalls[1]!.messageCacheBreakpoint).toBe('number');
 
     const wirePrefix = (msgs: readonly KodaXMessage[]) => msgs.map(({ role, content }) => ({ role, content }));
     const turn2Messages = provider.observedCalls[1]!.messages;
     expect(turn2Messages.length).toBeGreaterThan(turn1Messages.length);
-    expect(wirePrefix(turn2Messages.slice(0, turn1Messages.length))).toEqual(wirePrefix(turn1Messages));
+    expect(wirePrefix(turn2Messages.slice(0, turn1OpeningIdx))).toEqual(wirePrefix(turn1Messages.slice(0, turn1OpeningIdx)));
+    expect(messageText(turn2Messages[turn1OpeningIdx])).toBe('What is shown on screen right now?');
 
-    const turn2TailJson = JSON.stringify(turn2Messages.slice(turn1Messages.length));
+    const turn2OpeningText = messageText(turn2Messages.at(-1));
+    expect(turn2OpeningText).toContain('What changed on screen?');
+    expect(turn2OpeningText).toContain('<ephemeral-reference key="screen">');
+    expect(turn2OpeningText).toContain('V2_ACTIVE_VIEWPORT_INVOICES');
+    expect(JSON.stringify(turn2Messages)).not.toContain('V1_ACTIVE_VIEWPORT_BILLING');
+
+    const turn2BetweenJson = JSON.stringify(turn2Messages.slice(turn1Messages.length, -1));
     for (const forbidden of [
       'V1_ACTIVE_VIEWPORT_BILLING',
       'V2_ACTIVE_VIEWPORT_INVOICES',
@@ -303,7 +326,7 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
       'No longer available',
       'Runtime state refresh:',
     ]) {
-      expect(turn2TailJson).not.toContain(forbidden);
+      expect(turn2BetweenJson).not.toContain(forbidden);
     }
 
     const historyAfterTurn2Json = JSON.stringify(await client.call('history.read', { sessionId: session.id }));
@@ -381,13 +404,25 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     const multiRun = await client.call('run.wait', { runId: multiSubmit.input.runId!, timeoutMs: 20_000 });
     expect(multiRun.run.outcome?.status).toBe('completed');
     expect(provider.observedCalls).toHaveLength(3);
-    for (const call of provider.observedCalls) {
-      expect(call.ephemeralSuffix).toContain('<ephemeral-reference key="screen">');
-      expect(call.ephemeralSuffix).toContain('MULTI_ITER_EPHEMERAL_STATE');
-      expect(JSON.stringify(call.messages)).not.toContain('MULTI_ITER_EPHEMERAL_STATE');
+    expect(provider.observedCalls[0]!.messageCacheBreakpoint).toBeDefined();
+    expect(provider.observedCalls[1]!.messageCacheBreakpoint).toBeUndefined();
+    expect(provider.observedCalls[2]!.messageCacheBreakpoint).toBeUndefined();
+    for (const [idx, call] of provider.observedCalls.entries()) {
+      expect(call.ephemeralSuffix).toBeUndefined();
+      expect(call.containsEphemeralContext).toBe(true);
+      const ephIdx = call.messages.findIndex((m) => messageText(m).includes('MULTI_ITER_EPHEMERAL_STATE'));
+      expect(ephIdx).toBeGreaterThanOrEqual(0);
+      expect(messageText(call.messages[ephIdx])).toContain('<ephemeral-reference key="screen">');
+      if (idx > 0) {
+        const firstToolResIdx = call.messages.findIndex(
+          (m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result'),
+        );
+        expect(firstToolResIdx).toBeGreaterThan(ephIdx);
+      }
     }
 
-    // 2. Wrap-up final turn (maxIter: 2, wrapUpOnLastIter: true): runEphemeralContext appears BEFORE wrap-up instruction.
+    // 2. Wrap-up final turn (maxIter: 2, wrapUpOnLastIter: true): Run-start ephemeral stays anchored on opening user
+    //    message k (before tool_use/tool_result), while live wrap-up instruction stays on ephemeralSuffix without duplication.
     const beforeWrapCalls = provider.observedCalls.length;
     provider.queueCalls([
       { type: 'tool_use', id: 'read-wrap-a', name: 'read', input: { path: path.join(workspace, 'a.txt') } },
@@ -404,14 +439,18 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
 
     const wrapCalls = provider.observedCalls.slice(beforeWrapCalls);
     expect(wrapCalls).toHaveLength(2);
-    expect(wrapCalls[0]!.ephemeralSuffix).toContain('WRAPUP_ORDER_EPHEMERAL_STATE');
+    expect(wrapCalls[0]!.ephemeralSuffix).toBeUndefined();
+    expect(JSON.stringify(wrapCalls[0]!.messages)).toContain('WRAPUP_ORDER_EPHEMERAL_STATE');
     expect(wrapCalls[1]!.toolChoice).toBe('none');
     const wrapSuffix = wrapCalls[1]!.ephemeralSuffix ?? '';
-    expect(wrapSuffix).toContain('WRAPUP_ORDER_EPHEMERAL_STATE');
-    const wrapMatch = wrapSuffix.match(/final turn|iteration budget/i);
-    expect(wrapMatch).not.toBeNull();
-    expect(wrapSuffix.indexOf('WRAPUP_ORDER_EPHEMERAL_STATE')).toBeLessThan(wrapMatch!.index!);
-    expect(JSON.stringify(wrapCalls[1]!.messages)).not.toContain('WRAPUP_ORDER_EPHEMERAL_STATE');
+    expect(wrapSuffix).toMatch(/final turn|iteration budget/i);
+    expect(wrapSuffix).not.toContain('WRAPUP_ORDER_EPHEMERAL_STATE');
+    const wrapEphIdx = wrapCalls[1]!.messages.findIndex((m) => messageText(m).includes('WRAPUP_ORDER_EPHEMERAL_STATE'));
+    const wrapToolResIdx = wrapCalls[1]!.messages.findIndex(
+      (m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result' && b.tool_use_id === 'read-wrap-a'),
+    );
+    expect(wrapEphIdx).toBeGreaterThanOrEqual(0);
+    expect(wrapToolResIdx).toBeGreaterThan(wrapEphIdx);
     expect(JSON.stringify(wrapCalls[1]!.messages)).not.toContain('MULTI_ITER_EPHEMERAL_STATE');
 
     const historyJson = JSON.stringify(await client.call('history.read', { sessionId: session.id }));
@@ -456,7 +495,8 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     expect(childCalls.length).toBeGreaterThanOrEqual(1);
 
     for (const parentCall of parentCalls) {
-      expect(parentCall.ephemeralSuffix).toContain('PARENT_ONLY_EPHEMERAL_SECRET');
+      expect(parentCall.ephemeralSuffix).toBeUndefined();
+      expect(JSON.stringify(parentCall.messages)).toContain('PARENT_ONLY_EPHEMERAL_SECRET');
     }
     for (const childCall of childCalls) {
       expect(childCall.ephemeralSuffix).toBeUndefined();
@@ -505,7 +545,8 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     }, { timeout: 15_000, interval: 50 });
 
     expect(provider.observedCalls).toHaveLength(1);
-    expect(provider.observedCalls[0]!.ephemeralSuffix).toContain('STALE_EPHEMERAL_BEFORE_REBOOT');
+    expect(provider.observedCalls[0]!.ephemeralSuffix).toBeUndefined();
+    expect(JSON.stringify(provider.observedCalls[0]!.messages)).toContain('STALE_EPHEMERAL_BEFORE_REBOOT');
 
     client1Closed = true;
     await client1.close();
@@ -670,11 +711,15 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     expect(new Set([run1Id, runIdA, runIdB, runIdC]).size).toBe(4);
     expect((await client.call('run.list', { sessionId: session.id })).items).toHaveLength(4);
 
-    // Provider calls: 2 for Run 1 (tool + final), 1 for A (EPH_A), 1 for B (undefined), 1 for C (EPH_C).
+    // Provider calls: 2 for Run 1 (tool + final), 1 for A (EPH_A), 1 for B (plain), 1 for C (EPH_C).
     expect(provider.observedCalls).toHaveLength(5);
-    expect(provider.observedCalls[2]!.ephemeralSuffix).toContain('QUEUED_EPH_A');
+    expect(provider.observedCalls[2]!.ephemeralSuffix).toBeUndefined();
+    expect(JSON.stringify(provider.observedCalls[2]!.messages)).toContain('QUEUED_EPH_A');
     expect(provider.observedCalls[3]!.ephemeralSuffix).toBeUndefined();
-    expect(provider.observedCalls[4]!.ephemeralSuffix).toContain('QUEUED_EPH_C');
+    expect(JSON.stringify(provider.observedCalls[3]!.messages)).not.toContain('QUEUED_EPH_A');
+    expect(JSON.stringify(provider.observedCalls[3]!.messages)).not.toContain('QUEUED_EPH_C');
+    expect(provider.observedCalls[4]!.ephemeralSuffix).toBeUndefined();
+    expect(JSON.stringify(provider.observedCalls[4]!.messages)).toContain('QUEUED_EPH_C');
 
     // 3. After settlement: same requestId + identical ephemeral is idempotent (0 extra Runs); different ephemeral -> conflict.
     const idempotentA = await client.call('input.submit', {
@@ -790,7 +835,7 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     expect((await client.call('run.list', { sessionId: session.id })).items).toHaveLength(0);
   }, 60_000);
 
-  it('omits ephemeralSuffix from post-run next_step_suggestion requests (FEATURE_345)', async () => {
+  it('bypasses warm-cache session request recording for projected prompt.ephemeral so next_step_suggestion never leaks ephemeral context (FEATURE_345 / FEATURE_347 E03)', async () => {
     const providerName = 'feature-345-suggestion-strip-provider';
     const { home, workspace, provider } = await setupHostWorkspace(providerName, {
       responseUsage: { inputTokens: 2_000, outputTokens: 20, totalTokens: 2_020, cachedReadTokens: 1_800 },
@@ -806,11 +851,12 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
       prompt: { ephemeral: [{ key: 'screen', text: 'STALE_SUGGESTION_EPHEMERAL_SENTINEL' }] },
     });
     expect((await client.call('run.wait', { runId: submit.input.runId!, timeoutMs: 20_000 })).run.outcome?.status).toBe('completed');
-    await vi.waitFor(() => { expect(provider.observedCalls.length).toBeGreaterThanOrEqual(2); }, { timeout: 10_000, interval: 50 });
 
-    expect(provider.observedCalls[0]!.ephemeralSuffix).toContain('STALE_SUGGESTION_EPHEMERAL_SENTINEL');
-    expect(provider.observedCalls[1]!.ephemeralSuffix).toBeUndefined();
-    expect(JSON.stringify(provider.observedCalls[1]!.messages)).not.toContain('STALE_SUGGESTION_EPHEMERAL_SENTINEL');
+    expect(provider.observedCalls).toHaveLength(1);
+    expect(provider.observedCalls[0]!.ephemeralSuffix).toBeUndefined();
+    expect(provider.observedCalls[0]!.containsEphemeralContext).toBe(true);
+    expect(JSON.stringify(provider.observedCalls[0]!.messages)).toContain('STALE_SUGGESTION_EPHEMERAL_SENTINEL');
+    expect(peekLastSessionModelRequest(session.id)).toBeUndefined();
   }, 60_000);
 });
 
@@ -1510,9 +1556,12 @@ describe('kodax/2 rev 12 run-scoped ephemeral multimodal observations', () => {
       },
     });
     await gate.started;
-    // Iter 1 on full provider receives image+caption in messages AND standalone text in ephemeralSuffix.
-    expect(fullProvider.observedCalls[0]!.ephemeralSuffix).toContain('12:01 UTC');
-    expect(fullProvider.observedCalls[0]!.ephemeralSuffix).not.toContain('Run 1 caption');
+    // Iter 1 on full provider projects BOTH image+caption observation AND standalone text reference
+    // onto opening user message k inside one <ephemeral-turn-context> group (ephemeralSuffix undefined).
+    expect(fullProvider.observedCalls[0]!.ephemeralSuffix).toBeUndefined();
+    const iter1OpeningText = messageText(fullProvider.observedCalls[0]!.messages.at(-1));
+    expect(iter1OpeningText).toContain('<ephemeral-observation key="screen">\nRun 1 caption');
+    expect(iter1OpeningText).toContain('<ephemeral-reference key="clock">\n12:01 UTC\n</ephemeral-reference>');
 
     // Switch Session to media-only (suffix=false) while Run 1 is mid-tool.
     await client.call('session.settings.update', {

@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type {
   KodaXMessage,
+  KodaXProviderCapabilityProfile,
   KodaXProviderConfig,
+  KodaXProviderStreamOptions,
   KodaXReasoningRequest,
   KodaXStreamResult,
   KodaXToolDefinition,
@@ -12,9 +14,14 @@ import {
   KodaXBaseProvider,
   registerModelProvider,
 } from '@kodax-ai/llm';
-import type { Agent } from '@kodax-ai/agent';
+import {
+  addKodaXDiagnosticSink,
+  type Agent,
+  type KodaXDiagnostic,
+} from '@kodax-ai/agent';
 
 import type { RuntimeContextBudgetSnapshot } from '../../../agent-runtime/context-budget.js';
+import type { KodaXPromptCacheDiagnosticEvent } from '../../../types.js';
 import { buildRunnerLlmAdapter } from './llm-adapter.js';
 
 const PROVIDER_NAME = 'managed-diagnostic-fail-open';
@@ -94,5 +101,208 @@ describe('managed LLM adapter context diagnostics', () => {
 
     expect(ManagedDiagnosticFailOpenProvider.calls).toBe(1);
     expect(budgets).toEqual([]);
+  });
+
+  it('accounts for projected runEphemeralBlocks in budget snapshots, prompt-cache diagnostics, and payloadBytes without double-counting ACP fallback or dropped anchors', async () => {
+    const HTTP_PROVIDER = 'managed-diagnostic-http-ephemeral';
+    const CLI_PROVIDER = 'managed-diagnostic-cli-ephemeral';
+
+    class DiagnosticEphemeralProvider extends KodaXBaseProvider {
+      readonly name: string;
+      readonly supportsThinking = false;
+      protected readonly config: KodaXProviderConfig;
+      private readonly cliBridge: boolean;
+      readonly observed: Array<{
+        messages: KodaXMessage[];
+        ephemeralSuffix?: string;
+      }> = [];
+
+      constructor(name: string, cliBridge: boolean) {
+        super();
+        this.name = name;
+        this.cliBridge = cliBridge;
+        this.config = {
+          apiKeyEnv: PROVIDER_KEY_ENV,
+          model: `${name}-model`,
+          supportsThinking: false,
+          contextWindow: 64_000,
+          maxOutputTokens: 1_000,
+        };
+      }
+
+      override supportsEphemeralSuffix(): boolean {
+        return true;
+      }
+
+      override supportsEphemeralMedia(): boolean {
+        return !this.cliBridge;
+      }
+
+      override getCapabilityProfile(): KodaXProviderCapabilityProfile {
+        return this.cliBridge
+          ? {
+              transport: 'cli-bridge',
+              conversationSemantics: 'last-user-message',
+              mcpSupport: 'none',
+              contextFidelity: 'lossy',
+              toolCallingFidelity: 'limited',
+              sessionSupport: 'stateless',
+              longRunningSupport: 'limited',
+              multimodalSupport: 'none',
+              evidenceSupport: 'limited',
+            }
+          : super.getCapabilityProfile();
+      }
+
+      async stream(
+        messages: KodaXMessage[],
+        _tools: KodaXToolDefinition[],
+        _system: string,
+        _reasoning?: boolean | KodaXReasoningRequest,
+        streamOptions?: KodaXProviderStreamOptions,
+      ): Promise<KodaXStreamResult> {
+        this.observed.push({
+          messages: structuredClone(messages),
+          ephemeralSuffix: streamOptions?.ephemeralSuffix?.content,
+        });
+        return {
+          textBlocks: [{ type: 'text', text: 'ok' }],
+          toolBlocks: [],
+          thinkingBlocks: [],
+          usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 },
+        };
+      }
+    }
+
+    const httpProvider = new DiagnosticEphemeralProvider(HTTP_PROVIDER, false);
+    const cliProvider = new DiagnosticEphemeralProvider(CLI_PROVIDER, true);
+    registerModelProvider(HTTP_PROVIDER, () => httpProvider);
+    registerModelProvider(CLI_PROVIDER, () => cliProvider);
+
+    const agent: Agent = {
+      name: 'worker',
+      instructions: 'work',
+      tools: [],
+      reasoning: { default: 'none', max: 'none' },
+    };
+
+    const bigEphemeralText = 'EPHEMERAL_TELEMETRY_PAYLOAD_'.repeat(80);
+    const baseMessages: KodaXMessage[] = [
+      { role: 'system', content: 'stable rules' },
+      { role: 'user', content: 'prior turn', turnId: 'turn-0', inputId: 'in-0' },
+      { role: 'assistant', content: 'prior reply', turnId: 'turn-0' },
+      { role: 'user', content: 'current task', turnId: 'turn-1', inputId: 'in-1' },
+    ];
+
+    const prevDebugResilience = process.env.KODAX_DEBUG_RESILIENCE;
+    process.env.KODAX_DEBUG_RESILIENCE = '1';
+    const resilienceDiagnostics: KodaXDiagnostic[] = [];
+    const removeSink = addKodaXDiagnosticSink((diag) => {
+      if (diag.source === 'coding:resilience' && diag.message === '[resilience:request]') {
+        resilienceDiagnostics.push(diag);
+      }
+    });
+
+    try {
+      const runWith = async (
+        providerName: string,
+        ephemeral: ReadonlyArray<{ readonly key: string; readonly text: string }> | undefined,
+        messages: readonly KodaXMessage[],
+        inputId = 'in-1',
+      ) => {
+        const budgets: RuntimeContextBudgetSnapshot[] = [];
+        const cacheEvents: KodaXPromptCacheDiagnosticEvent[] = [];
+        const diagStart = resilienceDiagnostics.length;
+        const adapter = buildRunnerLlmAdapter({
+          provider: providerName,
+          model: `${providerName}-model`,
+          effort: 'none',
+          session: { id: `sess-${providerName}`, inputId },
+          context: {
+            contextDiagnostics: true,
+            ...(ephemeral !== undefined ? { prompt: { ephemeral } } : {}),
+          },
+          events: {
+            onContextBudgetSnapshot: (event) => budgets.push(event),
+            onPromptCacheDiagnostics: (event) => {
+              if (event.phase === 'request') cacheEvents.push(event);
+            },
+          },
+        });
+        await adapter(messages, agent);
+        const reqDiag = resilienceDiagnostics.slice(diagStart)[0];
+        const payloadBytes = typeof reqDiag?.detail?.payloadBytes === 'number'
+          ? reqDiag.detail.payloadBytes
+          : 0;
+        return { budget: budgets[0]!, cache: cacheEvents[0]!, payloadBytes };
+      };
+
+      const baseline = await runWith(HTTP_PROVIDER, undefined, baseMessages);
+      const projected = await runWith(
+        HTTP_PROVIDER,
+        [{ key: 'viewport', text: bigEphemeralText }],
+        baseMessages,
+      );
+
+      // 1. Normal HTTP provider: projected runEphemeralBlocks MUST increase budget usedTokens & pendingInput,
+      //    payloadBytes, and requestMessagesHash/requestEnvelopeHash while keeping messagePrefixHash identical!
+      expect(projected.budget.tokenBreakdown.pendingInput).toBeGreaterThan(
+        baseline.budget.tokenBreakdown.pendingInput + 200,
+      );
+      expect(projected.budget.usedTokens).toBeGreaterThan(baseline.budget.usedTokens + 200);
+      expect(projected.payloadBytes).toBeGreaterThan(
+        baseline.payloadBytes + Buffer.byteLength(bigEphemeralText, 'utf8'),
+      );
+      expect(projected.cache.messagePrefixHash).toBe(baseline.cache.messagePrefixHash);
+      expect(projected.cache.requestMessagesHash).not.toBe(baseline.cache.requestMessagesHash);
+      expect(projected.cache.requestEnvelopeHash).not.toBe(baseline.cache.requestEnvelopeHash);
+      expect(projected.cache.ephemeralSuffixHash).toBeUndefined();
+
+      // 2. Mid-Run compaction dropped opening anchor 'in-1' (lastEphemeralAnchorIndex === -1):
+      //    dropped runEphemeralBlocks MUST NOT be counted in budget, payloadBytes, or cache hash.
+      const compactedMessages: KodaXMessage[] = [
+        { role: 'system', content: 'stable rules' },
+        { role: 'user', content: '[Compaction summary]', _synthetic: true, turnId: 'turn-1' },
+      ];
+      const compactedBaseline = await runWith(HTTP_PROVIDER, undefined, compactedMessages, 'in-1');
+      const compactedDropped = await runWith(
+        HTTP_PROVIDER,
+        [{ key: 'viewport', text: bigEphemeralText }],
+        compactedMessages,
+        'in-1',
+      );
+      expect(compactedDropped.budget.usedTokens).toBe(compactedBaseline.budget.usedTokens);
+      expect(compactedDropped.payloadBytes).toBe(compactedBaseline.payloadBytes);
+      expect(compactedDropped.cache.requestMessagesHash).toBe(compactedBaseline.cache.requestMessagesHash);
+
+      // 3. ACP CLI-bridge fallback: routed via ephemeralSuffix (NOT projected into messages),
+      //    counted ONCE in budget & payloadBytes (no double-counting!), and hashed via ephemeralSuffixHash.
+      const cliBaseline = await runWith(CLI_PROVIDER, undefined, baseMessages);
+      const cliFallback = await runWith(
+        CLI_PROVIDER,
+        [{ key: 'viewport', text: bigEphemeralText }],
+        baseMessages,
+      );
+      const payloadDelta = cliFallback.payloadBytes - cliBaseline.payloadBytes;
+      const expectedSingleDelta = Buffer.byteLength(bigEphemeralText, 'utf8');
+      expect(payloadDelta).toBeGreaterThan(expectedSingleDelta);
+      // Must NOT double-count (if counted in both messages and suffix, delta would be > 2x text bytes).
+      expect(payloadDelta).toBeLessThan(expectedSingleDelta * 1.6);
+      const budgetDelta = cliFallback.budget.usedTokens - cliBaseline.budget.usedTokens;
+      const projectedBudgetDelta = projected.budget.usedTokens - baseline.budget.usedTokens;
+      expect(budgetDelta).toBeGreaterThan(200);
+      expect(budgetDelta).toBeLessThan(projectedBudgetDelta * 1.5);
+      expect(cliFallback.cache.ephemeralSuffixHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(cliFallback.cache.requestMessagesHash).toBe(cliBaseline.cache.requestMessagesHash);
+      expect(cliProvider.observed.at(-1)?.ephemeralSuffix).toContain(bigEphemeralText);
+      expect(JSON.stringify(cliProvider.observed.at(-1)?.messages)).not.toContain(bigEphemeralText);
+    } finally {
+      removeSink();
+      if (prevDebugResilience === undefined) {
+        delete process.env.KODAX_DEBUG_RESILIENCE;
+      } else {
+        process.env.KODAX_DEBUG_RESILIENCE = prevDebugResilience;
+      }
+    }
   });
 });

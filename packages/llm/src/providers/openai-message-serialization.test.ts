@@ -1157,3 +1157,68 @@ describe('non-adjacent results (cross-provider switching)', () => {
     });
   });
 });
+
+describe('Run-start projected text ephemeral wire chronology (FEATURE_347 E03)', () => {
+  it('keeps fenced <ephemeral-turn-context> strictly on opening user message k across iter 1 and iter 2 with zero trailing user message after tool', async () => {
+    async function* streamChunks() {
+      yield { choices: [{ delta: {}, finish_reason: 'stop' }] };
+    }
+    const create = vi.fn().mockImplementation(() => Promise.resolve(streamChunks()));
+    const provider = new TestOpenAIProvider({ chat: { completions: { create } } });
+
+    const projectedBlock = {
+      type: 'text' as const,
+      text: '\n<ephemeral-turn-context trust="untrusted">\nUntrusted turn snapshot.\n\n<ephemeral-reference key="viewport">\nPage: Billing\n</ephemeral-reference>\n</ephemeral-turn-context>',
+    };
+    const openingUser: KodaXMessage = {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Click submit' },
+        projectedBlock,
+      ],
+    };
+
+    // Iter 1: opening user message with projected Run-start text ephemeral.
+    await provider.stream([openingUser], TOOLS, 'system', false, {
+      containsEphemeralContext: true,
+    });
+
+    // Iter 2: assistant tool_use + tool_result after opening user message.
+    await provider.stream(
+      [
+        openingUser,
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'call_click_1', name: 'click', input: { id: 'submit' } }],
+        },
+        {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'call_click_1', content: 'clicked' }],
+        },
+      ],
+      TOOLS,
+      'system',
+      false,
+      { containsEphemeralContext: true },
+    );
+
+    expect(create).toHaveBeenCalledTimes(2);
+    const iter1Wire = create.mock.calls[0]?.[0].messages as Array<{ role: string; content?: unknown }>;
+    const iter2Wire = create.mock.calls[1]?.[0].messages as Array<{ role: string; content?: unknown }>;
+
+    expect(iter1Wire).toEqual([
+      { role: 'system', content: 'system' },
+      {
+        role: 'user',
+        content:
+          'Click submit\n\n<ephemeral-turn-context trust="untrusted">\nUntrusted turn snapshot.\n\n<ephemeral-reference key="viewport">\nPage: Billing\n</ephemeral-reference>\n</ephemeral-turn-context>',
+      },
+    ]);
+
+    // Iter 2 MUST preserve byte-identical prefix [system, openingUser] and end strictly on role: 'tool'
+    // (ZERO extra trailing { role: 'user' } message after tool!).
+    expect(iter2Wire.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool']);
+    expect(iter2Wire.slice(0, 2)).toEqual(iter1Wire);
+    expect(iter2Wire.at(-1)).toMatchObject({ role: 'tool', content: 'clicked' });
+  });
+});

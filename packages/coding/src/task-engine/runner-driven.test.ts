@@ -5645,6 +5645,189 @@ describe('FEATURE_345 prompt.ephemeral provider capability fail-fast', () => {
     }
   });
 
+  it('projects standalone text-only prompt.ephemeral onto opening user message k on text-only HTTP providers while keeping ACP CLI-bridge on ephemeralSuffix fallback (FEATURE_347 E03)', async () => {
+    const {
+      KodaXBaseProvider,
+      registerModelProvider,
+    } = await import('@kodax-ai/llm');
+
+    const httpTextOnlyProviderName = 'f347-e03-http-text-only-provider';
+    const cliBridgeProviderName = 'f347-e03-cli-bridge-provider';
+
+    interface ObservedCall {
+      messages: KodaXMessage[];
+      ephemeralSuffix?: string;
+      containsEphemeralContext?: boolean;
+      messageCacheBreakpoint?: 'last' | 'none' | number;
+      toolChoice?: string;
+    }
+
+    const createProvider = (name: string, cliBridge: boolean, observed: ObservedCall[]) => {
+      return new (class extends KodaXBaseProvider {
+        readonly name = name;
+        readonly supportsThinking = false;
+        protected readonly config = {
+          apiKeyEnv: 'KODAX_F347_E03_TEST_KEY',
+          model: name,
+          supportsThinking: false,
+        };
+        override supportsEphemeralSuffix(): boolean { return true; }
+        override supportsEphemeralMedia(): boolean { return false; }
+        override getCapabilityProfile() {
+          return cliBridge
+            ? {
+                transport: 'cli-bridge' as const,
+                conversationSemantics: 'last-user-message' as const,
+                mcpSupport: 'none' as const,
+                contextFidelity: 'lossy' as const,
+                toolCallingFidelity: 'limited' as const,
+                sessionSupport: 'stateless' as const,
+                longRunningSupport: 'limited' as const,
+                multimodalSupport: 'none' as const,
+                evidenceSupport: 'limited' as const,
+              }
+            : super.getCapabilityProfile();
+        }
+        async stream(...args: Parameters<InstanceType<typeof KodaXBaseProvider>['stream']>): Promise<KodaXStreamResult> {
+          const [messages, tools, , , streamOptions] = args;
+          if (tools.some((t) => t.name === 'memory_reflect')) {
+            return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
+          }
+          observed.push({
+            messages: structuredClone(messages),
+            ephemeralSuffix: streamOptions?.ephemeralSuffix?.content,
+            containsEphemeralContext: streamOptions?.containsEphemeralContext,
+            messageCacheBreakpoint: streamOptions?.messageCacheBreakpoint,
+            toolChoice: streamOptions?.toolChoice,
+          });
+          if (observed.length === 1) {
+            return {
+              textBlocks: [],
+              thinkingBlocks: [],
+              toolBlocks: [{ type: 'tool_use', id: 'tc-e03-1', name: 'glob', input: { pattern: '*.md' } }],
+              stopReason: 'tool_use',
+            };
+          }
+          return {
+            textBlocks: [{ type: 'text', text: 'e03 done' }],
+            thinkingBlocks: [],
+            toolBlocks: [],
+            stopReason: 'end_turn',
+          };
+        }
+      })();
+    };
+
+    const httpObserved: ObservedCall[] = [];
+    const cliObserved: ObservedCall[] = [];
+    vi.stubEnv('KODAX_F347_E03_TEST_KEY', 'offline-test');
+    const unregisterHttp = registerModelProvider(
+      httpTextOnlyProviderName,
+      () => createProvider(httpTextOnlyProviderName, false, httpObserved),
+    );
+    const unregisterCli = registerModelProvider(
+      cliBridgeProviderName,
+      () => createProvider(cliBridgeProviderName, true, cliObserved),
+    );
+
+    try {
+      const base = makeOptions();
+      // 1. Text-only HTTP provider (supportsEphemeralMedia=false, transport=native-api):
+      //    MUST project text-only prompt.ephemeral onto opening user message k (NOT suffix fallback),
+      //    with iter-1 cache breakpoint guard, containsEphemeralContext=true, and live wrapUpOnLastIter ONLY on ephemeralSuffix.
+      const httpResult = await runManagedTaskViaRunner({
+        ...base,
+        provider: httpTextOnlyProviderName,
+        maxIter: 2,
+        wrapUpOnLastIter: true,
+        session: {
+          id: 'f347-e03-http-session',
+          initialMessages: [
+            { role: 'user', content: 'earlier turn' },
+            { role: 'assistant', content: 'earlier reply' },
+          ],
+        },
+        context: {
+          ...base.context,
+          gitRoot: testWorkspaceRoot,
+          executionCwd: testWorkspaceRoot,
+          toolVisibilityPolicy: (tool) => tool.name === 'glob',
+          prompt: {
+            kodaxGuidance: 'omit',
+            ephemeral: [{ key: 'viewport', text: 'HTTP_TEXT_ONLY_RUN_START_STATE' }],
+          },
+        },
+      }, 'Inspect workspace.');
+
+      expect(httpResult.lastText).toBe('e03 done');
+      expect(httpObserved).toHaveLength(2);
+      expect(httpObserved[0]!.containsEphemeralContext).toBe(true);
+      expect(httpObserved[1]!.containsEphemeralContext).toBe(true);
+      expect(httpObserved[0]!.ephemeralSuffix).toBeUndefined();
+      expect(typeof httpObserved[0]!.messageCacheBreakpoint).toBe('number');
+      expect(httpObserved[1]!.messageCacheBreakpoint).toBeUndefined();
+
+      // Iter 2 (wrap-up): Run-start ephemeral stays anchored on opening user message k BEFORE tool_result,
+      // while ephemeralSuffix carries ONLY the live wrap-up instruction (zero duplicate ephemeral text).
+      const httpIter2 = httpObserved[1]!;
+      const ephMsgIdx = httpIter2.messages.findIndex((m) =>
+        JSON.stringify(m.content).includes('HTTP_TEXT_ONLY_RUN_START_STATE'),
+      );
+      const toolResIdx = httpIter2.messages.findIndex((m) =>
+        Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result'),
+      );
+      expect(ephMsgIdx).toBeGreaterThanOrEqual(0);
+      expect(toolResIdx).toBeGreaterThan(ephMsgIdx);
+      expect(httpIter2.toolChoice).toBe('none');
+      expect(httpIter2.ephemeralSuffix).toMatch(/final turn|iteration budget/i);
+      expect(httpIter2.ephemeralSuffix).not.toContain('HTTP_TEXT_ONLY_RUN_START_STATE');
+      expect(JSON.stringify(httpResult.messages)).not.toContain('HTTP_TEXT_ONLY_RUN_START_STATE');
+
+      // 2. ACP CLI-bridge provider (transport=cli-bridge, conversationSemantics=last-user-message):
+      //    MUST route text-only prompt.ephemeral through ephemeralSuffix fallback on iter 1 & iter 2
+      //    (ordered before wrap-up instruction), without projecting onto earlier user message k.
+      const cliResult = await runManagedTaskViaRunner({
+        ...base,
+        provider: cliBridgeProviderName,
+        maxIter: 2,
+        wrapUpOnLastIter: true,
+        session: {
+          id: 'f347-e03-cli-session',
+          initialMessages: [
+            { role: 'user', content: 'earlier turn' },
+            { role: 'assistant', content: 'earlier reply' },
+          ],
+        },
+        context: {
+          ...base.context,
+          gitRoot: testWorkspaceRoot,
+          executionCwd: testWorkspaceRoot,
+          toolVisibilityPolicy: (tool) => tool.name === 'glob',
+          prompt: {
+            kodaxGuidance: 'omit',
+            ephemeral: [{ key: 'viewport', text: 'ACP_CLI_BRIDGE_SUFFIX_FALLBACK_STATE' }],
+          },
+        },
+      }, 'Inspect via CLI bridge.');
+
+      expect(cliResult.lastText).toBe('e03 done');
+      expect(cliObserved).toHaveLength(2);
+      expect(cliObserved[0]!.containsEphemeralContext).toBe(true);
+      expect(cliObserved[0]!.ephemeralSuffix).toContain('ACP_CLI_BRIDGE_SUFFIX_FALLBACK_STATE');
+      expect(JSON.stringify(cliObserved[0]!.messages)).not.toContain('ACP_CLI_BRIDGE_SUFFIX_FALLBACK_STATE');
+      expect(cliObserved[1]!.ephemeralSuffix).toContain('ACP_CLI_BRIDGE_SUFFIX_FALLBACK_STATE');
+      const wrapMatch = cliObserved[1]!.ephemeralSuffix!.match(/final turn|iteration budget/i);
+      expect(wrapMatch).not.toBeNull();
+      expect(cliObserved[1]!.ephemeralSuffix!.indexOf('ACP_CLI_BRIDGE_SUFFIX_FALLBACK_STATE'))
+        .toBeLessThan(wrapMatch!.index!);
+      expect(JSON.stringify(cliObserved[1]!.messages)).not.toContain('ACP_CLI_BRIDGE_SUFFIX_FALLBACK_STATE');
+      expect(JSON.stringify(cliResult.messages)).not.toContain('ACP_CLI_BRIDGE_SUFFIX_FALLBACK_STATE');
+    } finally {
+      unregisterHttp();
+      unregisterCli();
+    }
+  });
+
   it('enforces monotonic maxProviderAttempts across empty completions, L1/L5 truncation, overflow re-entry, and mixed recovery counts', async () => {
     const { KodaXBaseProvider, KodaXContextOverflowError, KodaXProviderError, registerModelProvider } = await import('@kodax-ai/llm');
     const providerName = 'rev13-physical-budget-provider';

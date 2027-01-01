@@ -497,4 +497,110 @@ describe('KodaXAnthropicCompatProvider.applyCacheControlToMessages', () => {
     expect(JSON.stringify(turn2.messages)).not.toContain('V1_SNAPSHOT');
     vi.unstubAllEnvs();
   });
+
+  it('wire-level: pins iter-1 cache_control before opening user message k for Run-start projected text ephemeral and isolates nativeHistory (FEATURE_347 E03)', async () => {
+    vi.stubEnv('TEST_CACHE_KEY', 'sk-test');
+    const capturedBodies: Array<{
+      system: Array<{ cache_control?: unknown }>;
+      messages: Anthropic.Messages.MessageParam[];
+    }> = [];
+    const fetchStub = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      capturedBodies.push(JSON.parse(String(init?.body)) as {
+        system: Array<{ cache_control?: unknown }>;
+        messages: Anthropic.Messages.MessageParam[];
+      });
+      return Response.json({
+        content: [{ type: 'text', text: 'ok' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 20, output_tokens: 5 },
+      });
+    });
+
+    const projectedBlock = {
+      type: 'text' as const,
+      text: '\n<ephemeral-turn-context trust="untrusted">\nUntrusted turn snapshot.\n\n<ephemeral-reference key="viewport">\nPage: Billing\n</ephemeral-reference>\n</ephemeral-turn-context>',
+    };
+    const openingUser = {
+      role: 'user' as const,
+      content: [
+        { type: 'text' as const, text: 'Click submit' },
+        projectedBlock,
+      ],
+    };
+
+    // 1. Existing session (anchorIndex = 2): iter 1 sets messageCacheBreakpoint: 2 and containsEphemeralContext: true.
+    const iter1Res = await provider.complete(
+      [
+        { role: 'user', content: 'Turn 1 question' },
+        { role: 'assistant', content: [{ type: 'text', text: 'Turn 1 answer' }] },
+        openingUser,
+      ],
+      [],
+      'STATIC SYSTEM',
+      false,
+      {
+        fetch: fetchStub,
+        messageCacheBreakpoint: 2,
+        containsEphemeralContext: true,
+      },
+    );
+    expect(iter1Res.nativeHistory).toBeUndefined();
+
+    // 2. Fresh session (anchorIndex = 0): iter 1 sets messageCacheBreakpoint: 'none'.
+    const freshRes = await provider.complete(
+      [openingUser],
+      [],
+      'STATIC SYSTEM',
+      false,
+      {
+        fetch: fetchStub,
+        messageCacheBreakpoint: 'none',
+        containsEphemeralContext: true,
+      },
+    );
+    expect(freshRes.nativeHistory).toBeUndefined();
+
+    // 3. Iter 2 after tool_use / tool_result: messageCacheBreakpoint lifted, ephemeral stays on opening user message k=2.
+    await provider.complete(
+      [
+        { role: 'user', content: 'Turn 1 question' },
+        { role: 'assistant', content: [{ type: 'text', text: 'Turn 1 answer' }] },
+        openingUser,
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'tc-1', name: 'click', input: {} }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tc-1', content: 'clicked' }] },
+      ],
+      [],
+      'STATIC SYSTEM',
+      false,
+      {
+        fetch: fetchStub,
+        containsEphemeralContext: true,
+      },
+    );
+
+    const findMarkedBlocks = (messages: Anthropic.Messages.MessageParam[]) =>
+      messages.flatMap((msg) =>
+        Array.isArray(msg.content)
+          ? msg.content.filter((block) => (block as { cache_control?: unknown }).cache_control !== undefined)
+          : [],
+      );
+
+    // Iter 1 (k=2): cache_control sits strictly on prior Turn 1 user turn (never assistant, never projected ephemeral block).
+    const iter1Marked = findMarkedBlocks(capturedBodies[0]!.messages);
+    expect(iter1Marked).toHaveLength(1);
+    expect(JSON.stringify(iter1Marked)).toContain('Turn 1 question');
+    expect(JSON.stringify(iter1Marked)).not.toContain('Page: Billing');
+    expect(JSON.stringify(capturedBodies[0]!.messages[2])).toContain('Page: Billing');
+
+    // Fresh session (k=0): system cached, zero message cache_control on ephemeral opening turn.
+    expect(capturedBodies[1]!.system[0]?.cache_control).toEqual({ type: 'ephemeral' });
+    expect(findMarkedBlocks(capturedBodies[1]!.messages)).toHaveLength(0);
+
+    // Iter 2: ephemeral text remains on index 2 strictly BEFORE tool_use (3) and tool_result (4).
+    const iter2Messages = capturedBodies[2]!.messages;
+    expect(JSON.stringify(iter2Messages[2])).toContain('Page: Billing');
+    expect(JSON.stringify(iter2Messages[4])).toContain('tool_result');
+    expect(JSON.stringify(iter2Messages[4])).not.toContain('Page: Billing');
+    vi.unstubAllEnvs();
+  });
 });
