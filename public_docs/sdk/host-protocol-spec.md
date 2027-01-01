@@ -324,14 +324,22 @@ Before sending `prompt.ephemeral` on `input.submit`, check
   (`request_id_reused`), while `input.get` receipt recovery does not depend on
   the ephemeral payload.
 - **Delivery, non-persistence & isolation**: entries are rendered as untrusted
-  reference snapshots and attached via the provider's native `ephemeralSuffix`
-  on every model iteration of that Run (ordered before `wrapUpOnLastIter`
-  synthesis guidance on the final turn). They are never written to canonical
-  history, `history.read`, `managedContextRetention` (producing zero refresh or
-  `"No longer available"` retirement lines), `session.fork`, `session.rewind`,
-  or compaction, are never forwarded to spawned child Agents or Workflows, and
-  are stripped from durable recovery checkpoints so `run.recover` never replays
-  stale snapshots.
+  reference snapshots inside a deterministic structural fence
+  (`<ephemeral-turn-context trust="untrusted">` with a single shared group
+  trust notice and per-entry `<ephemeral-reference key="...">` /
+  `<ephemeral-observation key="...">` tags; amended by `ADR-112` /
+  `FEATURE_347` on 2027-01-01). Both text-only and image-bearing entries are
+  unified onto wire-only **Run-start projection** onto the Run's opening user
+  turn (strictly before later tool calls and tool results, while ACP CLI-bridge
+  providers keep an `ephemeralSuffix` fallback because they send only the
+  latest message). If mid-Run compaction removes the Run's opening user turn,
+  Run-start text-only and image-bearing snapshots are dropped alike rather than
+  re-projected onto synthetic checkpoints or later steers. Entries are never
+  written to canonical history, `history.read`, `managedContextRetention`
+  (producing zero refresh or `"No longer available"` retirement lines),
+  `session.fork`, `session.rewind`, or compaction, are never forwarded to
+  spawned child Agents or Workflows, and are stripped from durable recovery
+  checkpoints so `run.recover` never replays stale snapshots.
 - **Provider compatibility (fail-fast)**: if the selected provider does not
   natively support `ephemeralSuffix` (`!provider.supportsEphemeralSuffix()`),
   the Run fails explicitly before streaming rather than silently dropping the
@@ -401,21 +409,24 @@ rejects `prompt.ephemeral` first with `ephemeral_context_unsupported` (0 Runs).
   retrying the same `requestId` with the same intent still returns the existing
   receipt, reusing `requestId` with a swapped image still returns `conflict`
   (`request_id_reused`), and `input.get` does not touch blob storage.
-- **Wire projection, anchor loss, caching & provider isolation**: image-bearing
-  `prompt.ephemeral` entries (each image paired with its own entry `text`
-  caption) are projected wire-only onto the **Run's opening user turn**
-  (strictly before later tool calls and tool results, preserving chronological
-  order without mutating canonical history), while independent text-only
-  entries stay on the `ephemeralSuffix` channel. If mid-Run history compaction
-  removes the Run's opening user turn, those turn-start images and their paired
-  captions are dropped (never re-projected onto synthetic checkpoints or later
-  steers), while independent text-only entries continue on `ephemeralSuffix`.
-  On Anthropic, iteration 1 pins the cache breakpoint before the opening turn
-  (`runStart - 1`, or `'none'` at index `0`) to avoid cache-write surcharges on
-  single-turn Runs, advancing normally on tool iterations 2+. Requests carrying
-  `prompt.ephemeral` omit `nativeHistory` capture on Anthropic native-history
-  models and bypass `previous_response_id` continuation on OpenAI Responses
-  cached WebSockets without affecting normal non-ephemeral turns.
+- **Wire projection, anchor loss, caching & provider isolation**: all
+  `prompt.ephemeral` entries — both image-bearing observations (each image
+  paired with its own entry `text` caption) and standalone text-only references
+  — are unified onto wire-only projection onto the **Run's opening user turn**
+  inside one deterministic `<ephemeral-turn-context trust="untrusted">` fence
+  with a single shared group trust header (strictly before later tool calls and
+  tool results, preserving chronological order without mutating canonical
+  history; ACP CLI-bridge providers keep an `ephemeralSuffix` fallback for
+  standalone text entries). If mid-Run history compaction removes the Run's
+  opening user turn, all turn-start ephemeral snapshots (both images and
+  text-only entries) are dropped rather than re-projected onto synthetic
+  checkpoints or later steers. On Anthropic, iteration 1 pins the cache
+  breakpoint before the opening turn (`runStart - 1`, or `'none'` at index `0`)
+  to avoid cache-write surcharges on single-turn Runs, advancing normally on
+  tool iterations 2+. Requests carrying `prompt.ephemeral` omit `nativeHistory`
+  capture on Anthropic native-history models and bypass `previous_response_id`
+  continuation on OpenAI Responses cached WebSockets without affecting normal
+  non-ephemeral turns.
 - **Capability rejection & safe downgrade (`ephemeral_media_unsupported` /
   `ephemeral_context_unsupported`)**:
   - `input.submit` synchronously validates ephemeral media support against the

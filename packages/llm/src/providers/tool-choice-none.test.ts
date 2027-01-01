@@ -96,18 +96,208 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
     expect(Array.isArray(seenPayloads[1]?.tools)).toBe(true);
     expect(result.textBlocks.map(b => b.text).join('')).toBe('Wrap-up answer.');
 
-    // singleAttempt=true must honor the single-request budget on OpenAI-compat as well.
+    // FEATURE_347: singleAttempt=true (from budget.maxProviderAttempts) still allows
+    // the one-time protocol-compatibility fallback when tool_choice="none" returns 400.
     seenPayloads.length = 0;
+    const singleAttemptStream = await provider.stream(
+      [{ role: 'user', content: 'Summarize findings.' }],
+      [{ name: 'read', description: 'Read file', input_schema: { type: 'object', properties: {} } }],
+      'System prompt',
+      false,
+      { toolChoice: 'none', singleAttempt: true },
+    );
+    expect(seenPayloads).toHaveLength(2);
+    expect(seenPayloads[0]?.tool_choice).toBe('none');
+    expect(seenPayloads[1]?.tool_choice).toBeUndefined();
+    expect(singleAttemptStream.textBlocks.map(b => b.text).join('')).toBe('Wrap-up answer.');
+  });
+
+  it('allows one-time tool_choice="none" 400 fallback under singleAttempt=true on OpenAI Chat complete() without relaxing transient retries', async () => {
+    vi.stubEnv('TEST_OPENAI_KEY', 'sk-test');
+    const provider = createCustomProvider({
+      name: 'vllm-local-complete',
+      protocol: 'openai',
+      model: 'qwen4-35b',
+      baseUrl: 'https://local.invalid/v1',
+      apiKeyEnv: 'TEST_OPENAI_KEY',
+      supportsThinking: false,
+    });
+    const seenPayloads: Array<Record<string, unknown>> = [];
+    let mode: 'fallback-ok' | 'transient-503' | 'fallback-503' = 'fallback-ok';
+    const fakeClient = {
+      chat: {
+        completions: {
+          create: vi.fn(async (params: Record<string, unknown>) => {
+            seenPayloads.push(structuredClone(params));
+            if (mode === 'transient-503') {
+              throw Object.assign(new Error('Service unavailable'), { status: 503 });
+            }
+            if (params.tool_choice === 'none') {
+              throw Object.assign(new Error("tool_choice 'none' is not supported"), { status: 400 });
+            }
+            if (mode === 'fallback-503') {
+              throw Object.assign(new Error('Upstream 503 after fallback'), { status: 503 });
+            }
+            return {
+              choices: [{ message: { content: 'Complete wrap-up.' }, finish_reason: 'stop' }],
+              usage: { prompt_tokens: 10, completion_tokens: 5 },
+            };
+          }),
+        },
+      },
+    };
+    (provider as unknown as { getClient: () => Promise<typeof fakeClient> }).getClient = async () => fakeClient;
+
+    const tool = { name: 'read', description: 'Read file', input_schema: { type: 'object' as const, properties: {} } };
+
+    // 1. complete() with singleAttempt=true falls back once on tool_choice="none" 400.
+    const result = await provider.complete(
+      [{ role: 'user', content: 'Summarize findings.' }],
+      [tool],
+      'System prompt',
+      false,
+      { toolChoice: 'none', singleAttempt: true },
+    );
+    expect(seenPayloads).toHaveLength(2);
+    expect(seenPayloads[0]?.tool_choice).toBe('none');
+    expect(seenPayloads[1]?.tool_choice).toBeUndefined();
+    expect(Array.isArray(seenPayloads[1]?.tools)).toBe(true);
+    expect(result.textBlocks.map(b => b.text).join('')).toBe('Complete wrap-up.');
+
+    // 2. Transient 503 still respects singleAttempt=true (1 attempt only).
+    seenPayloads.length = 0;
+    mode = 'transient-503';
     await expect(
-      provider.stream(
+      provider.complete(
         [{ role: 'user', content: 'Summarize findings.' }],
-        [{ name: 'read', description: 'Read file', input_schema: { type: 'object', properties: {} } }],
+        [tool],
         'System prompt',
         false,
         { toolChoice: 'none', singleAttempt: true },
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/Service unavailable/);
     expect(seenPayloads).toHaveLength(1);
+
+    // 3. If the fallback call itself returns 503, singleAttempt=true stops after 2 calls (no transient retry).
+    seenPayloads.length = 0;
+    mode = 'fallback-503';
+    await expect(
+      provider.complete(
+        [{ role: 'user', content: 'Summarize findings.' }],
+        [tool],
+        'System prompt',
+        false,
+        { toolChoice: 'none', singleAttempt: true },
+      ),
+    ).rejects.toThrow(/Upstream 503 after fallback/);
+    expect(seenPayloads).toHaveLength(2);
+  });
+
+  it('allows one-time tool_choice="none" 400 fallback under singleAttempt=true on Anthropic stream() and complete() without relaxing transient retries', async () => {
+    vi.stubEnv('TEST_ANTHROPIC_KEY', 'sk-ant-test');
+    const provider = createCustomProvider({
+      name: 'claude-wrapup-relay',
+      protocol: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      baseUrl: 'https://local.invalid',
+      apiKeyEnv: 'TEST_ANTHROPIC_KEY',
+      supportsThinking: false,
+    });
+    const seenPayloads: Array<Record<string, unknown>> = [];
+    let mode: 'fallback-ok' | 'transient-503' | 'fallback-503' = 'fallback-ok';
+    const fakeClient = {
+      messages: {
+        create: vi.fn(async (params: Record<string, unknown>) => {
+          seenPayloads.push(structuredClone(params));
+          if (mode === 'transient-503') {
+            throw Object.assign(new Error('Anthropic 503 unavailable'), { status: 503 });
+          }
+          if ((params.tool_choice as { type?: string } | undefined)?.type === 'none') {
+            throw Object.assign(new Error("tool_choice 'none' is not supported by this gateway"), { status: 400 });
+          }
+          if (mode === 'fallback-503') {
+            throw Object.assign(new Error('Anthropic 503 after fallback'), { status: 503 });
+          }
+          if (params.stream) {
+            return {
+              async *[Symbol.asyncIterator]() {
+                yield { type: 'message_start', message: { usage: { input_tokens: 10, output_tokens: 1 } } };
+                yield { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } };
+                yield { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Anthropic stream wrap-up.' } };
+                yield { type: 'content_block_stop', index: 0 };
+                yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } };
+                yield { type: 'message_stop' };
+              },
+            };
+          }
+          return {
+            content: [{ type: 'text', text: 'Anthropic complete wrap-up.' }],
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 10, output_tokens: 5 },
+          };
+        }),
+      },
+    };
+    (provider as unknown as { getClient: () => Promise<typeof fakeClient> }).getClient = async () => fakeClient;
+
+    const tool = { name: 'read', description: 'Read file', input_schema: { type: 'object' as const, properties: {} } };
+
+    // 1. stream() with singleAttempt=true falls back once on tool_choice="none" 400.
+    const streamed = await provider.stream(
+      [{ role: 'user', content: 'Wrap up.' }],
+      [tool],
+      'System',
+      false,
+      { toolChoice: 'none', singleAttempt: true },
+    );
+    expect(seenPayloads).toHaveLength(2);
+    expect(seenPayloads[0]?.tool_choice).toEqual({ type: 'none' });
+    expect(seenPayloads[1]?.tool_choice).toBeUndefined();
+    expect(Array.isArray(seenPayloads[1]?.tools)).toBe(true);
+    expect(streamed.textBlocks.map(b => b.text).join('')).toBe('Anthropic stream wrap-up.');
+
+    // 2. complete() with singleAttempt=true falls back once on tool_choice="none" 400.
+    seenPayloads.length = 0;
+    const completed = await provider.complete(
+      [{ role: 'user', content: 'Wrap up.' }],
+      [tool],
+      'System',
+      false,
+      { toolChoice: 'none', singleAttempt: true },
+    );
+    expect(seenPayloads).toHaveLength(2);
+    expect(seenPayloads[0]?.tool_choice).toEqual({ type: 'none' });
+    expect(seenPayloads[1]?.tool_choice).toBeUndefined();
+    expect(Array.isArray(seenPayloads[1]?.tools)).toBe(true);
+    expect(completed.textBlocks.map(b => b.text).join('')).toBe('Anthropic complete wrap-up.');
+
+    // 3. Transient 503 still respects singleAttempt=true (1 attempt only).
+    seenPayloads.length = 0;
+    mode = 'transient-503';
+    await expect(
+      provider.stream(
+        [{ role: 'user', content: 'Wrap up.' }],
+        [tool],
+        'System',
+        false,
+        { toolChoice: 'none', singleAttempt: true },
+      ),
+    ).rejects.toThrow(/Anthropic 503 unavailable/);
+    expect(seenPayloads).toHaveLength(1);
+
+    // 4. Fallback returning 503 does not trigger transient retry under singleAttempt=true (2 calls max).
+    seenPayloads.length = 0;
+    mode = 'fallback-503';
+    await expect(
+      provider.complete(
+        [{ role: 'user', content: 'Wrap up.' }],
+        [tool],
+        'System',
+        false,
+        { toolChoice: 'none', singleAttempt: true },
+      ),
+    ).rejects.toThrow(/Anthropic 503 after fallback/);
+    expect(seenPayloads).toHaveLength(2);
   });
 
   it('does not swallow KodaXContextOverflowError as a tool_choice="none" fallback', async () => {
@@ -193,7 +383,7 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
     expect(result.textBlocks.map(b => b.text).join('')).toBe('Responses wrap-up answer.');
   });
 
-  it('falls back on SSE response.failed rejecting tool_choice="none", and honors singleAttempt=true budget', async () => {
+  it('falls back on SSE response.failed and HTTP 400 rejecting tool_choice="none", including under singleAttempt=true without relaxing transient retries', async () => {
     vi.stubEnv('TEST_OPENAI_KEY', 'sk-test');
     class LocalResponsesProvider extends KodaXOpenAIResponsesProvider {
       readonly name = 'responses-sse-local';
@@ -206,10 +396,14 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
     }
     const provider = new LocalResponsesProvider();
     const seenPayloads: Array<Record<string, unknown>> = [];
+    let transient503 = false;
     const fakeClient = {
       responses: {
         create: vi.fn(async (params: Record<string, unknown>) => {
           seenPayloads.push(structuredClone(params));
+          if (transient503) {
+            throw Object.assign(new Error('Responses 503 unavailable'), { status: 503 });
+          }
           if (params.stream) {
             return (async function* () {
               if (params.tool_choice === 'none') {
@@ -240,7 +434,20 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
               };
             })();
           }
-          throw Object.assign(new Error("Invalid tool_choice: 'none' not supported"), { status: 400 });
+          if (params.tool_choice === 'none') {
+            throw Object.assign(new Error("Invalid tool_choice: 'none' not supported"), { status: 400 });
+          }
+          return {
+            id: 'resp_complete_ok',
+            status: 'completed',
+            output: [{
+              type: 'message',
+              role: 'assistant',
+              status: 'completed',
+              content: [{ type: 'output_text', text: 'Complete fallback answer.' }],
+            }],
+            usage: { input_tokens: 100, output_tokens: 15, total_tokens: 115 },
+          };
         }),
       },
     };
@@ -251,14 +458,30 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
       [{ name: 'read', description: 'Read file', input_schema: { type: 'object', properties: {} } }],
       'System',
       false,
-      { toolChoice: 'none' },
+      { toolChoice: 'none', singleAttempt: true },
     );
     expect(seenPayloads).toHaveLength(2);
     expect(seenPayloads[0]?.tool_choice).toBe('none');
     expect(seenPayloads[1]?.tool_choice).toBeUndefined();
     expect(streamed.textBlocks.map(b => b.text).join('')).toBe('SSE fallback answer.');
 
+    // FEATURE_347: singleAttempt=true still allows the one-time tool_choice="none" 400 fallback on complete().
     seenPayloads.length = 0;
+    const completed = await provider.complete(
+      [{ role: 'user', content: 'Wrap up.' }],
+      [{ name: 'read', description: 'Read file', input_schema: { type: 'object', properties: {} } }],
+      'System',
+      false,
+      { toolChoice: 'none', singleAttempt: true },
+    );
+    expect(seenPayloads).toHaveLength(2);
+    expect(seenPayloads[0]?.tool_choice).toBe('none');
+    expect(seenPayloads[1]?.tool_choice).toBeUndefined();
+    expect(completed.textBlocks.map(b => b.text).join('')).toBe('Complete fallback answer.');
+
+    // Transient 503 still respects singleAttempt=true (1 attempt only).
+    seenPayloads.length = 0;
+    transient503 = true;
     await expect(
       provider.complete(
         [{ role: 'user', content: 'Wrap up.' }],
@@ -267,7 +490,7 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
         false,
         { toolChoice: 'none', singleAttempt: true },
       ),
-    ).rejects.toThrow(/tool_choice/);
+    ).rejects.toThrow(/Responses 503 unavailable/);
     expect(seenPayloads).toHaveLength(1);
   });
 

@@ -17,6 +17,7 @@ import {
 } from './prompt-spec.js';
 import type { KodaXMessage } from '@kodax-ai/llm';
 import type { KodaXEphemeralContextEntry, KodaXPromptContextEntry } from '../types.js';
+import type { ClientRunOptions, ClientSessionPolicy } from '../client-contract.js';
 
 const rule = (key: string, text = 'Answer in British English.'): KodaXPromptContextEntry => ({ key, kind: 'rule', text });
 const reference = (key: string, text = 'Refunds take five working days.'): KodaXPromptContextEntry => ({ key, kind: 'reference', text });
@@ -393,5 +394,28 @@ describe('application context rendering', () => {
     ];
     expect(projectRunStartEphemeralBlocks(compacted, blocks!, { inputId: 'in-text-1' }))
       .toEqual({ anchorIndex: -1, messages: compacted });
+  });
+
+  it('narrows ClientSessionPolicy.prompt to exclude ephemeral while ClientRunOptions.prompt allows it', () => {
+    const validSessionPolicy: ClientSessionPolicy = {
+      prompt: {
+        kodaxGuidance: 'omit',
+        context: [{ key: 'style', kind: 'rule', text: 'Be brief.' }],
+      },
+    };
+    const invalidSessionPolicy: ClientSessionPolicy = {
+      prompt: {
+        // @ts-expect-error SessionPolicy.prompt rejects ephemeral at runtime and in TypeScript
+        ephemeral: [{ key: 'screen', text: 'Billing tab' }],
+      },
+    };
+    const validRunOptions: ClientRunOptions = {
+      prompt: {
+        ephemeral: [{ key: 'screen', text: 'Billing tab' }],
+      },
+    };
+    expect(validSessionPolicy.prompt?.kodaxGuidance).toBe('omit');
+    expect(invalidSessionPolicy.prompt).toBeDefined();
+    expect(validRunOptions.prompt?.ephemeral).toHaveLength(1);
   });
 });

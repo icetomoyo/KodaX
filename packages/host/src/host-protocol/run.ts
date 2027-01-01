@@ -43,7 +43,7 @@ export const EphemeralContextEntry = z.strictObject({
 /** Per-Run application prompt customization (`kodax/2` rev 10 adds `ephemeral`, rev 12 adds `ephemeral[].images`). */
 export const RunPromptSpec = z.strictObject({
   ...PromptSpec.shape,
-  /** Per-turn untrusted reference snapshots for this Run only (<= 16 entries, <= 16,000 chars, <= 8 images total). */
+  /** Per-turn untrusted reference snapshots (`{ key, text?, images? }`) for this Run only (<= 16 entries, <= 16,000 chars, <= 8 images total). */
   ephemeral: z.array(EphemeralContextEntry).max(EPHEMERAL_CONTEXT_MAX_ENTRIES).optional(),
 }).superRefine((spec, ctx) => {
   if (!spec.ephemeral) return;
@@ -308,8 +308,9 @@ export const RUN_METHODS = {
        * Read by the model after the entries of the Session. An entry may not
        * reuse a key of the Session. `context` entries hold for this Run and the
        * next Run tells the model they are no longer available; `ephemeral`
-       * entries (`kodax/2` revision 10) are attached only to this Run's
-       * `ephemeralSuffix` and are never persisted in history.
+       * entries (`kodax/2` revision 10; `images` in revision 12) use unified
+       * Run-start projection onto the opening user turn (with ACP CLI-bridge
+       * fallback to `ephemeralSuffix`) and are never persisted in history.
        */
       prompt: RunPromptSpec.optional(),
       leases: RunLeases.optional(),

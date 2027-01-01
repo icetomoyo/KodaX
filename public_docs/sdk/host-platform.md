@@ -64,7 +64,7 @@ const { session } = await host.call('session.create', {
 | Field | What it fixes |
 |---|---|
 | `tools` | The only tools a Run may use, by name. Absent leaves the Host's own limit. |
-| `budget` | `maxIter` (most model turns), `maxDurationMs`, `maxTokens` (cumulative Run + child tokens), and `wrapUpOnLastIter`. |
+| `budget` | `maxIter` (most model turns), `maxProviderAttempts` (rev 13, physical requests per logical turn), `maxDurationMs`, `maxTokens` (cumulative Run + child tokens), and `wrapUpOnLastIter`. |
 | `allowPrivateNetwork` | Defaults to `true` (keeps localhost/intranet access). Set `false` to block direct private/loopback `web_fetch` targets from hop 0 (monotonic; child Runs and child Actors cannot widen it). |
 | `agentProfile` | Who the model is: `id`, `name`, `version`, `surface`, `instructions`. |
 | `prompt` | Rules and references every Run starts with. See the next section. |
@@ -104,13 +104,15 @@ model is not shown the memory index, and nothing after a Run writes to the memor
   and any child Agents it spawns. Where both Session policy and `input.submit.budget` set
   `maxTokens`, the lower holds. Once reached after a model turn, the Run stops without
   dispatching further tools or turns and ends `interrupted` with the code `token_limit`.
-- `wrapUpOnLastIter` (revision 7, default `false`): when `true` and a Run that already
-  executed at least one tool turn reaches its final `maxIter` turn, the Host keeps tool
-  schemas intact for prompt-cache reuse while setting `toolChoice: 'none'` and prompting
-  the model to write its final synthesis (in both `direct` and `script` modes) without
-  exceeding `maxIter`. The Run ends `completed` with `finalText` and
-  `code: 'iteration_limit_wrapped_up'`. `maxIter: 1` never disables Turn 1 tools. Once set
-  to `true` in Session policy, a Run cannot turn it back to `false`.
+- `wrapUpOnLastIter` (revision 7, default `false`): with `maxIter: N` (`N >= 2`), a Run
+  gets up to `N - 1` tool-calling turns plus 1 final synthesis turn. When a Run that
+  already executed at least one tool turn reaches its final `maxIter` turn, the Host keeps
+  tool schemas intact for prompt-cache reuse while setting `toolChoice: 'none'` and
+  prompting the model to write its final synthesis (in both `direct` and `script` modes)
+  without exceeding `maxIter`. The Run settles `completed` with `finalText` and
+  `code: 'iteration_limit_wrapped_up'` (`limitReached` is omitted). `maxIter: 1` never
+  disables Turn 1 tools. Once set to `true` in Session policy, a Run cannot turn it back
+  to `false`.
 - A Run that used all its turns without wrapping up has `limitReached: true` in its outcome.
 - `allowPrivateNetwork` (revision 7, default `true`): built-in `web_fetch` always refuses
   cloud metadata addresses, public-to-private redirects, and credential-bearing URLs
@@ -160,6 +162,21 @@ prompt: {
 - A Run's entries hold for that Run. The next Run tells the model they are no longer
   available.
 - `kodaxGuidance: 'omit'` leaves out the Host's own working guidance.
+- **`prompt.ephemeral`** (per-Run only; `kodax/2` revision 10 for text, revision 12 for
+  images): attaches untrusted turn-start snapshots (`{ key, text?, images? }[]`, up to 16
+  entries, 16,000 characters, and 8 images uploaded via `blob.begin({ ephemeral: true })`)
+  strictly to one `input.submit` Run:
+  - Both text-only and image-bearing entries use unified **Run-start projection** onto the
+    Run's opening user turn with deterministic structural fencing and a single shared trust
+    notice (so snapshots stay chronologically before tool results instead of trailing after
+    them; ACP CLI-bridge keeps an `ephemeralSuffix` fallback).
+  - Entries are never persisted in canonical history, `history.read`, compaction,
+    `session.fork`, or `session.rewind`, are stripped from recovery checkpoints so
+    `run.recover` never replays stale snapshots, and are isolated from child Agents and
+    Workflows.
+  - Forbidden on `SessionPolicy.prompt`: passing `policy.prompt.ephemeral` to
+    `session.create` or `session.policy.update` is rejected both in TypeScript and at
+    runtime (`invalid_params`).
 
 ## Lend credentials
 

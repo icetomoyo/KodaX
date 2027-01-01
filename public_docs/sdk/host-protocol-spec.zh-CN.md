@@ -264,9 +264,14 @@ Host 在交付前逐条核对普通 `after_turn` 输入的 Session 策略和私�
   独占一个 Run、不与排队输入合批、拒绝 `delivery: 'steer'`。归一化后的
   `ephemeral` 内容计入输入意图摘要，同 `requestId` 换瞬态快照会返回 `conflict`
   （`request_id_reused`）；已受理 Run 的 `input.get` 收据恢复不依赖原瞬态正文。
-- **投递、非持久化与隔离**：条目按不可信参考快照渲染，经底层 Provider 原生
-  `ephemeralSuffix` 附着在本 Run 每次模型迭代的请求末尾（触发 `wrapUpOnLastIter`
-  尾轮时排在收尾提示之前）。绝不写入 canonical history、`history.read`、
+- **投递、非持久化与隔离**：条目渲染为不可信参考快照，并以确定性结构围栏包裹
+  （`<ephemeral-turn-context trust="untrusted">`、同组仅发一次的共享信任声明及
+  逐条 `<ephemeral-reference key="...">` / `<ephemeral-observation key="...">`；
+  由 2027-01-01 `ADR-112` / `FEATURE_347` 修订）。纯文本与带图条目统一采用仅作用于
+  wire 副本的 **Run 起始投射**，附加至本 Run 开场用户轮次（严格先于后续工具调用与
+  工具结果；ACP CLI 桥接因仅发送最新消息而保留 `ephemeralSuffix` 回退）。若 Run
+  中途压缩移走了开场用户轮次，纯文本与带图起始快照同步丢弃，不再回挂至合成检查点
+  或后续 `steer`。条目绝不写入 canonical history、`history.read`、
   `managedContextRetention`（零刷新/零 `"No longer available"` 退休行）、
   `session.fork`、`session.rewind` 或 compaction；不下发给子 Agent 或 Workflow；
   持久化检查点显式剥离 `ephemeral`，`run.recover` 不会重放过期快照。
@@ -327,16 +332,18 @@ Host 在交付前逐条核对普通 `after_turn` 输入的 Session 策略和私�
   解析临时 Blob 文件；因此 Run 结束且临时 Blob 删除后，同 `requestId` + 同意图重试仍
   返回既有收据，同 `requestId` + 换图仍返回 `conflict`（`request_id_reused`），
   `input.get` 亦不依赖 Blob 存储。
-- **线投影、锚点退场、缓存与 Provider 隔离**：携带 `images` 的 `prompt.ephemeral`
-  条目（图片与其同条目 `text` 图注成对）在发往模型的 wire 副本中投影于**本 Run 起始
-  用户轮次**（不改 canonical 历史，严格先于后续工具调用与工具结果），而不带图片的独立
-  纯文本条目继续走 `ephemeralSuffix` 尾挂通道。若 Run 中途发生历史压缩导致开场用户
-  轮次移出窗口，初始瞬态图片及其配套图注将同步丢弃（不再回挂至合成检查点或后续
-  `steer`），独立纯文本条目仍通过 `ephemeralSuffix` 保留。Anthropic 首轮缓存断点停
-  在 `runStart - 1`（索引为 `0` 时显式传 `'none'`），避免无工具单轮写缓存溢价，第 2
-  轮工具迭代起恢复正常断点。携带 `prompt.ephemeral` 的请求在 Anthropic 原生历史模型
-  上跳过 `nativeHistory` 捕获，在 OpenAI Responses WebSocket 缓存模式下按次跳过
-  `previous_response_id` 续接与记录，不影响无瞬态参考的正常对话。
+- **线投影、锚点退场、缓存与 Provider 隔离**：全部 `prompt.ephemeral` 条目——包括
+  携带 `images` 的多模态观测（图片与其同条目 `text` 图注成对）以及独立纯文本条目——
+  统一在发往模型的 wire 副本中投影于**本 Run 起始用户轮次**（不改 canonical 历史，
+  以确定性 `<ephemeral-turn-context trust="untrusted">` 围栏与同组共享一次的信任
+  声明包裹，严格先于后续工具调用与工具结果；ACP CLI 桥接对独立纯文本保留
+  `ephemeralSuffix` 回退）。若 Run 中途发生历史压缩导致开场用户轮次移出窗口，全部
+  起始瞬态快照（含纯文本与图片及其图注）同步丢弃，不再回挂至合成检查点或后续
+  `steer`。Anthropic 首轮缓存断点停在 `runStart - 1`（索引为 `0` 时显式传 `'none'`），
+  避免无工具单轮写缓存溢价，第 2 轮工具迭代起恢复正常断点。携带 `prompt.ephemeral`
+  的请求在 Anthropic 原生历史模型上跳过 `nativeHistory` 捕获，在 OpenAI Responses
+  WebSocket 缓存模式下按次跳过 `previous_response_id` 续接与记录，不影响无瞬态参考
+  的正常对话。
 - **能力不支持与安全降级（`ephemeral_media_unsupported` /
   `ephemeral_context_unsupported`）**：
   - `input.submit` 在启动 Run 与写入历史**之前**按 Session 当前有效 `(provider, model)`

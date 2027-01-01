@@ -1200,6 +1200,13 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
           } catch (error) {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const learned = this.learnRejectedControl(error, request, model, trackedOptions);
+            if (shouldDisableToolChoice && !signal?.aborted && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)) {
+              shouldDisableToolChoice = false;
+              this.logStreamDiagnostic(
+                `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
+              );
+              continue;
+            }
             if (streamOptions?.singleAttempt) throw error;
             lastError = error;
             if (learned) {
@@ -1209,13 +1216,6 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
               shouldForceToolChoice = false;
               this.logStreamDiagnostic(
                 `[${this.name}] upstream rejected forced tool_choice; retrying without forced tool choice`,
-              );
-              continue;
-            }
-            if (shouldDisableToolChoice && !streamOptions?.singleAttempt && this.shouldFallbackForToolChoiceNoneError(error)) {
-              shouldDisableToolChoice = false;
-              this.logStreamDiagnostic(
-                `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
               );
               continue;
             }
@@ -1734,6 +1734,13 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
           } catch (error) {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const learned = this.learnRejectedControl(error, request, model, trackedOptions);
+            if (shouldDisableToolChoice && !signal?.aborted && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)) {
+              shouldDisableToolChoice = false;
+              this.logStreamDiagnostic(
+                `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
+              );
+              continue;
+            }
             if (streamOptions?.singleAttempt) throw error;
             lastError = error;
             if (learned) {
@@ -1743,13 +1750,6 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
               shouldForceToolChoice = false;
               this.logStreamDiagnostic(
                 `[${this.name}] upstream rejected forced tool_choice; retrying without forced tool choice`,
-              );
-              continue;
-            }
-            if (shouldDisableToolChoice && !streamOptions?.singleAttempt && this.shouldFallbackForToolChoiceNoneError(error)) {
-              shouldDisableToolChoice = false;
-              this.logStreamDiagnostic(
-                `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
               );
               continue;
             }

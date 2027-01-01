@@ -802,7 +802,7 @@ export abstract class KodaXBaseProvider {
    * is an optional hint on top of an already-valid request, drop it and retry once
    * on any non-overflow, non-auth/rate-limit 400/422 or server error.
    */
-  protected shouldFallbackForToolChoiceNoneError(error: unknown): boolean {
+  protected shouldFallbackForToolChoiceNoneError(error: unknown, singleAttempt = false): boolean {
     if (this.isContextOverflowError(error)) return false;
     const message = getErrorMessage(error);
     const status = extractHttpStatus(error);
@@ -819,6 +819,7 @@ export abstract class KodaXBaseProvider {
     if (status === 400 || status === 422) {
       return true;
     }
+    if (singleAttempt) return false;
     return this.isServerError(error);
   }
 

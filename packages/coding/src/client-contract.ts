@@ -1076,7 +1076,7 @@ export interface ClientSessionPolicy {
   /** Who the model is in this Session. Its verification contract is `verification` below. */
   readonly agentProfile?: Omit<KodaXAgentProfile, 'verification'>;
   /** Application rules and references every Run starts with. A Run adds its own after them. */
-  readonly prompt?: KodaXPromptSpec;
+  readonly prompt?: Omit<KodaXPromptSpec, 'ephemeral'>;
   /**
    * Whether a Run puts its questions and approval requests to a person.
    * `reject` answers them at once: a question goes unanswered and a tool call
@@ -1112,7 +1112,10 @@ export interface ClientSessionLeases {
  * entries added after those of the Session. It can only narrow what the
  * Session policy allows.
  */
-export type ClientRunOptions = Pick<ClientSessionPolicy, 'budget' | 'prompt'>;
+export type ClientRunOptions = Pick<ClientSessionPolicy, 'budget'> & {
+  /** Application rules, references, and per-Run ephemeral snapshots added after those of the Session. */
+  readonly prompt?: KodaXPromptSpec;
+};
 
 export interface ClientCreateSessionInput {
   /** Fixed at creation and kept by a fork. Only a trusted creator may send it. */

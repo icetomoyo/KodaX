@@ -49,7 +49,7 @@ const { session } = await host.call('session.create', {
 | 字段 | 固定什么 |
 |---|---|
 | `tools` | Run 能用的全部工具，按名字列出。不设时沿用 Host 自己的上限。 |
-| `budget` | `maxIter`（最多模型轮次）、`maxDurationMs`、`maxTokens`（含子 Agent 累计 Token 上限）和 `wrapUpOnLastIter`。 |
+| `budget` | `maxIter`（最多模型轮次）、`maxProviderAttempts`（rev 13，单次逻辑生成的物理请求上限）、`maxDurationMs`、`maxTokens`（含子 Agent 累计 Token 上限）和 `wrapUpOnLastIter`。 |
 | `allowPrivateNetwork` | 默认 `true`（兼容本机与内网访问）。设 `false` 时 `web_fetch` 从首跳即阻断私网/回环目标（单调收紧，子 Run 和子 Agent 不可放宽）。 |
 | `agentProfile` | 模型是谁：`id`、`name`、`version`、`surface`、`instructions`。 |
 | `prompt` | 每个 Run 开始时带的规则和参考资料。见下一节。 |
@@ -76,7 +76,7 @@ const { session } = await host.call('session.create', {
 
 - `maxDurationMs` 从 Run 开始工作时算起，等人回答的时间也算在内。到时的 Run 以 `interrupted` 结束，code 为 `time_limit`。
 - `maxTokens`（revision 7）限制本 Run 及其派生子 Agent 累计消耗的 `inputTokens + outputTokens`。Session 策略和 `input.submit.budget` 同时设置时取较小值。模型轮次结算后达到上限即不再派发后续工具或轮次，Run 以 `interrupted` 结束，`code` 为 `token_limit`。
-- `wrapUpOnLastIter`（revision 7，默认 `false`）：设为 `true` 时，若此前至少执行过一轮工具的 Run 到达 `maxIter` 最后一轮，Host 会保留工具定义以复用 Prompt Cache，同时下发 `toolChoice: 'none'` 并提示模型立即输出最终总结（覆盖 `direct` 与 `script` 模式，严格不超出 `maxIter`），Run 以 `completed`、`code: 'iteration_limit_wrapped_up'` 结束并带回完整 `finalText`。`maxIter: 1` 不会禁用首轮工具；Session 策略设为 `true` 后，子 Run 不可关回 `false`。
+- `wrapUpOnLastIter`（revision 7，默认 `false`）：配合 `maxIter: N`（`N >= 2`）使用时，Run 最多执行 `N - 1` 轮工具调用加 1 轮最终总结。此前至少执行过一轮工具的 Run 到达 `maxIter` 最后一轮时，Host 保留工具定义以复用 Prompt Cache，同时下发 `toolChoice: 'none'` 并提示模型立即输出最终总结（覆盖 `direct` 与 `script` 模式，严格不超出 `maxIter`）；Run 以 `completed`、`code: 'iteration_limit_wrapped_up'` 结算并带回完整 `finalText`（此时省略 `limitReached`）。`maxIter: 1` 不会禁用首轮工具；Session 策略设为 `true` 后，子 Run 不可关回 `false`。
 - 未启用收尾而用完全部轮次的 Run，结局里有 `limitReached: true`。
 - `allowPrivateNetwork`（revision 7，默认 `true`）：内置 `web_fetch` 始终拒绝云元数据地址、公网到私网的重定向，以及带凭据的 URL（`username:password@`，含初始请求与每一跳重定向）。省略或 `true` 保留默认的 `localhost` 与内网访问；设为 `false` 后，整个 Run 及其子 Agent 从首跳起即阻断直连回环、私网、链路本地与 CGNAT 地址（含连接时 DNS 校验），同时不误杀经本机 HTTP 代理（`NODE_USE_ENV_PROXY=1`）访问的公网域名。
 - `service` 创建 Session 时不设 `interactions`，就是 `reject`。人创建的是 `wait`。
@@ -106,6 +106,10 @@ prompt: {
 - 模型先读 Session 的条目，再读 Run 的。Run 的条目不能重用 Session 的 key。
 - Run 的条目只对这个 Run 有效。下一个 Run 会告诉模型它们已经不可用。
 - `kodaxGuidance: 'omit'` 去掉 Host 自己的工作指引。
+- **`prompt.ephemeral`**（仅限单个 Run；`kodax/2` revision 10 支持纯文本，revision 12 支持图片）：为单次 `input.submit` 附带不可信的起始环境快照（`{ key, text?, images? }[]`，最多 16 条、文本总计 ≤ 16,000 字符、图片 ≤ 8 张且须通过 `blob.begin({ ephemeral: true })` 上传）：
+  - 纯文本与带图条目统一采用 **Run 起始投射**，随本 Run 开场用户消息一起发送，并以确定性结构围栏和同组共享一次的信任声明包裹（保持在后续工具结果之前，不发生时序倒置；ACP CLI 桥接保留 `ephemeralSuffix` 回退）。
+  - 绝不持久化到 canonical history、`history.read`、压缩摘要、`session.fork` 或 `session.rewind`；`run.recover` 恢复检查点会显式剥离以避免重放过期快照；与子 Agent 和 Workflow 严格隔离。
+  - 禁止设置在 `SessionPolicy.prompt` 上：向 `session.create` 或 `session.policy.update` 传入 `policy.prompt.ephemeral` 在 TypeScript 类型与运行时均会被拒绝（`invalid_params`）。
 
 ## 出借凭证
 
