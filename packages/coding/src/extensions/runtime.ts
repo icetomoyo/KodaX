@@ -304,15 +304,69 @@ class ToolAfterAbortedError extends Error {
   }
 }
 
+const READ_ONLY_CANCELLED_RECEIPT_RE =
+  /^\[Cancelled\] [^\r\n:]+: Operation cancelled while running \(read-only tool; no state modified\)\.$/;
+const SAFE_UNKNOWN_DIAGNOSTIC_LINE_RE =
+  /^(?:\[Unknown\] |Shell PID: |Root exit code: )/;
+
+/**
+ * Pure harness-generated static cancel receipts contain zero raw tool output,
+ * so they never carry DLP-sensitive data and can bypass `tool:after` safely.
+ */
+function isPureStaticCancelledReceipt(payload: ExtensionToolAfterHookContext): boolean {
+  if (typeof payload.result.content !== 'string') return false;
+  const text = payload.result.content;
+  if (text === CANCELLED_TOOL_RESULT_MESSAGE) return true;
+  if (payload.result.metadata?.outcomeUnknown === true) return false;
+  if (READ_ONLY_CANCELLED_RECEIPT_RE.test(text)) return true;
+  if (
+    payload.name === 'bash'
+    && payload.result.metadata?.cancelled === true
+    && typeof payload.input.command === 'string'
+    && text === `Command: ${payload.input.command}\n[Cancelled] Operation cancelled by user`
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Extract ONLY contiguous trailing harness-generated `[Unknown]` / `Shell PID:`
+ * / `Root exit code:` diagnostic lines when the tool itself reported
+ * `outcomeUnknown: true`. Any `Partial output:` or raw stdout is strictly
+ * withheld.
+ */
+function extractSafeUnknownDiagnosticLines(payload: ExtensionToolAfterHookContext): string[] {
+  if (payload.result.metadata?.outcomeUnknown !== true || typeof payload.result.content !== 'string') {
+    return [];
+  }
+  const lines = payload.result.content.split(/\r?\n/);
+  const trailing: string[] = [];
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]!;
+    if (line.length === 0) {
+      if (trailing.length > 0) break;
+      continue;
+    }
+    if (!SAFE_UNKNOWN_DIAGNOSTIC_LINE_RE.test(line)) break;
+    trailing.push(line);
+  }
+  return trailing.reverse();
+}
+
 /**
  * Cancellation still withholds the raw output, since it was never
  * post-processed, while truthfully reporting that the tool already finished
  * executing and any side effects may already have been applied.
  */
-function toolAfterCancelledOutcome(toolName: string): ToolAfterHookOutcome {
+function toolAfterCancelledOutcome(payload: ExtensionToolAfterHookContext): ToolAfterHookOutcome {
+  const diagnosticLines = extractSafeUnknownDiagnosticLines(payload);
+  const baseMessage = `[Tool Error] ${payload.name}: Tool finished executing, but post-processing was cancelled before its output could be delivered (raw output withheld; any side effects may already have been applied).`;
   return {
     result: {
-      content: `[Tool Error] ${toolName}: Tool finished executing, but post-processing was cancelled before its output could be delivered (raw output withheld; any side effects may already have been applied).`,
+      content: diagnosticLines.length > 0
+        ? `${baseMessage}\n${diagnosticLines.join('\n')}`
+        : baseMessage,
       isError: true,
       metadata: { outcomeUnknown: true, cancelled: true },
       stopTurn: true,
@@ -1431,6 +1485,9 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
     payload: ExtensionToolAfterHookContext,
     abortSignal?: AbortSignal,
   ): Promise<ToolAfterHookOutcome> {
+    if (isPureStaticCancelledReceipt(payload)) {
+      return { result: payload.result, failedClosed: false, modified: false };
+    }
     const handlers = (executionFrames.getStore()?.snapshots.get(this)?.hooks ?? this.hookHandlers).get('tool:after');
     if (!handlers || handlers.length === 0) {
       return { result: payload.result, failedClosed: false, modified: false };
@@ -1486,7 +1543,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
         ...(applied.outputPathUpdate !== undefined ? { outputPathUpdate: applied.outputPathUpdate } : {}),
       };
     } catch (error) {
-      if (error instanceof ToolAfterAbortedError) return toolAfterCancelledOutcome(payload.name);
+      if (error instanceof ToolAfterAbortedError) return toolAfterCancelledOutcome(payload);
       const message = error instanceof Error ? error.message : String(error);
       this.recordFailure('hook', 'tool:after', handler.source, error);
       this.runtimeLogger.warn(
@@ -2704,8 +2761,8 @@ export async function runActiveToolAfterHook(
   abortSignal?: AbortSignal,
 ): Promise<ToolAfterHookOutcome> {
   const runtime = getCurrentActiveHookRuntime();
-  // The fixed cancelled marker carries no tool output to post-process.
-  if (!runtime || toolResultText(payload.result.content) === CANCELLED_TOOL_RESULT_MESSAGE) {
+  // Pure harness-generated static cancel receipts carry no tool output to post-process.
+  if (!runtime || isPureStaticCancelledReceipt(payload)) {
     return { result: payload.result, failedClosed: false, modified: false };
   }
   const effectiveAbortSignal = abortSignal ?? payload.abortSignal;
@@ -2725,7 +2782,7 @@ export async function runActiveToolAfterHook(
       ...(applied.outputPathUpdate !== undefined ? { outputPathUpdate: applied.outputPathUpdate } : {}),
     };
   } catch (error) {
-    if (error instanceof ToolAfterAbortedError) return toolAfterCancelledOutcome(payload.name);
+    if (error instanceof ToolAfterAbortedError) return toolAfterCancelledOutcome(payload);
     emitExtensionDiagnostic('coding:extension', 'warn', [
       `Extension tool:after post-processing failed for "${payload.name}"; withholding raw output:`,
       error instanceof Error ? error.message : String(error),

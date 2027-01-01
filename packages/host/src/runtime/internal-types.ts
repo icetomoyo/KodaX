@@ -323,6 +323,7 @@ export interface RuntimeRunRecord {
   actorDurabilityPreservesExecutorFact?: boolean;
   activeEffectCount?: number;
   activeTools?: Map<string, string>;
+  hasUnknownToolOutcome?: boolean;
   finishAfterEffectDrain?: () => void;
   shellCleanups?: Map<string, { reference: RuntimeShellCleanupReference; retry: () => Promise<void> }>;
   shellEffectDrain?: { count: number; promise: Promise<void>; resolve: () => void };

@@ -9,7 +9,7 @@ import { runManagedTaskViaRunner } from '../../coding/src/task-engine/runner-dri
 import { applyPostToolProcessing, runToolDispatch } from '../../coding/src/agent-runtime/tool-dispatch.js';
 import { buildRuntimeSessionState } from '../../coding/src/agent-runtime/runtime-session-state.js';
 import { checkPreToolAbort } from '../../coding/src/agent-runtime/tool-cancellation.js';
-import { SessionViewOwner, restoreSessionViewItems } from './session-view.js';
+import { SessionViewOwner, persistSessionViewItems, restoreSessionViewItems } from './session-view.js';
 
 function createViewOwner() {
   return new SessionViewOwner(async () => ({ session: { id: 'session', title: 'Tools' },
@@ -180,4 +180,66 @@ it('preserves managed cancellation through the same event and canonical history 
       .find(item => item.type === 'tool')?.tool?.status).toBe('cancelled');
     observation.close();
   } finally { await owner.close(); await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+});
+
+it('projects unknown/synthetic-interrupted tool results and started unfinished tools as error matching canonicalTools', async () => {
+  const owner = createViewOwner();
+  try {
+    const events = owner.events('session', 'run-status');
+
+    // 1. Live onToolResult with both cancelled + outcomeUnknown projects 'error' (not 'cancelled').
+    events.onToolUseStart?.({ id: 'call-unknown', name: 'bash', input: { command: 'sleep 10' } });
+    events.onToolExecutionStart?.({ id: 'call-unknown', name: 'bash' });
+    events.onToolResult?.({
+      id: 'call-unknown',
+      name: 'bash',
+      content: '[Tool Error] bash: outcome unknown',
+      toolResult: {
+        type: 'tool_result',
+        tool_use_id: 'call-unknown',
+        content: '[Tool Error] bash: outcome unknown',
+        is_error: true,
+        metadata: { cancelled: true, outcomeUnknown: true },
+      },
+    });
+
+    // 2. Started tool unsettled at settleRun becomes 'error'; pre-execution awaiting tool becomes 'cancelled'.
+    events.onToolUseStart?.({ id: 'call-started-orphan', name: 'bash', input: { command: 'sleep 20' } });
+    events.onToolExecutionStart?.({ id: 'call-started-orphan', name: 'bash' });
+    events.onToolUseStart?.({ id: 'call-prestart-orphan', name: 'write', input: { path: 'a.txt' } });
+
+    owner.settleRun('session', 'run-status');
+
+    const views: ClientSessionView[] = [];
+    const observation = await owner.observe('session', view => views.push(view));
+
+    const latestItems = views.at(-1)?.items ?? [];
+    expect(latestItems.find(item => item.tool?.callId === 'call-unknown')?.tool?.status).toBe('error');
+    expect(latestItems.find(item => item.tool?.callId === 'call-started-orphan')?.tool?.status).toBe('error');
+    expect(latestItems.find(item => item.tool?.callId === 'call-prestart-orphan')?.tool?.status).toBe('cancelled');
+
+    // 3. persistSessionViewItems uses the same executionBegan distinction for unfinished tools.
+    const persisted = persistSessionViewItems([
+      {
+        id: 'run:tool:started',
+        type: 'tool',
+        text: '',
+        timestamp: 1,
+        tool: { callId: 'started', name: 'bash', status: 'running', executionBegan: true },
+      },
+      {
+        id: 'run:tool:waiting',
+        type: 'tool',
+        text: '',
+        timestamp: 2,
+        tool: { callId: 'waiting', name: 'write', status: 'awaiting_approval', executionBegan: false },
+      },
+    ]);
+    expect(persisted[0]?.type === 'tool_group' ? persisted[0].tools[0]?.status : undefined).toBe('error');
+    expect(persisted[1]?.type === 'tool_group' ? persisted[1].tools[0]?.status : undefined).toBe('cancelled');
+
+    observation.close();
+  } finally {
+    await owner.close();
+  }
 });

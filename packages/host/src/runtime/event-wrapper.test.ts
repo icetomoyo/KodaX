@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createExecutionFactsStore } from '../execution-facts.js';
 import { wrapKodaXEvents, type RuntimeEventOptions } from './event-wrapper.js';
-import type { RuntimeRunRecord } from './internal-types.js';
+import type { RuntimePersistence, RuntimeRunRecord } from './internal-types.js';
+import { markRunTerminal } from './run-state.js';
 
 describe('wrapKodaXEvents executionFacts honesty (H05 / HC-02)', () => {
   const dirs: string[] = [];
@@ -200,5 +201,61 @@ describe('wrapKodaXEvents executionFacts honesty (H05 / HC-02)', () => {
       state: 'not_executed',
       result: 'cancelled',
     });
+  });
+
+  it('forces terminal.effectOutcome to unknown on non-completed runs after any outcomeUnknown tool', async () => {
+    const { events, record } = await createHarness();
+    events.onToolUseStart?.({ id: 'call_unknown', name: 'bash', input: { command: 'deploy.sh' } });
+    events.onToolExecutionStart?.({ id: 'call_unknown', name: 'bash' });
+    events.onToolResult?.({
+      id: 'call_unknown',
+      name: 'bash',
+      content: '[Tool Error] Side effect outcome is unknown.',
+      toolResult: {
+        type: 'tool_result',
+        tool_use_id: 'call_unknown',
+        content: '[Tool Error] Side effect outcome is unknown.',
+        is_error: true,
+        metadata: { outcomeUnknown: true },
+      },
+    });
+    expect(record.hasUnknownToolOutcome).toBe(true);
+
+    const bus = { emit: vi.fn(), subscribe: vi.fn(() => () => undefined) } as unknown as RuntimeEventOptions['bus'];
+    const persistence = {
+      saveRunStatus: vi.fn((status) => status),
+    } as unknown as RuntimePersistence;
+
+    markRunTerminal(bus, persistence, record, 'failed', {
+      code: 'run_failed',
+      effectOutcome: 'known',
+      message: 'Upstream 400 after unknown tool',
+    });
+
+    expect(record.terminal).toMatchObject({
+      kind: 'failed',
+      code: 'run_failed',
+      effectOutcome: 'unknown',
+    });
+  });
+
+  it('marks hasUnknownToolOutcome when an aborted tool ends without onToolResult and keeps completed runs unaffected', async () => {
+    const { events, abortController, record } = await createHarness();
+    events.onToolUseStart?.({ id: 'call_unsettled', name: 'bash', input: { command: 'sleep 10' } });
+    events.onToolExecutionStart?.({ id: 'call_unsettled', name: 'bash' });
+    abortController.abort(new Error('stop'));
+    events.onToolExecutionEnd?.({ id: 'call_unsettled', name: 'bash' });
+    expect(record.hasUnknownToolOutcome).toBe(true);
+
+    const bus = { emit: vi.fn(), subscribe: vi.fn(() => () => undefined) } as unknown as RuntimeEventOptions['bus'];
+    const persistence = {
+      saveRunStatus: vi.fn((status) => status),
+    } as unknown as RuntimePersistence;
+
+    markRunTerminal(bus, persistence, record, 'completed', {
+      code: 'completed',
+      effectOutcome: 'known',
+    });
+    expect(record.terminal?.effectOutcome).toBe('known');
   });
 });

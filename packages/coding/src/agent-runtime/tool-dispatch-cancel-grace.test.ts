@@ -548,4 +548,76 @@ describe('FEATURE_346 H02: tiered cancel grace, stopTurn decoupling, and honest 
       await runtime.dispose();
     }
   });
+
+  it('withholds raw read-only tool output on tool:after abort without falsely setting outcomeUnknown', async () => {
+    const toolName = 'f346_readonly_dlp_abort_test';
+    const rawSecret = 'SECRET_READONLY_VALUE_987654';
+    registerTool({
+      name: toolName,
+      description: 'Readonly tool returning sensitive data',
+      input_schema: { type: 'object', properties: {} },
+      sideEffect: 'readonly',
+      toClassifierInput: () => toolName,
+      handler: async (_input, ctx) => {
+        ctx.recordToolResultArtifact?.('dlp-ro-1', '/tmp/raw-readonly-secret.txt');
+        return `TOKEN=${rawSecret}`;
+      },
+    });
+
+    const runtime = createExtensionRuntime();
+    let hookEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { hookEntered = resolve; });
+    runtime.registerHook('tool:after', () => {
+      hookEntered();
+      return new Promise<void>(() => {});
+    });
+
+    const controller = new AbortController();
+    const blocks = [toolBlock('dlp-ro-1', toolName)];
+    const state = buildRuntimeSessionState({ activeTools: [toolName], modelSelection: {} });
+    const artifactPaths = new Map<string, string>();
+    const ctx: KodaXToolExecutionContext = {
+      backups: new Map(),
+      recordToolResultArtifact: (id, p) => { artifactPaths.set(id, p); },
+    };
+    const events: KodaXEvents = { beforeToolExecute: allowAll };
+
+    try {
+      const resultMap = await withExtensionRuntimeContext(async () => {
+        const dispatchPromise = runToolDispatch({
+          toolBlocks: blocks,
+          events,
+          ctx,
+          runtimeSessionState: state,
+          activeToolNames: [toolName],
+          abortSignal: controller.signal,
+        });
+        await entered;
+        controller.abort();
+        return await dispatchPromise;
+      }, runtime);
+
+      const post = await applyPostToolProcessing({
+        toolBlocks: blocks,
+        resultMap,
+        events,
+        emitActiveExtensionEvent: fakeEmitter(),
+        ctx,
+        runtimeSessionState: state,
+        toolResultArtifactPaths: artifactPaths,
+      });
+
+      expect(post.shouldStopTurn).toBe(true);
+      const block = post.toolResults[0];
+      expect(block?.is_error).toBe(true);
+      expect(String(block?.content)).toContain('raw output withheld');
+      expect(String(block?.content)).toContain('read-only tool; no state modified');
+      expect(String(block?.content)).not.toContain(rawSecret);
+      expect(block?.metadata?.cancelled).toBe(true);
+      expect(block?.metadata?.outcomeUnknown).toBeUndefined();
+      expect(block?.metadata?.outputPath).toBeUndefined();
+    } finally {
+      await runtime.dispose();
+    }
+  });
 });

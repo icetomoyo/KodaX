@@ -540,12 +540,23 @@ export class SessionViewOwner {
         if (!isPrimary(meta)) { childActivity('tool', `${result.name} completed`, meta); return; }
         if (executing.delete(result.id)) publishTools();
         const previous = state.items.find((item) => item.id === toolItemId(result.id));
-        // Status comes from the executor's structured toolResult. The text-prefix
-        // checks only interpret legacy history saved without that field.
-        const status = result.toolResult?.metadata?.cancelled === true ? 'cancelled'
-          : result.toolResult ? (result.toolResult.is_error === true ? 'error' : 'success')
-          : /^\[(?:Tool Error|Error)\]/.test(result.content) ? 'error'
-          : /^\[(?:Cancelled|Blocked)\]/.test(result.content) ? 'cancelled' : 'success';
+        // Status comes from the executor's structured toolResult. Unknown or
+        // synthetic-interrupted outcomes take precedence over cancelled (matching
+        // client-canonical-tools.ts). Text-prefix checks only interpret legacy
+        // history saved without structured toolResult.
+        const status =
+          result.toolResult?.metadata?.outcomeUnknown === true
+          || result.toolResult?.metadata?.syntheticInterrupted === true
+            ? 'error'
+            : result.toolResult?.metadata?.cancelled === true
+              ? 'cancelled'
+              : result.toolResult
+                ? (result.toolResult.is_error === true ? 'error' : 'success')
+                : /^\[(?:Tool Error|Error)\]/.test(result.content)
+                  ? 'error'
+                  : /^\[(?:Cancelled|Blocked)\]/.test(result.content)
+                    ? 'cancelled'
+                    : 'success';
         upsert({ id: toolItemId(result.id), type: 'tool', text: result.content, timestamp: Date.now(),
           ...(result.toolResult ? { attachments: toolResultAttachments(result.toolResult.content) } : {}),
           sourceTurnId: meta?.turnId ?? previous?.sourceTurnId, tool: { ...previous?.tool, resultRecorded: true, callId: result.id, name: result.name, status, endedAt: Date.now(),
@@ -609,7 +620,7 @@ export class SessionViewOwner {
     let settled = false;
     state.items.forEach((item, index) => {
       if (item.sourceRunId !== runId || (item.tool?.status !== 'running' && item.tool?.status !== 'awaiting_approval')) return;
-      state.items[index] = { ...item, tool: { ...item.tool, status: 'cancelled', endedAt,
+      state.items[index] = { ...item, tool: { ...item.tool, status: item.tool.executionBegan === true ? 'error' : 'cancelled', endedAt,
         progress: undefined, progressValue: undefined, progressTotal: undefined } };
       settled = true;
     });
@@ -1486,7 +1497,7 @@ export function persistSessionViewItems(items: readonly SessionViewItem[]): Koda
     const output = leaf && item.text.length > ITEM_INPUT_UNITS
       ? item.text.slice(0, ITEM_INPUT_UNITS) + '… [complete result in Script receipt]' : item.text;
     return [{ sourceRunId: item.sourceRunId, sourceTurnId: item.sourceTurnId, id: item.id, type: 'tool_group', timestamp: item.timestamp, afterInputId: item.afterInputId, tools: [{
-      assistantOutputId: item.tool.assistantOutputId, executionBegan: item.tool.executionBegan, resultRecorded: item.tool.resultRecorded, id: item.tool.callId, name: item.tool.name, status: item.tool.status === 'running' || item.tool.status === 'awaiting_approval' ? 'cancelled' : item.tool.status,
+      assistantOutputId: item.tool.assistantOutputId, executionBegan: item.tool.executionBegan, resultRecorded: item.tool.resultRecorded, id: item.tool.callId, name: item.tool.name, status: item.tool.status === 'running' || item.tool.status === 'awaiting_approval' ? (item.tool.executionBegan === true ? 'error' : 'cancelled') : item.tool.status,
       output, preview: leaf ? item.tool.inputText?.slice(0, ITEM_INPUT_UNITS) : item.tool.inputText, startTime: item.tool.startedAt, endTime: item.tool.endedAt,
     }] }];
   });

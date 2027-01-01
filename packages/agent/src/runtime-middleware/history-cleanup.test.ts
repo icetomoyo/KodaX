@@ -234,4 +234,166 @@ describe('wouldDowngradeRealToolResult', () => {
 
     expect(wouldDowngradeRealToolResult(incoming, existing)).toBe(false);
   });
+
+  it('catches cross-tier scope mismatches (Cases 2A-2E) without false positives on distinct explicit IDs', () => {
+    const existingWithTurn: KodaXMessage[] = [
+      { role: 'user', content: 'run', turnId: 'turn_1' },
+      { role: 'assistant', turnId: 'turn_1', content: [{ type: 'tool_use', id: 'call_1', name: 'write', input: { path: 'x' } }] },
+      { role: 'user', turnId: 'turn_1', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'REAL WRITE OK' }] },
+    ];
+    const existingWithOutput: KodaXMessage[] = [
+      { role: 'user', content: 'run', turnId: 'turn_1' },
+      { role: 'assistant', outputId: 'out_1', turnId: 'turn_1', content: [{ type: 'tool_use', id: 'call_1', name: 'write', input: { path: 'x' } }] },
+      { role: 'user', turnId: 'turn_1', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'REAL WRITE OK' }] },
+    ];
+    const existingNoIds: KodaXMessage[] = [
+      { role: 'user', content: 'run' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: 'write', input: { path: 'x' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'REAL WRITE OK' }] },
+    ];
+    const incomingNoIds = cleanupIncompleteToolCalls([
+      { role: 'user', content: 'run' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: 'write', input: { path: 'x' } }] },
+    ]);
+    const incomingWithTurn = cleanupIncompleteToolCalls([
+      { role: 'user', content: 'run', turnId: 'turn_1' },
+      { role: 'assistant', turnId: 'turn_1', content: [{ type: 'tool_use', id: 'call_1', name: 'write', input: { path: 'x' } }] },
+    ]);
+
+    // 2A: existing has turnId, incoming lacks turnId
+    expect(wouldDowngradeRealToolResult(incomingNoIds, existingWithTurn)).toBe(true);
+    // 2B: existing has outputId + turnId, incoming has turnId only
+    expect(wouldDowngradeRealToolResult(incomingWithTurn, existingWithOutput)).toBe(true);
+    // 2C: existing has no IDs, incoming has turnId
+    expect(wouldDowngradeRealToolResult(incomingWithTurn, existingNoIds)).toBe(true);
+    // 2D: both have turnId, no outputId
+    expect(wouldDowngradeRealToolResult(incomingWithTurn, existingWithTurn)).toBe(true);
+    // 2E: existing assistant has outputId, incoming assistant/user omit turnId & outputId while user msg carries turn_1
+    expect(
+      wouldDowngradeRealToolResult(
+        [
+          { role: 'user', content: 'run', turnId: 'turn_1' },
+          { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: 'write', input: {} }] },
+          { role: 'user', content: [syntheticBlock] },
+        ],
+        [
+          { role: 'user', content: 'run', turnId: 'turn_1' },
+          { role: 'assistant', outputId: 'out_1', content: [{ type: 'tool_use', id: 'call_1', name: 'write', input: {} }] },
+          { role: 'user', turnId: 'turn_1', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'REAL' }] },
+        ],
+      ),
+    ).toBe(true);
+
+    // Negative guard: distinct explicit turnIds at same ordinal do NOT false-positive
+    const incomingTurn2 = cleanupIncompleteToolCalls([
+      { role: 'user', content: 'run', turnId: 'turn_2' },
+      { role: 'assistant', turnId: 'turn_2', content: [{ type: 'tool_use', id: 'call_1', name: 'write', input: {} }] },
+    ]);
+    expect(wouldDowngradeRealToolResult(incomingTurn2, existingWithOutput)).toBe(false);
+
+    // Negative guard: distinct explicit outputIds in same turnId do NOT false-positive
+    const incomingOut2: KodaXMessage[] = [
+      { role: 'user', content: 'run', turnId: 'turn_1' },
+      { role: 'assistant', outputId: 'out_2', turnId: 'turn_1', content: [{ type: 'tool_use', id: 'call_1', name: 'write', input: {} }] },
+      { role: 'user', turnId: 'turn_1', content: [syntheticBlock] },
+    ];
+    expect(wouldDowngradeRealToolResult(incomingOut2, existingWithOutput)).toBe(false);
+
+    // Negative guard: second round inside same turnId reusing call_1 does NOT false-positive when round 1 real result is preserved
+    const incomingSecondRoundSameTurn: KodaXMessage[] = [
+      ...existingWithTurn,
+      { role: 'assistant', turnId: 'turn_1', content: [{ type: 'tool_use', id: 'call_1', name: 'write', input: { path: 'y' } }] },
+      { role: 'user', turnId: 'turn_1', content: [syntheticBlock] },
+    ];
+    expect(wouldDowngradeRealToolResult(incomingSecondRoundSameTurn, existingWithOutput)).toBe(false);
+  });
+});
+
+describe('duplicate tool_use.id disambiguation in the same assistant turn', () => {
+  it('disambiguates duplicate unanswered tool_use ids in both validateAndFixToolHistory and cleanupIncompleteToolCalls', () => {
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: 'do two things' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'dup_1', name: 'read', input: { path: 'a' } },
+          { type: 'tool_use', id: 'dup_1', name: 'write', input: { path: 'b', content: 'x' } },
+        ],
+      },
+    ];
+
+    for (const fixed of [validateAndFixToolHistory(messages), cleanupIncompleteToolCalls(messages)]) {
+      expect(fixed).toHaveLength(3);
+      const asstBlocks = fixed[1]!.content as Array<{ type: string; id?: string }>;
+      expect(asstBlocks.map((b) => b.id)).toEqual(['dup_1', 'dup_1__dup2']);
+      const resultBlocks = fixed[2]!.content as Array<{ type: string; tool_use_id?: string; metadata?: Record<string, unknown> }>;
+      expect(resultBlocks.map((b) => b.tool_use_id)).toEqual(['dup_1', 'dup_1__dup2']);
+      expect(resultBlocks.every((b) => b.metadata?.syntheticInterrupted === true && b.metadata?.outcomeUnknown === true)).toBe(true);
+    }
+  });
+
+  it('keeps the single real result on dup_1 and synthesizes unknown outcome for dup_1__dup2 without cloning', () => {
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: 'go' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'dup_x', name: 'read', input: { path: '1' } },
+          { type: 'tool_use', id: 'dup_x', name: 'write', input: { path: '2', content: 'y' } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'dup_x', content: 'only one result' }],
+      },
+    ];
+
+    for (const fixed of [validateAndFixToolHistory(messages), cleanupIncompleteToolCalls(messages)]) {
+      expect(fixed).not.toBe(messages);
+      const asstBlocks = fixed[1]!.content as Array<{ type: string; id?: string }>;
+      expect(asstBlocks.map((b) => b.id)).toEqual(['dup_x', 'dup_x__dup2']);
+      const resultBlocks = fixed[2]!.content as Array<{ type: string; tool_use_id?: string; content?: string; metadata?: Record<string, unknown> }>;
+      expect(resultBlocks).toHaveLength(2);
+      expect(resultBlocks[0]).toMatchObject({ tool_use_id: 'dup_x', content: 'only one result' });
+      expect(resultBlocks[1]).toMatchObject({
+        tool_use_id: 'dup_x__dup2',
+        content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+        is_error: true,
+        metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+      });
+    }
+  });
+
+  it('avoids collisions when __dup2 already exists and remaps paired duplicate tool_results', () => {
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: 'go' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'dup_1', name: 'read', input: { path: '1' } },
+          { type: 'tool_use', id: 'dup_1__dup2', name: 'read', input: { path: '2' } },
+          { type: 'tool_use', id: 'dup_1', name: 'read', input: { path: '3' } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'dup_1', content: 'r1' },
+          { type: 'tool_result', tool_use_id: 'dup_1__dup2', content: 'r2' },
+          { type: 'tool_result', tool_use_id: 'dup_1', content: 'r3' },
+        ],
+      },
+    ];
+
+    for (const fixed of [validateAndFixToolHistory(messages), cleanupIncompleteToolCalls(messages)]) {
+      const asstBlocks = fixed[1]!.content as Array<{ type: string; id?: string }>;
+      expect(asstBlocks.map((b) => b.id)).toEqual(['dup_1', 'dup_1__dup2', 'dup_1__dup3']);
+      const resultBlocks = fixed[2]!.content as Array<{ type: string; tool_use_id?: string; content?: string }>;
+      expect(resultBlocks.map((b) => [b.tool_use_id, b.content])).toEqual([
+        ['dup_1', 'r1'],
+        ['dup_1__dup2', 'r2'],
+        ['dup_1__dup3', 'r3'],
+      ]);
+    }
+  });
 });

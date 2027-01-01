@@ -1761,8 +1761,95 @@ describe('tool:after post-processing hook', () => {
       });
       expect(redactor).not.toHaveBeenCalled();
       expect(runtime.getDiagnostics().failures).toEqual([]);
+
+      // Pure static read-only cancel receipt also passes through without running tool:after.
+      const readOnlyCancel = '[Cancelled] read: Operation cancelled while running (read-only tool; no state modified).';
+      const readOnlyOutcome = await runActiveToolAfterHook({
+        ...basePayload,
+        result: { content: readOnlyCancel, isError: true, metadata: { cancelled: true }, stopTurn: true },
+      }, AbortSignal.abort());
+      expect(readOnlyOutcome).toEqual({
+        result: { content: readOnlyCancel, isError: true, metadata: { cancelled: true }, stopTurn: true },
+        failedClosed: false,
+        modified: false,
+      });
+      expect(redactor).not.toHaveBeenCalled();
+
+      // Pure static bash cancel receipt (zero Partial output / stdout) passes through cleanly.
+      const cleanBashCancel = 'Command: sleep 60\n[Cancelled] Operation cancelled by user';
+      const bashCleanOutcome = await runActiveToolAfterHook({
+        ...basePayload,
+        name: 'bash',
+        input: { command: 'sleep 60' },
+        result: { content: cleanBashCancel, isError: true, metadata: { cancelled: true }, stopTurn: true },
+      }, AbortSignal.abort());
+      expect(bashCleanOutcome).toEqual({
+        result: { content: cleanBashCancel, isError: true, metadata: { cancelled: true }, stopTurn: true },
+        failedClosed: false,
+        modified: false,
+      });
+      expect(redactor).not.toHaveBeenCalled();
     } finally {
       setActiveExtensionRuntime(null);
+      await runtime.dispose();
+    }
+  });
+
+  it('withholds raw bash Partial output on tool:after abort while preserving trailing [Unknown] / Shell PID diagnostics', async () => {
+    const runtime = createExtensionRuntime();
+    runtime.registerHook('tool:after', () => new Promise<void>(() => {}), source('dlp'));
+    try {
+      const bashUnknownOutput = [
+        'Command: deploy.sh',
+        '[Cancelled] Operation cancelled by user',
+        '',
+        'Partial output:',
+        'API_KEY=sk-secret-12345',
+        '[Unknown] Shell cleanup could not be verified: EPERM',
+        'Shell PID: 4242; working directory: /tmp. Descendants may still be running.',
+        'Root exit code: not observed; signal: none; cleanup attempts: 2.',
+      ].join('\n');
+
+      const outcome = await runtime.runToolAfterHook({
+        ...basePayload,
+        name: 'bash',
+        input: { command: 'deploy.sh' },
+        result: {
+          content: bashUnknownOutput,
+          isError: true,
+          metadata: { cancelled: true, outcomeUnknown: true },
+          stopTurn: true,
+        },
+      }, AbortSignal.abort());
+
+      expect(outcome.failedClosed).toBe(true);
+      expect(outcome.outputPathUpdate).toBeNull();
+      expect(outcome.result.metadata).toEqual({ outcomeUnknown: true, cancelled: true });
+      expect(outcome.result.stopTurn).toBe(true);
+      const text = String(outcome.result.content);
+      expect(text).not.toContain('sk-secret-12345');
+      expect(text).not.toContain('Partial output:');
+      expect(text).toContain('[Unknown] Shell cleanup could not be verified: EPERM');
+      expect(text).toContain('Shell PID: 4242');
+      expect(text).toContain('Root exit code: not observed');
+
+      // Bash with raw Partial output (no outcomeUnknown) must still fail closed and withhold stdout.
+      const bashPartialOnly = 'Command: cat .env\n[Cancelled] Operation cancelled by user\n\nPartial output:\nAPI_KEY=sk-secret-12345';
+      const partialOutcome = await runtime.runToolAfterHook({
+        ...basePayload,
+        name: 'bash',
+        input: { command: 'cat .env' },
+        result: {
+          content: bashPartialOnly,
+          isError: true,
+          metadata: { cancelled: true },
+          stopTurn: true,
+        },
+      }, AbortSignal.abort());
+      expect(partialOutcome.failedClosed).toBe(true);
+      expect(partialOutcome.outputPathUpdate).toBeNull();
+      expect(String(partialOutcome.result.content)).not.toContain('sk-secret-12345');
+    } finally {
       await runtime.dispose();
     }
   });

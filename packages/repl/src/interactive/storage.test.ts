@@ -6327,7 +6327,22 @@ describe('FileSessionStorage', () => {
     const recoveredArchived = await storage.load('20260801_000000');
     expect(recoveredArchived).toMatchObject({
       title: 'Archive Me',
-      messages: [{ role: 'user', content: 'to archive' }],
+      messages: [
+        { role: 'user', content: 'to archive' },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'call_archived', name: 'test', input: {} }],
+        },
+        {
+          role: 'user',
+          content: [{
+            type: 'tool_result',
+            tool_use_id: 'call_archived',
+            is_error: true,
+            metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+          }],
+        },
+      ],
       errorMetadata: { consecutiveErrors: 0 },
     });
     if (!recoveredArchived) throw new Error('Expected archived recovery data.');

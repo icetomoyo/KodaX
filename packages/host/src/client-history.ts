@@ -10,6 +10,7 @@ import { canonicalTools, canonicalToolKey, toolResultText, toolResultOutputPath 
 import { readSavedToolOutput, type SavedToolOutputBoundary } from './tool-output-reader.js';
 import { readItemImage } from './session-view-image.js';
 import { readTaskResultReports, type KodaXDiagnosticSink, type KodaXMessage } from '@kodax-ai/agent';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from '@kodax-ai/llm';
 import { assembleConversationHistoryEntry, readFollowingMessage } from './conversation-entry-reader.js';
 export { assembleConversationHistoryEntry, readFollowingMessage } from './conversation-entry-reader.js';
 import type {
@@ -145,12 +146,16 @@ export async function readConversationHistoryEntry(
       const next = await readFollowingMessage(readChunk, sessionId, parsed.revision, parsed.entryIndex, report);
       const results = Array.isArray(next?.content) ? next.content : [];
       const result = results.find((block) => block.type === 'tool_result' && block.tool_use_id === selected.tool?.callId);
-      if (result?.type !== 'tool_result') return null;
-      const outputPath = toolResultOutputPath(result);
-      if (options.part === 'original' && outputPath) {
-        return readSavedToolOutput(outputPath, itemId, options.offset, savedOutputBoundary);
+      if (result?.type !== 'tool_result') {
+        if (options.part === 'original' || call?.type !== 'tool_use') return null;
+        text = KODAX_INTERRUPTED_TOOL_RESULT_MARKER;
+      } else {
+        const outputPath = toolResultOutputPath(result);
+        if (options.part === 'original' && outputPath) {
+          return readSavedToolOutput(outputPath, itemId, options.offset, savedOutputBoundary);
+        }
+        text = toolResultText(result.content);
       }
-      text = toolResultText(result.content);
     }
   }
   const offset = options.offset ?? 0;

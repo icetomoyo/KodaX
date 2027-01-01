@@ -657,7 +657,9 @@ export function markRunTerminal(
     kind,
     code: timeLimit ? "time_limit" : stopCode,
     effectOutcome:
-      cleanupDeferred ? "unknown" : terminal?.effectOutcome ?? (kind === "interrupted" ? "unknown" : "known"),
+      cleanupDeferred || (run.hasUnknownToolOutcome === true && kind !== "completed")
+        ? "unknown"
+        : terminal?.effectOutcome ?? (kind === "interrupted" ? "unknown" : "known"),
     ...(message !== undefined ? { message } : {}),
     ...(terminal?.failureKind !== undefined
       ? { failureKind: terminal.failureKind }

@@ -1,6 +1,7 @@
 import { setKodaXDiagnosticSink } from '@kodax-ai/agent';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from '@kodax-ai/llm';
 import { expect, it, vi } from 'vitest';
-import { projectConversationHistoryPage, readConversationHistoryEntry } from './client-history.js';
+import { projectConversationHistoryPage, projectHistoryEntry, readConversationHistoryEntry } from './client-history.js';
 import type { RuntimeConversationHistorySlice } from './embedded-runtime.js';
 
 it.each(['page', 'original'] as const)('reports a corrupt %s once through the caller’s diagnostic owner', async kind => {
@@ -43,4 +44,47 @@ it('stops an unterminated original body stream and reports the failure once', as
   expect(owner.mock.calls).toEqual([[{
     source: 'client.history', level: 'error', message: 'History entry chunk stream for session entry 0 exceeded 512 chunks.',
   }]]);
+});
+
+it('returns KODAX_INTERRUPTED_TOOL_RESULT_MARKER when reading part text of an unrepaired orphan tool_use', async () => {
+  const revision = 'sha256:abcdef0123456789';
+  const orphanAssistant = {
+    role: 'assistant' as const,
+    outputId: 'out-orphan',
+    content: [
+      { type: 'text' as const, text: 'Running deploy...' },
+      { type: 'tool_use' as const, id: 'call-orphan', name: 'bash', input: { command: 'echo deploy' } },
+    ],
+  };
+  const projected = projectHistoryEntry('sess-orphan', revision, 1, [orphanAssistant]);
+  const toolItem = projected.find((item) => item.type === 'tool');
+  expect(toolItem).toBeDefined();
+  expect(toolItem?.text).toBe(KODAX_INTERRUPTED_TOOL_RESULT_MARKER);
+
+  const readChunk = async ({ entryIndex }: { readonly entryIndex: number }) => {
+    if (entryIndex === 1) {
+      return {
+        revision,
+        entryIndex: 1,
+        encoding: 'base64-json' as const,
+        data: Buffer.from(JSON.stringify({ message: orphanAssistant })).toString('base64'),
+        hasMore: false,
+      };
+    }
+    return null;
+  };
+
+  const textPart = await readConversationHistoryEntry('sess-orphan', toolItem!.id, readChunk, { part: 'text' });
+  expect(textPart).toEqual({
+    id: toolItem!.id,
+    text: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+    offset: 0,
+    totalLength: KODAX_INTERRUPTED_TOOL_RESULT_MARKER.length,
+  });
+
+  const inputPart = await readConversationHistoryEntry('sess-orphan', toolItem!.id, readChunk, { part: 'input' });
+  expect(inputPart?.text).toBe('{"command":"echo deploy"}');
+
+  const originalPart = await readConversationHistoryEntry('sess-orphan', toolItem!.id, readChunk, { part: 'original' });
+  expect(originalPart).toBeNull();
 });

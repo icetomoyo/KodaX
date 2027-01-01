@@ -252,7 +252,18 @@ async function executeWithToolAfter(params: ExecuteWithToolAfterParams): Promise
   if (raw.haltSerialScope === true && rawIsError) {
     exec.haltSerialScope = true;
   }
-  if (raw.metadata?.outcomeUnknown === true || afterOutcome.result.metadata?.outcomeUnknown === true) {
+  const readOnlyToolAfterAborted =
+    afterOutcome.failedClosed
+    && afterOutcome.result.metadata?.cancelled === true
+    && raw.metadata?.outcomeUnknown !== true
+    && !isToolMutation(
+      params.name,
+      runScopedToolMap(listRunScopedTools(params.ctx.extensionRuntime)),
+    );
+  if (
+    raw.metadata?.outcomeUnknown === true
+    || (!readOnlyToolAfterAborted && afterOutcome.result.metadata?.outcomeUnknown === true)
+  ) {
     exec.outcomeUnknown = true;
   }
   if (raw.metadata?.cancelled === true || afterOutcome.result.metadata?.cancelled === true) {
@@ -271,6 +282,9 @@ async function executeWithToolAfter(params: ExecuteWithToolAfterParams): Promise
     exec.outputPathOverride = afterOutcome.outputPathUpdate;
   } else if (contentRewritten) {
     exec.outputPathOverride = null;
+  }
+  if (readOnlyToolAfterAborted) {
+    return `[Cancelled] ${params.name}: Tool finished executing, but post-processing was cancelled before its output could be delivered (raw output withheld; read-only tool; no state modified).`;
   }
   return afterOutcome.result.content;
 }

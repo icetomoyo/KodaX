@@ -714,6 +714,8 @@ function buildCancelledPreStartResult(): RunnerToolResult {
   };
 }
 
+const RUNNER_TOOL_CANCEL_GRACE_MS = 3_000;
+
 function buildAbortedInFlightResult(callName: string): RunnerToolResult {
   return {
     content:
@@ -721,6 +723,53 @@ function buildAbortedInFlightResult(callName: string): RunnerToolResult {
     isError: true,
     metadata: { cancelled: true, outcomeUnknown: true },
   };
+}
+
+/**
+ * Race an in-flight Runner tool execution against a bounded cancel grace timer
+ * once `abortSignal` fires. Cooperative tools (such as `bash` draining for up
+ * to ~2s) still finish cleanly; uncooperative tools that ignore `abortSignal`
+ * settle honestly with `outcomeUnknown: true, cancelled: true` instead of
+ * hanging `Runner.run` forever.
+ */
+async function raceRunnerToolCallWithCancelGrace(
+  execution: Promise<RunnerToolResult>,
+  callName: string,
+  abortSignal: AbortSignal | undefined,
+  graceMs = RUNNER_TOOL_CANCEL_GRACE_MS,
+): Promise<RunnerToolResult> {
+  if (!abortSignal) {
+    return execution;
+  }
+  // Suppress unhandled rejection if the bounded cancel grace timer settles first.
+  execution.catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const gracePromise = new Promise<RunnerToolResult>((resolve) => {
+    const scheduleGrace = (): void => {
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        resolve(buildAbortedInFlightResult(callName));
+      }, graceMs);
+      timer.unref?.();
+    };
+    if (abortSignal.aborted) {
+      scheduleGrace();
+      return;
+    }
+    onAbort = scheduleGrace;
+    abortSignal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([execution, gracePromise]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    if (onAbort !== undefined) {
+      abortSignal.removeEventListener('abort', onAbort);
+    }
+  }
 }
 
 function buildAbortedAfterGuardrailResult(callName: string): RunnerToolResult {
@@ -1626,13 +1675,17 @@ async function genericRun<TData>(
         callExecutionStarted.add(index);
         opts.toolObserver?.onToolExecutionStart?.(call);
         try {
-          result = await executeRunnerToolCall(call, currentAgent, {
-            agent: currentAgent,
-            abortSignal: opts.abortSignal,
-            agentSpan,
-            transcript,
-            toolCallIndex: index,
-          });
+          result = await raceRunnerToolCallWithCancelGrace(
+            executeRunnerToolCall(call, currentAgent, {
+              agent: currentAgent,
+              abortSignal: opts.abortSignal,
+              agentSpan,
+              transcript,
+              toolCallIndex: index,
+            }),
+            call.name,
+            opts.abortSignal,
+          );
         } finally {
           opts.toolObserver?.onToolExecutionEnd?.(call);
         }

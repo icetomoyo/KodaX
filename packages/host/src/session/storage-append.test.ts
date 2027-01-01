@@ -2586,6 +2586,132 @@ it('HC-12e: saveHostOwnedSnapshot never downgrades an existing real tool_result 
   expect(loaded.errorMetadata?.lastError).toBe('interrupted');
 });
 
+it('HC-12f: nonlinear partial-sibling Script recovery emits canonical branch_summary visual witness', async () => {
+  const { storage, sessionsDir } = await setup('nonlinear-seed');
+  const root = path.dirname(sessionsDir);
+  const id = 'nonlinear-partial-sibling-visual-witness';
+  const messages: KodaXMessage[] = [
+    { role: 'user', content: 'run both tools' },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'tool_use', id: 'sib_ok', name: 'read', input: { path: 'a.ts' } },
+        { type: 'tool_use', id: 'script_orphan', name: 'script', input: { code: 'return 1' } },
+      ],
+    },
+    {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'sib_ok', content: 'file contents' }],
+    },
+  ];
+  await storage.save(id, {
+    gitRoot: root,
+    title: 'Nonlinear visual witness',
+    messages,
+    lineage: createSessionLineage(messages),
+  });
+  const savedBefore = (await storage.load(id))!;
+  const assistantEntryId = [...savedBefore.lineage!.entries].reverse().find(
+    (entry) => entry.type === 'message' && entry.message.role === 'assistant',
+  )!.id;
+  const observationId = 'obs_22222222-2222-4222-8222-222222222222';
+
+  await storage.save(id, {
+    gitRoot: root,
+    title: 'Nonlinear visual witness',
+    messages,
+    lineage: savedBefore.lineage,
+    errorMetadata: { lastError: 'crash mid-script', lastErrorTime: 2, consecutiveErrors: 1 },
+    extensionRecords: [
+      {
+        id: 'receipt-nl-1',
+        extensionId: 'kodax.script',
+        type: 'call.settled',
+        ts: 1,
+        data: { cellId: 'cell_nl', runId: 'run_nl', data: { id: 1, ok: true } },
+      },
+      visualObservationRecord({
+        observationId,
+        ownerId: id,
+        sourceKey: 'script:cell_nl',
+        observedAt: '2027-01-01T00:00:00.000Z',
+        originEntryId: assistantEntryId,
+        sha256: 'b'.repeat(64),
+        mediaType: 'image/png',
+        source: { imageOrdinal: 0, cellId: 'cell_nl', runId: 'run_nl', leafReceiptId: 1 },
+      }),
+    ],
+  });
+
+  const recovered = (await new FileSessionStorage({ sessionsDir }).load(id))!;
+  expect(recovered.errorMetadata?.consecutiveErrors).toBe(0);
+  const branchSummaries = recovered.lineage!.entries.filter((entry) => entry.type === 'branch_summary');
+  expect(branchSummaries).toHaveLength(1);
+  const activeEntry = recovered.lineage!.entries.find((entry) => entry.id === recovered.lineage!.activeEntryId);
+  expect(activeEntry?.type).toBe('branch_summary');
+  if (activeEntry?.type === 'branch_summary') {
+    expect(activeEntry.summary).toContain('visual_history');
+    expect(activeEntry.details).toEqual({ visualRecoveryObservationIds: [observationId] });
+  }
+  const visible = visibleVisualObservations(id, recovered.extensionRecords ?? [], recovered.lineage!);
+  expect(visible.map((o) => o.observationId)).toEqual([observationId]);
+});
+
+it('HC-12g: saveHostOwnedSnapshot blocks cross-tier downgrade when existing has outputId and incoming omits it', async () => {
+  const id = 'host-atomic-cross-tier-no-downgrade';
+  const { storage, sessionsDir } = await setup(id);
+  const root = path.dirname(sessionsDir);
+  await storage.save(id, {
+    gitRoot: root,
+    title: 'Cross tier',
+    messages: [
+      { role: 'user', content: 'run write', turnId: 'turn_1' },
+      {
+        role: 'assistant',
+        turnId: 'turn_1',
+        outputId: 'out_1',
+        content: [{ type: 'tool_use', id: 'call_1', name: 'write', input: { path: 'x' } }],
+      },
+      {
+        role: 'user',
+        turnId: 'turn_1',
+        content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'REAL WRITE OK', is_error: false }],
+      },
+    ],
+  });
+
+  await storage.saveHostOwnedSnapshot(id, {
+    gitRoot: root,
+    title: 'Cross tier',
+    messages: [
+      { role: 'user', content: 'run write', turnId: 'turn_1' },
+      {
+        role: 'assistant',
+        turnId: 'turn_1',
+        content: [{ type: 'tool_use', id: 'call_1', name: 'write', input: { path: 'x' } }],
+      },
+      {
+        role: 'user',
+        turnId: 'turn_1',
+        content: [{
+          type: 'tool_result',
+          tool_use_id: 'call_1',
+          content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+          is_error: true,
+          metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+        }],
+      },
+    ],
+    errorMetadata: { lastError: 'abort', lastErrorTime: 5, consecutiveErrors: 1 },
+  });
+
+  const loaded = (await new FileSessionStorage({ sessionsDir }).load(id))!;
+  expect(loaded.messages[2]).toMatchObject({
+    role: 'user',
+    content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'REAL WRITE OK', is_error: false }],
+  });
+});
+
 it.runIf(process.env.KODAX_HOST_STRESS === '1')('keeps append cost bounded through 200 script receipts', async () => {
   const { storage, mainPath } = await setup('timed');
   const times: number[] = [];

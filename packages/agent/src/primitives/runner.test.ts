@@ -1667,4 +1667,91 @@ describe('Runner', () => {
       expect(events[0]!.error?.message).toBe('llm boom');
     });
   });
+
+  describe('bounded cancel grace for uncooperative tools', () => {
+    it('settles Runner.run after the 3s cancel grace when a parallel sibling ignores abortSignal and suppresses late rejection', async () => {
+      vi.useFakeTimers();
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+      process.on('unhandledRejection', onUnhandled);
+      const controller = new AbortController();
+      let signalStuckStarted!: () => void;
+      const stuckStarted = new Promise<void>((resolve) => { signalStuckStarted = resolve; });
+      let rejectStuck!: (err: Error) => void;
+      const observed: Array<{ id: string; result: RunnerToolResult }> = [];
+      try {
+        const fastTool: RunnerTool = {
+          name: 'fast_ok',
+          description: 'finishes and aborts after sibling enters execution',
+          inputSchema: { type: 'object', properties: {} },
+          execute: async () => {
+            await stuckStarted;
+            controller.abort(new Error('user stop'));
+            return { content: 'A finished cleanly' };
+          },
+        };
+        const stuckTool: RunnerTool = {
+          name: 'ignore_abort',
+          description: 'ignores abortSignal',
+          inputSchema: { type: 'object', properties: {} },
+          execute: () => {
+            signalStuckStarted();
+            return new Promise<RunnerToolResult>((_resolve, reject) => {
+              rejectStuck = reject;
+            });
+          },
+        };
+        const agent = createAgent({
+          name: 'bounded-cancel-grace',
+          instructions: 'sys',
+          tools: [fastTool, stuckTool],
+        });
+
+        const runPromise = Runner.run(agent, 'go', {
+          abortSignal: controller.signal,
+          toolObserver: {
+            onToolResult(call, result) {
+              observed.push({ id: call.id, result });
+            },
+          },
+          llm: async () => ({
+            text: '',
+            toolCalls: [
+              { id: 'c1', name: 'fast_ok', input: {} },
+              { id: 'c2', name: 'ignore_abort', input: {} },
+            ],
+          }),
+        });
+        // Prevent Node from warning before we await the expected rejection.
+        runPromise.catch(() => undefined);
+
+        await vi.advanceTimersByTimeAsync(3_050);
+
+        let caught: unknown;
+        try {
+          await runPromise;
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        expect((caught as Error).name).toBe('AbortError');
+        expect(observed.find((entry) => entry.id === 'c1')?.result.content).toBe('A finished cleanly');
+        expect(observed.find((entry) => entry.id === 'c2')?.result).toMatchObject({
+          isError: true,
+          metadata: { cancelled: true, outcomeUnknown: true },
+        });
+        const recovery = readRunnerRecoveryTranscript(caught);
+        expect(recovery).toBeDefined();
+        expect(recovery?.at(-1)?.role).toBe('user');
+
+        // Late rejection from the detached stuck tool must NOT cause an unhandledRejection.
+        rejectStuck(new Error('late detached failure'));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+        vi.useRealTimers();
+      }
+    });
+  });
 });

@@ -572,4 +572,54 @@ describe("message-utils", () => {
 
     expect(sanitizeUserFacingAssistantText(text)).toBe("Here are the final findings.");
   });
+
+  it("projects outcomeUnknown, syntheticInterrupted, and orphan tool_use blocks as error while keeping clean cancelled as cancelled", () => {
+    const messages: KodaXMessage[] = [
+      {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "t-unknown", name: "bash", input: { command: "deploy" } },
+          { type: "tool_use", id: "t-clean-cancel", name: "read", input: { path: "a.txt" } },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "t-unknown",
+            content: "[Cancelled] interrupted with unknown outcome",
+            is_error: false,
+            metadata: { cancelled: true, outcomeUnknown: true },
+          },
+          {
+            type: "tool_result",
+            tool_use_id: "t-clean-cancel",
+            content: "[Cancelled] Operation cancelled by user",
+            is_error: true,
+            metadata: { cancelled: true },
+          },
+        ],
+      },
+      {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "t-orphan", name: "bash", input: { command: "sleep 30" } },
+        ],
+      },
+    ];
+
+    const toolGroups = extractHistorySeedsFromMessages(messages).filter((item) => item.type === "tool_group");
+    expect(toolGroups).toHaveLength(2);
+    if (toolGroups[0]?.type !== "tool_group" || toolGroups[1]?.type !== "tool_group") {
+      throw new Error("expected two tool groups");
+    }
+    expect(toolGroups[0].tools.map((t) => [t.id, t.status])).toEqual([
+      ["t-unknown", "error"],
+      ["t-clean-cancel", "cancelled"],
+    ]);
+    expect(toolGroups[1].tools.map((t) => [t.id, t.status])).toEqual([
+      ["t-orphan", "error"],
+    ]);
+  });
 });

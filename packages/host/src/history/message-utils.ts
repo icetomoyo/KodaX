@@ -192,6 +192,13 @@ function toolResultContentToString(content: unknown): string {
 function inferToolResultSeed(block: Record<string, unknown>): ToolResultSeed {
   const content = toolResultContentToString(block.content);
   const trimmed = content.trimStart();
+  const metadata = isRecord(block.metadata) ? block.metadata : undefined;
+  if (metadata?.outcomeUnknown === true || metadata?.syntheticInterrupted === true) {
+    return { status: "error", error: content };
+  }
+  if (metadata?.cancelled === true) {
+    return { status: "cancelled", error: content };
+  }
   const isError = block.is_error === true
     || trimmed.startsWith("[Tool Error]")
     || trimmed.startsWith("[Error]");
@@ -231,7 +238,7 @@ function buildToolCallSeed(
   }
 
   const result = toolResults.get(block.id) ?? {
-    status: "cancelled" as const,
+    status: "error" as const,
     error: INCOMPLETE_TOOL_ERROR,
   };
 

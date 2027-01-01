@@ -252,6 +252,7 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       const metadata = result.toolResult?.metadata;
       const outcomeUnknown = metadata?.outcomeUnknown === true || metadata?.syntheticInterrupted === true;
       if (outcomeUnknown) {
+        record.hasUnknownToolOutcome = true;
         input.executionFacts?.tool(
           record.sessionId,
           targetFromMeta(meta),
@@ -305,6 +306,9 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       const executionId = toolIdentity(tool.id, meta);
       if (!settledToolExecutions.has(executionId)) {
         const aborted = record.abortController?.signal.aborted === true || record.stop !== undefined;
+        if (aborted) {
+          record.hasUnknownToolOutcome = true;
+        }
         input.executionFacts?.tool(
           record.sessionId,
           targetFromMeta(meta),
