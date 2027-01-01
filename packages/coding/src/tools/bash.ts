@@ -263,6 +263,8 @@ export interface BashToolMetadata extends Readonly<Record<string, unknown>> {
   readonly outputPath?: string;
   readonly cancelled?: true;
   readonly outcomeUnknown?: true;
+  readonly cleanupUnverified?: true;
+  readonly cleanupUnverifiedPid?: number;
 }
 
 function bashResult(
@@ -275,9 +277,17 @@ function bashResult(
     readonly outputPath?: string;
     readonly cancelled?: true;
     readonly outcomeUnknown?: true;
+    readonly cleanupUnverified?: true;
+    readonly cleanupUnverifiedPid?: number;
     readonly stopTurn?: true;
   },
 ): StructuredToolResult {
+  const cleanupUnverifiedPid =
+    typeof meta.cleanupUnverifiedPid === 'number'
+    && Number.isInteger(meta.cleanupUnverifiedPid)
+    && meta.cleanupUnverifiedPid > 0
+      ? meta.cleanupUnverifiedPid
+      : undefined;
   const metadata: BashToolMetadata = {
     exitCode: meta.exitCode,
     interrupted: meta.interrupted,
@@ -285,6 +295,8 @@ function bashResult(
     ...(meta.outputPath !== undefined ? { outputPath: meta.outputPath } : {}),
     ...(meta.cancelled === true ? { cancelled: true } : {}),
     ...(meta.outcomeUnknown === true ? { outcomeUnknown: true } : {}),
+    ...(meta.cleanupUnverified === true ? { cleanupUnverified: true } : {}),
+    ...(cleanupUnverifiedPid !== undefined ? { cleanupUnverifiedPid } : {}),
   };
   return {
     content,
@@ -1712,6 +1724,12 @@ async function executePreparedShellCommand(
         const message = error instanceof Error ? error.message : String(error);
         const hasStderr = stderr.totalBytes > 0;
         if (foregroundCommandRegistered) {
+          const cleanupUnverifiedMeta = {
+            cleanupUnverified: true as const,
+            ...(typeof proc.pid === 'number' && Number.isInteger(proc.pid) && proc.pid > 0
+              ? { cleanupUnverifiedPid: proc.pid }
+              : {}),
+          };
           const warnings = [
             `[Unknown] Shell cleanup could not be verified: ${message}`,
             `Shell PID: ${proc.pid}; working directory: ${cwd}. Descendants may still be running. Inspect processes and partial output before repeating side effects.`,
@@ -1727,6 +1745,7 @@ async function executePreparedShellCommand(
               hasStderr,
               ...cancelledMeta,
               outcomeUnknown: true,
+              ...cleanupUnverifiedMeta,
               ...(recoveryPath !== undefined ? { outputPath: recoveryPath } : {}),
             }));
           } else {
@@ -1742,6 +1761,7 @@ async function executePreparedShellCommand(
               hasStderr,
               ...cancelledMeta,
               outcomeUnknown: true,
+              ...cleanupUnverifiedMeta,
             }));
           }
           return;
@@ -1994,6 +2014,10 @@ async function executePreparedShellCommand(
                 interrupted: false,
                 hasStderr,
                 outcomeUnknown: true,
+                cleanupUnverified: true,
+                ...(typeof proc.pid === 'number' && Number.isInteger(proc.pid) && proc.pid > 0
+                  ? { cleanupUnverifiedPid: proc.pid }
+                  : {}),
                 ...(outputPath !== undefined ? { outputPath } : {}),
               },
             ));

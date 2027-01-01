@@ -258,4 +258,98 @@ describe('wrapKodaXEvents executionFacts honesty (H05 / HC-02)', () => {
     });
     expect(record.terminal?.effectOutcome).toBe('known');
   });
+
+  it('clears transient unsettled aborted flag when clean cancelled onToolResult arrives after onToolExecutionEnd, while keeping genuinely unsettled or confirmed unknown tools latched', async () => {
+    const { events, abortController, record } = await createHarness();
+    events.onToolUseStart?.({ id: 'call_clean_1', name: 'read', input: { path: 'a.txt' } });
+    events.onToolUseStart?.({ id: 'call_clean_2', name: 'read', input: { path: 'b.txt' } });
+    events.onToolExecutionStart?.({ id: 'call_clean_1', name: 'read' });
+    events.onToolExecutionStart?.({ id: 'call_clean_2', name: 'read' });
+    abortController.abort(new Error('user cancel'));
+
+    // Runner finally fires onToolExecutionEnd BEFORE onToolResult for both calls.
+    events.onToolExecutionEnd?.({ id: 'call_clean_1', name: 'read' });
+    events.onToolExecutionEnd?.({ id: 'call_clean_2', name: 'read' });
+    expect(record.hasUnknownToolOutcome).toBe(true);
+
+    // Settling only the first call cleanly keeps hasUnknownToolOutcome true while the second is still unsettled.
+    events.onToolResult?.({
+      id: 'call_clean_1',
+      name: 'read',
+      content: '[Cancelled] read: Operation cancelled while running (read-only tool; no state modified).',
+      toolResult: {
+        type: 'tool_result',
+        tool_use_id: 'call_clean_1',
+        content: '[Cancelled] read: Operation cancelled while running (read-only tool; no state modified).',
+        is_error: true,
+        metadata: { cancelled: true },
+      },
+    });
+    expect(record.hasUnknownToolOutcome).toBe(true);
+
+    // Once the second call also settles cleanly, hasUnknownToolOutcome clears back to false.
+    events.onToolResult?.({
+      id: 'call_clean_2',
+      name: 'read',
+      content: '[Cancelled] read: Operation cancelled while running (read-only tool; no state modified).',
+      toolResult: {
+        type: 'tool_result',
+        tool_use_id: 'call_clean_2',
+        content: '[Cancelled] read: Operation cancelled while running (read-only tool; no state modified).',
+        is_error: true,
+        metadata: { cancelled: true },
+      },
+    });
+    expect(record.hasUnknownToolOutcome).toBe(false);
+
+    const bus = { emit: vi.fn(), subscribe: vi.fn(() => () => undefined) } as unknown as RuntimeEventOptions['bus'];
+    const persistence = {
+      saveRunStatus: vi.fn((status) => status),
+    } as unknown as RuntimePersistence;
+
+    markRunTerminal(bus, persistence, record, 'cancelled', {
+      code: 'cancelled',
+      effectOutcome: 'known',
+      message: 'clean cancel',
+    });
+    expect(record.terminal?.effectOutcome).toBe('known');
+  });
+
+  it('keeps hasUnknownToolOutcome latched when a confirmed outcomeUnknown tool is followed by a clean cancelled tool', async () => {
+    const { events, abortController, record } = await createHarness();
+    events.onToolUseStart?.({ id: 'call_unk', name: 'bash', input: { command: 'deploy.sh' } });
+    events.onToolUseStart?.({ id: 'call_clean', name: 'read', input: { path: 'a.txt' } });
+    events.onToolExecutionStart?.({ id: 'call_unk', name: 'bash' });
+    events.onToolExecutionStart?.({ id: 'call_clean', name: 'read' });
+    abortController.abort(new Error('user cancel'));
+
+    events.onToolExecutionEnd?.({ id: 'call_unk', name: 'bash' });
+    events.onToolExecutionEnd?.({ id: 'call_clean', name: 'read' });
+    events.onToolResult?.({
+      id: 'call_unk',
+      name: 'bash',
+      content: '[Unknown] Shell cleanup unverified',
+      toolResult: {
+        type: 'tool_result',
+        tool_use_id: 'call_unk',
+        content: '[Unknown] Shell cleanup unverified',
+        is_error: true,
+        metadata: { cancelled: true, outcomeUnknown: true },
+      },
+    });
+    events.onToolResult?.({
+      id: 'call_clean',
+      name: 'read',
+      content: '[Cancelled] read: Operation cancelled while running (read-only tool; no state modified).',
+      toolResult: {
+        type: 'tool_result',
+        tool_use_id: 'call_clean',
+        content: '[Cancelled] read: Operation cancelled while running (read-only tool; no state modified).',
+        is_error: true,
+        metadata: { cancelled: true },
+      },
+    });
+
+    expect(record.hasUnknownToolOutcome).toBe(true);
+  });
 });

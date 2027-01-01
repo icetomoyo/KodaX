@@ -34,6 +34,10 @@ describe('toolBash cleanup rejection handling', () => {
     expect(String(natural.content)).not.toContain('[Cancelled]');
     expect(natural.isError).toBe(true);
     expect(natural.metadata?.outcomeUnknown).toBe(true);
+    expect(natural.metadata?.cleanupUnverified).toBe(true);
+    expect(typeof natural.metadata?.cleanupUnverifiedPid).toBe('number');
+    expect(Number.isInteger(natural.metadata?.cleanupUnverifiedPid)).toBe(true);
+    expect((natural.metadata?.cleanupUnverifiedPid as number)).toBeGreaterThan(0);
     expect(natural.metadata?.cancelled).toBeUndefined();
     expect(natural.stopTurn).toBeUndefined();
 
@@ -53,6 +57,10 @@ describe('toolBash cleanup rejection handling', () => {
     expect(String(aborted.content)).toContain('[Unknown]');
     expect(aborted.isError).toBe(true);
     expect(aborted.metadata?.outcomeUnknown).toBe(true);
+    expect(aborted.metadata?.cleanupUnverified).toBe(true);
+    expect(typeof aborted.metadata?.cleanupUnverifiedPid).toBe('number');
+    expect(Number.isInteger(aborted.metadata?.cleanupUnverifiedPid)).toBe(true);
+    expect((aborted.metadata?.cleanupUnverifiedPid as number)).toBeGreaterThan(0);
     expect(aborted.metadata?.cancelled).toBe(true);
     expect(aborted.stopTurn).toBe(true);
   }, 10_000);

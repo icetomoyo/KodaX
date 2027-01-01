@@ -1753,5 +1753,58 @@ describe('Runner', () => {
         vi.useRealTimers();
       }
     });
+
+    it('keeps the cancel grace timer ref-d while waiting so standalone Node processes settle before exiting, and clears it on settle', async () => {
+      const realSetTimeout = globalThis.setTimeout;
+      const createdTimers: Array<ReturnType<typeof setTimeout>> = [];
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((...args: Parameters<typeof setTimeout>) => {
+        const handle = realSetTimeout(...args);
+        createdTimers.push(handle);
+        return handle;
+      }) as typeof setTimeout);
+
+      const controller = new AbortController();
+      let resolveCoop!: (result: RunnerToolResult) => void;
+      const coopTool: RunnerTool = {
+        name: 'coop_ref_check',
+        description: 'waits until test inspects grace timer then resolves',
+        inputSchema: { type: 'object', properties: {} },
+        execute: () => new Promise<RunnerToolResult>((resolve) => {
+          resolveCoop = resolve;
+        }),
+      };
+      const agent = createAgent({
+        name: 'cancel-grace-ref',
+        instructions: 'sys',
+        tools: [coopTool],
+      });
+
+      try {
+        const runPromise = Runner.run(agent, 'go', {
+          abortSignal: controller.signal,
+          llm: async () => ({
+            text: '',
+            toolCalls: [{ id: 'c_ref', name: 'coop_ref_check', input: {} }],
+          }),
+        });
+        runPromise.catch(() => undefined);
+
+        // Wait a microtask tick for execute() to start, then abort to arm the 3s grace timer.
+        await new Promise((resolve) => realSetTimeout(resolve, 10));
+        const countBeforeAbort = createdTimers.length;
+        controller.abort(new Error('user stop'));
+        await new Promise((resolve) => realSetTimeout(resolve, 10));
+
+        const graceTimer = createdTimers[countBeforeAbort];
+        expect(graceTimer).toBeDefined();
+        expect(typeof graceTimer?.hasRef === 'function' ? graceTimer.hasRef() : true).toBe(true);
+
+        // Settle the cooperative tool early and verify Runner.run finishes cleanly with AbortError.
+        resolveCoop({ content: 'cooperative settle', isError: false });
+        await expect(runPromise).rejects.toThrow();
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+    });
   });
 });

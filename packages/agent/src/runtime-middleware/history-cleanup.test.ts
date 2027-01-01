@@ -307,6 +307,105 @@ describe('wouldDowngradeRealToolResult', () => {
     ];
     expect(wouldDowngradeRealToolResult(incomingSecondRoundSameTurn, existingWithOutput)).toBe(false);
   });
+
+  it('catches carrier turnId mismatch, duplicate-ID partial downgrades, stray same-bucket synthetics, and unanchored compacted ordinal shifts without false positives', () => {
+    const synth = (id: string) => ({
+      type: 'tool_result' as const,
+      tool_use_id: id,
+      content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+      is_error: true,
+      metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+    });
+
+    // 2e: mismatched turnId on user tool_result carrier cannot mask matching assistant.turnId
+    const existing2e: KodaXMessage[] = [
+      { role: 'user', content: 'do it', turnId: 't1' },
+      { role: 'assistant', turnId: 't1', content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: {} }] },
+      { role: 'user', turnId: 't1', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'REAL OK' }] },
+    ];
+    const incoming2e: KodaXMessage[] = [
+      { role: 'user', content: 'do it', turnId: 't1' },
+      { role: 'assistant', turnId: 't1', content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: {} }] },
+      { role: 'user', turnId: 't2', content: [synth('call_1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incoming2e, existing2e)).toBe(true);
+
+    // 2d: duplicate tool_use_id partial downgrade (2 real -> 1 real + 1 synthetic) in same bucket
+    const existing2d: KodaXMessage[] = [
+      { role: 'user', content: 'dup' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'dup_1', name: 'a', input: {} }, { type: 'tool_use', id: 'dup_1', name: 'b', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'dup_1', content: 'R1' }, { type: 'tool_result', tool_use_id: 'dup_1', content: 'R2' }] },
+    ];
+    const incoming2d: KodaXMessage[] = [
+      { role: 'user', content: 'dup' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'dup_1', name: 'a', input: {} }, { type: 'tool_use', id: 'dup_1', name: 'b', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'dup_1', content: 'R1' }, synth('dup_1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incoming2d, existing2d)).toBe(true);
+
+    // 2d-post-validate: validated incoming disambiguated second dup_1 to dup_1__dup2
+    const incoming2dValidated = validateAndFixToolHistory([
+      { role: 'user', content: 'dup' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'dup_1', name: 'a', input: {} }, { type: 'tool_use', id: 'dup_1', name: 'b', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'dup_1', content: 'R1' }] },
+    ]);
+    expect(wouldDowngradeRealToolResult(incoming2dValidated, existing2d)).toBe(true);
+
+    // 2d-same-outputId-and-turnId
+    const existing2dOut: KodaXMessage[] = [
+      { role: 'user', content: 't1', turnId: 't1' },
+      { role: 'assistant', turnId: 't1', outputId: 'out_1', content: [{ type: 'tool_use', id: 'dup_1', name: 'a', input: {} }, { type: 'tool_use', id: 'dup_1', name: 'b', input: {} }] },
+      { role: 'user', turnId: 't1', content: [{ type: 'tool_result', tool_use_id: 'dup_1', content: 'R1' }, { type: 'tool_result', tool_use_id: 'dup_1', content: 'R2' }] },
+    ];
+    const incoming2dOut: KodaXMessage[] = [
+      { role: 'user', content: 't1', turnId: 't1' },
+      { role: 'assistant', turnId: 't1', outputId: 'out_1', content: [{ type: 'tool_use', id: 'dup_1', name: 'a', input: {} }, { type: 'tool_use', id: 'dup_1', name: 'b', input: {} }] },
+      { role: 'user', turnId: 't1', content: [{ type: 'tool_result', tool_use_id: 'dup_1', content: 'R1' }, synth('dup_1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incoming2dOut, existing2dOut)).toBe(true);
+
+    // 2g: stray synthetic appended alongside already-settled real result in the same output/turn bucket
+    const existing2g: KodaXMessage[] = [
+      { role: 'user', content: 't1', turnId: 't1' },
+      { role: 'assistant', turnId: 't1', outputId: 'out_1', content: [{ type: 'tool_use', id: 'call_1', name: 'a', input: {} }] },
+      { role: 'user', turnId: 't1', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'R1' }] },
+    ];
+    const incoming2g: KodaXMessage[] = [
+      { role: 'user', content: 't1', turnId: 't1' },
+      { role: 'assistant', turnId: 't1', outputId: 'out_1', content: [{ type: 'tool_use', id: 'call_1', name: 'a', input: {} }] },
+      { role: 'user', turnId: 't1', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'R1' }, synth('call_1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incoming2g, existing2g)).toBe(true);
+
+    // 2b: unanchored compacted ordinal shift (Turn 1 dropped + turnId stripped so call_1 shifts ordinal 2 -> 1)
+    const existing2b: KodaXMessage[] = [
+      { role: 'user', content: 'turn 1' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'call_0', name: 'read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_0', content: 'res_0' }] },
+      { role: 'assistant', turnId: 't2', content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: { command: 'deploy' } }] },
+      { role: 'user', turnId: 't2', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'REAL OK' }] },
+    ];
+    const incoming2b: KodaXMessage[] = [
+      { role: 'user', content: 'compacted summary' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: { command: 'deploy' } }] },
+      { role: 'user', content: [synth('call_1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incoming2b, existing2b)).toBe(true);
+
+    // Negative guard: unanchored append preserving Turn 1 real result does NOT false-positive
+    const existingNoIds: KodaXMessage[] = [
+      { role: 'user', content: 't1' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'R1' }] },
+    ];
+    const incomingUnanchoredAppend: KodaXMessage[] = [
+      ...existingNoIds,
+      { role: 'user', content: 't2' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: {} }] },
+      { role: 'user', content: [synth('call_1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incomingUnanchoredAppend, existingNoIds)).toBe(false);
+  });
 });
 
 describe('duplicate tool_use.id disambiguation in the same assistant turn', () => {
@@ -394,6 +493,74 @@ describe('duplicate tool_use.id disambiguation in the same assistant turn', () =
         ['dup_1__dup2', 'r2'],
         ['dup_1__dup3', 'r3'],
       ]);
+    }
+  });
+
+  it('avoids cross-turn __dup2 collisions in both validateAndFixToolHistory and cleanupIncompleteToolCalls', () => {
+    const turn1DupTurn2ExistingDup2: KodaXMessage[] = [
+      { role: 'user', content: 'turn 1' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'dup_1', name: 'read', input: {} },
+          { type: 'tool_use', id: 'dup_1', name: 'write', input: {} },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'dup_1', content: 'T1_R1' },
+          { type: 'tool_result', tool_use_id: 'dup_1', content: 'T1_R2' },
+        ],
+      },
+      { role: 'user', content: 'turn 2' },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'dup_1__dup2', name: 'bash', input: { cmd: 'ls' } }],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'dup_1__dup2', content: 'T2_R1' }],
+      },
+    ];
+
+    const validated = validateAndFixToolHistory(turn1DupTurn2ExistingDup2);
+    const t1Asst = validated[1]!.content as Array<{ type: string; id?: string }>;
+    const t1Res = validated[2]!.content as Array<{ type: string; tool_use_id?: string }>;
+    const t2Asst = validated[4]!.content as Array<{ type: string; id?: string }>;
+    expect(t1Asst.map((b) => b.id)).toEqual(['dup_1', 'dup_1__dup3']);
+    expect(t1Res.map((b) => b.tool_use_id)).toEqual(['dup_1', 'dup_1__dup3']);
+    expect(t2Asst.map((b) => b.id)).toEqual(['dup_1__dup2']);
+
+    // Reverse direction: Turn 1 already has dup_1__dup2, Turn 2 (tail) has duplicate [dup_1, dup_1]
+    const turn1ExistingDup2Turn2Dup: KodaXMessage[] = [
+      { role: 'user', content: 'turn 1' },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'dup_1__dup2', name: 'bash', input: { cmd: 'ls' } }],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'dup_1__dup2', content: 'T1_R1' }],
+      },
+      { role: 'user', content: 'turn 2' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'dup_1', name: 'read', input: {} },
+          { type: 'tool_use', id: 'dup_1', name: 'write', input: {} },
+        ],
+      },
+    ];
+
+    for (const repaired of [
+      validateAndFixToolHistory(turn1ExistingDup2Turn2Dup),
+      cleanupIncompleteToolCalls(turn1ExistingDup2Turn2Dup),
+    ]) {
+      const tailAsst = repaired[4]!.content as Array<{ type: string; id?: string }>;
+      const tailRes = repaired[5]!.content as Array<{ type: string; tool_use_id?: string }>;
+      expect(tailAsst.map((b) => b.id)).toEqual(['dup_1', 'dup_1__dup3']);
+      expect(tailRes.map((b) => b.tool_use_id)).toEqual(['dup_1', 'dup_1__dup3']);
     }
   });
 });

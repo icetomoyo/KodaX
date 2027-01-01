@@ -185,7 +185,7 @@ function collectScopedToolResultIndex(
     if (message.role !== 'user' || typeof message.content === 'string' || !Array.isArray(message.content)) {
       continue;
     }
-    const turnId = message.turnId ?? currentAssistantTurnId ?? currentTurnId;
+    const turnId = currentAssistantTurnId ?? message.turnId ?? currentTurnId;
     const outputId = currentOutputId;
     const ordinal = toolAssistantOrdinal;
 
@@ -249,6 +249,27 @@ function areToolResultScopesCompatible(
   return true;
 }
 
+const DUP_TOOL_ID_SUFFIX_RE = /__dup\d+$/;
+
+function stripDupSuffix(id: string): string {
+  return id.replace(DUP_TOOL_ID_SUFFIX_RE, '');
+}
+
+function collectAllToolIds(messages: readonly KodaXMessage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const msg of messages) {
+    if (!msg || typeof msg.content === 'string' || !Array.isArray(msg.content)) continue;
+    for (const block of msg.content) {
+      if (isToolUseContentBlock(block) && hasValidToolId(block.id)) {
+        ids.add(block.id);
+      } else if (isToolResultContentBlock(block) && hasValidToolId(block.tool_use_id)) {
+        ids.add(block.tool_use_id);
+      }
+    }
+  }
+  return ids;
+}
+
 /**
  * Guard against an error snapshot's synthesized interrupted placeholder
  * downgrading an already-persisted real `tool_result` across scope tiers
@@ -264,13 +285,19 @@ export function wouldDowngradeRealToolResult(
   const existingIndex = collectScopedToolResultIndex(existing);
 
   for (const inc of incomingIndex.buckets) {
-    if (inc.syntheticCount === 0 || inc.realCount > 0) continue;
+    if (inc.syntheticCount === 0) continue;
 
     if (inc.outputId !== undefined) {
       const outputKey = `${inc.outputId}\u0000${inc.toolUseId}`;
       const prevOutput = existingIndex.byOutput.get(outputKey);
       const incOutput = incomingIndex.byOutput.get(outputKey);
-      if (prevOutput && prevOutput.realCount > (incOutput?.realCount ?? 0)) {
+      if (
+        prevOutput
+        && (
+          prevOutput.realCount > (incOutput?.realCount ?? 0)
+          || (inc.realCount > 0 && prevOutput.realCount > 0 && prevOutput.syntheticCount === 0)
+        )
+      ) {
         return true;
       }
     }
@@ -293,6 +320,7 @@ export function wouldDowngradeRealToolResult(
     }
 
     let prevOrdReal = 0;
+    let prevOrdHadCleanReal = false;
     for (const prev of existingIndex.buckets) {
       if (
         prev.toolUseId === inc.toolUseId
@@ -300,11 +328,67 @@ export function wouldDowngradeRealToolResult(
         && areToolResultScopesCompatible(inc, prev)
       ) {
         prevOrdReal += prev.realCount;
+        if (prev.realCount > 0 && prev.syntheticCount === 0) {
+          prevOrdHadCleanReal = true;
+        }
       }
     }
     const incOrdReal = incomingIndex.byOrdinal.get(`${inc.ordinal}\u0000${inc.toolUseId}`)?.realCount ?? 0;
-    if (prevOrdReal > incOrdReal) {
+    if (prevOrdReal > incOrdReal || (inc.realCount > 0 && prevOrdHadCleanReal)) {
       return true;
+    }
+
+    const baseId = stripDupSuffix(inc.toolUseId);
+    if (baseId !== inc.toolUseId) {
+      const sameTier = (bucket: ScopedToolResultBucket): boolean => (
+        inc.outputId !== undefined
+          ? bucket.outputId === inc.outputId
+          : inc.turnId !== undefined
+            ? bucket.turnId === inc.turnId
+            : bucket.ordinal === inc.ordinal
+      );
+      let prevBaseReal = 0;
+      for (const prev of existingIndex.buckets) {
+        if (
+          stripDupSuffix(prev.toolUseId) === baseId
+          && sameTier(prev)
+          && areToolResultScopesCompatible(inc, prev)
+        ) {
+          prevBaseReal += prev.realCount;
+        }
+      }
+      let incBaseReal = 0;
+      for (const candidate of incomingIndex.buckets) {
+        if (stripDupSuffix(candidate.toolUseId) === baseId && sameTier(candidate)) {
+          incBaseReal += candidate.realCount;
+        }
+      }
+      if (prevBaseReal > incBaseReal) {
+        return true;
+      }
+    }
+
+    // Unanchored synthetic placeholder (neither outputId nor turnId):
+    // catch compacted snapshots whose assistant ordinal shifted (e.g. 2 -> 1).
+    if (inc.outputId === undefined && inc.turnId === undefined) {
+      const matchId = (id: string): boolean => (
+        baseId !== inc.toolUseId ? stripDupSuffix(id) === baseId : id === inc.toolUseId
+      );
+      let prevTotalReal = 0;
+      for (const prev of existingIndex.buckets) {
+        if (matchId(prev.toolUseId)) {
+          prevTotalReal += prev.realCount;
+        }
+      }
+      let incTotalReal = 0;
+      for (const candidate of incomingIndex.buckets) {
+        if (matchId(candidate.toolUseId)) {
+          incTotalReal += candidate.realCount;
+        }
+      }
+      if (prevTotalReal > incTotalReal) {
+        return true;
+      }
     }
   }
   return false;
@@ -419,6 +503,7 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
     }
   }
 
+  const globalReservedIds = collectAllToolIds(messages);
   const fixedMessages: KodaXMessage[] = [];
   let mutated = reordered;
   // Call ids of the assistant that owns the current pairing scope.
@@ -459,13 +544,6 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
         }
       }
 
-      const reservedIds = new Set<string>(resultCounts.keys());
-      for (const block of content) {
-        if (isToolUseContentBlock(block) && hasValidToolId(block.id)) {
-          reservedIds.add(block.id);
-        }
-      }
-
       const validCalls: Array<{ readonly id: string; readonly originalId: string }> = [];
       for (const block of content) {
         if (!isTypedContentBlock(block)) {
@@ -484,8 +562,8 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
             validCalls.push({ id: block.id, originalId: block.id });
             fixedContent.push(block);
           } else {
-            const uniqueId = disambiguateDuplicateToolUseId(block.id, reservedIds);
-            reservedIds.add(uniqueId);
+            const uniqueId = disambiguateDuplicateToolUseId(block.id, globalReservedIds);
+            globalReservedIds.add(uniqueId);
             scopeCallIds.add(uniqueId);
             validCalls.push({ id: uniqueId, originalId: block.id });
             const queue = scopeRemappedDuplicates.get(block.id) ?? [];
@@ -674,12 +752,7 @@ export function cleanupIncompleteToolCalls(messages: KodaXMessage[]): KodaXMessa
     }
   }
 
-  const reservedIds = new Set<string>(resultCounts.keys());
-  for (const block of content) {
-    if (isToolUseContentBlock(block) && hasValidToolId(block.id)) {
-      reservedIds.add(block.id);
-    }
-  }
+  const globalReservedIds = collectAllToolIds(messages);
 
   const validCalls: Array<{ readonly id: string; readonly originalId: string }> = [];
   const validToolUseIdSet = new Set<string>();
@@ -701,8 +774,8 @@ export function cleanupIncompleteToolCalls(messages: KodaXMessage[]): KodaXMessa
       validCalls.push({ id: block.id, originalId: block.id });
       cleanedAssistantContent.push(block);
     } else {
-      const uniqueId = disambiguateDuplicateToolUseId(block.id, reservedIds);
-      reservedIds.add(uniqueId);
+      const uniqueId = disambiguateDuplicateToolUseId(block.id, globalReservedIds);
+      globalReservedIds.add(uniqueId);
       validToolUseIdSet.add(uniqueId);
       validCalls.push({ id: uniqueId, originalId: block.id });
       const queue = remappedDuplicates.get(block.id) ?? [];

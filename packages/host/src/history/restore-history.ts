@@ -2,7 +2,7 @@ import type {
   KodaXMessage,
   KodaXSessionUiHistoryItem,
 } from "@kodax-ai/agent";
-import type { CreatableHistoryItem } from "./types.js";
+import { ToolCallStatus, type CreatableHistoryItem } from "./types.js";
 import { readTaskResultReports } from '@kodax-ai/agent';
 import {
   extractHistorySeedsFromMessages,
@@ -348,6 +348,31 @@ function alignCanonicalWindow(
   return { anchors, outOfWindowPersistedIndices };
 }
 
+function mergeCanonicalToolCall(
+  canonical: CreatableToolGroup["tools"][number],
+  persisted: CreatableToolGroup["tools"][number] | undefined,
+): CreatableToolGroup["tools"][number] {
+  if (!persisted) return canonical;
+  const settledCanonical =
+    canonical.status === ToolCallStatus.Success
+    || canonical.status === ToolCallStatus.Error
+    || canonical.status === ToolCallStatus.Cancelled;
+  const merged: CreatableToolGroup["tools"][number] = {
+    ...persisted,
+    ...canonical,
+    startTime: persisted.startTime ?? canonical.startTime,
+    ...(persisted.endTime !== undefined ? { endTime: persisted.endTime } : {}),
+  };
+  if (settledCanonical) {
+    if (canonical.status === ToolCallStatus.Success) {
+      delete merged.error;
+    } else {
+      delete merged.output;
+    }
+  }
+  return merged;
+}
+
 function buildCanonicalItems(
   persistedItems: readonly CreatableHistoryItem[],
   derivedItems: readonly CreatableHistoryItem[],
@@ -361,7 +386,10 @@ function buildCanonicalItems(
       const persisted = persistedIndex === undefined ? undefined : persistedItems[persistedIndex];
       return persisted ? overlayCanonicalTextItem(item, persisted) : item;
     }
-    const tools = item.tools.map((tool) => persistedTools.get(toolIdentity(tool))?.tool ?? tool);
+    const tools = item.tools.map((tool) => mergeCanonicalToolCall(
+      tool,
+      persistedTools.get(toolIdentity(tool))?.tool,
+    ));
     const timestamp = tools
       .map((tool) => persistedTools.get(toolIdentity(tool))?.timestamp)
       .find((candidate) => candidate !== undefined) ?? item.timestamp;

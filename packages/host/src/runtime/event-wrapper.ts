@@ -112,6 +112,11 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       : input.executionTarget ?? { kind: 'run', runId: record.runId };
   const toolIdentities = new Map<string, string>();
   const settledToolExecutions = new Set<string>();
+  const unsettledAbortedExecutions = new Set<string>();
+  let confirmedUnknownToolOutcome = false;
+  const syncUnknownFlag = (): void => {
+    record.hasUnknownToolOutcome = confirmedUnknownToolOutcome || unsettledAbortedExecutions.size > 0;
+  };
   const toolIdentity = (toolId: string, meta?: Partial<KodaXActivityEventMeta>, begin = false): string => {
     const key = JSON.stringify([targetFromMeta(meta), toolId]);
     if (meta && 'executionId' in meta && typeof meta.executionId === 'string') { toolIdentities.set(key, meta.executionId); return meta.executionId; }
@@ -249,10 +254,12 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
     onToolResult(result, meta) {
       const executionId = toolIdentity(result.id, meta);
       settledToolExecutions.add(executionId);
+      unsettledAbortedExecutions.delete(executionId);
       const metadata = result.toolResult?.metadata;
       const outcomeUnknown = metadata?.outcomeUnknown === true || metadata?.syntheticInterrupted === true;
       if (outcomeUnknown) {
-        record.hasUnknownToolOutcome = true;
+        confirmedUnknownToolOutcome = true;
+        syncUnknownFlag();
         input.executionFacts?.tool(
           record.sessionId,
           targetFromMeta(meta),
@@ -262,6 +269,7 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
           { state: 'unknown' },
         );
       } else {
+        syncUnknownFlag();
         const cellStatus = metadata?.scriptCellStatus;
         const toolOutcome = metadata?.cancelled === true
           ? 'cancelled'
@@ -307,7 +315,8 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       if (!settledToolExecutions.has(executionId)) {
         const aborted = record.abortController?.signal.aborted === true || record.stop !== undefined;
         if (aborted) {
-          record.hasUnknownToolOutcome = true;
+          unsettledAbortedExecutions.add(executionId);
+          syncUnknownFlag();
         }
         input.executionFacts?.tool(
           record.sessionId,

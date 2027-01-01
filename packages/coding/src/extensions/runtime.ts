@@ -304,26 +304,19 @@ class ToolAfterAbortedError extends Error {
   }
 }
 
-const READ_ONLY_CANCELLED_RECEIPT_RE =
-  /^\[Cancelled\] [^\r\n:]+: Operation cancelled while running \(read-only tool; no state modified\)\.$/;
-const SAFE_UNKNOWN_DIAGNOSTIC_LINE_RE =
-  /^(?:\[Unknown\] |Shell PID: |Root exit code: )/;
-
 /**
- * Pure harness-generated static cancel receipts contain zero raw tool output,
- * so they never carry DLP-sensitive data and can bypass `tool:after` safely.
+ * Pure harness-generated static cancel receipts contain zero raw tool output
+ * and zero dynamic user/command bytes, so they never carry DLP-sensitive data
+ * and can bypass `tool:after` safely.
  */
 function isPureStaticCancelledReceipt(payload: ExtensionToolAfterHookContext): boolean {
   if (typeof payload.result.content !== 'string') return false;
   const text = payload.result.content;
   if (text === CANCELLED_TOOL_RESULT_MESSAGE) return true;
-  if (payload.result.metadata?.outcomeUnknown === true) return false;
-  if (READ_ONLY_CANCELLED_RECEIPT_RE.test(text)) return true;
   if (
-    payload.name === 'bash'
-    && payload.result.metadata?.cancelled === true
-    && typeof payload.input.command === 'string'
-    && text === `Command: ${payload.input.command}\n[Cancelled] Operation cancelled by user`
+    payload.result.metadata?.cancelled === true
+    && payload.result.metadata?.outcomeUnknown !== true
+    && text === `[Cancelled] ${payload.name}: Operation cancelled while running (read-only tool; no state modified).`
   ) {
     return true;
   }
@@ -331,42 +324,28 @@ function isPureStaticCancelledReceipt(payload: ExtensionToolAfterHookContext): b
 }
 
 /**
- * Extract ONLY contiguous trailing harness-generated `[Unknown]` / `Shell PID:`
- * / `Root exit code:` diagnostic lines when the tool itself reported
- * `outcomeUnknown: true`. Any `Partial output:` or raw stdout is strictly
- * withheld.
- */
-function extractSafeUnknownDiagnosticLines(payload: ExtensionToolAfterHookContext): string[] {
-  if (payload.result.metadata?.outcomeUnknown !== true || typeof payload.result.content !== 'string') {
-    return [];
-  }
-  const lines = payload.result.content.split(/\r?\n/);
-  const trailing: string[] = [];
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i]!;
-    if (line.length === 0) {
-      if (trailing.length > 0) break;
-      continue;
-    }
-    if (!SAFE_UNKNOWN_DIAGNOSTIC_LINE_RE.test(line)) break;
-    trailing.push(line);
-  }
-  return trailing.reverse();
-}
-
-/**
  * Cancellation still withholds the raw output, since it was never
  * post-processed, while truthfully reporting that the tool already finished
  * executing and any side effects may already have been applied.
+ * Never copies any bytes from `payload.result.content` or `payload.input`;
+ * only appends a static harness warning from trusted typed metadata.
  */
 function toolAfterCancelledOutcome(payload: ExtensionToolAfterHookContext): ToolAfterHookOutcome {
-  const diagnosticLines = extractSafeUnknownDiagnosticLines(payload);
+  const metadata = payload.result.metadata;
   const baseMessage = `[Tool Error] ${payload.name}: Tool finished executing, but post-processing was cancelled before its output could be delivered (raw output withheld; any side effects may already have been applied).`;
+  let content = baseMessage;
+  if (metadata?.cleanupUnverified === true) {
+    const rawPid = metadata.cleanupUnverifiedPid;
+    const validPid = typeof rawPid === 'number' && Number.isInteger(rawPid) && rawPid > 0
+      ? rawPid
+      : undefined;
+    content += validPid !== undefined
+      ? `\n[Unknown] Shell cleanup could not be verified (Shell PID: ${validPid}). Descendants may still be running. Inspect processes before repeating side effects.`
+      : '\n[Unknown] Shell cleanup could not be verified. Descendants may still be running. Inspect processes before repeating side effects.';
+  }
   return {
     result: {
-      content: diagnosticLines.length > 0
-        ? `${baseMessage}\n${diagnosticLines.join('\n')}`
-        : baseMessage,
+      content,
       isError: true,
       metadata: { outcomeUnknown: true, cancelled: true },
       stopTurn: true,

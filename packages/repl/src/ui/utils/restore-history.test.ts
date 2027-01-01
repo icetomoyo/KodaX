@@ -1101,4 +1101,93 @@ describe("restore-history / intra-turn notice ordering", () => {
       "user:latest",
     ]);
   });
+
+  it("keeps canonical tool status and settled output/error authoritative over stale uiHistory while retaining display enrichments", () => {
+    const stateARestored = restoreHistoryItemsFromSession({
+      messages: [
+        { role: "user", content: "run sleep" },
+        {
+          role: "assistant",
+          outputId: "out-a",
+          content: [{ type: "tool_use", id: "call-a", name: "bash", input: { command: "sleep 10" } }],
+        },
+        {
+          role: "user",
+          content: [{
+            type: "tool_result",
+            tool_use_id: "call-a",
+            content: "[Cancelled] Command cancelled by user",
+            is_error: true,
+            metadata: { cancelled: true },
+          }],
+        },
+      ],
+      uiHistory: [{
+        type: "tool_group",
+        timestamp: 5_000,
+        tools: [{
+          id: "call-a",
+          assistantOutputId: "out-a",
+          name: "bash",
+          status: "error",
+          preview: "sleep 10",
+          output: "stale-output",
+          error: "stale-mid-checkpoint-error",
+          startTime: 4_000,
+          endTime: 4_500,
+        }],
+      }],
+    });
+    const stateATool = stateARestored.find((item) => item.type === "tool_group")?.tools[0];
+    expect(stateATool).toMatchObject({
+      id: "call-a",
+      status: "cancelled",
+      error: "[Cancelled] Command cancelled by user",
+      preview: "sleep 10",
+      startTime: 4_000,
+      endTime: 4_500,
+    });
+    expect(stateATool?.output).toBeUndefined();
+
+    const stateCRestored = restoreHistoryItemsFromSession({
+      messages: [
+        { role: "user", content: "deploy" },
+        {
+          role: "assistant",
+          outputId: "out-c",
+          content: [{ type: "tool_use", id: "call-c", name: "bash", input: { command: "deploy.sh" } }],
+        },
+        {
+          role: "user",
+          content: [{
+            type: "tool_result",
+            tool_use_id: "call-c",
+            content: "[Tool Error] bash: outcome unknown after abort",
+            is_error: true,
+            metadata: { cancelled: true, outcomeUnknown: true },
+          }],
+        },
+      ],
+      uiHistory: [{
+        type: "tool_group",
+        timestamp: 6_000,
+        tools: [{
+          id: "call-c",
+          assistantOutputId: "out-c",
+          name: "bash",
+          status: "cancelled",
+          preview: "deploy.sh",
+          output: "",
+        }],
+      }],
+    });
+    const stateCTool = stateCRestored.find((item) => item.type === "tool_group")?.tools[0];
+    expect(stateCTool).toMatchObject({
+      id: "call-c",
+      status: "error",
+      error: "[Tool Error] bash: outcome unknown after abort",
+      preview: "deploy.sh",
+    });
+    expect(stateCTool?.output).toBeUndefined();
+  });
 });

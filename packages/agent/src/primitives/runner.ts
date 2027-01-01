@@ -751,7 +751,6 @@ async function raceRunnerToolCallWithCancelGrace(
       timer = setTimeout(() => {
         resolve(buildAbortedInFlightResult(callName));
       }, graceMs);
-      timer.unref?.();
     };
     if (abortSignal.aborted) {
       scheduleGrace();
