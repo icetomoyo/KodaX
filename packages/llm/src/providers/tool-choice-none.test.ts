@@ -1821,6 +1821,104 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
     ).rejects.toThrow(/thinking unsupported/);
     expect(anthSingle.payloads).toHaveLength(1);
 
+    // 1b. Anthropic stream() thinking 400 must likewise preserve tool_choice='none' (normal) and stay 1 call (singleAttempt=true).
+    const makeAnthropicStream = (name: string) => {
+      const payloads: Array<Record<string, unknown>> = [];
+      const provider = createCustomProvider({
+        name,
+        protocol: 'anthropic',
+        model: 'claude-custom-budget-stream',
+        baseUrl: 'https://local.invalid',
+        apiKeyEnv: 'TEST_STRICT_TC_KEY',
+        supportsThinking: true,
+        reasoningCapability: 'native-budget',
+      });
+      const fakeClient = {
+        messages: {
+          create: vi.fn(async (params: Record<string, unknown>) => {
+            payloads.push(structuredClone(params));
+            if (params.thinking) {
+              throw Object.assign(new Error('thinking unsupported for this model'), { status: 400 });
+            }
+            return {
+              async *[Symbol.asyncIterator]() {
+                yield { type: 'message_start', message: { usage: { input_tokens: 10, output_tokens: 1 } } };
+                yield { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } };
+                yield { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Anthropic stream thinking fallback ok.' } };
+                yield { type: 'content_block_stop', index: 0 };
+                yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } };
+                yield { type: 'message_stop' };
+              },
+            };
+          }),
+        },
+      };
+      (provider as unknown as { getClient: () => Promise<typeof fakeClient> }).getClient = async () => fakeClient;
+      return { provider, payloads };
+    };
+
+    const anthStreamNormal = makeAnthropicStream('anth-thinking-stream-normal');
+    const anthStreamRes = await anthStreamNormal.provider.stream(
+      [{ role: 'user', content: 'Wrap up.' }],
+      tools,
+      'System',
+      true,
+      { toolChoice: 'none' },
+    );
+    expect(anthStreamRes.textBlocks.map(b => b.text).join('')).toBe('Anthropic stream thinking fallback ok.');
+    expect(anthStreamNormal.payloads).toHaveLength(2);
+    expect(anthStreamNormal.payloads.every(p => (p.tool_choice as { type?: string } | undefined)?.type === 'none')).toBe(true);
+
+    const anthStreamSingle = makeAnthropicStream('anth-thinking-stream-single');
+    await expect(
+      anthStreamSingle.provider.stream(
+        [{ role: 'user', content: 'Wrap up.' }],
+        tools,
+        'System',
+        true,
+        { toolChoice: 'none', singleAttempt: true },
+      ),
+    ).rejects.toThrow(/thinking unsupported/);
+    expect(anthStreamSingle.payloads).toHaveLength(1);
+
+    // 1c. Anthropic "Unsupported parameter: tool_choice" must STILL trigger tool_choice='none' fallback (not misclassified as reasoning error).
+    const anthTcParamPayloads: Array<Record<string, unknown>> = [];
+    const anthTcParamProvider = createCustomProvider({
+      name: 'anth-tc-unsupported-param',
+      protocol: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      baseUrl: 'https://local.invalid',
+      apiKeyEnv: 'TEST_STRICT_TC_KEY',
+      supportsThinking: false,
+    });
+    const fakeAnthTcParamClient = {
+      messages: {
+        create: vi.fn(async (params: Record<string, unknown>) => {
+          anthTcParamPayloads.push(structuredClone(params));
+          if ((params.tool_choice as { type?: string } | undefined)?.type === 'none') {
+            throw Object.assign(new Error('Unsupported parameter: tool_choice'), { status: 400 });
+          }
+          return {
+            content: [{ type: 'text', text: 'Anthropic tool_choice param fallback ok.' }],
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 10, output_tokens: 5 },
+          };
+        }),
+      },
+    };
+    (anthTcParamProvider as unknown as { getClient: () => Promise<typeof fakeAnthTcParamClient> }).getClient = async () => fakeAnthTcParamClient;
+    const anthTcParamRes = await anthTcParamProvider.complete(
+      [{ role: 'user', content: 'Wrap up.' }],
+      tools,
+      'System',
+      false,
+      { toolChoice: 'none', singleAttempt: true },
+    );
+    expect(anthTcParamRes.textBlocks.map(b => b.text).join('')).toBe('Anthropic tool_choice param fallback ok.');
+    expect(anthTcParamPayloads).toHaveLength(2);
+    expect(anthTcParamPayloads[0]?.tool_choice).toEqual({ type: 'none' });
+    expect(anthTcParamPayloads[1]?.tool_choice).toBeUndefined();
+
     // 2. OpenAI Chat stream() stream_options 400 keeps tool_choice='none' on normal fallback and stays 1 call on singleAttempt=true.
     const makeOpenAIStreamOpts = (name: string) => {
       const payloads: Array<Record<string, unknown>> = [];

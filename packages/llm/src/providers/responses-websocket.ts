@@ -16,8 +16,13 @@ interface Request {
 }
 interface Progress { started: boolean; completed: boolean; }
 class MissingContinuation extends Error {}
-function failure(provider: string, message: string): KodaXProviderError {
-  return new KodaXProviderError(`WebSocket ${message}`, provider, { failureCode: 'response_stream_error', stage: 'response_stream', retryable: false });
+function failure(provider: string, message: string, upstreamCode?: string): KodaXProviderError {
+  return new KodaXProviderError(`WebSocket ${message}`, provider, {
+    failureCode: 'response_stream_error',
+    stage: 'response_stream',
+    ...(upstreamCode !== undefined ? { upstreamCode } : {}),
+    retryable: false,
+  });
 }
 function readEvent(frame: string, provider: string): Record<string, unknown> {
   if (typeof frame !== 'string' || Buffer.byteLength(frame) > 24 * 1024 * 1024) throw failure(provider, 'frame exceeds the processing limit.');
@@ -50,14 +55,11 @@ async function* consume(input: Request, session: ResponsesSocketSession, frame: 
       const errMessage = typeof responseError?.message === 'string' && responseError.message.trim().length > 0
         ? responseError.message
         : undefined;
-      const errCode = typeof responseError?.code === 'string' ? responseError.code : undefined;
-      if (errMessage) {
-        throw new KodaXProviderError(`WebSocket failed: ${errMessage}`, input.provider, {
-          failureCode: 'response_stream_error',
-          stage: 'response_stream',
-          upstreamCode: errCode,
-          retryable: false,
-        });
+      const errCode = typeof responseError?.code === 'string' && responseError.code.trim().length > 0
+        ? responseError.code
+        : undefined;
+      if (errMessage || errCode) {
+        throw failure(input.provider, `failed: ${errMessage ?? errCode}`, errCode);
       }
       throw failure(input.provider, 'generation did not complete.');
     }

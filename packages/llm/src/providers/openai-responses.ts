@@ -41,9 +41,9 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
   }
   private async responseEvents(params: ResponseCreateParamsBase, messages: readonly KodaXMessage[], options: KodaXProviderStreamOptions | undefined,
     requestOptions: { signal?: AbortSignal; maxRetries: number; headers?: Record<string, string> }, customProperties: ReadonlyMap<string, string>,
-    onAutoHttpFallback?: () => void, forceSse = false): Promise<AsyncIterable<ResponseStreamEvent>> {
+    onAutoHttpFallback?: () => void): Promise<AsyncIterable<ResponseStreamEvent>> {
     const http = async () => (await this.getClient()).responses.create(await prepareProviderPayload({ ...params, stream: true as const }), requestOptions);
-    if (forceSse || options?.transport === undefined || options.transport === 'sse') return http();
+    if (options?.transport === undefined || options.transport === 'sse') return http();
     const url = new URL(`${this.getBaseUrl()?.replace(/\/$/, '') ?? 'https://api.openai.com/v1'}/responses`);
     if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:'
       && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) throw this.protocolError('Invalid WebSocket endpoint.');
@@ -118,6 +118,7 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
     const source = this.getGenerationSource(model);
     const candidates = effort !== undefined && usesReasoningEffortLadder(profile)
       ? buildReasoningEffortLadder(profile, effort) : effort === undefined ? [undefined] : [effort, undefined];
+    let autoFellBackToSse = false;
     return this.withRateLimit(async retry => {
       const trackedOptions = this.trackDeliveredCallbacks(options, retry);
       if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError');
@@ -149,7 +150,6 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
         ...(options?.resolveRejectedReasoningEfforts?.(learningKey) ?? options?.rejectedReasoningEfforts ?? [])];
       const fallbacks: NonNullable<KodaXStreamResult['reasoningResolution']>['fallbacks'] = [];
       let omitToolChoiceNone = false;
-      let autoFellBackToSse = false;
       for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
         const rawCandidate = candidates[candidateIndex];
         const candidate = rawCandidate === 'none' ? (profile?.effortAliases?.none ?? 'none') : rawCandidate;
@@ -186,8 +186,9 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
         let response: OpenAIResponse | undefined;
         try {
           if (streaming || this.requiresResponseStream() || (options?.transport !== undefined && options.transport !== 'sse')) {
-            const events = await this.responseEvents(params, messages, options, requestOptions, toolPlan.customProperties,
-              () => { autoFellBackToSse = true; }, autoFellBackToSse);
+            const transportOptions = autoFellBackToSse ? { ...options, transport: 'sse' as const } : options;
+            const events = await this.responseEvents(params, messages, transportOptions, requestOptions, toolPlan.customProperties,
+              () => { autoFellBackToSse = true; });
             const toolInputs = new Map<string, { name: string; callId: string; property?: string }>();
             for await (const event of events) {
               providerStreamEvent(event);

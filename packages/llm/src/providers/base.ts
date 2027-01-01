@@ -796,11 +796,14 @@ export abstract class KodaXBaseProvider {
   }
 
   /**
-   * Lenient fallback for `tool_choice: 'none'` (wrap-up turns).
+   * Fallback for `tool_choice: 'none'` (wrap-up turns).
    * Backends (vLLM, SGLang, llama.cpp, Ollama, DashScope, relays) vary widely in
-   * 400/422 error phrasing when rejecting `tool_choice: 'none'`. Since `tool_choice`
-   * is an optional hint on top of an already-valid request, drop it and retry once
-   * on any non-overflow, non-auth/rate-limit 400/422 or server error.
+   * 400/422 error phrasing when rejecting `tool_choice: 'none'`. Under default retries
+   * (`singleAttempt: false`), drop `tool_choice` and retry once on any non-overflow,
+   * non-auth/rate-limit 400/422 or server error. Under `singleAttempt: true`
+   * (`budget.maxProviderAttempts`), restrict the one-time compatibility retry to
+   * explicit `tool_choice` rejection messages so unrelated 400/422 and 5xx errors
+   * respect the physical attempt ceiling.
    */
   protected shouldFallbackForToolChoiceNoneError(error: unknown, singleAttempt = false): boolean {
     if (this.isContextOverflowError(error)) return false;

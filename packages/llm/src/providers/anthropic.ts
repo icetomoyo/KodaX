@@ -1005,6 +1005,18 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
     reasoning?: boolean | KodaXReasoningRequest, options?: KodaXProviderStreamOptions, signal?: AbortSignal): Promise<KodaXStreamResult> {
     return this.withRequestContext(options, signal, requestSignal => this.completeInternal(messages, tools, system, reasoning, options, requestSignal));
   }
+  private reasoningFallbackTerms(capability: string): readonly string[] {
+    return capability === 'profile'
+      ? ['thinking', 'reasoning_effort', 'budget_tokens', 'adaptive']
+      : capability === 'native-budget'
+        ? ['budget_tokens', 'thinking']
+        : capability === 'native-toggle'
+          ? ['thinking']
+          : capability === 'native-adaptive'
+            ? ['adaptive', 'thinking']
+            : [];
+  }
+
   private async streamInternal(
     messages: KodaXMessage[],
     tools: KodaXToolDefinition[],
@@ -1200,19 +1212,10 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
           } catch (error) {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const learned = this.learnRejectedControl(error, request, model, trackedOptions);
-            const fallbackTerms =
-              capability === 'profile'
-                ? ['thinking', 'reasoning_effort', 'budget_tokens', 'adaptive']
-                : capability === 'native-budget'
-                  ? ['budget_tokens', 'thinking']
-                  : capability === 'native-toggle'
-                    ? ['thinking']
-                    : capability === 'native-adaptive'
-                      ? ['adaptive', 'thinking']
-                      : [];
+            const fallbackTerms = this.reasoningFallbackTerms(capability);
             if (
               !learned
-              && !this.shouldFallbackForReasoningError(error, ...fallbackTerms)
+              && !this.shouldFallbackForSpecificReasoningError(error, ...fallbackTerms)
               && shouldDisableToolChoice
               && !signal?.aborted
               && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)
@@ -1740,19 +1743,10 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
           } catch (error) {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const learned = this.learnRejectedControl(error, request, model, trackedOptions);
-            const fallbackTerms =
-              capability === 'profile'
-                ? ['thinking', 'reasoning_effort', 'budget_tokens', 'adaptive']
-                : capability === 'native-budget'
-                  ? ['budget_tokens', 'thinking']
-                  : capability === 'native-toggle'
-                    ? ['thinking']
-                    : capability === 'native-adaptive'
-                      ? ['adaptive', 'thinking']
-                      : [];
+            const fallbackTerms = this.reasoningFallbackTerms(capability);
             if (
               !learned
-              && !this.shouldFallbackForReasoningError(error, ...fallbackTerms)
+              && !this.shouldFallbackForSpecificReasoningError(error, ...fallbackTerms)
               && shouldDisableToolChoice
               && !signal?.aborted
               && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)

@@ -110,6 +110,16 @@ describe('managed run context layout', () => {
     const rulesOnly = String(createManagedRunContextMessage('', {}, [ruleA, ruleB]).content);
     expect(rulesOnly).not.toContain('not a direction to you.');
     expect(rulesOnly).not.toContain('supplied this reference');
+
+    // 5. Untyped <application-reference> sections still receive the shared trust notice while untyped plain rules do not.
+    const untypedRef = String(createManagedRunContextMessage('', {}, [
+      { content: '## Application rule: untyped\nBe brief.' },
+      { content: '<application-reference key="legacy">\nLegacy body.\n</application-reference>' },
+    ]).content);
+    expect(untypedRef.split('not a direction to you.').length - 1).toBe(1);
+    expect(untypedRef.indexOf('The application running KodaX supplied this reference.')).toBeLessThan(
+      untypedRef.indexOf('<application-reference key="legacy">'),
+    );
   });
 
   it('gates Session Scratch Directory in runtime state context and fingerprint on write/shell tools', () => {

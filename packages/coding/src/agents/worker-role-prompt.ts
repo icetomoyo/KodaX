@@ -66,8 +66,10 @@ export function buildWorkerActorCapacityContract(
 export function buildWorkerReviewFanoutContract(
   decision: KodaXTaskRoutingDecision,
   availableToolNames?: readonly string[],
+  omitGuidance = false,
 ): string | undefined {
-  if (!hasAnyToolName(availableToolNames, LOCAL_WORKSPACE_TOOL_NAMES)) {
+  const requiredTools = omitGuidance ? REPO_GUIDED_TOOLS : LOCAL_WORKSPACE_TOOL_NAMES;
+  if (!hasAnyToolName(availableToolNames, requiredTools)) {
     return undefined;
   }
   const reviewTarget = decision.reviewTarget ?? 'general';

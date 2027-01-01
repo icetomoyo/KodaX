@@ -52,6 +52,13 @@ describe('empty-catalog skill tool hiding (FEATURE_347 E01)', () => {
       ]),
       allowedSkills: ['visible-one'],
     })).toBe(true);
+    // Un-discovered (empty) or incomplete skillRegistry stays conservative (true) so lazy discovery still works.
+    expect(hasModelVisibleSkillCatalog({
+      skillRegistry: makeRegistry([]),
+    })).toBe(true);
+    expect(hasModelVisibleSkillCatalog({
+      skillRegistry: { ...makeRegistry([['hidden-only', { disableModelInvocation: true }]]), discoveryIncomplete: true },
+    })).toBe(true);
   });
 
   it('omits builtin skill from runtime active names and definitions when hasModelVisibleSkills is false', () => {

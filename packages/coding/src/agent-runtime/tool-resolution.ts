@@ -106,7 +106,12 @@ export function hasModelVisibleSkillCatalog(
   if (context?.skillsPrompt !== undefined && context.skillsPrompt.trim().length === 0) {
     return false;
   }
-  if (context?.skillsPrompt === undefined && context?.skillRegistry !== undefined) {
+  if (
+    context?.skillsPrompt === undefined
+    && context?.skillRegistry !== undefined
+    && context.skillRegistry.skills.size > 0
+    && !context.skillRegistry.discoveryIncomplete
+  ) {
     const allowed = context.allowedSkills !== undefined ? new Set(context.allowedSkills) : undefined;
     for (const [name, meta] of context.skillRegistry.skills) {
       if (meta.disableModelInvocation) continue;
