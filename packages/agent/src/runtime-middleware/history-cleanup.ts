@@ -123,11 +123,6 @@ export function hasSyntheticInterruptedToolResult(messages: readonly KodaXMessag
   return false;
 }
 
-interface ScopedResultCounts {
-  realCount: number;
-  syntheticCount: number;
-}
-
 interface ScopedToolResultBucket {
   readonly toolUseId: string;
   readonly outputId: string | undefined;
@@ -137,34 +132,10 @@ interface ScopedToolResultBucket {
   syntheticCount: number;
 }
 
-interface ScopedToolResultIndex {
-  readonly buckets: readonly ScopedToolResultBucket[];
-  readonly byOutput: ReadonlyMap<string, ScopedResultCounts>;
-  readonly byTurn: ReadonlyMap<string, ScopedResultCounts>;
-  readonly byOrdinal: ReadonlyMap<string, ScopedResultCounts>;
-}
-
-function bumpScopedCounts(
-  map: Map<string, ScopedResultCounts>,
-  key: string,
-  synthetic: boolean,
-): void {
-  const entry = map.get(key) ?? { realCount: 0, syntheticCount: 0 };
-  if (synthetic) {
-    entry.syntheticCount += 1;
-  } else {
-    entry.realCount += 1;
-  }
-  map.set(key, entry);
-}
-
-function collectScopedToolResultIndex(
+function collectScopedToolResultBuckets(
   messages: readonly KodaXMessage[],
-): ScopedToolResultIndex {
+): readonly ScopedToolResultBucket[] {
   const bucketMap = new Map<string, ScopedToolResultBucket>();
-  const byOutput = new Map<string, ScopedResultCounts>();
-  const byTurn = new Map<string, ScopedResultCounts>();
-  const byOrdinal = new Map<string, ScopedResultCounts>();
   let currentTurnId: string | undefined;
   let currentOutputId: string | undefined;
   let currentAssistantTurnId: string | undefined;
@@ -210,22 +181,10 @@ function collectScopedToolResultIndex(
       } else {
         bucket.realCount += 1;
       }
-      if (outputId !== undefined) {
-        bumpScopedCounts(byOutput, `${outputId}\u0000${block.tool_use_id}`, synthetic);
-      }
-      if (turnId !== undefined) {
-        bumpScopedCounts(byTurn, `${turnId}\u0000${block.tool_use_id}`, synthetic);
-      }
-      bumpScopedCounts(byOrdinal, `${ordinal}\u0000${block.tool_use_id}`, synthetic);
     }
   }
 
-  return {
-    buckets: [...bucketMap.values()],
-    byOutput,
-    byTurn,
-    byOrdinal,
-  };
+  return [...bucketMap.values()];
 }
 
 function areToolResultScopesCompatible(
@@ -270,6 +229,68 @@ function collectAllToolIds(messages: readonly KodaXMessage[]): Set<string> {
   return ids;
 }
 
+function sumBucketRealCounts(
+  buckets: readonly ScopedToolResultBucket[],
+  predicate: (bucket: ScopedToolResultBucket) => boolean,
+): { readonly realCount: number; readonly hadCleanReal: boolean } {
+  let realCount = 0;
+  let hadCleanReal = false;
+  for (const bucket of buckets) {
+    if (!predicate(bucket)) continue;
+    realCount += bucket.realCount;
+    if (bucket.realCount > 0 && bucket.syntheticCount === 0) {
+      hadCleanReal = true;
+    }
+  }
+  return { realCount, hadCleanReal };
+}
+
+function tierDowngradesReal(
+  inc: ScopedToolResultBucket,
+  existingBuckets: readonly ScopedToolResultBucket[],
+  incomingBuckets: readonly ScopedToolResultBucket[],
+  matchId: (id: string) => boolean,
+  checkStrayCleanReal: boolean,
+): boolean {
+  if (inc.outputId !== undefined) {
+    const prev = sumBucketRealCounts(
+      existingBuckets,
+      (b) => matchId(b.toolUseId) && b.outputId === inc.outputId,
+    );
+    const curr = sumBucketRealCounts(
+      incomingBuckets,
+      (b) => matchId(b.toolUseId) && b.outputId === inc.outputId,
+    );
+    if (prev.realCount > curr.realCount || (checkStrayCleanReal && inc.realCount > 0 && prev.hadCleanReal)) {
+      return true;
+    }
+  }
+
+  if (inc.turnId !== undefined) {
+    const prev = sumBucketRealCounts(
+      existingBuckets,
+      (b) => matchId(b.toolUseId) && b.turnId === inc.turnId && areToolResultScopesCompatible(inc, b),
+    );
+    const curr = sumBucketRealCounts(
+      incomingBuckets,
+      (b) => matchId(b.toolUseId) && b.turnId === inc.turnId,
+    );
+    if (prev.realCount > curr.realCount || (checkStrayCleanReal && inc.realCount > 0 && prev.hadCleanReal)) {
+      return true;
+    }
+  }
+
+  const prevOrd = sumBucketRealCounts(
+    existingBuckets,
+    (b) => matchId(b.toolUseId) && b.ordinal === inc.ordinal && areToolResultScopesCompatible(inc, b),
+  );
+  const currOrd = sumBucketRealCounts(
+    incomingBuckets,
+    (b) => matchId(b.toolUseId) && b.ordinal === inc.ordinal,
+  );
+  return prevOrd.realCount > currOrd.realCount || (checkStrayCleanReal && inc.realCount > 0 && prevOrd.hadCleanReal);
+}
+
 /**
  * Guard against an error snapshot's synthesized interrupted placeholder
  * downgrading an already-persisted real `tool_result` across scope tiers
@@ -281,112 +302,38 @@ export function wouldDowngradeRealToolResult(
   existing: readonly KodaXMessage[],
 ): boolean {
   if (!hasSyntheticInterruptedToolResult(incoming)) return false;
-  const incomingIndex = collectScopedToolResultIndex(incoming);
-  const existingIndex = collectScopedToolResultIndex(existing);
+  const incomingBuckets = collectScopedToolResultBuckets(incoming);
+  const existingBuckets = collectScopedToolResultBuckets(existing);
 
-  for (const inc of incomingIndex.buckets) {
+  for (const inc of incomingBuckets) {
     if (inc.syntheticCount === 0) continue;
 
-    if (inc.outputId !== undefined) {
-      const outputKey = `${inc.outputId}\u0000${inc.toolUseId}`;
-      const prevOutput = existingIndex.byOutput.get(outputKey);
-      const incOutput = incomingIndex.byOutput.get(outputKey);
-      if (
-        prevOutput
-        && (
-          prevOutput.realCount > (incOutput?.realCount ?? 0)
-          || (inc.realCount > 0 && prevOutput.realCount > 0 && prevOutput.syntheticCount === 0)
-        )
-      ) {
-        return true;
-      }
-    }
-
-    if (inc.turnId !== undefined) {
-      let prevTurnReal = 0;
-      for (const prev of existingIndex.buckets) {
-        if (
-          prev.toolUseId === inc.toolUseId
-          && prev.turnId === inc.turnId
-          && areToolResultScopesCompatible(inc, prev)
-        ) {
-          prevTurnReal += prev.realCount;
-        }
-      }
-      const incTurnReal = incomingIndex.byTurn.get(`${inc.turnId}\u0000${inc.toolUseId}`)?.realCount ?? 0;
-      if (prevTurnReal > incTurnReal) {
-        return true;
-      }
-    }
-
-    let prevOrdReal = 0;
-    let prevOrdHadCleanReal = false;
-    for (const prev of existingIndex.buckets) {
-      if (
-        prev.toolUseId === inc.toolUseId
-        && prev.ordinal === inc.ordinal
-        && areToolResultScopesCompatible(inc, prev)
-      ) {
-        prevOrdReal += prev.realCount;
-        if (prev.realCount > 0 && prev.syntheticCount === 0) {
-          prevOrdHadCleanReal = true;
-        }
-      }
-    }
-    const incOrdReal = incomingIndex.byOrdinal.get(`${inc.ordinal}\u0000${inc.toolUseId}`)?.realCount ?? 0;
-    if (prevOrdReal > incOrdReal || (inc.realCount > 0 && prevOrdHadCleanReal)) {
+    const exactMatch = (id: string): boolean => id === inc.toolUseId;
+    if (tierDowngradesReal(inc, existingBuckets, incomingBuckets, exactMatch, true)) {
       return true;
     }
 
     const baseId = stripDupSuffix(inc.toolUseId);
-    if (baseId !== inc.toolUseId) {
-      const sameTier = (bucket: ScopedToolResultBucket): boolean => (
-        inc.outputId !== undefined
-          ? bucket.outputId === inc.outputId
-          : inc.turnId !== undefined
-            ? bucket.turnId === inc.turnId
-            : bucket.ordinal === inc.ordinal
+    const hasDupVariant =
+      baseId !== inc.toolUseId
+      || existingBuckets.some(
+        (prev) =>
+          prev.toolUseId !== baseId
+          && stripDupSuffix(prev.toolUseId) === baseId
+          && areToolResultScopesCompatible(inc, prev),
       );
-      let prevBaseReal = 0;
-      for (const prev of existingIndex.buckets) {
-        if (
-          stripDupSuffix(prev.toolUseId) === baseId
-          && sameTier(prev)
-          && areToolResultScopesCompatible(inc, prev)
-        ) {
-          prevBaseReal += prev.realCount;
-        }
-      }
-      let incBaseReal = 0;
-      for (const candidate of incomingIndex.buckets) {
-        if (stripDupSuffix(candidate.toolUseId) === baseId && sameTier(candidate)) {
-          incBaseReal += candidate.realCount;
-        }
-      }
-      if (prevBaseReal > incBaseReal) {
-        return true;
-      }
+    const baseMatch = (id: string): boolean => stripDupSuffix(id) === baseId;
+    if (hasDupVariant && tierDowngradesReal(inc, existingBuckets, incomingBuckets, baseMatch, false)) {
+      return true;
     }
 
     // Unanchored synthetic placeholder (neither outputId nor turnId):
     // catch compacted snapshots whose assistant ordinal shifted (e.g. 2 -> 1).
     if (inc.outputId === undefined && inc.turnId === undefined) {
-      const matchId = (id: string): boolean => (
-        baseId !== inc.toolUseId ? stripDupSuffix(id) === baseId : id === inc.toolUseId
-      );
-      let prevTotalReal = 0;
-      for (const prev of existingIndex.buckets) {
-        if (matchId(prev.toolUseId)) {
-          prevTotalReal += prev.realCount;
-        }
-      }
-      let incTotalReal = 0;
-      for (const candidate of incomingIndex.buckets) {
-        if (matchId(candidate.toolUseId)) {
-          incTotalReal += candidate.realCount;
-        }
-      }
-      if (prevTotalReal > incTotalReal) {
+      const matchId = hasDupVariant ? baseMatch : exactMatch;
+      const prevTotal = sumBucketRealCounts(existingBuckets, (b) => matchId(b.toolUseId));
+      const currTotal = sumBucketRealCounts(incomingBuckets, (b) => matchId(b.toolUseId));
+      if (prevTotal.realCount > currTotal.realCount) {
         return true;
       }
     }

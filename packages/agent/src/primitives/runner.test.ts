@@ -1756,15 +1756,22 @@ describe('Runner', () => {
 
     it('keeps the cancel grace timer ref-d while waiting so standalone Node processes settle before exiting, and clears it on settle', async () => {
       const realSetTimeout = globalThis.setTimeout;
+      const realClearTimeout = globalThis.clearTimeout;
       const createdTimers: Array<ReturnType<typeof setTimeout>> = [];
+      const clearedTimers: Array<ReturnType<typeof setTimeout> | number | undefined> = [];
       const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((...args: Parameters<typeof setTimeout>) => {
         const handle = realSetTimeout(...args);
         createdTimers.push(handle);
         return handle;
       }) as typeof setTimeout);
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((handle?: ReturnType<typeof setTimeout> | number) => {
+        clearedTimers.push(handle);
+        return realClearTimeout(handle as ReturnType<typeof setTimeout>);
+      }) as typeof clearTimeout);
 
       const controller = new AbortController();
-      let resolveCoop!: (result: RunnerToolResult) => void;
+      let resolveCoop: ((result: RunnerToolResult) => void) | undefined;
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
       const coopTool: RunnerTool = {
         name: 'coop_ref_check',
         description: 'waits until test inspects grace timer then resolves',
@@ -1795,14 +1802,20 @@ describe('Runner', () => {
         controller.abort(new Error('user stop'));
         await new Promise((resolve) => realSetTimeout(resolve, 10));
 
-        const graceTimer = createdTimers[countBeforeAbort];
+        graceTimer = createdTimers[countBeforeAbort];
         expect(graceTimer).toBeDefined();
         expect(typeof graceTimer?.hasRef === 'function' ? graceTimer.hasRef() : true).toBe(true);
 
-        // Settle the cooperative tool early and verify Runner.run finishes cleanly with AbortError.
-        resolveCoop({ content: 'cooperative settle', isError: false });
+        // Settle the cooperative tool early and verify Runner.run finishes cleanly and clears the grace timer.
+        resolveCoop?.({ content: 'cooperative settle', isError: false });
         await expect(runPromise).rejects.toThrow();
+        expect(clearedTimers).toContain(graceTimer);
       } finally {
+        resolveCoop?.({ content: 'cleanup', isError: false });
+        if (graceTimer !== undefined) {
+          realClearTimeout(graceTimer);
+        }
+        clearTimeoutSpy.mockRestore();
         setTimeoutSpy.mockRestore();
       }
     });

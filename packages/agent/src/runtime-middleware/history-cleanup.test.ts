@@ -406,6 +406,150 @@ describe('wouldDowngradeRealToolResult', () => {
     ];
     expect(wouldDowngradeRealToolResult(incomingUnanchoredAppend, existingNoIds)).toBe(false);
   });
+
+  it('catches asymmetric-anchor baseId downgrade, validated-existing vs unvalidated-incoming dup downgrade, and compacted turnId stray synthetic without false positives', () => {
+    const synth = (id: string) => ({
+      type: 'tool_result' as const,
+      tool_use_id: id,
+      content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+      is_error: true,
+      metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+    });
+
+    // Spec #1: existing has coarser anchor (turnId only, no outputId) with [dup_1: R1, dup_1: R2];
+    // validated incoming carries finer anchor (outputId + turnId) with [dup_1: R1, dup_1__dup2: synth].
+    const existingCoarse: KodaXMessage[] = [
+      { role: 'user', content: 't1', turnId: 't1' },
+      {
+        role: 'assistant',
+        turnId: 't1',
+        content: [
+          { type: 'tool_use', id: 'dup_1', name: 'a', input: {} },
+          { type: 'tool_use', id: 'dup_1', name: 'b', input: {} },
+        ],
+      },
+      {
+        role: 'user',
+        turnId: 't1',
+        content: [
+          { type: 'tool_result', tool_use_id: 'dup_1', content: 'R1' },
+          { type: 'tool_result', tool_use_id: 'dup_1', content: 'R2' },
+        ],
+      },
+    ];
+    const incomingFineValidated: KodaXMessage[] = [
+      { role: 'user', content: 't1', turnId: 't1' },
+      {
+        role: 'assistant',
+        turnId: 't1',
+        outputId: 'out_1',
+        content: [
+          { type: 'tool_use', id: 'dup_1', name: 'a', input: {} },
+          { type: 'tool_use', id: 'dup_1__dup2', name: 'b', input: {} },
+        ],
+      },
+      {
+        role: 'user',
+        turnId: 't1',
+        content: [
+          { type: 'tool_result', tool_use_id: 'dup_1', content: 'R1' },
+          synth('dup_1__dup2'),
+        ],
+      },
+    ];
+    expect(wouldDowngradeRealToolResult(incomingFineValidated, existingCoarse)).toBe(true);
+
+    // Spec #2: existing is already validated [synth(dup_1), real(dup_1__dup2)];
+    // stale unvalidated incoming carries [synth(dup_1), synth(dup_1)] (both anchored and unanchored).
+    const existingValidatedDup: KodaXMessage[] = [
+      { role: 'user', content: 't1', turnId: 't1' },
+      {
+        role: 'assistant',
+        turnId: 't1',
+        outputId: 'out_1',
+        content: [
+          { type: 'tool_use', id: 'dup_1', name: 'a', input: {} },
+          { type: 'tool_use', id: 'dup_1__dup2', name: 'b', input: {} },
+        ],
+      },
+      {
+        role: 'user',
+        turnId: 't1',
+        content: [
+          synth('dup_1'),
+          { type: 'tool_result', tool_use_id: 'dup_1__dup2', content: 'R2' },
+        ],
+      },
+    ];
+    const incomingUnvalidatedDup: KodaXMessage[] = [
+      { role: 'user', content: 't1', turnId: 't1' },
+      {
+        role: 'assistant',
+        turnId: 't1',
+        outputId: 'out_1',
+        content: [
+          { type: 'tool_use', id: 'dup_1', name: 'a', input: {} },
+          { type: 'tool_use', id: 'dup_1', name: 'b', input: {} },
+        ],
+      },
+      { role: 'user', turnId: 't1', content: [synth('dup_1'), synth('dup_1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incomingUnvalidatedDup, existingValidatedDup)).toBe(true);
+
+    const existingValidatedUnanchored: KodaXMessage[] = [
+      { role: 'user', content: 't1' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'dup_1', name: 'a', input: {} },
+          { type: 'tool_use', id: 'dup_1__dup2', name: 'b', input: {} },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          synth('dup_1'),
+          { type: 'tool_result', tool_use_id: 'dup_1__dup2', content: 'R2' },
+        ],
+      },
+    ];
+    const incomingUnvalidatedUnanchored: KodaXMessage[] = [
+      { role: 'user', content: 'compacted' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'dup_1', name: 'a', input: {} },
+          { type: 'tool_use', id: 'dup_1', name: 'b', input: {} },
+        ],
+      },
+      { role: 'user', content: [synth('dup_1'), synth('dup_1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incomingUnvalidatedUnanchored, existingValidatedUnanchored)).toBe(true);
+
+    // Spec #3: compacted turnId-only snapshot (ordinal 2 -> 1, no outputId) appending a stray synthetic to clean real
+    const existingTurnCompacted: KodaXMessage[] = [
+      { role: 'user', content: 't1', turnId: 't1' },
+      { role: 'assistant', turnId: 't1', content: [{ type: 'tool_use', id: 'call_0', name: 'read', input: {} }] },
+      { role: 'user', turnId: 't1', content: [{ type: 'tool_result', tool_use_id: 'call_0', content: 'R0' }] },
+      { role: 'assistant', turnId: 't2', content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: {} }] },
+      { role: 'user', turnId: 't2', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'R1' }] },
+    ];
+    const incomingTurnCompactedStray: KodaXMessage[] = [
+      { role: 'user', content: 'summary' },
+      { role: 'assistant', turnId: 't2', content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: {} }] },
+      { role: 'user', turnId: 't2', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'R1' }, synth('call_1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incomingTurnCompactedStray, existingTurnCompacted)).toBe(true);
+
+    // Negative guard: distinct turn reusing dup_1 while preserving prior validated [dup_1: synth, dup_1__dup2: R2]
+    const incomingFreshTurnWithPriorDup: KodaXMessage[] = [
+      ...existingValidatedDup,
+      { role: 'user', content: 't2', turnId: 't2' },
+      { role: 'assistant', turnId: 't2', outputId: 'out_2', content: [{ type: 'tool_use', id: 'dup_1', name: 'a', input: {} }] },
+      { role: 'user', turnId: 't2', content: [synth('dup_1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incomingFreshTurnWithPriorDup, existingValidatedDup)).toBe(false);
+  });
 });
 
 describe('duplicate tool_use.id disambiguation in the same assistant turn', () => {

@@ -1726,9 +1726,7 @@ async function executePreparedShellCommand(
         if (foregroundCommandRegistered) {
           const cleanupUnverifiedMeta = {
             cleanupUnverified: true as const,
-            ...(typeof proc.pid === 'number' && Number.isInteger(proc.pid) && proc.pid > 0
-              ? { cleanupUnverifiedPid: proc.pid }
-              : {}),
+            cleanupUnverifiedPid: proc.pid,
           };
           const warnings = [
             `[Unknown] Shell cleanup could not be verified: ${message}`,
@@ -2015,9 +2013,7 @@ async function executePreparedShellCommand(
                 hasStderr,
                 outcomeUnknown: true,
                 cleanupUnverified: true,
-                ...(typeof proc.pid === 'number' && Number.isInteger(proc.pid) && proc.pid > 0
-                  ? { cleanupUnverifiedPid: proc.pid }
-                  : {}),
+                cleanupUnverifiedPid: proc.pid,
                 ...(outputPath !== undefined ? { outputPath } : {}),
               },
             ));
