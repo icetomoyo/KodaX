@@ -111,6 +111,7 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
         ...(input.executionTarget?.kind === 'actor_turn' ? {} : { parentRunId: record.runId }) }
       : input.executionTarget ?? { kind: 'run', runId: record.runId };
   const toolIdentities = new Map<string, string>();
+  const settledToolExecutions = new Set<string>();
   const toolIdentity = (toolId: string, meta?: Partial<KodaXActivityEventMeta>, begin = false): string => {
     const key = JSON.stringify([targetFromMeta(meta), toolId]);
     if (meta && 'executionId' in meta && typeof meta.executionId === 'string') { toolIdentities.set(key, meta.executionId); return meta.executionId; }
@@ -246,14 +247,35 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       externalCallbacks()?.onToolInputDelta?.(toolName, partialJson, meta);
     },
     onToolResult(result, meta) {
-      const cellStatus = result.toolResult?.metadata?.scriptCellStatus;
-      const toolOutcome = result.toolResult?.metadata?.cancelled
-        ? 'cancelled'
-        : typeof cellStatus === 'string'
-          ? (cellStatus === 'completed' || cellStatus === 'running' || cellStatus === 'cancelling' ? 'succeeded' : 'failed')
-          : result.toolResult?.is_error ? 'failed' : 'succeeded';
-      input.executionFacts?.tool(record.sessionId, targetFromMeta(meta), toolIdentity(result.id, meta), result.id, result.name, { state: 'completed',
-        result: toolOutcome });
+      const executionId = toolIdentity(result.id, meta);
+      settledToolExecutions.add(executionId);
+      const metadata = result.toolResult?.metadata;
+      const outcomeUnknown = metadata?.outcomeUnknown === true || metadata?.syntheticInterrupted === true;
+      if (outcomeUnknown) {
+        input.executionFacts?.tool(
+          record.sessionId,
+          targetFromMeta(meta),
+          executionId,
+          result.id,
+          result.name,
+          { state: 'unknown' },
+        );
+      } else {
+        const cellStatus = metadata?.scriptCellStatus;
+        const toolOutcome = metadata?.cancelled === true
+          ? 'cancelled'
+          : typeof cellStatus === 'string'
+            ? (cellStatus === 'completed' || cellStatus === 'running' || cellStatus === 'cancelling' ? 'succeeded' : 'failed')
+            : result.toolResult?.is_error ? 'failed' : 'succeeded';
+        input.executionFacts?.tool(
+          record.sessionId,
+          targetFromMeta(meta),
+          executionId,
+          result.id,
+          result.name,
+          { state: 'completed', result: toolOutcome },
+        );
+      }
       if (actorDurabilityFenced()) return;
       input.display.onToolResult?.(result, meta);
       if (result.name === "wait_agent") onPhase("running");
@@ -280,7 +302,18 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       }
     },
     onToolExecutionEnd(tool, meta) {
-      input.executionFacts?.tool(record.sessionId, targetFromMeta(meta), toolIdentity(tool.id, meta), tool.id, tool.name, { state: 'completed' });
+      const executionId = toolIdentity(tool.id, meta);
+      if (!settledToolExecutions.has(executionId)) {
+        const aborted = record.abortController?.signal.aborted === true || record.stop !== undefined;
+        input.executionFacts?.tool(
+          record.sessionId,
+          targetFromMeta(meta),
+          executionId,
+          tool.id,
+          tool.name,
+          { state: aborted ? 'unknown' : 'completed' },
+        );
+      }
       record.activeTools?.delete(tool.id);
       input.display.onToolExecutionEnd?.(tool, meta);
       record.trustedTextApprovals?.revoke(tool.id);

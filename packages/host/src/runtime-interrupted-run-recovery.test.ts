@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import type { KodaXSessionData } from '@kodax-ai/agent';
+import type { ClientToolExecutionFact } from '@kodax-ai/coding/client-contract';
 import { deriveInterruptedRunEvidence, selectInterruptedRunCandidates } from './runtime-interrupted-run-recovery.js';
 
 const run = { runId: 'run', sessionId: 'session', sessionOrder: 1, productInput: { inputId: 'input' },
@@ -77,4 +78,103 @@ it('anchors standalone evidence by a real turn and leaves empty or synthetic evi
   expect(deriveInterruptedRunEvidence(saved, standalone)).toBeDefined();
   expect(deriveInterruptedRunEvidence({ ...saved, uiHistory: [] }, standalone)).toBeUndefined();
   expect(deriveInterruptedRunEvidence({ ...saved, messages: saved.messages.map(message => ({ ...message, _synthetic: true })) }, standalone)).toBeUndefined();
+});
+
+const makeToolFact = (overrides: Partial<ClientToolExecutionFact> & {
+  toolId: string;
+  name: string;
+  state: ClientToolExecutionFact['state'];
+}): ClientToolExecutionFact => ({
+  id: `exec_${overrides.toolId}`,
+  revision: 1,
+  sessionId: 'session',
+  runtimeId: 'dead-host',
+  target: { kind: 'run', runId: 'run' },
+  updatedAt: new Date().toISOString(),
+  sandbox: [],
+  ...overrides,
+});
+
+it('HC-02: recovers WAL-only unknown/executing tool facts with target reconstructed from committed tool_use even when uiHistory is empty', () => {
+  const crashedData: KodaXSessionData = {
+    title: 'Crash before 500ms uiHistory flush',
+    gitRoot: '',
+    messages: [
+      { role: 'user', content: 'deploy now', inputId: 'input', turnId: 'turn-1' },
+      {
+        role: 'assistant',
+        turnId: 'turn-1',
+        outputId: 'out-1',
+        content: [
+          { type: 'tool_use', id: 'call_deploy', name: 'bash', input: { command: 'npm run deploy' } },
+          { type: 'tool_use', id: 'call_write', name: 'write', input: { path: 'src/config.ts', content: 'x' } },
+          { type: 'tool_use', id: 'call_child', name: 'edit', input: { file_path: 'README.md' } },
+        ],
+      },
+    ],
+    uiHistory: [],
+  };
+  const facts: ClientToolExecutionFact[] = [
+    makeToolFact({ toolId: 'call_deploy', name: 'bash', state: 'unknown' }),
+    makeToolFact({ toolId: 'call_write', name: 'write', state: 'executing' }),
+    makeToolFact({
+      toolId: 'call_child',
+      name: 'edit',
+      state: 'completed',
+      target: { kind: 'actor_turn', actorPath: '/root/sub', turnId: 'child-turn-1', parentRunId: 'run' },
+    }),
+    makeToolFact({ toolId: 'call_prepared', name: 'bash', state: 'prepared' }),
+    makeToolFact({ toolId: 'call_blocked', name: 'bash', state: 'not_executed' }),
+    makeToolFact({ toolId: 'call_other_run', name: 'bash', state: 'unknown', target: { kind: 'run', runId: 'other-run' } }),
+  ];
+
+  const evidence = deriveInterruptedRunEvidence(crashedData, { ...run, turnId: 'turn-1' }, facts);
+  expect(evidence).toBeDefined();
+  expect(evidence?.operations).toEqual([
+    { toolUseId: 'call_deploy', turnId: 'turn-1', name: 'bash', target: 'npm run deploy' },
+    { toolUseId: 'call_write', turnId: 'turn-1', name: 'write', target: 'src/config.ts' },
+    { toolUseId: 'call_child', turnId: 'child-turn-1', name: 'edit', target: 'README.md' },
+  ]);
+  for (const op of evidence?.operations ?? []) {
+    expect(op.result).toBeUndefined();
+  }
+});
+
+it('does not duplicate uiHistory operations when WAL also has rows for the same toolId, and prefers current turn target on reused IDs', () => {
+  const saved: KodaXSessionData = {
+    title: 'Mixed uiHistory and WAL',
+    gitRoot: '',
+    messages: [
+      { role: 'user', content: 'turn 1', inputId: 'input-0', turnId: 'turn-0' },
+      {
+        role: 'assistant',
+        turnId: 'turn-0',
+        content: [{ type: 'tool_use', id: 'call_reused', name: 'bash', input: { command: 'old-cmd' } }],
+      },
+      { role: 'user', content: 'turn 2', inputId: 'input', turnId: 'turn-2' },
+      {
+        role: 'assistant',
+        turnId: 'turn-2',
+        content: [{ type: 'tool_use', id: 'call_reused', name: 'bash', input: { command: 'new-cmd' } }],
+      },
+    ],
+    uiHistory: [
+      {
+        type: 'tool_group',
+        sourceRunId: 'run',
+        sourceTurnId: 'turn-2',
+        afterInputId: 'input',
+        tools: [{ id: 'call_done', name: 'read', status: 'success', resultRecorded: true, preview: '{"path":"a.ts"}', output: 'ok' }],
+      },
+    ],
+  };
+  const facts: ClientToolExecutionFact[] = [
+    makeToolFact({ toolId: 'call_done', name: 'read', state: 'completed', result: 'succeeded' }),
+    makeToolFact({ toolId: 'call_reused', name: 'bash', state: 'unknown' }),
+  ];
+
+  const evidence = deriveInterruptedRunEvidence(saved, { ...run, turnId: 'turn-2' }, facts);
+  expect(evidence?.operations).toHaveLength(2);
+  expect(evidence?.operations[0]).toMatchObject({ toolUseId: 'call_done', name: 'read', target: 'a.ts', result: 'ok' });
+  expect(evidence?.operations[1]).toEqual({ toolUseId: 'call_reused', turnId: 'turn-2', name: 'bash', target: 'new-cmd' });
 });

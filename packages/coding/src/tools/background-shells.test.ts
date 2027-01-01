@@ -167,9 +167,53 @@ describe('background_shells tool', () => {
     expect(String(await toolBackgroundShells({ stop: 'nope' }, ctx(shells)))).toMatch(/^\[Tool Error\]/);
   });
 
-  it('says when nothing is running, and refuses where no Host keeps commands', async () => {
-    expect(String(await toolBackgroundShells({}, ctx(registry().shells)))).toBe('No background commands are running.');
+  it('reports an honest scoped empty state and refuses where no Host keeps commands', async () => {
+    const empty = String(await toolBackgroundShells({}, ctx(registry().shells)));
+    expect(empty).not.toBe('No background commands are running.');
+    expect(empty).toMatch(/run_in_background/i);
+    expect(empty).toMatch(/monitor/i);
+    expect(empty).toMatch(/pre-restart|orphaned|foreground/i);
     expect(String(await toolBackgroundShells({}, ctx()))).toMatch(/^\[Tool Error\]/);
+  });
+
+  it('appends up to 5 recently finished commands (newest first) when nothing is running', async () => {
+    const { shells } = registry();
+    const ids: string[] = [];
+    for (let i = 0; i < 7; i += 1) {
+      const started = shells.start({ command: `cmd-${i}`, outputFile: `/tmp/cmd-${i}.log`, stop: vi.fn() });
+      ids.push(started.id);
+      started.settle({ exitCode: i === 6 ? 2 : 0 });
+    }
+    const output = String(await toolBackgroundShells({}, ctx(shells)));
+    expect(output).toMatch(/run_in_background/i);
+    expect(output).toMatch(/pre-restart|orphaned|foreground/i);
+    // Most recent 5 (cmd-6 down to cmd-2) are included with id, status, exitCode, command, outputFile
+    expect(output).toContain(ids[6]!);
+    expect(output).toContain('failed');
+    expect(output).toContain('2');
+    expect(output).toContain('cmd-6');
+    expect(output).toContain('/tmp/cmd-6.log');
+    expect(output).toContain(ids[2]!);
+    expect(output).toContain('cmd-2');
+    // Older than the 5 most recent (cmd-0, cmd-1) are excluded
+    expect(output).not.toContain(ids[0]!);
+    expect(output).not.toContain(ids[1]!);
+    // Newest appears before older
+    expect(output.indexOf(ids[6]!)).toBeLessThan(output.indexOf(ids[2]!));
+  });
+
+  it('includes recently finished commands alongside running commands when present', async () => {
+    const { shells } = registry();
+    const done = shells.start({ command: 'npm run build', outputFile: '/tmp/build.log', stop: vi.fn() });
+    done.settle({ exitCode: 0 });
+    const running = shells.start({ command: 'npm run dev', outputFile: '/tmp/dev.log', stop: vi.fn() });
+    const output = String(await toolBackgroundShells({}, ctx(shells)));
+    expect(output).toContain(running.id);
+    expect(output).toContain('npm run dev');
+    expect(output).toContain(done.id);
+    expect(output).toContain('done');
+    expect(output).toContain('npm run build');
+    expect(output).toContain('/tmp/build.log');
   });
 });
 

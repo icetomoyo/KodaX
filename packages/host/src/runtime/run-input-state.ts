@@ -8,10 +8,14 @@ import { createRuntimeSessionOperationGate } from './session-operations.js';
 import type { RuntimeSessionWakeService } from './types.js';
 import { emitKodaXDiagnostic, getMessageQueue } from '@kodax-ai/agent';
 import { type AutoModeSharedState, type KodaXInterruptedRunEvidence } from '@kodax-ai/coding';
+import type { ClientToolExecutionFact } from '@kodax-ai/coding/client-contract';
 import type { RuntimeRunServiceDeps } from './run-service-deps.js';
 import type { createRunRecordOwnership } from './run-record-ownership.js';
 import type { createRunSessionWakes } from './run-session-wakes.js';
 import { messageConsumesInput } from './consumed-input.js';
+
+const EXECUTION_FACT_PAGE_LIMIT = 500;
+const MAX_EXECUTION_FACT_PAGES = 100;
 
 interface InputStateDependencies {
   readonly ownership: ReturnType<typeof createRunRecordOwnership>;
@@ -19,8 +23,32 @@ interface InputStateDependencies {
 }
 
 export async function createRunInputState(deps: Pick<RuntimeRunServiceDeps,
-  'activeCompactions' | 'isClosed' | 'persistence' | 'runs' | 'sessionManager' | 'sessionViews'
+  'activeCompactions' | 'executionFacts' | 'isClosed' | 'persistence' | 'runs' | 'sessionManager' | 'sessionViews'
 >, owners: InputStateDependencies) {
+
+  const readAllRecoveredToolFacts = async (sessionId: string): Promise<ClientToolExecutionFact[]> => {
+    const readPages = async (): Promise<ClientToolExecutionFact[]> => {
+      const facts: ClientToolExecutionFact[] = [];
+      let cursor: string | undefined;
+      for (let pageIndex = 0; pageIndex < MAX_EXECUTION_FACT_PAGES; pageIndex += 1) {
+        const page = await deps.executionFacts.service.readTools(sessionId, {
+          limit: EXECUTION_FACT_PAGE_LIMIT,
+          ...(cursor !== undefined ? { cursor } : {}),
+        });
+        facts.push(...page.items);
+        if (!page.nextCursor || page.nextCursor === cursor) break;
+        cursor = page.nextCursor;
+      }
+      return facts;
+    };
+    try {
+      return await readPages();
+    } catch (error: unknown) {
+      const conflict = error !== null && typeof error === 'object' && 'code' in error && error.code === 'conflict';
+      if (conflict) return await readPages();
+      throw error;
+    }
+  };
 
   // The existing Session writer owns checkpoints; fresh reads retire evidence
   // once canonical history takes ownership. No event replay or recovery cache.
@@ -33,8 +61,11 @@ export async function createRunInputState(deps: Pick<RuntimeRunServiceDeps,
     const candidates = new Map((await Promise.all(persisted.map(entry => owners.ownership.observePersistedRun(entry, deps.runs.get(entry.status.runId)))))
       .map(status => [status.runId, status]));
     for (const run of deps.runs.values()) if (run.sessionId === record.sessionId && run.ownedByRuntime) candidates.set(run.runId, statusFromRecord(run));
-    return selectInterruptedRunCandidates(candidates.values(), record).flatMap(candidate =>
-      deriveInterruptedRunEvidence(data, candidate) ?? []);
+    const selected = selectInterruptedRunCandidates(candidates.values(), record);
+    if (selected.length === 0) return [];
+    const toolFacts = await readAllRecoveredToolFacts(record.sessionId);
+    return selected.flatMap(candidate =>
+      deriveInterruptedRunEvidence(data, candidate, toolFacts) ?? []);
   };
   const activeRunBySession = new Map<string, string>();
   // Descendants may report after their parent Run ends. Only a later active root writes these totals.

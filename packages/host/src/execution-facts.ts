@@ -335,7 +335,7 @@ export function createExecutionFactsStore(configHome: string, owner: AgentActorO
         const row: ClientToolExecutionFact = { id, revision: facts.revision, toolId, name: name ?? previous?.name ?? 'unknown',
           sessionId, target, runtimeId: owner.runtimeId,
           state: patch.result !== undefined && previous === undefined && facts.issues.includes(unavailable) ? 'unknown'
-            : patch.result !== undefined && previous?.state !== 'executing' && previous?.state !== 'completed'
+            : patch.result !== undefined && previous?.state !== 'executing' && previous?.state !== 'completed' && previous?.state !== 'unknown'
             ? 'not_executed' : patch.state ?? previous?.state ?? 'prepared',
           result: patch.result ?? previous?.result, updatedAt: new Date().toISOString(),
           sandbox: [...(previous?.sandbox ?? []), ...(patch.observation === undefined ? [] : [patch.observation])] };

@@ -230,6 +230,18 @@ export async function backgroundShellEndNotice(end: BackgroundShellEnd): Promise
   ].join('\n');
 }
 
+const MAX_RECENT_FINISHED_DISPLAY = 5;
+
+function formatFinishedShell(shell: BackgroundShell): string {
+  const status = shell.status ?? 'done';
+  const exit = shell.exitCode !== undefined ? ` (exit ${shell.exitCode})` : '';
+  return [
+    `${shell.id}  ${shell.monitor ? 'monitor ' : ''}${status}${exit}`,
+    `  command: ${shell.command}`,
+    `  output: ${shell.outputFile}`,
+  ].join('\n');
+}
+
 /** `background_shells`: list this Session's background commands, or stop one. */
 export async function toolBackgroundShells(
   input: Record<string, unknown>,
@@ -245,12 +257,29 @@ export async function toolBackgroundShells(
     }
     return `Stopping ${input.stop}. Its output file keeps what it wrote.`;
   }
-  const running = shells.listRunning();
-  if (running.length === 0) return 'No background commands are running.';
+  const all = shells.list();
+  const running = all.filter(shell => (shell.status ?? 'running') === 'running');
+  const recentFinished = all
+    .filter(shell => shell.status !== undefined && shell.status !== 'running')
+    .slice(0, MAX_RECENT_FINISHED_DISPLAY);
   const now = Date.now();
-  return running.map(shell => [
-    `${shell.id}  ${shell.monitor ? 'monitor ' : ''}running for ${Math.max(0, Math.round((now - shell.startedAt) / 1000))}s`,
-    `  command: ${shell.command}`,
-    `  output: ${shell.outputFile}`,
-  ].join('\n')).join('\n');
+  const sections: string[] = [];
+  if (running.length === 0) {
+    sections.push(
+      'No Session-tracked background commands (run_in_background / monitor) are currently running. This registry does not track pre-restart processes or interrupted/orphaned foreground commands.',
+    );
+  } else {
+    sections.push(running.map(shell => [
+      `${shell.id}  ${shell.monitor ? 'monitor ' : ''}running for ${Math.max(0, Math.round((now - shell.startedAt) / 1000))}s`,
+      `  command: ${shell.command}`,
+      `  output: ${shell.outputFile}`,
+    ].join('\n')).join('\n'));
+  }
+  if (recentFinished.length > 0) {
+    sections.push([
+      'Recently finished Session-tracked background commands:',
+      ...recentFinished.map(formatFinishedShell),
+    ].join('\n'));
+  }
+  return sections.join('\n\n');
 }
