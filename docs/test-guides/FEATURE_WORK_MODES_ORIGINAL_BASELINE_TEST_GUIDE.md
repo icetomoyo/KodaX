@@ -899,7 +899,7 @@ R8 离线证据位于 OS Temp `kodax-eval-dumps/product-multiturn-r8-offline-202
 
 **保留当前生产默认，零模型请求。** 没有推广 R9 取证提示，没有修改 AMA、SDK、专用角色、
 工具菜单或隔离规则。整体状态、三模式当前成本及下一阶段顺序已提到
-[总计划顶部](../designs/agent-under-10k-next-plan.md)，避免用历史检查点冒充当前状态。
+原阶段总计划（`docs/designs/agent-under-10k-next-plan.md`，已归档至 Git 历史），避免用历史检查点冒充当前状态。
 
 **真实缺口**：R7 GLM 缓存 cell-03 请求索引 7、cell-18 索引 9 均提出
 `spawn_agent`，携带 `agent_id: kodax/role/worker` 和 `read_only: true`。
@@ -920,7 +920,7 @@ TDD 先以缺少 `agent_id` 反馈复现 RED，再通过 GREEN：72 种只读/�
 本轮另重跑 SDK 首轮截获测试，32 个输入，外部调用为零。按统一模型字段重算得到
 Agent **10,839**、Coding **14,470**、Script **16,340**；旧整对象数字各多计 27 个
 控制字段估算 token，这只是统计修正。完整字符/字节/hash 见
-[统一计数](../designs/first-turn-uniform-costs.md)。本轮未重跑全部能力、发布包或付费完整任务。
+Git 历史中的 `docs/designs/first-turn-uniform-costs.md`。本轮未重跑全部能力、发布包或付费完整任务。
 
 R7 三版本完整任务、R9 单请求候选成绩分别保留；R10 没有模型成绩，不借用别的候选成绩。
 原始失败派发/恢复证据、补丁源码、32 份序列化输入与统一重算保存在 Temp

@@ -21,10 +21,17 @@ packages with `@kodax-ai/host` extracted in `FEATURE_322`, notes-only memory in
 multimodal `host_tool` / language-neutral protocol contract / exact Skill
 resolution in `FEATURE_341`–`344`, capability-gated Agent prompts and per-Run
 `prompt.ephemeral` reference context in `FEATURE_345`, typed `Leaf<T>` /
-`serialScope` / warm QuickJS Worker reuse in ADR-113, Host v2 incremental
+`serialScope` / warm QuickJS Worker reuse in ADR-113, run-scoped ephemeral
+multimodal observations in rev 12, per-generation `budget.maxProviderAttempts`
+and `View.activity.providerRetry` in rev 13, Host v2 incremental
 index/cache & RepoIntel TTFT perf with read/sidecar cache isolation, 2026-12-23
 model catalog refresh, and npm 12 / OIDC publishing in `FEATURE_262`;
 public npm `latest` remains `0.7.97`).
+
+RepoIntel status (2026-11-26): Phase 0 (`FEATURE_317`) is the default surface;
+the Rust Host-supervised v2 engine (`find_symbol`, `file_outline`, Repository Map)
+remains opt-in behind `KODAX_REPO_INTELLIGENCE_ENGINE=v2` with Phases 3–4 paused
+pending stronger model-adoption evidence.
 
 Product integrations use `KodaXHostClient` over `kodax/2` through `/client`
 (or `createKodaXHost` from `/runtime`; legacy v1 `KodaXProductClient` was

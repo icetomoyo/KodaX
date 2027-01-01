@@ -126,7 +126,7 @@ findings. Both reviews explicitly require keeping the assembly-versus-external-E
 distinction. No new model call, discovery round, tool removal or AMA policy
 change was introduced. Further token work is analysis only at this checkpoint.
 The current complete-input costs and source-backed next candidate are recorded
-in [Agent below 10K](../designs/agent-under-10k-next-plan.md); proposed savings
+in Git history (`docs/designs/agent-under-10k-next-plan.md`); proposed savings
 there are not counted as implemented improvements.
 
 
@@ -135,7 +135,7 @@ there are not counted as implemented improvements.
 The next implementation preserves this capability baseline and changes only
 ordinary-root presentation. Its TDD, full-fast failures and focused resolutions,
 actual SDK wire comparisons, installed tarball and build/type checks are recorded
-in [the rule-ownership execution record](../designs/agent-under-10k-next-plan.md#execution-record-rule-ownership-candidate).
+in Git history (`docs/designs/agent-under-10k-next-plan.md`, rule-ownership execution record).
 At that checkpoint the same-counter inputs were Agent 10,712, Coding 14,344 and
 Script 16,214, each 871 below this guide's original checkpoint. These are older
 checkpoint numbers. The 2026-10-28 recount with the method below measured Agent

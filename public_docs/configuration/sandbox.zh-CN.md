@@ -18,7 +18,7 @@ kodax sandbox setup     # 激活
 | 平台 | 后端 | 依赖 |
 |---|---|---|
 | **Windows** | 受限沙箱账户 + 网络策略 | 无（激活时 UAC 提示一次；健康的代际升级保留现有 SID） |
-| **macOS** | Seatbelt（`sandbox-exec`） | ripgrep（`brew install ripgrep`） |
+| **macOS** | Seatbelt（`sandbox-exec`） | ripgrep（Apple Silicon：`brew install ripgrep`；Intel Mac：从 `ripgrep` 官方 Release 安装到 `PATH`，Homebrew 已停止提供 Intel bottle） |
 | **Linux** | bubblewrap | `bubblewrap`、`socat`、`ripgrep` |
 
 `getKodaXSandboxSetupGuidance(doctor)` 保留已报告的诊断结果，并提供针对实际缺失依赖的修复建议。KodaX 不会自动运行 `sudo` 或包管理器。

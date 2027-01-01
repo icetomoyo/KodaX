@@ -88,7 +88,7 @@ export ZHIPU_API_KEY=your_key   # or ANTHROPIC_API_KEY / OPENAI_API_KEY / DEEPSE
 kodax
 ```
 
-You're in the REPL. For a Node-free install, download the archive for your platform and keep the executable with its bundled files. On Windows, exit all running KodaX instances before replacing an installation. [Latest stable release](https://github.com/icetomoyo/KodaX/releases/latest)
+You're in the REPL. For a Node-free install, download the archive for your platform and keep the executable with its bundled files. On Windows, exit all running KodaX instances before replacing an installation. [Latest stable release](https://github.com/icetomoyo/KodaX/releases/latest) · [Installation & `v0.7.x → v0.8.0` upgrade guide](public_docs/getting-started/installation.md#upgrading-from-v07x-to-v080-cross-minor-version-upgrade)
 
 ```bash
 # Interactive setup wizard — picks up existing keys, no key collection
@@ -433,7 +433,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contributor setup, architecture walkt
 
 ## Release notes
 
-The `v0.8.0-beta.1` pre-release is available through `npm i -g @kodax-ai/kodax@beta` and the [GitHub pre-release](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-beta.1).
+The `v0.8.0-beta.1` pre-release is available through `npm i -g @kodax-ai/kodax@beta` and the [GitHub pre-release](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-beta.1). Upgrading from `v0.7.x`? See the [Installation & upgrade guide](public_docs/getting-started/installation.md#upgrading-from-v07x-to-v080-cross-minor-version-upgrade).
 
 In `v0.8.0-beta.1`, clients can attach temporary images to a single Run
 (`kodax/2` revision 12) and limit provider requests per model turn with

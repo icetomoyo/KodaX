@@ -1,6 +1,6 @@
 # 下一阶段 Token 效率：验证记录
 
-2026-10-31。计划：[整体方案](../designs/token-efficiency-next-stage-plan.md)。
+2026-10-31。原阶段计划（`docs/designs/token-efficiency-next-stage-plan.md`）已结案并归档至 Git 历史。
 起点 `13f2fe93d`；本轮存在并发视觉文档/实验工作，必须使用相关源码hash而非仅HEAD识别输入。
 最新一次冻结回归及 deferred 后续批次见 §6；前面的失败、未采用项和历史数字继续保留。
 
@@ -60,7 +60,7 @@ write新文件已有短确认；暂不缩短整文件覆盖的diff，不能把�
 
 ## 4. 子契约、全量盘点与有限模型验收
 
-全部81项builtin及根17类规则的归属见[完整盘点](../designs/token-contract-inventory-20261031.md)。
+全部81项builtin及根17类规则的归属见 Git 历史中的 `docs/designs/token-contract-inventory-20261031.md`。
 内置通用child候选成对保留系统义务、精简25项已审计工具文字，Memory mutation保持规范原文；
 先作为独立候选验证，随后已接入普通内置child的生产请求装配。最终相关161项离线测试通过。
 私有来源按调用隔离且只允许一次claim；专用角色显式屏蔽，SDK override不继承。
@@ -512,7 +512,7 @@ fixture 的 skills 显式为空，首轮 9,950/12,250/14,140 不能冒充完整 
 
 ### 8.3 缓存归因与反事实
 
-既有 18 格 API 账目分解见[方案 §13](../designs/token-efficiency-next-stage-plan.md#13-历史版本自失效修复与缓存归因2026-10-31)。
+既有 18 格 API 账目分解见 Git 历史中的 `docs/designs/token-efficiency-next-stage-plan.md`（§13）。
 准确指标是非缓存读输入=inputTokens−cachedReadTokens；GLM cachedWriteTokens 六格缺失，Kimi/DeepSeek 各六格明确0。
 缺失不冒充0，该指标也不等于后端原始 input_tokens 或实际费用。
 GLM/Kimi 的增加集中 history；全部候选先跑，且候选菜单33→34→33而控制固定39，无法拆开顺序与菜单的独立因果。
@@ -1130,7 +1130,7 @@ Script发布文件布局和真实npm包执行/缺worker拒绝。**6/6通过，�
 `capability-evidence-index.json`按14个能力族索引实际默认套件结果，包含LLM、SDK、AMA/协作/计划、
 文件/shell/恢复、RepoIntel、LSP、MCP、Skills/扩展、Memory/Goal、Script/模式、REPL/交互、
 媒体/视觉/产物、权限/预算/取消、历史/压缩/fork。族有交叉，不相加为通过率，不以文件名称命中替代语义验收。
-完整能力清单继续链接[81项契约盘点](../designs/token-contract-inventory-20261031.md)。
+完整能力清单见 Git 历史中的 `docs/designs/token-contract-inventory-20261031.md`。
 
 ### 15.3 证据、评审与阶段结案
 

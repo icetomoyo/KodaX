@@ -57,7 +57,7 @@ KodaX Host 启动时读取以下标准环境变量：
 - `HTTPS_PROXY`、`HTTP_PROXY`：指定代理，小写变量名同样有效。
 - `NO_PROXY`：不走代理的主机列表，例如 `localhost,127.0.0.1,.corp.example`。
 
-在 Node 22.21+ 或 24.5+ 上还需要设置 `NODE_USE_ENV_PROXY=1`，否则 Node 会忽略代理变量。Node 20 以及更早的 22/24 版本无法使用代理变量，请升级 Node 或改用单文件二进制。二进制版本的模型请求无需额外设置即可走代理；如果 `web_fetch` 也必须走代理，同样设置 `NODE_USE_ENV_PROXY=1`。
+在 Node 22.21+ 或 24.5+ 上还需要设置 `NODE_USE_ENV_PROXY=1`，否则 Node 会忽略代理变量。更早的 Node 22/24 小版本无法使用代理变量，请升级 Node 或改用单文件二进制。二进制版本的模型请求无需额外设置即可走代理；如果 `web_fetch` 也必须走代理，同样设置 `NODE_USE_ENV_PROXY=1`。
 
 ```bash
 export NODE_EXTRA_CA_CERTS=/etc/ssl/corp-root.pem

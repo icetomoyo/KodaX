@@ -4,14 +4,12 @@ KodaX 的交互式终端层，基于 Ink/React，同时保留 readline 传统 RE
 
 ## 概述
 
-`packages/repl` 负责终端体验和本地用户配置，不承载 coding agent 核心逻辑。主要能力包括：
+`packages/repl` 负责终端体验（TUI v2 Ink 界面与 readline 传统回退），不承载 coding agent 或 Host 持久化核心逻辑（配置、权限、会话存储与 Host 引擎已归属 `@kodax-ai/host`，`@kodax-ai/repl` 经 `@kodax-ai/host/headless` 复用并对外重导出兼容 API）。主要能力包括：
 
-- Ink TUI 入口：`runInkInteractiveMode`
-- 传统 readline REPL：`runInteractiveMode`
-- Slash command parsing / execution
-- Provider、custom provider、MCP server 配置读写
-- Permission mode helpers and path/tool allow logic
-- File-backed session storage and public session-management SDK
+- Ink TUI v2 入口：`runInkInteractiveMode`（通过 `kodax/2` Host 客户端驱动视图、任务面板、侧聊与会话切换）
+- 传统 readline REPL 回退：`runInteractiveMode`
+- Slash command parsing / execution 与显式 Skill 调用解析
+- 经 `@kodax-ai/host/headless` 重导出的配置、权限与会话管理辅助 API
 - Terminal host detection and renderer policy
 
 Bare `-r` starts with the searchable session picker rather than importing the

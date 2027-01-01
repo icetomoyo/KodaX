@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Documentation
+
+- Retired completed/closed design records from `docs/designs/` (preserving final architectural invariants in `DD.md`, `HLD.md`, `ADR.md`, `FEATURE_LIST.md`, and `KNOWN_ISSUES.md`).
+- Added a bilingual `v0.7.x → v0.8.0` cross-minor-version installation and upgrade guide in `public_docs/getting-started/installation.md` and `installation.zh-CN.md`, updated macOS Apple Silicon vs. Intel `ripgrep` guidance in `public_docs/configuration/sandbox*.md`, added `packages/host/README.md`, streamlined package and public docs READMEs, and aligned manual topics to `v0.8.0-beta.1` / `kodax/2` revision 13.
+
 ---
 
 ## [0.8.0-beta.1] - 2026-12-31

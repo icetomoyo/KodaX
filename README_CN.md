@@ -88,7 +88,7 @@ export ZHIPU_API_KEY=your_key   # 或 ANTHROPIC_API_KEY / OPENAI_API_KEY / DEEPS
 kodax
 ```
 
-你就进入了 REPL。无需 Node 的安装方式是下载对应平台的压缩包，将可执行文件和随包文件一起解压。Windows 上覆盖安装前，请先退出所有运行中的 KodaX 实例。[最新正式版](https://github.com/icetomoyo/KodaX/releases/latest)
+你就进入了 REPL。无需 Node 的安装方式是下载对应平台的压缩包，将可执行文件和随包文件一起解压。Windows 上覆盖安装前，请先退出所有运行中的 KodaX 实例。[最新正式版](https://github.com/icetomoyo/KodaX/releases/latest) · [安装与 `v0.7.x → v0.8.0` 跨版本升级指南](public_docs/getting-started/installation.zh-CN.md#从-v07x-跨版本升级到-v080)
 
 ```bash
 # 交互式配置向导——自动读取已有 Key，不收集 Key
@@ -293,10 +293,12 @@ await runKodaX({ provider: 'my-llm' }, '解释这个文件');
 ```typescript
 import { ensureKodaXHostClient } from '@kodax-ai/kodax/client';
 
-const client = await ensureKodaXHostClient();
+const client = await ensureKodaXHostClient({
+  client: { name: 'my-app', version: '1.0.0' },
+});
 try {
-  const { sessions } = await client.call('session.list', {});
-  console.log(`会话数：${sessions.length}`);
+  const { items } = await client.call('session.list', {});
+  console.log(`会话数：${items.length}`);
 } finally {
   await client.close(); // Host 和 Run 保持运行
 }
@@ -431,7 +433,7 @@ npm run build:binary:all      # 全部 5 个目标
 
 ## 发布说明
 
-可通过 `npm i -g @kodax-ai/kodax@beta` 安装 `v0.8.0-beta.1`，也可下载 [GitHub 预发布版](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-beta.1)。
+可通过 `npm i -g @kodax-ai/kodax@beta` 安装 `v0.8.0-beta.1`，也可下载 [GitHub 预发布版](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-beta.1)。从 `v0.7.x` 跨版本升级请参阅[安装与升级指南](public_docs/getting-started/installation.zh-CN.md#从-v07x-跨版本升级到-v080)。
 
 `v0.8.0-beta.1` 支持仅供本次 Run 使用的临时图片（`kodax/2` 修订版 12）。修订版 13 支持通过 `budget.maxProviderAttempts` 限制每轮模型生成的请求次数，并通过 `activity.providerRetry` 查看重试状态。发送新字段前请检查握手协商出的修订版。
 

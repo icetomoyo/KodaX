@@ -105,74 +105,10 @@ Actor Turn metadata remains domain-neutral and opaque at this layer. The coding
 package may store validated quality-strategy metadata and derive `PatternTrace`
 facts, but the agent controller does not decide which pattern is good or
 whether a task is complete. The agent package provides the project and user
-note stores and the one-time reader for older memory files. Host clients use
+note stores and the one-time reader for older memory files; Host clients use
 the [v2 note methods](../../public_docs/sdk/host-platform.md#memory).
 
-The v0.7.77 release hardens the memory evidence envelope as one frozen policy
-artifact: prompt-safety identity, claim/reference limits, reference count, and
-token reserve all participate in its evidence fingerprint. Qualified
-credential sentences are rejected before they can become model-visible memory
-evidence.
-
-The v0.7.79 release hardens Session-lineage reconciliation for upgraded
-v0.7.78 data: the first full reconciliation reuses the exact persisted active
-context, no-input reconciliation is idempotent, and an intentional same-content
-new query remains a distinct lineage entry. Durable-island recovery preserves
-parent-before-child order and compaction clone provenance.
-
-The v0.7.80 release adds a structured `RunnerIterationLimitError` with a
-recovery transcript: a Runner that exhausts its mechanical tool-loop fuse fails
-with `code: 'RUNNER_ITERATION_LIMIT'` and carries the last legal transcript,
-readable through `readRunnerRecoveryTranscript`, so callers can distinguish a
-runaway tool loop from other failures.
-
-The v0.7.81 release exports `getSessionMessageEntryId(message)`. It returns a
-physical Session-lineage entry only when that exact message reference has one
-unambiguous provenance source; reused or otherwise ambiguous references return
-`undefined`. Runtime delivery uses this narrow proof instead of deriving an
-entry from transcript order.
-
-The v0.7.82 release makes managed cancellation cooperative and causal:
-`AgentActorController.quiesce()` preserves turns admitted before the Stop while
-preventing later Run-owned admission, and cancellation after required settlement
-fails rather than disappearing. Runner guardrail and tool boundaries observe an
-already-aborted signal before starting further work.
-
-Windows process-tree cleanup now identity-checks observed roots and descendants
-and returns an indeterminate outcome when evidence is incomplete. Snapshot
-ancestry is not kernel containment, however; Issue 256 remains open. The
-remaining Worker owner-lease boundary is scheduled for v0.7.87; v0.7.85's
-daemon/per-effect Job containment does not claim descendant closure after an
-intermediate parent exits.
-
-The v0.7.83 release adds the daemon-owned Windows containment slice: the daemon
-is assigned to a kill-on-close Job Object before it resumes, an external
-supervisor waits for the Job to empty, and managed child cleanup can use that
-kernel boundary instead of synchronous per-child tree hooks. The SDK's
-`waitForRuntimeDaemonShutdown()` and `daemonShutdownVerification:1` make the
-durable cleanup plus daemon/supervisor exits explicit. Legacy uncontained
-daemons remain fail-closed and must be relaunched; Worker owner leasing for the
-rest of Issue 256 remains open and is scheduled for v0.7.87.
-
-The v0.7.86 release adds process-start identities to Runtime owner and learning
-lock records, so PID reuse cannot preserve stale ownership. Abandoned inline
-owner recovery remains atomic and ambiguous owners remain fail-closed.
-
-The v0.7.84 release adds Issue 282 settlement recovery. Agent progress
-persistence is bounded to one in-flight write plus one latest replacement;
-same-owner Stop can reconcile a late Actor snapshot and retry an unknown
-settlement, while Promise terminal facts outrank fallback callbacks and foreign
-owners or unresolved stores remain fail-closed. This is runtime system-code
-hardening, not a new Feature release.
-
-The v0.7.85 release adds Session-scoped Runtime Event Journals, conversation-
-first Memory management, the additive `MemoryManagementAgent` facade, and
-bounded review/lesson pipeline behavior from F289/F290. Terminal Run startup
-can restore authoritative terminal status without replaying complete journals,
-and the semantic repo-intelligence Worker retires after its idle warm-cache
-window. See the root release checklist for the complete system-code scope.
-
-`DefaultSummaryCompaction` 是给自定义 Agent loop 使用的独立 primitive；它不替代、也不能关闭 KodaX coding runtime 在 FEATURE_272 中定义的始终开启大型压缩策略。
+`DefaultSummaryCompaction` 是给自定义 Agent loop 使用的独立 primitive；它不替代、也不能关闭 KodaX coding runtime 默认启用的大型上下文压缩策略。各版本运行时与恢复边界的历史演进详见根目录 [CHANGELOG.md](../../CHANGELOG.md)。
 
 ## Subpath 说明
 

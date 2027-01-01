@@ -1,8 +1,6 @@
 # @kodax-ai/coding
 
-Beta.3 repairs Windows WFP probe allocation in KodaX doctor and the bundled ASRT 0.0.65 dependency. SDK installs with `--ignore-scripts` receive the repair. Authenticated credential/Host Tool bridge takeover retires the old RPC connection so clients can reconnect and resume live scoped leases without replaying dispatched tools. Production and source-test TypeScript checks are separate; public SDK entry points remain unchanged.
-
-KodaX Coding Agent 的核心实现，包含 coding preset、tool registry、role prompts、repo intelligence、session/runtime middleware、extension runtime 和 workflow integration。源码开发时可从 `@kodax-ai/coding` 引入；npm SDK 用户通常从 `@kodax-ai/kodax/coding` 引入。
+KodaX Coding Agent 的核心实现，包含 coding preset、tool registry、role prompts、Script 执行单元、repo intelligence、session/runtime middleware、extension runtime 和 workflow integration。源码开发时可从 `@kodax-ai/coding` 引入；npm SDK 用户通常从 `@kodax-ai/kodax/coding` 引入。
 
 ## 概述
 
@@ -59,164 +57,13 @@ the coding-runtime middleware requests a broad newest-first list and selects the
 first record with `msgCount > 0`; empty ACP/bootstrap placeholders cannot shadow
 the latest real conversation. A caller-provided ID always wins.
 
-The v0.7.79 release scopes parallel quality-strategy admission to the same
-parent Actor state, so unrelated child/progress updates do not create a false
-conflict. Its built-in `kodax_manual` also documents current DeepSeek/custom
-provider fields, configured-A2A network authorization, strict Session reads and
-export, the evidence-checked ordinary-conversation projection, Runtime
-status/diagnostic/coalescing capabilities, and the open Windows descendant-
-containment boundary tracked as Issue 256.
-
-The v0.7.80 release makes AMA parallel-first (independent lanes fan out
-through ordinary Actor operations while indivisible work stays solo), bounds one
-uninterrupted managed tool loop by a 500-iteration panic fuse that resets on
-every idle-yield resume (the managed-task lifecycle stays unbounded), and lets
-the CLI honor `worker.configuredA2A` from `~/.kodax/config.json` for a
-Worker-hosted embedded Runtime. `kodax_manual` documents the same surface.
-
-The v0.7.81 release makes active-Run interrupt delivery referentially durable:
-each queued prompt is persisted as its own canonical user entry before
-`run.input.delivered` is emitted, and the SDK exposes its `entryId` in both the
-event and Run status. Missing canonical persistence or an ambiguous entry fails
-the delivery closed. `kodax_manual` documents the same contract.
-
-The v0.7.82 release composes complete live MCP and Host Tool discovery only for
-unfiltered search, while an explicit server filter isolates its source. Managed
-Stop cooperatively fences later recovery, tool, and Actor work without rewriting
-a real completion or independent failure; input admission resolves its Run before
-reading mutable Session history, avoiding transient `data_changed` responses.
-`kodax_manual` documents these boundaries.
-
-The v0.7.83 release documents and exposes the Windows daemon containment
-boundary. A new daemon is assigned to a kill-on-close Job Object before user
-code runs; `waitForRuntimeDaemonShutdown()` proves the durable cleanup result
-and both daemon and supervisor exit, while `daemonShutdownVerification:1`
-allows hosts to require the contract. Legacy daemons are not silently upgraded
-in place. `kodax_manual` carries the same shutdown and migration rules; the
-remaining Worker owner-lease portion of Issue 256 stays open and is scheduled
-for v0.7.87.
-
-The v0.7.84 release carries the Issue 282 Actor settlement-recovery hardening:
-progress persistence is bounded to one in-flight write plus one latest
-replacement, same-owner Stop can reconcile and retry an unknown settlement,
-and terminal Promise facts remain authoritative over fallback callbacks. The
-boundary is fail-closed for foreign owners, missing snapshots, and persistent
-stores; `kodax_manual` documents the same contract.
-
-The v0.7.85 release adds Session-scoped Runtime Event Journals and the
-`sessionEventJournal:1` daemon contract, conversation-first Memory management,
-F289/F290 review and lesson pipeline hardening, and the additive experimental
-Memory management SDK facade. Terminal Run startup restores terminal status
-without replaying complete event journals unless queued input requires it; the
-semantic repo-intelligence Worker retires after its idle warm-cache window.
-These are intentional coding/Runtime system-code changes covered by the
-release regression guides.
-
-The v0.7.86 release hardens Windows sandbox lifecycle handling: ACL owner
-markers are durable and cross-profile recovery is serialized; stop waits for
-termination proof before ACL recovery; combined cleanup failures remain
-observable; and a Shell command is never replayed when its effect process tree
-was not proven drained. Exact Windows workspace, Agent Home, filesystem,
-toolchain, and network policies form a cross-process policy group; compatible
-owners share it until the last owner performs ACL recovery, while incompatible
-or pre-start-unavailable containment returns to the already-authorized normal
-permission path. The remaining Worker owner-lease portion of Issue 256 is still
-open and scheduled for v0.7.87.
-
-The v0.7.89 release adds Issue 293's topology-transparent managed-context
-history projection and FEATURE_293's built-in zero-service `web_search`.
-Default search attempts are bounded and ordered as DuckDuckGo HTML → Bing RSS
-→ Bing HTML; valid empty results stop successfully, while transport/challenge/
-parse failures carry fallback diagnostics. `KODAX_WEB_SEARCH_ENDPOINT` remains
-an isolated explicit endpoint override. FEATURE_294 materializes daemon-bound
-Host Tools only for their leased Run, publishes a cache-stable host capability
-catalog line, dispatches registry-first, applies conservative plan-mode
-metadata, and removes the surface on revoke. Host Tools never enter the global
-registry or leak into unrelated CLI runs; `kodax_manual` documents the same
-contract.
-
-The v0.7.90 stabilization release hardens the shared run-scoped tool
-materializer: open lease/embedder schemas are normalized to the provider
-contract (`type: object`, `properties`, and valid string `required` entries)
-before either daemon or embedded dispatch. It also carries the Agent lineage
-archive-topology and Runtime workspace-session orderly-retirement fixes; these
-are intentional system-code changes with no weaker sandbox fallback.
-
-The v0.7.91 maintenance release adds the SDK-owned Runtime exit settlement
-contract and the effective provider output-segment projection. A host can call
-`settleKodaXRuntimeExit({ configHome, profile, runtime? })` and receive a
-bounded `clean`, `recovered`, or `blocked` result without implementing its own
-process/ACL recovery. Live provider output is keyed by logical `responseId`
-and physical `providerRequestId`: replacement removes only the active failed
-segment, continuation appends, and raw Runtime journals remain the audit
-authority. Standalone Bun packaging now embeds lazy provider SDK dependency
-graphs. See the [SDK guides](../../public_docs/sdk/overview.md)
-for host integration rules.
-The same release bounds AskUser and permission interactions with owner
-AbortSignals, validates timeout defaults at the Runtime boundary, and keeps
-stale prepared Session tails recoverable through an authoritative delta merge
-instead of silently losing the latest host state.
-
-The v0.7.94 release keeps `sandboxRuntime:4` and `crashOutcomeModel:2`.
-Runtime text tools may overlap a compatible live Bash lease through the same
-ASRT workspace policy. Windows sandboxed git trusts authorized repo roots
-only (`gitSafeDirectory: authorized-repo-roots`). Linked-worktree and
-submodule relationship files are byte-bounded before that trust. Sandboxed
-text-helper stdin failures stay on the operation Promise. Scheduled daemon
-shutdown reports failed cleanup. A missing workspace directory omits the
-concurrent text sandbox at Run start. Runtime advertises `conversationHistory:2`.
-Explicit Skill invocation is independent of model discovery. Skill
-`allowed-tools` does not restrict tools; malformed hook JSON is diagnosed; `PostToolUse` still
-runs if an embedder result observer throws. Run settlement
-observes finalization rejections and recovers an admitted `runId` through
-`runs.get()` / `runs.await()` instead of replaying `runs.start()`. See the
-[SDK guides](../../public_docs/sdk/overview.md)
-for host capability requirements.
-
-The v0.7.95 release advances Windows `sandboxRuntime` to `5` and local
-`runtimeExitSettlement` to `2`. Windows sandbox cleanup is self-healing: the
-machine-global cleanup Job is recoverable across reboots, recovery tickets
-repair without operator input, background retries observe the exact daemon and
-supervisor process generations, and dynamic worktrees register their cleanup
-policy at creation. Same-boot ACL recovery automatically retries a
-sandbox-user SID probe before clearing an `unconfirmed-owner` ticket. Learning
-locks with stale zero-byte, malformed, or truncated owner data are reclaimed
-through unchanged bytes/stat verification, and fullscreen TUI teardown restores
-the terminal (Issue 301). Terminal
-status persistence failure converges to `unknown`; if the event journal is also
-fenced, active Session observations are invalidated for a mandatory resnapshot.
-Explicit Skill execution keeps exact `rawUserInput` in canonical history,
-rejects multiple active Skill references, and fails closed when a `PreToolUse`
-hook crashes or returns malformed JSON. The coding runtime finalizes its
-authoritative `KodaXResult` before emitting the public completion signal, so
-A2A responses cannot publish an empty successful answer (Issue 302).
-
-The v0.7.96-rc.1 release unifies trusted text authority across Runtime
-Sessions and direct SDK entries. Full Access reaches native text transactions
-through `runKodaX`, `runManagedTask`, and each `KodaXClient.send`; auto-approved
-concrete text calls authorize their exact external target, including portable
-`tool_call` dispatch, without granting a directory or reusing an approval
-across operations or Runs; explicit denials and native integrity checks stay
-enforced. Direct and managed provider requests carry live host permission
-facts refreshed on retries.
-
-The v0.7.96-beta.9 Windows shell path removes the old command-lifetime filesystem-
-effect coordinator. Bash commands, trusted text tools, and different worktree
-paths no longer share a KodaX global lock; same-file text CAS and same-path
-worktree ordering remain narrow. Native protocol 10 gives every command its own
-request, token, pipes, Job, start records, and terminal proof. Warm ACL
-admission accepts effective inherited normal-token access; only a missing exact
-restricted capability uses `SET_ACCESS` and DACL readback without waiting on a
-cross-process target mutex.
-Artifact, control-state, legacy-ACL, and stale-deny recovery belongs only to
-explicit setup generation 10; generation 8 remains only the one-time legacy ACL
-migration proof. Windows `denyRead` returns structured
-`unsupported_policy` before target start and creates no execution receipt.
-Matching network authority reuses a healthy broker and
-keeps it referenced while starting or leased, detaches it only while idle, and
-retires a failed readiness attempt. Old `model-filesystem-effects.*` state and
-deprecated lease exports are inert migration surfaces and cannot block current
-commands.
+In `v0.8.0`, sessions default to `toolMode: 'script'` (QuickJS `script_exec`
+cells with typed `Promise<Leaf<T>>` leaves and `serialScope` failure halting;
+opt out with `toolMode: 'direct'`), prompts and workspace probes are
+capability-gated from the executable tool surface, and in-process entry points
+without `events.beforeToolExecute` run read-only tools only. Per-release
+runtime history lives in [CHANGELOG.md](../../CHANGELOG.md) and
+[docs/SDK_MIGRATION.md](../../docs/SDK_MIGRATION.md).
 
 ## 安装 / 导入
 

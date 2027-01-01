@@ -1,8 +1,17 @@
 # SDK 统一 Client 契约迁移指南
 
-> **当前目标版本：`v0.8.0-beta.1`（2026-12-31，Host 协议 `kodax/2` revision 13，Node `>= 22.4.0`）**。Host 协议 v1、v1 客户端/Runtime 入口（`ensureKodaXClient` / `connectKodaXClient` / `createKodaXRuntime` / `createKodaXArtifactPort`）及 `@kodax-ai/kodax/experimental-memory` 已在 `0.8.0-alpha.1` 移除；直升迁移底线为 `>= v0.7.79`（S3），旧 0.7.x `@deprecated` 别名已清理（S4）。下文标“未发布”的各 `v0.8.0` 节均随 `0.8.0-alpha.1` 生效（保留原锚点以便历史链接兼容）。
+> **当前目标版本：`v0.8.0-beta.1`（2026-12-31，Host 协议 `kodax/2` revision 13，Node `>= 22.4.0`）**。Host 协议 v1、v1 客户端/Runtime 入口（`ensureKodaXClient` / `connectKodaXClient` / `createKodaXRuntime` / `createKodaXArtifactPort`）及 `@kodax-ai/kodax/experimental-memory` 已在 `0.8.0-alpha.1` 移除；直升迁移底线为 `>= v0.7.79`（S3），旧 0.7.x `@deprecated` 别名已清理（S4）。CLI 与最终用户的跨中型版本安装升级指引见[从 v0.7.x 跨版本升级到 v0.8.0](../public_docs/getting-started/installation.zh-CN.md#从-v07x-跨版本升级到-v080)。下文标“未发布”的各 `v0.8.0` 节均随 `0.8.0-alpha.1` 生效（保留原锚点以便历史链接兼容）。
 
 > `v0.8.0-beta.1` 支持仅供本次 Run 使用的临时图片（`kodax/2` 修订版 12）。修订版 13 支持通过 `budget.maxProviderAttempts` 限制每轮模型生成的请求次数，并通过 `activity.providerRetry` 查看重试状态。发送新字段前请检查握手协商出的修订版。 会话策略与单次输入同时指定上限时取较小值。初次请求和恢复请求都计入上限，正常工具轮后重新计数。
+
+## v0.7.x → v0.8.0 跨中型版本升级速查（SDK & Host 嵌入方）
+
+1. **升级 Node.js 至 `>= 22.4.0`**，安装 `@kodax-ai/kodax`（支持 `npm ci --ignore-scripts`，无需安装期脚本）；Windows 替换安装前须退出全部运行中的 KodaX Host/Space/CLI 进程。
+2. **协议与客户端切换**：移除所有 v1 客户端与 `/experimental-memory` 引用，改用 `/client`（`ensureKodaXHostClient` / `connectKodaXHost` / `spawnKodaXHostClient`）、`/browser`（`connectKodaXHost`）或 `/runtime`（`createKodaXHost`），统一说 `kodax/2`（当前 revision 13）。非 Node 宿主改用 `kodax host connect --stdio`（共享 Host）或 `kodax host serve --stdio --home <dir>`（独占私有 Host）。
+3. **协议 revision 12 / 13 新增能力（可选采纳，向后兼容旧 revision 握手）**：
+   - **revision 12（Run 级瞬态多模态观察）**：`blob.begin({ ephemeral: true })` 创建与持久会话隔离的瞬态 Blob（`be_<sha256>`，Run 终态/撤回/客户端退出/Host 启停自动清理），可传入 `input.submit({ prompt: { ephemeral: [{ key, text?, images }] } })`；仅在 Run 起始开场用户轮次 wire 投影（不入历史与压缩、不开启 Provider 有状态续传），不支持多模态的 Provider 在准入或运行期以 `ephemeral_media_unsupported` 明确失败。
+   - **revision 13（Provider 物理尝试预算与重试视图）**：`SessionPolicy.budget.maxProviderAttempts` 与 `RunBudget.maxProviderAttempts`（按 `lower()` 单调收紧，旧 Host rev ≤ 12 以 `provider_attempts_budget_unsupported` 拒绝）对单次逻辑生成跨主请求、错误重试、非流式回退、空响应重试与 `max_tokens` 续写统一计数；重试等待期间 `View.activity.providerRetry` 结构化暴露 `{ attempt, maxAttempts, delayMs, errorClass, httpStatus?, retryAfterMs? }` 并在状态切换或结算时清零；压缩移除了首轮锚点时，过期的 Run 起始瞬态参考（图片与纯文本）随之丢弃（ACP CLI 桥接保留 `ephemeralSuffix` 回退）。
+4. **默认值与行为变更核对**：`toolMode` 默认 `'script'`（只保留 `'script' | 'direct'`），纯笔记记忆常开，`session.list` 默认隐藏 `temporary: true` 会话，进程内无 `events.beforeToolExecute` 时默认只读，A2A v1 配置免停机在内存中自动转换。
 
 升级到 `0.8.0-alpha.1` 时，已有的 A2A v1 配置可以继续使用，无需安装旧版 CLI、停机或运行迁移命令。Host、CLI 和 SDK 读取 `<KODAX_HOME>/integrations/a2a.json` 时会按 v1 规则校验，并在内存中转换为 v2。首次成功保存 A2A 配置变更时，KodaX 才将 v2 写回磁盘。如果共用该目录的旧 daemon 无法应用新配置，CLI 会提示先升级或重启该 daemon，再重试保存。
 

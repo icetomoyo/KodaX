@@ -75,7 +75,11 @@ The KodaX Host reads these standard variables when it starts:
 - `HTTPS_PROXY` and `HTTP_PROXY` choose a proxy. Lowercase names also work.
 - `NO_PROXY` lists hosts that skip the proxy, such as `localhost,127.0.0.1,.corp.example`.
 
-On Node 22.21+ or 24.5+, also set `NODE_USE_ENV_PROXY=1`, because Node ignores the proxy variables without it. Node 20 and older 22/24 releases cannot use them; upgrade Node or use the standalone binary. The binary sends model requests through the proxy with no extra setting. Set `NODE_USE_ENV_PROXY=1` there as well if `web_fetch` must use the proxy.
+On Node 22.21+ or 24.5+, also set `NODE_USE_ENV_PROXY=1`, because Node ignores
+the proxy variables without it. Older Node releases below 22.21 (or early 24.x)
+cannot use them; upgrade Node or use the standalone binary. The binary sends
+model requests through the proxy with no extra setting. Set
+`NODE_USE_ENV_PROXY=1` there as well if `web_fetch` must use the proxy.
 
 ```bash
 export NODE_EXTRA_CA_CERTS=/etc/ssl/corp-root.pem

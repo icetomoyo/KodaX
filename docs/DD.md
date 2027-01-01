@@ -11,7 +11,9 @@ in `FEATURE_322`, notes-only memory in `FEATURE_309`, ACP in `FEATURE_340`,
 shared stdio bridge / multimodal `host_tool` / protocol contract & fixtures /
 exact Skill resolution in `FEATURE_341`–`344`, capability-gated Agent prompts and
 per-Run `prompt.ephemeral` reference context in `FEATURE_345`, ADR-113 typed
-`Leaf<T>` / `serialScope` / warm QuickJS Worker reuse, Host v2 incremental
+`Leaf<T>` / `serialScope` / warm QuickJS Worker reuse, run-scoped ephemeral
+multimodal observations in rev 12, per-generation `budget.maxProviderAttempts` &
+`View.activity.providerRetry` in rev 13, Host v2 incremental
 index/cache & RepoIntel TTFT perf with read/sidecar cache isolation, 2026-12-23
 model catalog refresh, Node `>= 22.4.0`; public npm
 `latest` remains `0.7.97`).
@@ -117,6 +119,19 @@ otherwise creation time; list discovery does not backfill entire transcripts.
 New list cursors encode the returned recency/creation/ID boundary, while prior
 ID-only cursors retain their existing anchor behavior. Pagination is live,
 not a retained snapshot.
+
+**Session persistence architectural invariant (Issue 483 Stage 2, closed 2026-12-16):**
+Disk is the single authoritative source of persisted conversation history; full
+mutable conversation history is never cached across operations. `FileSessionStorage`
+eliminates redundant full-file rewrites through no-op snapshot short-circuits
+(`canSkipUnchangedSnapshot` + `syncedMainIdentities`), linear user-input and
+compacted-session appends (`appendInputMessage`, complete Bloom Filter with
+`archive_marker` verification), deflate-compressed conversation page cache
+manifests (`CACHE_VERSION = 12`), bounded UI-delta chaining (1 MiB cap + torn
+EOF recovery), and small file-identity-validated witnesses (`goalStateCache`,
+`cleanArchiveBoundaries`, `staleResumeIndexSessions`, `expectedMainIdentity`
+commit-phase verification). All local partial appends invalidate derived
+witnesses rather than re-binding stale projections.
 
 Agent cleanup defaults to its explicit global recovery API. Product exit uses
 `scope: 'current-owner'`, backed by exact process-local registration references,

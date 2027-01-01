@@ -11,8 +11,10 @@ The `v0.7.97` release is the stable release of the v0.7.97 line. Beyond rc.11 it
 > image results `FEATURE_342`, language-neutral contract/conformance assets
 > `FEATURE_343`, exact Runtime Skill resolution & conditional admission
 > `FEATURE_344`, capability-gated Agent prompts with per-Run `prompt.ephemeral`
-> reference context `FEATURE_345`, and ADR-113 `serialScope`/`haltSerialScope`,
-> typed `Leaf<T>` Script signatures & warm QuickJS Worker reuse), organized
+> reference context `FEATURE_345`, ADR-113 `serialScope`/`haltSerialScope`,
+> typed `Leaf<T>` Script signatures & warm QuickJS Worker reuse, rev 12
+> run-scoped ephemeral multimodal images, and rev 13
+> `budget.maxProviderAttempts` & `View.activity.providerRetry`), organized
 > across five core workspace packages (`llm`,
 > `agent`, `coding`, `host`, `repl`) plus optional `artifacts` on Node
 > `>= 22.4.0`. GitHub Release creation and tokenless OIDC npm publication are
@@ -21,7 +23,8 @@ The `v0.7.97` release is the stable release of the v0.7.97 line. Beyond rc.11 it
 > This baseline advertises Windows `sandboxRuntime:11`;
 > `crashOutcomeModel:2` remains. The unified Host cutover retired
 > `runtimeExitSettlement` and `settleKodaXRuntimeExit`; historical version
-> descriptions do not restore these APIs. See [current migration](SDK_MIGRATION.md)
+> descriptions do not restore these APIs. See [current migration](SDK_MIGRATION.md),
+> [v0.7.x → v0.8.0 upgrade guide](../public_docs/getting-started/installation.md#upgrading-from-v07x-to-v080-cross-minor-version-upgrade),
 > and [v0.8.0-beta.1 release preparation](release.md#v080-beta1-release-preparation).
 >
 > This document describes the current product. Historical pre-v0.7.43

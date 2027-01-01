@@ -1051,4 +1051,20 @@ describe('FEATURE_218 manual registry', () => {
     expect(topic('commands')).toContain('finished child Agents');
     expect(topic('compaction')).toContain('effective auto-compaction trigger');
   });
+
+  it('documents kodax/2 revisions 12-13, v0.7.x to v0.8.0 upgrade guidance, and Intel macOS ripgrep', () => {
+    const topic = (name: string) => resolveKodaXManual({ topic: name }).content;
+
+    expect(topic('sdk')).toContain('(`kodax/2`, revision 13):');
+    expect(topic('sdk')).not.toContain('revision 11: `ensureKodaXHostClient`');
+    expect(topic('sdk')).toContain('Revision 12 additions:');
+    expect(topic('sdk')).toContain('`blob.begin({ ephemeral: true })`');
+    expect(topic('sdk')).toContain('`ephemeral_media_unsupported`');
+    expect(topic('sdk')).toContain('Revision 13 additions:');
+    expect(topic('sdk')).toContain('`budget.maxProviderAttempts`');
+    expect(topic('sdk')).toContain('`View.activity.providerRetry`');
+    expect(topic('install')).toContain('Upgrading from v0.7.x to v0.8.0');
+    expect(topic('install')).toContain('>= 22.4.0');
+    expect(topic('sandbox')).toContain('Homebrew ended Intel macOS bottles');
+  });
 });

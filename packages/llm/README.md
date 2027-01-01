@@ -39,8 +39,8 @@ Capability 数据的单一来源是 `src/providers/provider-capabilities.json`�
 | `zhipu-coding` | `ZHIPU_CODING_API_KEY` | Yes | `glm-5.3` |
 | `zai-coding` | `ZAI_CODING_API_KEY` | Yes | `glm-5.3` |
 | `minimax-coding` | `MINIMAX_CODING_API_KEY` | Yes | `MiniMax-M3.1-Flash` |
-| `mimo-coding` | `MIMO_CODING_API_KEY` | Yes | `mimo-v2.5-pro` |
-| `mimo` | `MIMO_API_KEY` | Yes | `mimo-v2.5-pro` |
+| `mimo-coding` | `MIMO_CODING_API_KEY` | Yes | `mimo-v2.6-pro` |
+| `mimo` | `MIMO_API_KEY` | Yes | `mimo-v2.6-pro` |
 | `ark-coding` | `ARK_CODING_API_KEY` | Yes | `glm-5.3` |
 | `gemini-cli` | `GEMINI_API_KEY` | No | CLI bridge default |
 | `codex-cli` | `OPENAI_API_KEY` | No | CLI bridge default |

@@ -2752,8 +2752,7 @@ file is replaced (Issue 399), extinct Run child records at cold Host start
 (Issue 398), idle agent-home retention with `daemon.log` rotation
 (Issue 400), the PowerShell module cache in extension `exec` (Issue 386)
 and Host-owned PNG evidence reads. Integration acceptance and its limits
-are recorded in the
-[next-dev integration record](designs/next-dev-integration-execution-2026-11-09.md);
+are recorded in Git history (`docs/designs/next-dev-integration-execution-2026-11-09.md`);
 the visual tools' whole-task value remains unproven.
 
 Local candidate validation on Windows with Node 22.23.1: full build, source

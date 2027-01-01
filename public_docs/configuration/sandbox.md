@@ -50,7 +50,7 @@ verify the packaged trusted-text addon. This check does not require
 | Platform | Backend | Dependencies |
 |---|---|---|
 | **Windows** | Restricted sandbox account + network policy | None (UAC during activation; healthy generation upgrades preserve the existing SID) |
-| **macOS** | Seatbelt (`sandbox-exec`) | ripgrep (`brew install ripgrep`) |
+| **macOS** | Seatbelt (`sandbox-exec`) | ripgrep (Apple Silicon: `brew install ripgrep`; Intel Mac: official `ripgrep` release archive on `PATH`, since Homebrew ended Intel macOS bottles) |
 | **Linux** | bubblewrap | `bubblewrap`, `socat`, `ripgrep` |
 
 `getKodaXSandboxSetupGuidance(doctor)` preserves the reported diagnostics and
