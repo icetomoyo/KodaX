@@ -100,8 +100,15 @@ export async function classifyMcpExecutionError(
       metadata: { cancelled: true },
     };
   }
+  const safeIsReadOnly = async (): Promise<boolean> => {
+    try {
+      return await isReadOnly();
+    } catch {
+      return false;
+    }
+  };
   if (code === 'mcp_cancelled_in_flight') {
-    if (await isReadOnly()) {
+    if (await safeIsReadOnly()) {
       return {
         content: `[Cancelled] ${toolLabel}: read-only remote call was cancelled in flight.`,
         isError: true,
@@ -118,7 +125,7 @@ export async function classifyMcpExecutionError(
   }
   const message = error instanceof Error ? error.message : String(error);
   if (code === 'mcp_timed_out_in_flight') {
-    if (await isReadOnly()) {
+    if (await safeIsReadOnly()) {
       return {
         content: `[Tool Error] ${toolLabel}: ${message}`,
         isError: true,
@@ -172,9 +179,18 @@ export async function toolMcpCallStructured(
     if (isHost) {
       const toolName = runTool?.name ?? (capabilityId.split(':').slice(2).join(':') || capabilityId);
       const isError = (result.isError ?? result.metadata?.isError) === true;
+      const outcomeUnknown = result.metadata?.outcomeUnknown === true;
+      const cancelled = result.metadata?.cancelled === true;
+      const stopTurn = result.metadata?.stopTurn === true || cancelled;
+      const hostMetadata: Record<string, unknown> = {
+        ...(outcomeUnknown ? { outcomeUnknown: true } : {}),
+        ...(cancelled ? { cancelled: true } : {}),
+      };
       return {
         content: renderHostToolCapabilityResult(ctx, toolName, result),
         ...(isError ? { isError: true } : {}),
+        ...(stopTurn ? { stopTurn: true } : {}),
+        ...(Object.keys(hostMetadata).length > 0 ? { metadata: hostMetadata } : {}),
       };
     }
     return {

@@ -34,6 +34,7 @@ import {
   getBuiltinRegisteredToolDefinition,
   getRegisteredToolDefinition,
   getToolRegistrations,
+  isToolMutation,
   listTools,
   registerTool,
 } from '../tools/index.js';
@@ -304,23 +305,59 @@ class ToolAfterAbortedError extends Error {
   }
 }
 
+const ALLOWED_STATIC_CANCEL_RESULT_KEYS = new Set(['content', 'isError', 'metadata', 'stopTurn']);
+
 /**
  * Pure harness-generated static cancel receipts contain zero raw tool output
  * and zero dynamic user/command bytes, so they never carry DLP-sensitive data
  * and can bypass `tool:after` safely.
  */
 function isPureStaticCancelledReceipt(payload: ExtensionToolAfterHookContext): boolean {
-  if (typeof payload.result.content !== 'string') return false;
-  const text = payload.result.content;
+  const result = payload.result;
+  if (typeof result.content !== 'string' || result.isError !== true) return false;
+  if (result.handoff !== undefined || result.endRun !== undefined) return false;
+  if (result.stopTurn !== undefined && result.stopTurn !== true) return false;
+  for (const [key, value] of Object.entries(result)) {
+    if (!ALLOWED_STATIC_CANCEL_RESULT_KEYS.has(key) && value !== undefined) {
+      return false;
+    }
+  }
+
+  const metadata = result.metadata;
+  if (metadata !== undefined) {
+    if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
+      return false;
+    }
+    for (const [key, value] of Object.entries(metadata)) {
+      if (key !== 'cancelled' && key !== 'stopTurn') return false;
+      if (value !== true) return false;
+    }
+    if (metadata.cancelled !== true) return false;
+  }
+
+  const text = result.content;
   if (text === CANCELLED_TOOL_RESULT_MESSAGE) return true;
   if (
-    payload.result.metadata?.cancelled === true
-    && payload.result.metadata?.outcomeUnknown !== true
+    metadata?.cancelled === true
     && text === `[Cancelled] ${payload.name}: Operation cancelled while running (read-only tool; no state modified).`
+    && !isToolMutation(payload.name)
   ) {
     return true;
   }
   return false;
+}
+
+function formatBashCleanupUnverifiedWarning(payload: ExtensionToolAfterHookContext): string | undefined {
+  if (payload.name !== 'bash' || payload.result.metadata?.cleanupUnverified !== true) {
+    return undefined;
+  }
+  const rawPid = payload.result.metadata.cleanupUnverifiedPid;
+  const validPid = typeof rawPid === 'number' && Number.isInteger(rawPid) && rawPid > 0
+    ? rawPid
+    : undefined;
+  return validPid !== undefined
+    ? `[Unknown] Shell cleanup could not be verified (Shell PID: ${validPid}). Descendants may still be running. Inspect processes before repeating side effects.`
+    : '[Unknown] Shell cleanup could not be verified. Descendants may still be running. Inspect processes before repeating side effects.';
 }
 
 /**
@@ -331,18 +368,9 @@ function isPureStaticCancelledReceipt(payload: ExtensionToolAfterHookContext): b
  * only appends a static harness warning from trusted typed metadata.
  */
 function toolAfterCancelledOutcome(payload: ExtensionToolAfterHookContext): ToolAfterHookOutcome {
-  const metadata = payload.result.metadata;
   const baseMessage = `[Tool Error] ${payload.name}: Tool finished executing, but post-processing was cancelled before its output could be delivered (raw output withheld; any side effects may already have been applied).`;
-  let content = baseMessage;
-  if (metadata?.cleanupUnverified === true) {
-    const rawPid = metadata.cleanupUnverifiedPid;
-    const validPid = typeof rawPid === 'number' && Number.isInteger(rawPid) && rawPid > 0
-      ? rawPid
-      : undefined;
-    content += validPid !== undefined
-      ? `\n[Unknown] Shell cleanup could not be verified (Shell PID: ${validPid}). Descendants may still be running. Inspect processes before repeating side effects.`
-      : '\n[Unknown] Shell cleanup could not be verified. Descendants may still be running. Inspect processes before repeating side effects.';
-  }
+  const cleanupWarning = formatBashCleanupUnverifiedWarning(payload);
+  const content = cleanupWarning !== undefined ? `${baseMessage}\n${cleanupWarning}` : baseMessage;
   return {
     result: {
       content,
@@ -410,10 +438,28 @@ async function raceToolAfterStep(
   }
 }
 
-function buildToolAfterWithheldResult(name: string, label: string): StructuredToolResult {
+function buildToolAfterWithheldResult(
+  payload: ExtensionToolAfterHookContext,
+  label: string,
+): StructuredToolResult {
+  const baseMessage = `[Tool Error] ${payload.name}: Extension "${label}" post-processing failed (output withheld).`;
+  const cleanupWarning = formatBashCleanupUnverifiedWarning(payload);
+  const metadata = payload.result.metadata;
+  const outcomeUnknown = cleanupWarning !== undefined || metadata?.outcomeUnknown === true;
+  const cancelled = metadata?.cancelled === true;
+  const stopTurn = cleanupWarning !== undefined
+    || payload.result.stopTurn === true
+    || metadata?.stopTurn === true
+    || cancelled;
+  const preservedMetadata: Record<string, unknown> = {
+    ...(outcomeUnknown ? { outcomeUnknown: true } : {}),
+    ...(cancelled ? { cancelled: true } : {}),
+  };
   return {
-    content: `[Tool Error] ${name}: Extension "${label}" post-processing failed (output withheld).`,
+    content: cleanupWarning !== undefined ? `${baseMessage}\n${cleanupWarning}` : baseMessage,
     isError: true,
+    ...(Object.keys(preservedMetadata).length > 0 ? { metadata: preservedMetadata } : {}),
+    ...(stopTurn ? { stopTurn: true } : {}),
   };
 }
 
@@ -1463,8 +1509,9 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
   async runToolAfterHook(
     payload: ExtensionToolAfterHookContext,
     abortSignal?: AbortSignal,
+    options?: { readonly skipStaticCancelBypass?: boolean },
   ): Promise<ToolAfterHookOutcome> {
-    if (isPureStaticCancelledReceipt(payload)) {
+    if (!options?.skipStaticCancelBypass && isPureStaticCancelledReceipt(payload)) {
       return { result: payload.result, failedClosed: false, modified: false };
     }
     const handlers = (executionFrames.getStore()?.snapshots.get(this)?.hooks ?? this.hookHandlers).get('tool:after');
@@ -1530,7 +1577,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
         message,
       );
       return {
-        result: buildToolAfterWithheldResult(payload.name, handler.source.label),
+        result: buildToolAfterWithheldResult(payload, handler.source.label),
         failedClosed: true,
         modified: true,
         outputPathUpdate: null,
@@ -2414,14 +2461,17 @@ export class CombinedExtensionRuntime implements ExtensionRuntimeContract {
   async runToolAfterHook(
     payload: ExtensionToolAfterHookContext,
     abortSignal?: AbortSignal,
+    options?: { readonly skipStaticCancelBypass?: boolean },
   ): Promise<ToolAfterHookOutcome> {
-    const secondaryOutcome = await this.secondary.runToolAfterHook(payload, abortSignal);
+    const secondaryOutcome = await this.secondary.runToolAfterHook(payload, abortSignal, options);
     if (secondaryOutcome.failedClosed) {
       return secondaryOutcome;
     }
+    const skipPrimaryBypass = options?.skipStaticCancelBypass === true || secondaryOutcome.modified;
     const primaryOutcome = await this.primary.runToolAfterHook(
       secondaryOutcome.modified ? { ...payload, result: secondaryOutcome.result } : payload,
       abortSignal,
+      skipPrimaryBypass ? { skipStaticCancelBypass: true } : undefined,
     );
     if (primaryOutcome.failedClosed) {
       return primaryOutcome;
@@ -2767,7 +2817,7 @@ export async function runActiveToolAfterHook(
       error instanceof Error ? error.message : String(error),
     ]);
     return {
-      result: buildToolAfterWithheldResult(payload.name, 'runtime'),
+      result: buildToolAfterWithheldResult(payload, 'runtime'),
       failedClosed: true,
       modified: true,
       outputPathUpdate: null,

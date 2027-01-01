@@ -466,7 +466,25 @@ function extractPromptText(blocks: ContentBlock[]): string {
 }
 
 function isToolResultFailure(content: string): boolean {
-  return /^\[(?:Tool Error|Cancelled|Blocked|Error)\]/.test(content);
+  return typeof content === 'string' && /^\[(?:Tool Error|Cancelled|Blocked|Error)\]/.test(content.trimStart());
+}
+
+function isAcpToolResultFailure(result: {
+  readonly content: string;
+  readonly toolResult?: {
+    readonly is_error?: boolean;
+    readonly metadata?: Readonly<Record<string, unknown>>;
+  };
+}): boolean {
+  const metadata = result.toolResult?.metadata;
+  return (
+    result.toolResult?.is_error === true
+    || metadata?.outcomeUnknown === true
+    || metadata?.syntheticInterrupted === true
+    || metadata?.cancelled === true
+    || metadata?.cleanupUnverified === true
+    || isToolResultFailure(result.content)
+  );
 }
 
 function acpRequestError(error: unknown, sessionId?: string) {
@@ -1316,7 +1334,7 @@ export class KodaXAcpServer implements Agent {
                 sessionUpdate: 'tool_call_update',
                 toolCallId: result.id,
                 title: result.name,
-                status: isToolResultFailure(result.content) ? 'failed' : 'completed',
+                status: isAcpToolResultFailure(result) ? 'failed' : 'completed',
                 rawOutput: result.content,
                 locations: acpLocations(toolResultFileChange(result.toolResult)),
               },

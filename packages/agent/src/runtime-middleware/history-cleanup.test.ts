@@ -550,6 +550,167 @@ describe('wouldDowngradeRealToolResult', () => {
     ];
     expect(wouldDowngradeRealToolResult(incomingFreshTurnWithPriorDup, existingValidatedDup)).toBe(false);
   });
+
+  it('fixes round-3 FN/FP cases (2a outputId mismatch in turnId tier, 2c multi-round mixed dup, 2d literal __dup2, 2i renamed dup stray synth, 2m unanchored compaction)', () => {
+    const synth = (id: string) => ({
+      type: 'tool_result' as const,
+      tool_use_id: id,
+      content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+      is_error: true,
+      metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+    });
+    const real = (id: string, text = 'REAL_OK') => ({
+      type: 'tool_result' as const,
+      tool_use_id: id,
+      content: text,
+    });
+    const use = (id: string) => ({
+      type: 'tool_use' as const,
+      id,
+      name: 'bash',
+      input: {},
+    });
+
+    // 2a / 6a (FN): existing (t1, o1) real MUST NOT be satisfied by incoming (t1, o2) real when unanchored synth appears in t1.
+    const existing2a: KodaXMessage[] = [
+      { role: 'assistant', turnId: 't1', outputId: 'o1', content: [use('c1')] },
+      { role: 'user', turnId: 't1', content: [real('c1', 'REAL_O1')] },
+    ];
+    const incoming2a: KodaXMessage[] = [
+      { role: 'assistant', turnId: 't1', outputId: 'o2', content: [use('c1')] },
+      { role: 'user', turnId: 't1', content: [real('c1', 'REAL_O2')] },
+      { role: 'assistant', turnId: 't1', content: [use('c1')] },
+      { role: 'user', turnId: 't1', content: [synth('c1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incoming2a, existing2a)).toBe(true);
+
+    // 2c / 6b / S1(b) (FP): same-turn Round 1 clean real intact, Round 2 has mixed dup real + synth -> NOT a downgrade.
+    const existing2c: KodaXMessage[] = [
+      { role: 'assistant', turnId: 't1', content: [use('c1')] },
+      { role: 'user', turnId: 't1', content: [real('c1', 'REAL_R1')] },
+    ];
+    const incoming2c: KodaXMessage[] = [
+      { role: 'assistant', turnId: 't1', content: [use('c1')] },
+      { role: 'user', turnId: 't1', content: [real('c1', 'REAL_R1')] },
+      { role: 'assistant', turnId: 't1', content: [use('c1'), use('c1')] },
+      { role: 'user', turnId: 't1', content: [real('c1', 'REAL_R2'), synth('c1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incoming2c, existing2c)).toBe(false);
+
+    // 2c-bis (FP): Round 1 has explicit outputId o1 intact, Round 2 lacks outputId with mixed dup real + synth -> NOT a downgrade.
+    const incoming2cBis: KodaXMessage[] = [
+      { role: 'assistant', turnId: 't1', outputId: 'o1', content: [use('c1')] },
+      { role: 'user', turnId: 't1', content: [real('c1', 'REAL_R1')] },
+      { role: 'assistant', turnId: 't1', content: [use('c1'), use('c1')] },
+      { role: 'user', turnId: 't1', content: [real('c1', 'REAL_R2'), synth('c1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incoming2cBis, existing2a)).toBe(false);
+
+    // 2d (FP): standalone literal foo__dup2 in existing (no foo sibling in same round) must not poison unrelated foo.
+    const existing2dLiteral: KodaXMessage[] = [
+      { role: 'assistant', content: [use('foo__dup2')] },
+      { role: 'user', content: [real('foo__dup2', 'LITERAL_DUP2_REAL')] },
+    ];
+    const incoming2dUnrelated: KodaXMessage[] = [
+      { role: 'assistant', content: [use('foo')] },
+      { role: 'user', content: [synth('foo')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incoming2dUnrelated, existing2dLiteral)).toBe(false);
+
+    // 2i (FN): existing has clean real dup, incoming renames to dup__dup2 with real + stray synth -> downgrade.
+    const existing2i: KodaXMessage[] = [
+      { role: 'assistant', turnId: 't1', outputId: 'o1', content: [use('dup')] },
+      { role: 'user', turnId: 't1', content: [real('dup', 'R1')] },
+    ];
+    const incoming2i: KodaXMessage[] = [
+      { role: 'assistant', turnId: 't1', outputId: 'o1', content: [use('dup__dup2'), use('dup__dup2')] },
+      { role: 'user', turnId: 't1', content: [real('dup__dup2', 'R1'), synth('dup__dup2')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incoming2i, existing2i)).toBe(true);
+
+    // 2e-1 negative guard: 3 real dups -> 3 real + 1 disambiguated synth dup__dup4 -> NOT a downgrade.
+    const existing3Dup = validateAndFixToolHistory([
+      { role: 'assistant', turnId: 't1', outputId: 'o1', content: [use('dup'), use('dup'), use('dup')] },
+      { role: 'user', turnId: 't1', content: [real('dup', 'R1'), real('dup', 'R2'), real('dup', 'R3')] },
+    ]);
+    const incoming4Dup = validateAndFixToolHistory([
+      { role: 'assistant', turnId: 't1', outputId: 'o1', content: [use('dup'), use('dup'), use('dup'), use('dup')] },
+      { role: 'user', turnId: 't1', content: [real('dup', 'R1'), real('dup', 'R2'), real('dup', 'R3'), synth('dup')] },
+    ]);
+    expect(wouldDowngradeRealToolResult(incoming4Dup, existing3Dup)).toBe(false);
+
+    // 2m (FP): unanchored compaction dropping Turn 1 (c1 real) while Turn 2 was ALREADY c1 synth -> NOT a downgrade.
+    const existing2m: KodaXMessage[] = [
+      { role: 'assistant', content: [use('c1')] },
+      { role: 'user', content: [real('c1', 'R1')] },
+      { role: 'assistant', content: [use('c1')] },
+      { role: 'user', content: [synth('c1')] },
+    ];
+    const incoming2m: KodaXMessage[] = [
+      { role: 'assistant', content: [use('c1')] },
+      { role: 'user', content: [synth('c1')] },
+    ];
+    expect(wouldDowngradeRealToolResult(incoming2m, existing2m)).toBe(false);
+  });
+});
+
+describe('duplicate tool_result deduplication for a single tool_use', () => {
+  const synth = (id: string) => ({
+    type: 'tool_result' as const,
+    tool_use_id: id,
+    content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+    is_error: true,
+    metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+  });
+  const real = (id: string, text: string) => ({
+    type: 'tool_result' as const,
+    tool_use_id: id,
+    content: text,
+  });
+  const use = (id: string) => ({
+    type: 'tool_use' as const,
+    id,
+    name: 'bash',
+    input: {},
+  });
+
+  it('deduplicates duplicate tool_result blocks for a single tool_use, preferring real over synthetic and keeping first real', () => {
+    // real then synthetic -> keeps real, drops synthetic
+    const realThenSynth: KodaXMessage[] = [
+      { role: 'assistant', turnId: 't1', outputId: 'o1', content: [use('c1')] },
+      { role: 'user', turnId: 't1', content: [real('c1', 'R1'), synth('c1')] },
+    ];
+    const fixed1 = validateAndFixToolHistory(realThenSynth);
+    expect(fixed1).not.toBe(realThenSynth);
+    expect(fixed1[1]!.content).toEqual([real('c1', 'R1')]);
+
+    // synthetic then real -> upgrades to real, drops synthetic
+    const synthThenReal: KodaXMessage[] = [
+      { role: 'assistant', turnId: 't1', outputId: 'o1', content: [use('c1')] },
+      { role: 'user', turnId: 't1', content: [synth('c1'), real('c1', 'R1')] },
+    ];
+    const fixed2 = validateAndFixToolHistory(synthThenReal);
+    expect(fixed2).not.toBe(synthThenReal);
+    expect(fixed2[1]!.content).toEqual([real('c1', 'R1')]);
+
+    // two reals -> keeps first real
+    const twoReals: KodaXMessage[] = [
+      { role: 'assistant', turnId: 't1', outputId: 'o1', content: [use('c1')] },
+      { role: 'user', turnId: 't1', content: [real('c1', 'R1'), real('c1', 'R2')] },
+    ];
+    const fixed3 = validateAndFixToolHistory(twoReals);
+    expect(fixed3).not.toBe(twoReals);
+    expect(fixed3[1]!.content).toEqual([real('c1', 'R1')]);
+
+    // two synthetics -> keeps single synthetic
+    const twoSynths: KodaXMessage[] = [
+      { role: 'assistant', turnId: 't1', outputId: 'o1', content: [use('c1')] },
+      { role: 'user', turnId: 't1', content: [synth('c1'), synth('c1')] },
+    ];
+    const fixed4 = validateAndFixToolHistory(twoSynths);
+    expect(fixed4).not.toBe(twoSynths);
+    expect(fixed4[1]!.content).toEqual([synth('c1')]);
+  });
 });
 
 describe('duplicate tool_use.id disambiguation in the same assistant turn', () => {

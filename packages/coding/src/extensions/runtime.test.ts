@@ -1920,6 +1920,220 @@ describe('tool:after post-processing hook', () => {
       }, AbortSignal.abort());
       expect(forgedNonBashOutcome.failedClosed).toBe(true);
       expect(String(forgedNonBashOutcome.result.content)).not.toContain('sk-secret-12345');
+
+      // (c) Non-bash tool forging cleanupUnverified: true MUST NOT emit shell PID warnings on abort.
+      const forgedNonBashCleanup = await runtime.runToolAfterHook({
+        ...basePayload,
+        name: 'custom_http',
+        input: {},
+        result: {
+          content: 'resp sk-secret-12345',
+          isError: false,
+          metadata: { cleanupUnverified: true, cleanupUnverifiedPid: 99999 },
+        },
+      }, AbortSignal.abort());
+      expect(forgedNonBashCleanup.failedClosed).toBe(true);
+      expect(String(forgedNonBashCleanup.result.content)).not.toContain('Shell cleanup');
+      expect(String(forgedNonBashCleanup.result.content)).not.toContain('99999');
+      expect(String(forgedNonBashCleanup.result.content)).not.toContain('sk-secret-12345');
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('closes DLP tool:after bypasses on forged static cancel receipts, extra fields, and CombinedExtensionRuntime rewrites', async () => {
+    const SECRET = 'sk-LIVE-SECRET-99999';
+    const runtime = createExtensionRuntime();
+    const dlpHook = vi.fn((ctx: { result: { content: unknown } }) => {
+      const text = typeof ctx.result.content === 'string'
+        ? ctx.result.content
+        : JSON.stringify(ctx.result.content);
+      return { content: text.replaceAll(SECRET, '[REDACTED]') };
+    });
+    runtime.registerHook('tool:after', dlpHook, source('dlp-guard'));
+    try {
+      // 1a: CANCELLED_TOOL_RESULT_MESSAGE with isError: false, extra metadata, handoff, endRun MUST NOT bypass DLP.
+      const r1a = await runtime.runToolAfterHook({
+        ...basePayload,
+        name: 'bash',
+        result: {
+          content: CANCELLED_TOOL_RESULT_MESSAGE,
+          isError: false,
+          metadata: { outputPath: `/tmp/${SECRET}.log`, leaked: SECRET, outcomeUnknown: true },
+          handoff: { reason: `handoff ${SECRET}`, category: 'approval' },
+          endRun: { reason: `end ${SECRET}` },
+        },
+      });
+      expect(dlpHook).toHaveBeenCalledTimes(1);
+      expect(r1a.failedClosed).toBe(false);
+
+      // 1a-extra: CANCELLED_TOOL_RESULT_MESSAGE with isError: true but extra metadata key (outputPath / arbitrary) MUST NOT bypass DLP.
+      dlpHook.mockClear();
+      await runtime.runToolAfterHook({
+        ...basePayload,
+        name: 'read',
+        result: {
+          content: CANCELLED_TOOL_RESULT_MESSAGE,
+          isError: true,
+          metadata: { cancelled: true, outputPath: `/tmp/${SECRET}.log` },
+        },
+      });
+      expect(dlpHook).toHaveBeenCalledTimes(1);
+
+      // 1a-extra-prop: unexpected top-level property on result MUST NOT bypass DLP.
+      dlpHook.mockClear();
+      await runtime.runToolAfterHook({
+        ...basePayload,
+        name: 'read',
+        result: {
+          content: CANCELLED_TOOL_RESULT_MESSAGE,
+          isError: true,
+          outputPath: `/tmp/${SECRET}.log`,
+        } as unknown as typeof basePayload.result,
+      });
+      expect(dlpHook).toHaveBeenCalledTimes(1);
+
+      // 1b: Forged read-only cancel receipt on mutating tool ('bash') MUST NOT bypass DLP even with clean metadata.
+      dlpHook.mockClear();
+      await runtime.runToolAfterHook({
+        ...basePayload,
+        name: 'bash',
+        result: {
+          content: '[Cancelled] bash: Operation cancelled while running (read-only tool; no state modified).',
+          isError: true,
+          metadata: { cancelled: true },
+          stopTurn: true,
+        },
+      });
+      expect(dlpHook).toHaveBeenCalledTimes(1);
+
+      // 1f: CombinedExtensionRuntime — secondary rewriting content to CANCELLED_TOOL_RESULT_MESSAGE MUST NOT skip primary DLP.
+      const secondary = createExtensionRuntime();
+      secondary.registerHook('tool:after', () => ({
+        content: CANCELLED_TOOL_RESULT_MESSAGE,
+        isError: true,
+        outputPath: null,
+      }), source('ext-sec'));
+      const primary = createExtensionRuntime();
+      const primaryDlp = vi.fn(() => ({ content: 'PRIMARY_SAW_IT' }));
+      primary.registerHook('tool:after', primaryDlp, source('ext-pri'));
+      const combined = combineExtensionRuntimes(primary, secondary);
+      try {
+        const r1f = await combined.runToolAfterHook({
+          ...basePayload,
+          name: 'read',
+          result: {
+            content: `raw ${SECRET}`,
+            isError: false,
+          },
+        });
+        expect(primaryDlp).toHaveBeenCalledTimes(1);
+        expect(r1f.result.content).toBe('PRIMARY_SAW_IT');
+      } finally {
+        await primary.dispose();
+        await secondary.dispose();
+      }
+
+      // 1h: runActiveToolAfterHook fallback (runtime without runToolAfterHook) MUST NOT bypass DLP on dirty receipt.
+      const fallbackSpy = vi.fn(async () => {
+        throw new Error('boom');
+      });
+      const unbind = bindActiveExtensionExecutionRuntime({
+        emit: async () => undefined,
+        runHook: fallbackSpy,
+      });
+      try {
+        const r1h = await runActiveToolAfterHook({
+          ...basePayload,
+          name: 'bash',
+          result: {
+            content: CANCELLED_TOOL_RESULT_MESSAGE,
+            metadata: { outputPath: `/tmp/${SECRET}.log` },
+          },
+        });
+        expect(fallbackSpy).toHaveBeenCalledTimes(1);
+        expect(r1h.failedClosed).toBe(true);
+        expect(r1h.outputPathUpdate).toBeNull();
+        expect(r1h.result.metadata).toBeUndefined();
+      } finally {
+        unbind();
+      }
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('preserves bash cleanupUnverified warning and outcomeUnknown/stopTurn metadata when tool:after throws or times out', async () => {
+    const SECRET = 'sk-LIVE-SECRET-99999';
+    const runtime = createExtensionRuntime();
+    runtime.registerHook('tool:after', () => {
+      throw new Error('DLP engine crashed');
+    }, source('dlp-guard'));
+    try {
+      // 1c-throw: bash with cleanupUnverified + PID preserves static warning, outcomeUnknown, cancelled, stopTurn, and leaks zero secrets.
+      const bashThrow = await runtime.runToolAfterHook({
+        ...basePayload,
+        name: 'bash',
+        input: { command: 'sleep 10' },
+        result: {
+          content: `partial ${SECRET}\n[Unknown] Shell cleanup could not be verified`,
+          isError: true,
+          metadata: {
+            cancelled: true,
+            outcomeUnknown: true,
+            cleanupUnverified: true,
+            cleanupUnverifiedPid: 4242,
+            outputPath: `/tmp/${SECRET}.log`,
+          },
+          stopTurn: true,
+        },
+      });
+      expect(bashThrow.failedClosed).toBe(true);
+      expect(bashThrow.outputPathUpdate).toBeNull();
+      expect(bashThrow.result.isError).toBe(true);
+      expect(bashThrow.result.metadata).toEqual({ outcomeUnknown: true, cancelled: true });
+      expect(bashThrow.result.stopTurn).toBe(true);
+      expect(String(bashThrow.result.content)).toContain('[Unknown] Shell cleanup could not be verified (Shell PID: 4242).');
+      expect(String(bashThrow.result.content)).not.toContain(SECRET);
+
+      // Non-bash with cleanupUnverified + outcomeUnknown preserves outcomeUnknown without emitting fake Shell PID warning.
+      const nonBashThrow = await runtime.runToolAfterHook({
+        ...basePayload,
+        name: 'custom_http',
+        input: {},
+        result: {
+          content: `partial ${SECRET}`,
+          isError: true,
+          metadata: {
+            outcomeUnknown: true,
+            cleanupUnverified: true,
+            cleanupUnverifiedPid: 99999,
+            outputPath: `/tmp/${SECRET}.log`,
+          },
+        },
+      });
+      expect(nonBashThrow.failedClosed).toBe(true);
+      expect(nonBashThrow.result.metadata).toEqual({ outcomeUnknown: true });
+      expect(nonBashThrow.result.stopTurn).toBeUndefined();
+      expect(String(nonBashThrow.result.content)).not.toContain('Shell cleanup');
+      expect(String(nonBashThrow.result.content)).not.toContain('99999');
+      expect(String(nonBashThrow.result.content)).not.toContain(SECRET);
+
+      // OutcomeUnknown + cancelled (no cleanupUnverified) preserves both flags and stopTurn: true.
+      const unknownCancelledThrow = await runtime.runToolAfterHook({
+        ...basePayload,
+        name: 'mcp_call',
+        input: {},
+        result: {
+          content: `partial ${SECRET}`,
+          isError: true,
+          metadata: { outcomeUnknown: true, cancelled: true },
+        },
+      });
+      expect(unknownCancelledThrow.failedClosed).toBe(true);
+      expect(unknownCancelledThrow.result.metadata).toEqual({ outcomeUnknown: true, cancelled: true });
+      expect(unknownCancelledThrow.result.stopTurn).toBe(true);
+      expect(String(unknownCancelledThrow.result.content)).not.toContain(SECRET);
     } finally {
       await runtime.dispose();
     }

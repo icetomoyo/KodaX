@@ -248,11 +248,15 @@ export function projectHistoryEntry(
   const userAttachments = new Map(messages.filter(message => message.role === 'user')
     .map(message => [message.inputId, projectVisualInputContent(message.content).attachments] as const));
   const items: ClientViewItem[] = [];
+  const toolOccurrences = new Map<string, number>();
   let ordinal = 0;
   for (const item of restored) {
     if (item.type === 'tool_group') {
       for (const tool of item.tools) {
-        const canonical = tools.get(canonicalToolKey(tool.id, tool.assistantOutputId));
+        const baseKey = canonicalToolKey(tool.id, tool.assistantOutputId);
+        const occurrence = toolOccurrences.get(baseKey) ?? 0;
+        toolOccurrences.set(baseKey, occurrence + 1);
+        const canonical = tools.get(canonicalToolKey(tool.id, tool.assistantOutputId, occurrence));
         if (!canonical) continue;
         items.push({
           ...canonical,

@@ -243,3 +243,44 @@ it('projects unknown/synthetic-interrupted tool results and started unfinished t
     await owner.close();
   }
 });
+
+it('classifies legacy [Cancelled] live results without metadata as cancelled and preserves duplicate tool_use_id across turns without outputId', async () => {
+  const owner = createViewOwner();
+  try {
+    const events = owner.events('session', 'run-legacy');
+    events.onToolUseStart?.({ id: 'live-legacy-cancel', name: 'read', input: { path: 'a.txt' } });
+    events.onToolExecutionStart?.({ id: 'live-legacy-cancel', name: 'read' });
+    events.onToolResult?.({
+      id: 'live-legacy-cancel',
+      name: 'read',
+      content: '[Cancelled] Operation cancelled by user',
+      toolResult: {
+        type: 'tool_result',
+        tool_use_id: 'live-legacy-cancel',
+        content: '[Cancelled] Operation cancelled by user',
+        is_error: true,
+      },
+    });
+    const views: ClientSessionView[] = [];
+    const observation = await owner.observe('session', view => views.push(view));
+    expect(views.at(-1)?.items.find(item => item.tool?.callId === 'live-legacy-cancel')?.tool?.status).toBe('cancelled');
+    observation.close();
+  } finally {
+    await owner.close();
+  }
+
+  const dupMessages = [
+    { role: 'user' as const, content: 'turn 1' },
+    { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 'call_1', name: 'bash', input: { command: 'echo 1' } }] },
+    { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 'call_1', content: 'ok 1', is_error: false }] },
+    { role: 'user' as const, content: 'turn 2' },
+    { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 'call_1', name: 'bash', input: { command: 'echo 2' } }] },
+    { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 'call_1', content: '[Tool Error] interrupted', is_error: true, metadata: { outcomeUnknown: true, syntheticInterrupted: true } }] },
+  ];
+  const restored = restoreSessionViewItems('session', { title: 'Dup', gitRoot: '', messages: dupMessages }, dupMessages)
+    .filter((item) => item.type === 'tool');
+  expect(restored.map((item) => [item.tool?.callId, item.tool?.status, item.text])).toEqual([
+    ['call_1', 'success', 'ok 1'],
+    ['call_1', 'error', '[Tool Error] interrupted'],
+  ]);
+});

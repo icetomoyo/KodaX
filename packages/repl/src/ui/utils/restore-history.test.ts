@@ -611,7 +611,7 @@ describe("restore-history / tool identity", () => {
       : [])).toEqual(["tool-1", "tool-2"]);
   });
 
-  it("deduplicates repeated canonical tool ids before applying persisted overlays", () => {
+  it("preserves repeated canonical tool ids across turns without assistantOutputId while applying persisted overlays to the matched turn", () => {
     const result = restoreHistoryItemsFromSession({
       messages: [
         { role: "user", content: "first" },
@@ -633,17 +633,18 @@ describe("restore-history / tool identity", () => {
       ],
       uiHistory: [{
         type: "tool_group",
-        tools: [{ id: "same-tool", name: "read", status: "success", output: "persisted" }],
+        tools: [{ id: "same-tool", name: "read", status: "success", output: "persisted", preview: "b" }],
       }],
     });
 
-    expect(result.flatMap((item) => item.type === "tool_group"
-      ? item.tools.map((tool) => tool.id)
-      : [])).toEqual(["same-tool"]);
+    const tools = result.flatMap((item) => item.type === "tool_group" ? item.tools : []);
+    expect(tools.map((tool) => tool.id)).toEqual(["same-tool", "same-tool"]);
+    expect(tools[0]?.preview).toBeUndefined();
+    expect(tools[1]?.preview).toBe("b");
     expect(result.filter((item) => item.type === "assistant")).toHaveLength(2);
   });
 
-  it("deduplicates canonical tool ids inside the bounded window, not before it", () => {
+  it("keeps repeated canonical tool ids inside the bounded window while trimming rounds before it", () => {
     const messages = Array.from({ length: 60 }, (_, index) => [
       { role: "user" as const, content: `question-${index}` },
       {
@@ -658,9 +659,10 @@ describe("restore-history / tool identity", () => {
     const result = restoreHistoryItemsFromSession({ messages });
 
     expect(result[0]).toMatchObject({ type: "user", text: "question-10" });
-    expect(result.flatMap((item) => item.type === "tool_group"
-      ? item.tools.map((tool) => tool.id)
-      : [])).toEqual(["same-tool"]);
+    const tools = result.flatMap((item) => item.type === "tool_group" ? item.tools : []);
+    expect(tools).toHaveLength(50);
+    expect(tools[0]?.input).toEqual({ index: 10 });
+    expect(tools.at(-1)?.input).toEqual({ index: 59 });
   });
 
   it("keeps an unmatched legacy-looking event that does not name a canonical tool", () => {
@@ -1189,5 +1191,67 @@ describe("restore-history / intra-turn notice ordering", () => {
       preview: "deploy.sh",
     });
     expect(stateCTool?.output).toBeUndefined();
+  });
+
+  it("preserves duplicate tool_use_id across two turns without assistantOutputId with distinct display metadata", () => {
+    const messages = [
+      { role: "user" as const, content: "turn 1" },
+      { role: "assistant" as const, content: [{ type: "tool_use" as const, id: "call_1", name: "bash", input: { command: "echo 1" } }] },
+      { role: "user" as const, content: [{ type: "tool_result" as const, tool_use_id: "call_1", content: "TURN1_OUT" }] },
+      { role: "user" as const, content: "turn 2" },
+      { role: "assistant" as const, content: [{ type: "tool_use" as const, id: "call_1", name: "bash", input: { command: "echo 2" } }] },
+      {
+        role: "user" as const,
+        content: [{
+          type: "tool_result" as const,
+          tool_use_id: "call_1",
+          content: "[Tool Error] interrupted",
+          is_error: true,
+          metadata: { outcomeUnknown: true, syntheticInterrupted: true },
+        }],
+      },
+    ];
+    const uiHistory: KodaXSessionUiHistoryItem[] = [
+      { type: "user", text: "turn 1", timestamp: 900 },
+      {
+        type: "tool_group",
+        timestamp: 1000,
+        tools: [{ id: "call_1", name: "bash", status: "success", output: "TURN1_OUT", startTime: 1000, endTime: 1100, preview: "echo 1" }],
+      },
+      { type: "user", text: "turn 2", timestamp: 1900 },
+      {
+        type: "tool_group",
+        timestamp: 2000,
+        tools: [{ id: "call_1", name: "bash", status: "error", error: "interrupted", startTime: 2000, endTime: 2500, preview: "echo 2" }],
+      },
+    ];
+
+    const restoredWithUi = restoreHistoryItemsFromSession({ messages, uiHistory });
+    const groupsWithUi = restoredWithUi.filter((item) => item.type === "tool_group");
+    expect(groupsWithUi).toHaveLength(2);
+    expect(groupsWithUi[0]?.tools[0]).toMatchObject({
+      id: "call_1",
+      status: "success",
+      output: "TURN1_OUT",
+      preview: "echo 1",
+      startTime: 1000,
+      endTime: 1100,
+    });
+    expect(groupsWithUi[1]?.tools[0]).toMatchObject({
+      id: "call_1",
+      status: "error",
+      error: "[Tool Error] interrupted",
+      preview: "echo 2",
+      startTime: 2000,
+      endTime: 2500,
+    });
+
+    const restoredWithoutUi = restoreHistoryItemsFromSession({ messages });
+    const groupsWithoutUi = restoredWithoutUi.filter((item) => item.type === "tool_group");
+    expect(groupsWithoutUi).toHaveLength(2);
+    expect(groupsWithoutUi.map((group) => [group.tools[0]?.id, group.tools[0]?.status])).toEqual([
+      ["call_1", "success"],
+      ["call_1", "error"],
+    ]);
   });
 });

@@ -88,3 +88,29 @@ it('returns KODAX_INTERRUPTED_TOOL_RESULT_MARKER when reading part text of an un
   const originalPart = await readConversationHistoryEntry('sess-orphan', toolItem!.id, readChunk, { part: 'original' });
   expect(originalPart).toBeNull();
 });
+
+it('preserves duplicate tool_use_id calls across turns without outputId in projectHistoryEntry', () => {
+  const revision = 'sha256:abcdef0123456789';
+  const projected = projectHistoryEntry('sess-dup', revision, 0, [
+    { role: 'user', content: 'turn 1' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: { command: 'echo 1' } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'ok 1', is_error: false }] },
+    { role: 'user', content: 'turn 2' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: { command: 'echo 2' } }] },
+    {
+      role: 'user',
+      content: [{
+        type: 'tool_result',
+        tool_use_id: 'call_1',
+        content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+        is_error: true,
+        metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+      }],
+    },
+  ]);
+  const toolItems = projected.filter((item) => item.type === 'tool');
+  expect(toolItems.map((item) => [item.tool?.callId, item.tool?.status, item.text])).toEqual([
+    ['call_1', 'success', 'ok 1'],
+    ['call_1', 'error', KODAX_INTERRUPTED_TOOL_RESULT_MARKER],
+  ]);
+});

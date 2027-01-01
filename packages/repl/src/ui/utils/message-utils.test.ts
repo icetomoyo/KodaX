@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { KodaXMessage } from "@kodax-ai/agent";
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from "@kodax-ai/llm";
 import { ToolCallStatus } from "../types.js";
 import {
   type HistorySeedSourceMessage,
@@ -620,6 +621,75 @@ describe("message-utils", () => {
     ]);
     expect(toolGroups[1].tools.map((t) => [t.id, t.status])).toEqual([
       ["t-orphan", "error"],
+    ]);
+    expect(toolGroups[1].tools[0]?.error).toBe(KODAX_INTERRUPTED_TOOL_RESULT_MARKER);
+  });
+
+  it("handles legacy [Cancelled]/[Blocked] without metadata, interposed _synthetic messages, split user tool_results, and same-turn duplicate tool_use IDs in order", () => {
+    const legacyCancelMessages: KodaXMessage[] = [
+      { role: "assistant", outputId: "o-legacy", content: [{ type: "tool_use", id: "c1", name: "read", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: "[Cancelled] Operation cancelled by user", is_error: true }] },
+    ];
+    const legacyGroup = extractHistorySeedsFromMessages(legacyCancelMessages).find((s) => s.type === "tool_group");
+    expect(legacyGroup?.type === "tool_group" ? legacyGroup.tools[0]?.status : undefined).toBe("cancelled");
+
+    const interposedMessages: KodaXMessage[] = [
+      { role: "assistant", outputId: "o-inter", content: [{ type: "tool_use", id: "c1", name: "read", input: { file_path: "a.ts" } }] },
+      { role: "user", _synthetic: true, content: "internal context note" },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: "FILE_CONTENT_OK" }] },
+    ];
+    const interposedGroup = extractHistorySeedsFromMessages(interposedMessages).find((s) => s.type === "tool_group");
+    expect(interposedGroup?.type === "tool_group" ? interposedGroup.tools[0] : undefined).toMatchObject({
+      id: "c1",
+      status: "success",
+      output: "FILE_CONTENT_OK",
+    });
+
+    const splitResultMessages: KodaXMessage[] = [
+      {
+        role: "assistant",
+        outputId: "o-split",
+        content: [
+          { type: "tool_use", id: "c1", name: "read", input: {} },
+          { type: "tool_use", id: "c2", name: "read", input: {} },
+        ],
+      },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: "R1" }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "c2", content: "R2" }] },
+    ];
+    const splitGroup = extractHistorySeedsFromMessages(splitResultMessages).find((s) => s.type === "tool_group");
+    expect(splitGroup?.type === "tool_group" ? splitGroup.tools.map((t) => [t.id, t.status, t.output]) : undefined).toEqual([
+      ["c1", "success", "R1"],
+      ["c2", "success", "R2"],
+    ]);
+
+    const sameTurnDupMessages: KodaXMessage[] = [
+      {
+        role: "assistant",
+        outputId: "o-dup",
+        content: [
+          { type: "tool_use", id: "c1", name: "bash", input: { command: "first" } },
+          { type: "tool_use", id: "c1", name: "bash", input: { command: "second" } },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "c1", content: "FIRST_OK" },
+          {
+            type: "tool_result",
+            tool_use_id: "c1",
+            content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+            is_error: true,
+            metadata: { outcomeUnknown: true, syntheticInterrupted: true },
+          },
+        ],
+      },
+    ];
+    const dupGroup = extractHistorySeedsFromMessages(sameTurnDupMessages).find((s) => s.type === "tool_group");
+    expect(dupGroup?.type === "tool_group" ? dupGroup.tools.map((t) => [t.id, t.status, t.output ?? t.error]) : undefined).toEqual([
+      ["c1", "success", "FIRST_OK"],
+      ["c1", "error", KODAX_INTERRUPTED_TOOL_RESULT_MARKER],
     ]);
   });
 });

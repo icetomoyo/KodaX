@@ -11,6 +11,7 @@ import type {
 import { ToolCallStatus, type CreatableHistoryItem, type ToolCall, type HistoryItemBase } from "./types.js";
 import { readTaskResultReports, type KodaXTaskResultMetadata, type KodaXTaskResultReport } from '@kodax-ai/agent';
 import { projectVisualInputContent } from '@kodax-ai/agent/media';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from '@kodax-ai/llm';
 import {
   sanitizeToolInput,
   stringifyToolReplayValue,
@@ -88,7 +89,7 @@ const CONTROL_PLANE_PATTERNS = [
 ];
 const LEGACY_THINKING_BLOCK_RE =
   /(^|\r?\n)\[Thinking\]\r?\n([\s\S]*?)\r?\n\[\/Thinking\](?=\r?\n|$)/g;
-const INCOMPLETE_TOOL_ERROR = "Session ended before the tool completed.";
+const INCOMPLETE_TOOL_ERROR = KODAX_INTERRUPTED_TOOL_RESULT_MARKER;
 
 interface ToolResultSeed {
   status: KodaXSessionUiToolCallStatus;
@@ -193,51 +194,66 @@ function inferToolResultSeed(block: Record<string, unknown>): ToolResultSeed {
   const content = toolResultContentToString(block.content);
   const trimmed = content.trimStart();
   const metadata = isRecord(block.metadata) ? block.metadata : undefined;
-  if (metadata?.outcomeUnknown === true || metadata?.syntheticInterrupted === true) {
+  if (
+    metadata?.outcomeUnknown === true
+    || metadata?.syntheticInterrupted === true
+    || metadata?.cleanupUnverified === true
+  ) {
     return { status: "error", error: content };
   }
   if (metadata?.cancelled === true) {
     return { status: "cancelled", error: content };
   }
-  const isError = block.is_error === true
-    || trimmed.startsWith("[Tool Error]")
-    || trimmed.startsWith("[Error]");
-  const isCancelled = trimmed.startsWith("[Cancelled]")
-    || trimmed.startsWith("[Blocked]");
-
-  if (isError) {
-    return { status: "error", error: content };
-  }
-  if (isCancelled) {
+  if (
+    metadata?.cancelled === undefined
+    && block.is_error !== false
+    && (trimmed.startsWith("[Cancelled]") || trimmed.startsWith("[Blocked]"))
+  ) {
     return { status: "cancelled", error: content };
+  }
+  if (
+    block.is_error === true
+    || trimmed.startsWith("[Tool Error]")
+    || trimmed.startsWith("[Error]")
+  ) {
+    return { status: "error", error: content };
   }
   return { status: "success", output: content };
 }
 
-function collectToolResultSeeds(message: HistorySeedSourceMessage | undefined): Map<string, ToolResultSeed> {
-  const results = new Map<string, ToolResultSeed>();
-  if (!message || message.role !== "user" || !Array.isArray(message.content)) {
-    return results;
-  }
+function collectToolResultSeeds(
+  messages: readonly HistorySeedSourceMessage[],
+  assistantIndex: number,
+): Map<string, ToolResultSeed[]> {
+  const results = new Map<string, ToolResultSeed[]>();
+  for (let cursor = assistantIndex + 1; cursor < messages.length; cursor += 1) {
+    const message = messages[cursor];
+    if (!message) continue;
+    if (message.role === "assistant") break;
+    if (message.role !== "user" || !Array.isArray(message.content)) continue;
 
-  for (const block of message.content) {
-    if (!isRecord(block) || block.type !== "tool_result" || typeof block.tool_use_id !== "string") {
-      continue;
+    for (const block of message.content) {
+      if (!isRecord(block) || block.type !== "tool_result" || typeof block.tool_use_id !== "string") {
+        continue;
+      }
+      const seed = inferToolResultSeed(block);
+      const queue = results.get(block.tool_use_id);
+      if (queue) queue.push(seed);
+      else results.set(block.tool_use_id, [seed]);
     }
-    results.set(block.tool_use_id, inferToolResultSeed(block));
   }
   return results;
 }
 
 function buildToolCallSeed(
   block: Record<string, unknown>,
-  toolResults: ReadonlyMap<string, ToolResultSeed>,
+  toolResults: Map<string, ToolResultSeed[]>,
 ): KodaXSessionUiToolCall | undefined {
   if (block.type !== "tool_use" || typeof block.id !== "string" || typeof block.name !== "string") {
     return undefined;
   }
 
-  const result = toolResults.get(block.id) ?? {
+  const result = toolResults.get(block.id)?.shift() ?? {
     status: "error" as const,
     error: INCOMPLETE_TOOL_ERROR,
   };
@@ -345,7 +361,7 @@ function parseLegacyAssistantContent(content: string): RestoredHistorySeed[] {
 
 function extractAssistantHistorySeeds(
   content: string | readonly unknown[],
-  toolResults?: ReadonlyMap<string, ToolResultSeed>,
+  toolResults?: Map<string, ToolResultSeed[]>,
   identified = false,
 ): RestoredHistorySeed[] {
   if (typeof content === "string") {
@@ -580,7 +596,7 @@ export function extractHistorySeedsFromMessages(
     }
 
     if (message.role === "assistant") {
-      const toolResults = collectToolResultSeeds(messages[index + 1]);
+      const toolResults = collectToolResultSeeds(messages, index);
       const assistantSeeds = withMessageTimestamp(
         extractAssistantHistorySeeds(message.content, toolResults, message.outputId !== undefined),
         message.timestamp,

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER } from '@kodax-ai/llm';
 
 import { createExecutionFactsStore } from '../execution-facts.js';
 import { wrapKodaXEvents, type RuntimeEventOptions } from './event-wrapper.js';
@@ -351,5 +352,88 @@ describe('wrapKodaXEvents executionFacts honesty (H05 / HC-02)', () => {
     });
 
     expect(record.hasUnknownToolOutcome).toBe(true);
+  });
+
+  it('tracks parallel duplicate toolIds without executionId via FIFO queue and active count', async () => {
+    const { events, abortController, record } = await createHarness();
+    events.onToolUseStart?.({ id: 'dup_1', name: 'read', input: { path: 'a' } });
+    events.onToolUseStart?.({ id: 'dup_1', name: 'bash', input: { command: 'rm -rf tmp' } });
+    events.onToolExecutionStart?.({ id: 'dup_1', name: 'read' });
+    events.onToolExecutionStart?.({ id: 'dup_1', name: 'bash' });
+    expect(record.activeTools?.has('dup_1')).toBe(true);
+
+    abortController.abort(new Error('user cancel'));
+
+    // First call settles cleanly, then ends; second call is still active!
+    events.onToolResult?.({
+      id: 'dup_1',
+      name: 'read',
+      content: '[Cancelled] clean',
+      toolResult: { type: 'tool_result', tool_use_id: 'dup_1', content: '[Cancelled] clean', is_error: true, metadata: { cancelled: true } },
+    });
+    events.onToolExecutionEnd?.({ id: 'dup_1', name: 'read' });
+    expect(record.activeTools?.has('dup_1')).toBe(true);
+
+    // Second call ends while aborted WITHOUT onToolResult -> must mark unknown!
+    events.onToolExecutionEnd?.({ id: 'dup_1', name: 'bash' });
+    expect(record.activeTools?.size).toBe(0);
+    expect(record.hasUnknownToolOutcome).toBe(true);
+
+    const bus = { emit: vi.fn(), subscribe: vi.fn(() => () => undefined) } as unknown as RuntimeEventOptions['bus'];
+    const persistence = { saveRunStatus: vi.fn((status) => status) } as unknown as RuntimePersistence;
+    markRunTerminal(bus, persistence, record, 'cancelled', { code: 'cancelled', effectOutcome: 'known' });
+    expect(record.terminal?.effectOutcome).toBe('unknown');
+  });
+
+  it('marks unknown on content-only KODAX_INTERRUPTED_TOOL_RESULT_MARKER and on cleanupUnverified without outcomeUnknown', async () => {
+    const h1 = await createHarness();
+    h1.events.onToolUseStart?.({ id: 'm1', name: 'bash', input: {} });
+    h1.events.onToolExecutionStart?.({ id: 'm1', name: 'bash' });
+    h1.events.onToolResult?.({
+      id: 'm1',
+      name: 'bash',
+      content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+      toolResult: {
+        type: 'tool_result',
+        tool_use_id: 'm1',
+        content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+        is_error: true,
+      },
+    });
+    expect(h1.record.hasUnknownToolOutcome).toBe(true);
+    const t1 = (await h1.executionFacts.service.readTools('session-1')).items;
+    expect(t1[0]?.state).toBe('unknown');
+
+    const h2 = await createHarness();
+    h2.events.onToolUseStart?.({ id: 'u1', name: 'bash', input: {} });
+    h2.events.onToolExecutionStart?.({ id: 'u1', name: 'bash' });
+    h2.events.onToolResult?.({
+      id: 'u1',
+      name: 'bash',
+      content: '[Unknown] Shell cleanup unverified',
+      toolResult: {
+        type: 'tool_result',
+        tool_use_id: 'u1',
+        content: '[Unknown] Shell cleanup unverified',
+        is_error: true,
+        metadata: { cleanupUnverified: true, cleanupUnverifiedPid: 4242 },
+      },
+    });
+    expect(h2.record.hasUnknownToolOutcome).toBe(true);
+    const t2 = (await h2.executionFacts.service.readTools('session-1')).items;
+    expect(t2[0]?.state).toBe('unknown');
+  });
+
+  it('promotes an execution that ended without onToolResult to unknown when abort fires afterwards', async () => {
+    const { events, executionFacts, abortController, record } = await createHarness();
+    events.onToolUseStart?.({ id: 'c1', name: 'bash', input: {} }, { toolId: 'c1', executionId: 'exec-1' });
+    events.onToolExecutionStart?.({ id: 'c1', name: 'bash' }, { toolId: 'c1', executionId: 'exec-1' });
+    events.onToolExecutionEnd?.({ id: 'c1', name: 'bash' }, { toolId: 'c1', executionId: 'exec-1' });
+    expect(record.hasUnknownToolOutcome).toBeFalsy();
+
+    abortController.abort(new Error('late abort before result'));
+    expect(record.hasUnknownToolOutcome).toBe(true);
+    const tools = (await executionFacts.service.readTools('session-1')).items;
+    expect(tools[0]).toMatchObject({ toolId: 'c1', state: 'unknown' });
   });
 });

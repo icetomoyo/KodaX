@@ -543,19 +543,24 @@ export class SessionViewOwner {
         // Status comes from the executor's structured toolResult. Unknown or
         // synthetic-interrupted outcomes take precedence over cancelled (matching
         // client-canonical-tools.ts). Text-prefix checks only interpret legacy
-        // history saved without structured toolResult.
+        // history saved without structured cancellation metadata.
+        const trimmedContent = typeof result.content === 'string' ? result.content.trimStart() : '';
+        const metadata = result.toolResult?.metadata;
         const status =
-          result.toolResult?.metadata?.outcomeUnknown === true
-          || result.toolResult?.metadata?.syntheticInterrupted === true
+          metadata?.outcomeUnknown === true
+          || metadata?.syntheticInterrupted === true
+          || metadata?.cleanupUnverified === true
             ? 'error'
-            : result.toolResult?.metadata?.cancelled === true
+            : metadata?.cancelled === true
               ? 'cancelled'
-              : result.toolResult
-                ? (result.toolResult.is_error === true ? 'error' : 'success')
-                : /^\[(?:Tool Error|Error)\]/.test(result.content)
-                  ? 'error'
-                  : /^\[(?:Cancelled|Blocked)\]/.test(result.content)
-                    ? 'cancelled'
+              : metadata?.cancelled === undefined
+                && result.toolResult?.is_error !== false
+                && (trimmedContent.startsWith('[Cancelled]') || trimmedContent.startsWith('[Blocked]'))
+                ? 'cancelled'
+                : result.toolResult
+                  ? (result.toolResult.is_error === true ? 'error' : 'success')
+                  : /^\[(?:Tool Error|Error)\]/.test(trimmedContent)
+                    ? 'error'
                     : 'success';
         upsert({ id: toolItemId(result.id), type: 'tool', text: result.content, timestamp: Date.now(),
           ...(result.toolResult ? { attachments: toolResultAttachments(result.toolResult.content) } : {}),
@@ -1412,6 +1417,8 @@ export function restoreSessionContentItems(
     return undefined;
   };
   const occurrences = new Map<string, number>();
+  const toolOccurrences = new Map<string, number>();
+  const consumedPersistedTools = new Set<SessionViewItem>();
   const restored = restoreHistoryItemsFromSession({ historyBoundaries, structuredTaskResults: true, historyScope: 'all', messages: historyMessages, uiHistory, committedOutputIds: committedOutputs });
   const projectItem = (item: CreatableHistoryItem): SessionViewItem[] => {
     if (item.type !== 'tool_group' && item.taskResult) {
@@ -1424,16 +1431,23 @@ export function restoreSessionContentItems(
         taskResult, ...(item.timestamp !== undefined ? { timestamp: item.timestamp } : {}) }];
     }
     if (item.type === 'tool_group') return item.tools.map((tool) => {
-      const previous = persisted.find(candidate => candidate.tool?.callId === tool.id
+      const baseKey = canonicalToolKey(tool.id, tool.assistantOutputId);
+      const occurrence = toolOccurrences.get(baseKey) ?? 0;
+      toolOccurrences.set(baseKey, occurrence + 1);
+      const previous = persisted.find(candidate => !consumedPersistedTools.has(candidate)
+        && candidate.tool?.callId === tool.id
         && candidate.tool.assistantOutputId === tool.assistantOutputId);
-      const canonical = tools.get(canonicalToolKey(tool.id, tool.assistantOutputId));
+      if (previous) consumedPersistedTools.add(previous);
+      const canonical = tools.get(canonicalToolKey(tool.id, tool.assistantOutputId, occurrence));
       if (canonical) return { ...previous, ...canonical, id: previous?.id
-          ?? (tool.assistantOutputId ? outputItemId(sessionId, tool.assistantOutputId, `tool:${tool.id}`) : canonical.id),
+          ?? (tool.assistantOutputId
+            ? outputItemId(sessionId, tool.assistantOutputId, occurrence > 0 ? `tool:${tool.id}:${occurrence}` : `tool:${tool.id}`)
+            : canonical.id),
         timestamp: previous?.timestamp ?? item.timestamp,
         tool: { ...previous?.tool, ...canonical.tool!, startedAt: previous?.tool?.startedAt ?? canonical.tool?.startedAt,
           endedAt: previous?.tool?.endedAt ?? canonical.tool?.endedAt } };
       return previous ? previous
-        : { id: `tool:${tool.id}`, type: 'tool', text: String(tool.output ?? tool.error ?? ''), timestamp: item.timestamp,
+        : { id: occurrence > 0 ? `tool:${tool.id}:${occurrence}` : `tool:${tool.id}`, type: 'tool', text: String(tool.output ?? tool.error ?? ''), timestamp: item.timestamp,
         tool: { assistantOutputId: tool.assistantOutputId, callId: tool.id, name: tool.name,
           status: tool.status === 'success' || tool.status === 'error' ? tool.status : 'cancelled',
           inputText: JSON.stringify(tool.input), startedAt: tool.startTime, endedAt: tool.endTime } };

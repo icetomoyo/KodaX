@@ -15,7 +15,7 @@ import { workflowEventType } from './workflow-service.js';
 import { boundCompactMemorySeed, type RunnerToolCall } from '@kodax-ai/agent';
 import { type KodaXActivityEventMeta, type KodaXEvents, migrateLegacyWorkMode } from '@kodax-ai/coding';
 import type { ClientHandoffInteractionOptions } from '@kodax-ai/coding/client-contract';
-import { redactScopedProviderCredential } from '@kodax-ai/llm';
+import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER, redactScopedProviderCredential } from '@kodax-ai/llm';
 import { randomUUID } from 'node:crypto';
 import { createRunInteractionHooks } from './run-interaction-hooks.js';
 
@@ -110,18 +110,103 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       ? { kind: 'actor_turn', actorPath: (meta.childAgentId ?? meta.agentId)!, turnId: meta.turnId,
         ...(input.executionTarget?.kind === 'actor_turn' ? {} : { parentRunId: record.runId }) }
       : input.executionTarget ?? { kind: 'run', runId: record.runId };
-  const toolIdentities = new Map<string, string>();
+  type ClientExecutionTarget = import('@kodax-ai/coding/client-contract').ClientExecutionTarget;
+  const toolIdentityQueues = new Map<string, string[]>();
+  const startedToolExecutions = new Set<string>();
   const settledToolExecutions = new Set<string>();
+  const endedToolExecutions = new Set<string>();
   const unsettledAbortedExecutions = new Set<string>();
+  const endedWithoutResultExecutions = new Map<string, { target: ClientExecutionTarget; toolId: string; toolName: string }>();
+  const activeToolCounts = new Map<string, number>();
   let confirmedUnknownToolOutcome = false;
+  let abortPromotionRegistered = false;
   const syncUnknownFlag = (): void => {
     record.hasUnknownToolOutcome = confirmedUnknownToolOutcome || unsettledAbortedExecutions.size > 0;
   };
-  const toolIdentity = (toolId: string, meta?: Partial<KodaXActivityEventMeta>, begin = false): string => {
+  const registerAbortPromotion = (): void => {
+    if (abortPromotionRegistered) return;
+    const signal = record.abortController?.signal;
+    if (!signal || signal.aborted) return;
+    abortPromotionRegistered = true;
+    signal.addEventListener('abort', () => {
+      if (endedWithoutResultExecutions.size === 0) return;
+      for (const [executionId, entry] of endedWithoutResultExecutions) {
+        if (settledToolExecutions.has(executionId)) continue;
+        unsettledAbortedExecutions.add(executionId);
+        input.executionFacts?.tool(
+          record.sessionId,
+          entry.target,
+          executionId,
+          entry.toolId,
+          entry.toolName,
+          { state: 'unknown' },
+        );
+      }
+      endedWithoutResultExecutions.clear();
+      syncUnknownFlag();
+    }, { once: true });
+  };
+  const pruneToolIdentityQueue = (key: string): void => {
+    const queue = toolIdentityQueues.get(key);
+    if (!queue) return;
+    const remaining = queue.filter((id) => !(settledToolExecutions.has(id) && endedToolExecutions.has(id)));
+    if (remaining.length === 0) toolIdentityQueues.delete(key);
+    else toolIdentityQueues.set(key, remaining);
+  };
+  const toolIdentity = (
+    toolId: string,
+    meta: Partial<KodaXActivityEventMeta> | undefined,
+    phase: 'begin' | 'execute' | 'observe' | 'result' | 'end',
+  ): string => {
     const key = JSON.stringify([targetFromMeta(meta), toolId]);
-    if (meta && 'executionId' in meta && typeof meta.executionId === 'string') { toolIdentities.set(key, meta.executionId); return meta.executionId; }
-    if (begin || !toolIdentities.has(key)) toolIdentities.set(key, `execution_${randomUUID()}`);
-    return toolIdentities.get(key)!;
+    const explicitId = meta && 'executionId' in meta && typeof meta.executionId === 'string'
+      ? meta.executionId
+      : undefined;
+    const queue = toolIdentityQueues.get(key) ?? [];
+    if (phase === 'begin') {
+      const id = explicitId ?? `execution_${randomUUID()}`;
+      if (!queue.includes(id)) queue.push(id);
+      toolIdentityQueues.set(key, queue);
+      return id;
+    }
+    if (phase === 'execute') {
+      const id = explicitId
+        ?? queue.find((candidate) => !startedToolExecutions.has(candidate) && !settledToolExecutions.has(candidate) && !endedToolExecutions.has(candidate))
+        ?? `execution_${randomUUID()}`;
+      if (!queue.includes(id)) queue.push(id);
+      startedToolExecutions.add(id);
+      toolIdentityQueues.set(key, queue);
+      return id;
+    }
+    if (phase === 'observe') {
+      if (explicitId !== undefined) {
+        if (!queue.includes(explicitId)) queue.push(explicitId);
+        toolIdentityQueues.set(key, queue);
+        return explicitId;
+      }
+      const id = queue.find((candidate) => !endedToolExecutions.has(candidate) && !settledToolExecutions.has(candidate))
+        ?? queue[0]
+        ?? `execution_${randomUUID()}`;
+      if (!queue.includes(id)) queue.push(id);
+      toolIdentityQueues.set(key, queue);
+      return id;
+    }
+    if (phase === 'result') {
+      const id = explicitId
+        ?? queue.find((candidate) => !settledToolExecutions.has(candidate))
+        ?? `execution_${randomUUID()}`;
+      settledToolExecutions.add(id);
+      pruneToolIdentityQueue(key);
+      return id;
+    }
+    // phase === 'end'
+    const id = explicitId
+      ?? queue.find((candidate) => startedToolExecutions.has(candidate) && !endedToolExecutions.has(candidate))
+      ?? queue.find((candidate) => !endedToolExecutions.has(candidate))
+      ?? `execution_${randomUUID()}`;
+    endedToolExecutions.add(id);
+    pruneToolIdentityQueue(key);
+    return id;
   };
   const externalCallbacks = (): KodaXEvents | undefined =>
     record.actorDurabilityFailure === undefined ? original : undefined;
@@ -226,7 +311,7 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       externalCallbacks()?.onThinkingEnd?.(thinking, meta);
     },
     onToolUseStart(tool, meta) {
-      input.executionFacts?.tool(record.sessionId, targetFromMeta(meta), toolIdentity(tool.id, meta, true), tool.id, tool.name, { state: 'prepared' });
+      input.executionFacts?.tool(record.sessionId, targetFromMeta(meta), toolIdentity(tool.id, meta, 'begin'), tool.id, tool.name, { state: 'prepared' });
       if (actorDurabilityFenced()) return;
       input.display.onToolUseStart?.(tool, meta);
       onPhase(tool.name === "wait_agent" ? "waiting_agent" : "running");
@@ -241,7 +326,7 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
     },
     onToolSandboxObservation(update, meta) {
       input.display.onToolSandboxObservation?.(update, meta);
-      input.executionFacts?.tool(record.sessionId, targetFromMeta(meta), toolIdentity(update.id, meta), update.id, undefined, { observation: update.observation });
+      input.executionFacts?.tool(record.sessionId, targetFromMeta(meta), toolIdentity(update.id, meta, 'observe'), update.id, undefined, { observation: update.observation });
       emit("tool.sandbox", { update, meta }, meta);
       externalCallbacks()?.onToolSandboxObservation?.(update, meta);
     },
@@ -252,11 +337,20 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       externalCallbacks()?.onToolInputDelta?.(toolName, partialJson, meta);
     },
     onToolResult(result, meta) {
-      const executionId = toolIdentity(result.id, meta);
-      settledToolExecutions.add(executionId);
+      const executionId = toolIdentity(result.id, meta, 'result');
       unsettledAbortedExecutions.delete(executionId);
+      endedWithoutResultExecutions.delete(executionId);
       const metadata = result.toolResult?.metadata;
-      const outcomeUnknown = metadata?.outcomeUnknown === true || metadata?.syntheticInterrupted === true;
+      const resultText = typeof result.content === 'string'
+        ? result.content
+        : typeof result.toolResult?.content === 'string'
+          ? result.toolResult.content
+          : '';
+      const outcomeUnknown =
+        metadata?.outcomeUnknown === true
+        || metadata?.syntheticInterrupted === true
+        || metadata?.cleanupUnverified === true
+        || resultText.trimStart().startsWith(KODAX_INTERRUPTED_TOOL_RESULT_MARKER);
       if (outcomeUnknown) {
         confirmedUnknownToolOutcome = true;
         syncUnknownFlag();
@@ -292,13 +386,14 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       externalCallbacks()?.onToolResult?.(result, meta);
     },
     onToolExecutionStart(tool, meta) {
-      input.executionFacts?.tool(record.sessionId, targetFromMeta(meta), toolIdentity(tool.id, meta), tool.id, tool.name, { state: 'executing' });
+      input.executionFacts?.tool(record.sessionId, targetFromMeta(meta), toolIdentity(tool.id, meta, 'execute'), tool.id, tool.name, { state: 'executing' });
       if (actorDurabilityFenced()) {
         const error = new Error("Tool execution was fenced by Actor durability failure.");
         error.name = "AbortError";
         throw error;
       }
       input.display.onToolExecutionStart?.(tool, meta);
+      activeToolCounts.set(tool.id, (activeToolCounts.get(tool.id) ?? 0) + 1);
       (record.activeTools ??= new Map()).set(tool.id, tool.name);
       record.activeEffectCount = (record.activeEffectCount ?? 0) + 1;
       if (tool.name === "bash") {
@@ -311,25 +406,37 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
       }
     },
     onToolExecutionEnd(tool, meta) {
-      const executionId = toolIdentity(tool.id, meta);
+      const target = targetFromMeta(meta);
+      const executionId = toolIdentity(tool.id, meta, 'end');
       if (!settledToolExecutions.has(executionId)) {
         const aborted = record.abortController?.signal.aborted === true || record.stop !== undefined;
         if (aborted) {
           unsettledAbortedExecutions.add(executionId);
           syncUnknownFlag();
+        } else {
+          endedWithoutResultExecutions.set(executionId, { target, toolId: tool.id, toolName: tool.name });
+          registerAbortPromotion();
         }
         input.executionFacts?.tool(
           record.sessionId,
-          targetFromMeta(meta),
+          target,
           executionId,
           tool.id,
           tool.name,
           { state: aborted ? 'unknown' : 'completed' },
         );
       }
-      record.activeTools?.delete(tool.id);
+      const remainingActive = (activeToolCounts.get(tool.id) ?? 1) - 1;
+      if (remainingActive <= 0) {
+        activeToolCounts.delete(tool.id);
+        record.activeTools?.delete(tool.id);
+      } else {
+        activeToolCounts.set(tool.id, remainingActive);
+      }
       input.display.onToolExecutionEnd?.(tool, meta);
-      record.trustedTextApprovals?.revoke(tool.id);
+      if (remainingActive <= 0) {
+        record.trustedTextApprovals?.revoke(tool.id);
+      }
       void meta;
       record.activeEffectCount = Math.max(0, (record.activeEffectCount ?? 0) - 1);
       if (tool.name === "bash" && record.shellEffectDrain !== undefined

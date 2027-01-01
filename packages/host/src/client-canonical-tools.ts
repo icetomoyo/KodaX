@@ -32,7 +32,11 @@ export function toolResultFileChange(result: KodaXToolResultBlock | undefined): 
 
 function resultStatus(result: KodaXToolResultBlock | undefined): NonNullable<ClientViewItem['tool']>['status'] {
   if (!result) return 'error';
-  if (result.metadata?.outcomeUnknown === true || result.metadata?.syntheticInterrupted === true) return 'error';
+  if (
+    result.metadata?.outcomeUnknown === true
+    || result.metadata?.syntheticInterrupted === true
+    || result.metadata?.cleanupUnverified === true
+  ) return 'error';
   if (result.metadata?.cancelled === true) return 'cancelled';
   const text = toolResultText(result.content).trimStart();
   // Only old records without an explicit cancellation fact need this fallback.
@@ -69,28 +73,41 @@ export function withoutInternalToolRecords(
 }
 
 /** Shared canonical facts for view, history, and full item reads. */
-export function canonicalToolKey(callId: string, outputId?: string): string {
-  return JSON.stringify([outputId ?? null, callId]);
+export function canonicalToolKey(callId: string, outputId?: string, occurrence?: number): string {
+  return occurrence !== undefined && occurrence > 0
+    ? JSON.stringify([outputId ?? null, callId, occurrence])
+    : JSON.stringify([outputId ?? null, callId]);
 }
 
 export function canonicalTools(messages: readonly KodaXMessage[]): ReadonlyMap<string, ClientViewItem> {
   const tools = new Map<string, ClientViewItem>();
-  const pending = new Map<string, string>();
+  const seenCounts = new Map<string, number>();
+  const pending = new Map<string, string[]>();
   for (const message of messages) {
     const time = message.timestamp === undefined ? NaN : Date.parse(message.timestamp);
     const timestamp = Number.isFinite(time) && time >= 0 ? time : undefined;
     if (message.role === 'assistant') pending.clear();
     for (const block of typeof message.content === 'string' ? [] : message.content) {
       if (block.type === 'tool_use') {
-        const key = canonicalToolKey(block.id, message.outputId);
-        tools.set(key, { id: message.outputId ? `output:${message.outputId}:tool:${block.id}` : `tool:${block.id}`, type: 'tool',
+        const baseKey = canonicalToolKey(block.id, message.outputId);
+        const occurrence = seenCounts.get(baseKey) ?? 0;
+        seenCounts.set(baseKey, occurrence + 1);
+        const key = canonicalToolKey(block.id, message.outputId, occurrence);
+        const itemId = message.outputId
+          ? (occurrence > 0 ? `output:${message.outputId}:tool:${block.id}:${occurrence}` : `output:${message.outputId}:tool:${block.id}`)
+          : (occurrence > 0 ? `tool:${block.id}:${occurrence}` : `tool:${block.id}`);
+        tools.set(key, { id: itemId, type: 'tool',
           text: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
           ...(timestamp !== undefined ? { timestamp } : {}),
           tool: { assistantOutputId: message.outputId, callId: block.id, name: block.name, status: resultStatus(undefined),
             inputText: JSON.stringify(block.input), startedAt: timestamp } });
-        pending.set(block.id, key);
+        const queue = pending.get(block.id);
+        if (queue) queue.push(key);
+        else pending.set(block.id, [key]);
       } else if (block.type === 'tool_result') {
-        const key = pending.get(block.tool_use_id);
+        const queue = pending.get(block.tool_use_id);
+        const key = queue?.shift();
+        if (queue && queue.length === 0) pending.delete(block.tool_use_id);
         const item = key === undefined ? undefined : tools.get(key);
         if (!item?.tool || key === undefined) continue;
         const attachments = toolResultAttachments(block.content)!;
@@ -99,7 +116,6 @@ export function canonicalTools(messages: readonly KodaXMessage[]): ReadonlyMap<s
           status: resultStatus(block), endedAt: timestamp,
           ...(toolResultOutputPath(block) ? { outputPath: toolResultOutputPath(block) } : {}),
           ...(toolResultFileChange(block) ? { fileChange: toolResultFileChange(block) } : {}) } });
-        pending.delete(block.tool_use_id);
       }
     }
   }

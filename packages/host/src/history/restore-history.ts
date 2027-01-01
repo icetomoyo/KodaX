@@ -153,8 +153,9 @@ function persistedUiHistoryItemToCreatableHistoryItem(
 
 function dedupeToolGroups(
   items: readonly CreatableHistoryItem[],
+  maxPerKey?: ReadonlyMap<string, number>,
 ): CreatableHistoryItem[] {
-  const seenToolIds = new Set<string>();
+  const seenToolCounts = new Map<string, number>();
   const result: CreatableHistoryItem[] = [];
   for (const item of items) {
     if (item.type !== "tool_group") {
@@ -163,8 +164,10 @@ function dedupeToolGroups(
     }
     const tools = item.tools.filter((tool) => {
       const key = toolIdentity(tool);
-      if (seenToolIds.has(key)) return false;
-      seenToolIds.add(key);
+      const limit = Math.max(1, maxPerKey?.get(key) ?? 1);
+      const seen = seenToolCounts.get(key) ?? 0;
+      if (seen >= limit) return false;
+      seenToolCounts.set(key, seen + 1);
       return true;
     });
     if (tools.length > 0) result.push({ ...item, tools });
@@ -304,27 +307,39 @@ type PersistedToolOverlay = {
 
 function collectPersistedTools(
   items: readonly CreatableHistoryItem[],
-): ReadonlyMap<string, PersistedToolOverlay> {
-  const toolsById = new Map<string, PersistedToolOverlay>();
+): ReadonlyMap<string, readonly PersistedToolOverlay[]> {
+  const toolsById = new Map<string, PersistedToolOverlay[]>();
   for (const item of items) {
     if (item.type !== "tool_group") continue;
     for (const tool of item.tools) {
       const key = toolIdentity(tool);
-      if (!toolsById.has(key)) toolsById.set(key, { tool, timestamp: item.timestamp });
+      const bucket = toolsById.get(key);
+      const overlay: PersistedToolOverlay = { tool, timestamp: item.timestamp };
+      if (bucket) bucket.push(overlay);
+      else toolsById.set(key, [overlay]);
     }
   }
   return toolsById;
 }
 
+function collectCanonicalToolCounts(
+  items: readonly CreatableHistoryItem[],
+): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    if (item.type !== "tool_group") continue;
+    for (const tool of item.tools) {
+      const key = toolIdentity(tool);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
 function collectCanonicalToolIds(
   items: readonly CreatableHistoryItem[],
 ): ReadonlySet<string> {
-  const toolIds = new Set<string>();
-  for (const item of items) {
-    if (item.type !== "tool_group") continue;
-    for (const tool of item.tools) toolIds.add(toolIdentity(tool));
-  }
-  return toolIds;
+  return new Set(collectCanonicalToolCounts(items).keys());
 }
 
 function alignCanonicalWindow(
@@ -377,8 +392,27 @@ function buildCanonicalItems(
   persistedItems: readonly CreatableHistoryItem[],
   derivedItems: readonly CreatableHistoryItem[],
   anchors: ReadonlyMap<number, number>,
-  persistedTools: ReadonlyMap<string, PersistedToolOverlay>,
+  persistedTools: ReadonlyMap<string, readonly PersistedToolOverlay[]>,
 ): CreatableHistoryItem[] {
+  const consumedPersistedTools = new Set<CreatableToolGroup["tools"][number]>();
+  const anchoredOverlays = new Map<number, ReadonlyArray<PersistedToolOverlay | undefined>>();
+
+  for (const [derivedIndex, persistedIndex] of anchors) {
+    const derived = derivedItems[derivedIndex];
+    const persisted = persistedItems[persistedIndex];
+    if (derived?.type !== "tool_group" || persisted?.type !== "tool_group") continue;
+    const matched = derived.tools.map((tool): PersistedToolOverlay | undefined => {
+      const key = toolIdentity(tool);
+      const saved = persisted.tools.find(
+        (candidate) => !consumedPersistedTools.has(candidate) && toolIdentity(candidate) === key,
+      );
+      if (!saved) return undefined;
+      consumedPersistedTools.add(saved);
+      return { tool: saved, timestamp: persisted.timestamp };
+    });
+    anchoredOverlays.set(derivedIndex, matched);
+  }
+
   return derivedItems.map((item, index): CreatableHistoryItem => {
     if (item.type !== "tool_group") {
       if (item.outputId !== undefined) return item;
@@ -386,12 +420,19 @@ function buildCanonicalItems(
       const persisted = persistedIndex === undefined ? undefined : persistedItems[persistedIndex];
       return persisted ? overlayCanonicalTextItem(item, persisted) : item;
     }
-    const tools = item.tools.map((tool) => mergeCanonicalToolCall(
-      tool,
-      persistedTools.get(toolIdentity(tool))?.tool,
-    ));
-    const timestamp = tools
-      .map((tool) => persistedTools.get(toolIdentity(tool))?.timestamp)
+    const anchored = anchoredOverlays.get(index);
+    const overlays = item.tools.map((tool, toolIndex): PersistedToolOverlay | undefined => {
+      const direct = anchored?.[toolIndex];
+      if (direct !== undefined) return direct;
+      const fallback = persistedTools.get(toolIdentity(tool))?.find(
+        (candidate) => !consumedPersistedTools.has(candidate.tool),
+      );
+      if (fallback !== undefined) consumedPersistedTools.add(fallback.tool);
+      return fallback;
+    });
+    const tools = item.tools.map((tool, toolIndex) => mergeCanonicalToolCall(tool, overlays[toolIndex]?.tool));
+    const timestamp = overlays
+      .map((overlay) => overlay?.timestamp)
       .find((candidate) => candidate !== undefined) ?? item.timestamp;
     return { ...item, tools, ...(timestamp === undefined ? {} : { timestamp }) };
   });
@@ -609,8 +650,9 @@ export function restoreHistoryItemsFromSession(
     .filter((seed) => !hasPersistedUiHistory || seed.type !== "task_completed")
     .map(seedToHistoryItem);
   const derivedItems = input.historyScope === 'all' ? fullDerivedItems : trimHistoryWindow(fullDerivedItems);
+  const canonicalToolCounts = collectCanonicalToolCounts(fullDerivedItems);
   if (!persistedHistory || persistedHistory.length === 0) {
-    return dedupeToolGroups(derivedItems);
+    return dedupeToolGroups(derivedItems, canonicalToolCounts);
   }
 
   const inputAliases = new Map(input.messages.flatMap(message => message.inputId
@@ -626,7 +668,7 @@ export function restoreHistoryItemsFromSession(
       && item.tools.some(tool => !canonicalToolIds.has(toolIdentity(tool)))
       ? item.tools.map(tool => ({ ...item, tools: [tool] })) : [item])
     .map(item => item.afterInputId && inputAliases.has(item.afterInputId)
-      ? { ...item, afterInputId: inputAliases.get(item.afterInputId) } : item));
+      ? { ...item, afterInputId: inputAliases.get(item.afterInputId) } : item), canonicalToolCounts);
 
   const firstWindowItem = derivedItems[0];
   const windowStartIndex = firstWindowItem === undefined
@@ -639,5 +681,5 @@ export function restoreHistoryItemsFromSession(
     windowStartIndex,
     committedOutputs,
     input.messages.length === 0,
-  ));
+  ), canonicalToolCounts);
 }

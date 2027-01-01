@@ -1043,4 +1043,53 @@ describe('MCP retrieval tools', () => {
     expect(timedOutRead.metadata).toBeUndefined();
     expect(textOf(timedOutRead.content)).toMatch(/^\[Tool Error\] mcp_call: .*timed out/i);
   });
+
+  it('propagates outcomeUnknown, cancelled, and stopTurn from host capability result metadata in toolMcpCallStructured', async () => {
+    const makeHostCtx = (metadata: Record<string, unknown>, isError = true): KodaXToolExecutionContext => ({
+      backups: new Map(),
+      executionCwd: process.cwd(),
+      extensionRuntime: {
+        listRunTools: () => [{
+          name: 'tool_a',
+          capabilityId: 'host:srv:tool_a',
+          origin: 'host',
+        }],
+        executeCapability: vi.fn(async () => ({
+          kind: 'text',
+          content: [{ type: 'text', text: 'partial host result' }],
+          isError,
+          metadata,
+        })),
+      } as unknown as NonNullable<KodaXToolExecutionContext['extensionRuntime']>,
+    });
+
+    const cancelledUnknown = await toolMcpCallStructured(
+      { id: 'host:srv:tool_a', args: {} },
+      makeHostCtx({ outcomeUnknown: true, cancelled: true }),
+    );
+    expect(cancelledUnknown).toMatchObject({
+      isError: true,
+      stopTurn: true,
+      metadata: { outcomeUnknown: true, cancelled: true },
+    });
+
+    const timedOutUnknown = await toolMcpCallStructured(
+      { id: 'host:srv:tool_a', args: {} },
+      makeHostCtx({ outcomeUnknown: true }),
+    );
+    expect(timedOutUnknown).toMatchObject({
+      isError: true,
+      metadata: { outcomeUnknown: true },
+    });
+    expect(timedOutUnknown.stopTurn).toBeUndefined();
+    expect(timedOutUnknown.metadata?.cancelled).toBeUndefined();
+
+    const explicitStopTurn = await toolMcpCallStructured(
+      { id: 'host:srv:tool_a', args: {} },
+      makeHostCtx({ stopTurn: true }, false),
+    );
+    expect(explicitStopTurn.stopTurn).toBe(true);
+    expect(explicitStopTurn.isError).toBeUndefined();
+    expect(explicitStopTurn.metadata).toBeUndefined();
+  });
 });

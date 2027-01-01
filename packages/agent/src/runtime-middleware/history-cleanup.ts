@@ -229,20 +229,40 @@ function collectAllToolIds(messages: readonly KodaXMessage[]): Set<string> {
   return ids;
 }
 
-function sumBucketRealCounts(
+function sumBucketCounts(
   buckets: readonly ScopedToolResultBucket[],
   predicate: (bucket: ScopedToolResultBucket) => boolean,
-): { readonly realCount: number; readonly hadCleanReal: boolean } {
+): { readonly realCount: number; readonly syntheticCount: number; readonly hadCleanReal: boolean } {
   let realCount = 0;
+  let syntheticCount = 0;
   let hadCleanReal = false;
   for (const bucket of buckets) {
     if (!predicate(bucket)) continue;
     realCount += bucket.realCount;
+    syntheticCount += bucket.syntheticCount;
     if (bucket.realCount > 0 && bucket.syntheticCount === 0) {
       hadCleanReal = true;
     }
   }
-  return { realCount, hadCleanReal };
+  return { realCount, syntheticCount, hadCleanReal };
+}
+
+function isDisambiguatedDupBucket(
+  candidate: ScopedToolResultBucket,
+  baseId: string,
+  allBuckets: readonly ScopedToolResultBucket[],
+): boolean {
+  return (
+    candidate.toolUseId !== baseId
+    && stripDupSuffix(candidate.toolUseId) === baseId
+    && allBuckets.some(
+      (sibling) =>
+        sibling.toolUseId === baseId
+        && sibling.outputId === candidate.outputId
+        && sibling.turnId === candidate.turnId
+        && sibling.ordinal === candidate.ordinal,
+    )
+  );
 }
 
 function tierDowngradesReal(
@@ -253,42 +273,81 @@ function tierDowngradesReal(
   checkStrayCleanReal: boolean,
 ): boolean {
   if (inc.outputId !== undefined) {
-    const prev = sumBucketRealCounts(
+    const prev = sumBucketCounts(
       existingBuckets,
       (b) => matchId(b.toolUseId) && b.outputId === inc.outputId,
     );
-    const curr = sumBucketRealCounts(
+    const curr = sumBucketCounts(
       incomingBuckets,
       (b) => matchId(b.toolUseId) && b.outputId === inc.outputId,
     );
-    if (prev.realCount > curr.realCount || (checkStrayCleanReal && inc.realCount > 0 && prev.hadCleanReal)) {
+    if (
+      prev.realCount > curr.realCount
+      || (checkStrayCleanReal && inc.realCount > 0 && prev.hadCleanReal && curr.realCount <= prev.realCount)
+    ) {
       return true;
     }
   }
 
   if (inc.turnId !== undefined) {
-    const prev = sumBucketRealCounts(
-      existingBuckets,
+    const prevTurnBuckets = existingBuckets.filter(
       (b) => matchId(b.toolUseId) && b.turnId === inc.turnId && areToolResultScopesCompatible(inc, b),
     );
-    const curr = sumBucketRealCounts(
-      incomingBuckets,
+    const currTurnBuckets = incomingBuckets.filter(
       (b) => matchId(b.toolUseId) && b.turnId === inc.turnId,
     );
-    if (prev.realCount > curr.realCount || (checkStrayCleanReal && inc.realCount > 0 && prev.hadCleanReal)) {
+    const prevOutputIds = new Set<string>();
+    let hasUnanchoredPrev = false;
+    for (const bucket of prevTurnBuckets) {
+      if (bucket.outputId !== undefined) {
+        prevOutputIds.add(bucket.outputId);
+      } else {
+        hasUnanchoredPrev = true;
+      }
+    }
+    for (const prevOutputId of prevOutputIds) {
+      const prevGroup = sumBucketCounts(prevTurnBuckets, (b) => b.outputId === prevOutputId);
+      const currGroup = sumBucketCounts(
+        currTurnBuckets,
+        (b) => b.outputId === prevOutputId || b.outputId === undefined,
+      );
+      if (prevGroup.realCount > currGroup.realCount) {
+        return true;
+      }
+    }
+    const prev = sumBucketCounts(prevTurnBuckets, () => true);
+    const curr = sumBucketCounts(
+      currTurnBuckets,
+      (b) => hasUnanchoredPrev || b.outputId === undefined || prevOutputIds.has(b.outputId),
+    );
+    if (
+      prev.realCount > curr.realCount
+      || (checkStrayCleanReal && inc.realCount > 0 && prev.hadCleanReal && curr.realCount <= prev.realCount)
+    ) {
       return true;
     }
   }
 
-  const prevOrd = sumBucketRealCounts(
+  if (inc.outputId === undefined && inc.turnId === undefined) {
+    const prevTotal = sumBucketCounts(existingBuckets, (b) => matchId(b.toolUseId));
+    const currTotal = sumBucketCounts(incomingBuckets, (b) => matchId(b.toolUseId));
+    if (currTotal.syntheticCount <= prevTotal.syntheticCount) {
+      return false;
+    }
+  }
+
+  const prevOrd = sumBucketCounts(
     existingBuckets,
     (b) => matchId(b.toolUseId) && b.ordinal === inc.ordinal && areToolResultScopesCompatible(inc, b),
   );
-  const currOrd = sumBucketRealCounts(
+  const currOrd = sumBucketCounts(
     incomingBuckets,
-    (b) => matchId(b.toolUseId) && b.ordinal === inc.ordinal,
+    (b) => matchId(b.toolUseId) && b.ordinal === inc.ordinal && areToolResultScopesCompatible(inc, b),
   );
-  return prevOrd.realCount > currOrd.realCount || (checkStrayCleanReal && inc.realCount > 0 && prevOrd.hadCleanReal);
+  return (
+    prevOrd.realCount > currOrd.realCount
+    || (checkStrayCleanReal && inc.realCount > 0 && prevOrd.hadCleanReal && currOrd.realCount <= prevOrd.realCount)
+  );
 }
 
 /**
@@ -318,22 +377,22 @@ export function wouldDowngradeRealToolResult(
       baseId !== inc.toolUseId
       || existingBuckets.some(
         (prev) =>
-          prev.toolUseId !== baseId
-          && stripDupSuffix(prev.toolUseId) === baseId
+          isDisambiguatedDupBucket(prev, baseId, existingBuckets)
           && areToolResultScopesCompatible(inc, prev),
       );
     const baseMatch = (id: string): boolean => stripDupSuffix(id) === baseId;
-    if (hasDupVariant && tierDowngradesReal(inc, existingBuckets, incomingBuckets, baseMatch, false)) {
+    if (hasDupVariant && tierDowngradesReal(inc, existingBuckets, incomingBuckets, baseMatch, true)) {
       return true;
     }
 
     // Unanchored synthetic placeholder (neither outputId nor turnId):
-    // catch compacted snapshots whose assistant ordinal shifted (e.g. 2 -> 1).
+    // catch compacted snapshots whose assistant ordinal shifted (e.g. 2 -> 1)
+    // only when a new synthetic placeholder actually appeared.
     if (inc.outputId === undefined && inc.turnId === undefined) {
       const matchId = hasDupVariant ? baseMatch : exactMatch;
-      const prevTotal = sumBucketRealCounts(existingBuckets, (b) => matchId(b.toolUseId));
-      const currTotal = sumBucketRealCounts(incomingBuckets, (b) => matchId(b.toolUseId));
-      if (prevTotal.realCount > currTotal.realCount) {
+      const prevTotal = sumBucketCounts(existingBuckets, (b) => matchId(b.toolUseId));
+      const currTotal = sumBucketCounts(incomingBuckets, (b) => matchId(b.toolUseId));
+      if (prevTotal.realCount > currTotal.realCount && currTotal.syntheticCount > prevTotal.syntheticCount) {
         return true;
       }
     }
@@ -456,7 +515,11 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
   // Call ids of the assistant that owns the current pairing scope.
   let scopeCallIds = new Set<string>();
   let scopeRemappedDuplicates = new Map<string, string[]>();
-  let scopeSeenResultIds = new Set<string>();
+  let scopeSeenResults = new Map<string, {
+    readonly msgIndex: number;
+    readonly blockIndex: number;
+    readonly isSynthetic: boolean;
+  }>();
   let pendingSyntheticIds: string[] = [];
 
   for (let i = 0; i < messages.length; i++) {
@@ -466,7 +529,7 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
     if (msg.role === 'assistant') {
       scopeCallIds = new Set<string>();
       scopeRemappedDuplicates = new Map<string, string[]>();
-      scopeSeenResultIds = new Set<string>();
+      scopeSeenResults = new Map();
       pendingSyntheticIds = [];
     }
 
@@ -586,6 +649,14 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
 
     if (msg.role === 'user') {
       let keptMatchingResult = false;
+      const finalizeCurrentMessageRefs = (pushedMsgIndex: number): void => {
+        for (const [id, loc] of scopeSeenResults.entries()) {
+          if (loc.msgIndex === -1) {
+            scopeSeenResults.set(id, { ...loc, msgIndex: pushedMsgIndex });
+          }
+        }
+      };
+
       for (const block of content) {
         if (!isTypedContentBlock(block)) {
           fixedContent.push(block as MessageContentBlock);
@@ -599,16 +670,55 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
             continue;
           }
 
-          if (scopeSeenResultIds.has(block.tool_use_id)) {
+          const existingLoc = scopeSeenResults.get(block.tool_use_id);
+          if (existingLoc !== undefined) {
             const remappedQueue = scopeRemappedDuplicates.get(block.tool_use_id);
             const remappedId = remappedQueue?.shift();
             if (remappedId !== undefined) {
-              scopeSeenResultIds.add(remappedId);
+              const blockIndex = fixedContent.length;
+              scopeSeenResults.set(remappedId, {
+                msgIndex: -1,
+                blockIndex,
+                isSynthetic: isSyntheticInterruptedToolResult(block),
+              });
               keptMatchingResult = true;
               blockChanged = true;
               fixedContent.push({ ...block, tool_use_id: remappedId });
               continue;
             }
+            blockChanged = true;
+            const currentIsSynthetic = isSyntheticInterruptedToolResult(block);
+            if (existingLoc.isSynthetic && !currentIsSynthetic) {
+              if (existingLoc.msgIndex === -1) {
+                fixedContent[existingLoc.blockIndex] = block;
+                scopeSeenResults.set(block.tool_use_id, {
+                  msgIndex: -1,
+                  blockIndex: existingLoc.blockIndex,
+                  isSynthetic: false,
+                });
+              } else {
+                const prevMsg = fixedMessages[existingLoc.msgIndex];
+                if (prevMsg && Array.isArray(prevMsg.content)) {
+                  const updatedPrevContent = prevMsg.content.slice();
+                  updatedPrevContent[existingLoc.blockIndex] = block;
+                  fixedMessages[existingLoc.msgIndex] = { ...prevMsg, content: updatedPrevContent };
+                  mutated = true;
+                }
+                scopeSeenResults.set(block.tool_use_id, {
+                  msgIndex: existingLoc.msgIndex,
+                  blockIndex: existingLoc.blockIndex,
+                  isSynthetic: false,
+                });
+              }
+              reportToolHistoryDiagnostic('Deduplicated duplicate tool_result (kept real over synthetic).', {
+                toolUseId: block.tool_use_id,
+              });
+            } else {
+              reportToolHistoryDiagnostic('Removed duplicate tool_result for tool_use.', {
+                toolUseId: block.tool_use_id,
+              });
+            }
+            continue;
           }
 
           if (!scopeCallIds.has(block.tool_use_id)) {
@@ -617,7 +727,11 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
             continue;
           }
 
-          scopeSeenResultIds.add(block.tool_use_id);
+          scopeSeenResults.set(block.tool_use_id, {
+            msgIndex: -1,
+            blockIndex: fixedContent.length,
+            isSynthetic: isSyntheticInterruptedToolResult(block),
+          });
           keptMatchingResult = true;
           fixedContent.push(block);
         } else {
@@ -633,20 +747,24 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
         pendingSyntheticIds = [];
         mutated = true;
         fixedMessages.push({ ...msg, content: mergedContent });
+        finalizeCurrentMessageRefs(fixedMessages.length - 1);
         continue;
       }
 
       if (fixedContent.length === 0) {
         mutated = true;
         fixedMessages.push({ ...msg, content: [{ type: 'text', text: '' }] });
+        finalizeCurrentMessageRefs(fixedMessages.length - 1);
         continue;
       }
 
       if (blockChanged) {
         mutated = true;
         fixedMessages.push({ ...msg, content: fixedContent });
+        finalizeCurrentMessageRefs(fixedMessages.length - 1);
       } else {
         fixedMessages.push(msg);
+        finalizeCurrentMessageRefs(fixedMessages.length - 1);
       }
       continue;
     }

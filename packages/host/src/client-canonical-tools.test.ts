@@ -77,4 +77,41 @@ describe('canonicalTools interrupted/unknown projection (FEATURE_346 H01)', () =
     expect(tools.get(canonicalToolKey('call_pure_cancelled', 'out_1'))!.tool!.status).toBe('cancelled');
     expect(tools.get(canonicalToolKey('call_ok', 'out_1'))!.tool!.status).toBe('success');
   });
+
+  it('preserves duplicate tool_use_id calls across turns without assistantOutputId and same-turn duplicates in order', () => {
+    const messages: KodaXMessage[] = [
+      { role: 'user', content: 'turn 1' },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: { command: 'echo 1' } }],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'ok 1', is_error: false }],
+      },
+      { role: 'user', content: 'turn 2' },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'call_1', name: 'bash', input: { command: 'echo 2' } }],
+      },
+      {
+        role: 'user',
+        content: [{
+          type: 'tool_result',
+          tool_use_id: 'call_1',
+          content: KODAX_INTERRUPTED_TOOL_RESULT_MARKER,
+          is_error: true,
+          metadata: { syntheticInterrupted: true, outcomeUnknown: true },
+        }],
+      },
+    ];
+
+    const tools = canonicalTools(messages);
+    const items = [...tools.values()];
+    expect(items).toHaveLength(2);
+    expect(items.map((item) => [item.tool!.callId, item.tool!.status, item.text])).toEqual([
+      ['call_1', 'success', 'ok 1'],
+      ['call_1', 'error', KODAX_INTERRUPTED_TOOL_RESULT_MARKER],
+    ]);
+  });
 });

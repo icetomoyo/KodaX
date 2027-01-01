@@ -744,3 +744,83 @@ describe('toClientPermissionDecision (T19)', () => {
     ]))).toEqual({ type: 'allow_session', suggestionId: 's-session' });
   });
 });
+
+describe('KodaXAcpServer onToolResult status classification (FEATURE_346)', () => {
+  it('classifies bash cleanupUnverified/outcomeUnknown/cancelled/syntheticInterrupted results as failed and normal bash as completed', async () => {
+    const emittedUpdates: Array<{ sessionId: string; update: { sessionUpdate: string; toolCallId?: string; status?: string } }> = [];
+    const fakeServer = Object.create(KodaXAcpServer.prototype) as Record<string, unknown>;
+    fakeServer.provider = 'anthropic';
+    fakeServer.model = 'claude-sonnet-4-5';
+    fakeServer.thinking = false;
+    fakeServer.reasoningMode = 'off';
+    fakeServer.resolveSessionEffort = () => 'none';
+    fakeServer.dispatchNotification = (_label: string, _sid: string, promise: Promise<void>) => { void promise; };
+    fakeServer.sendSessionUpdate = async (payload: { sessionId: string; update: { sessionUpdate: string; toolCallId?: string; status?: string } }) => {
+      emittedUpdates.push(payload);
+    };
+    fakeServer.logger = { error: () => undefined, warn: () => undefined, info: () => undefined, debug: () => undefined };
+    fakeServer.events = { emit: () => undefined };
+
+    const kodaxOptions = (fakeServer as unknown as {
+      buildKodaXOptions: (session: { sessionId: string; cwd: string }) => {
+        events: {
+          onToolResult: (result: {
+            id: string;
+            name: string;
+            content: string;
+            toolResult?: {
+              type: 'tool_result';
+              tool_use_id: string;
+              content: string;
+              is_error?: boolean;
+              metadata?: Record<string, unknown>;
+            };
+          }) => void;
+        };
+      };
+    }).buildKodaXOptions({ sessionId: 'acp_sess_f346', cwd: process.cwd() });
+
+    const unverifiedContent =
+      'Command: sleep 60\n[Cancelled] Operation cancelled by user\n[Unknown] Shell cleanup could not be verified: EPERM';
+    kodaxOptions.events.onToolResult({
+      id: 'call_bash_unverified',
+      name: 'bash',
+      content: unverifiedContent,
+      toolResult: {
+        type: 'tool_result',
+        tool_use_id: 'call_bash_unverified',
+        content: unverifiedContent,
+        is_error: true,
+        metadata: { cancelled: true, outcomeUnknown: true, cleanupUnverified: true, cleanupUnverifiedPid: 4242 },
+      },
+    });
+    kodaxOptions.events.onToolResult({
+      id: 'call_bash_cleanup_flag_only',
+      name: 'bash',
+      content: 'Command: sleep 60\npartial output',
+      toolResult: {
+        type: 'tool_result',
+        tool_use_id: 'call_bash_cleanup_flag_only',
+        content: 'Command: sleep 60\npartial output',
+        metadata: { cleanupUnverified: true },
+      },
+    });
+    kodaxOptions.events.onToolResult({
+      id: 'call_bash_ok',
+      name: 'bash',
+      content: 'Command: echo hi\nhi',
+      toolResult: {
+        type: 'tool_result',
+        tool_use_id: 'call_bash_ok',
+        content: 'Command: echo hi\nhi',
+        is_error: false,
+      },
+    });
+
+    expect(emittedUpdates.map((entry) => [entry.update.toolCallId, entry.update.status])).toEqual([
+      ['call_bash_unverified', 'failed'],
+      ['call_bash_cleanup_flag_only', 'failed'],
+      ['call_bash_ok', 'completed'],
+    ]);
+  });
+});
