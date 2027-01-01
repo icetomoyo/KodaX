@@ -258,6 +258,19 @@ export function renderApplicationRules(spec: KodaXPromptSpec | undefined): strin
   return rules.length > 0 ? rules.map(section => section.content).join('\n\n') : undefined;
 }
 
+function formatEphemeralReference(key: string, trimmedText: string): string {
+  return `<ephemeral-reference key="${key}">\n${escapeWrapperTags(trimmedText, EPHEMERAL_WRAPPER_TAGS)}\n</ephemeral-reference>`;
+}
+
+function formatEphemeralTextGroup(entries: readonly KodaXEphemeralContextEntry[]): string | undefined {
+  const rendered = entries
+    .filter((entry) => !entry.images || entry.images.length === 0)
+    .filter((entry): entry is KodaXEphemeralContextEntry & { readonly text: string } => typeof entry.text === 'string' && entry.text.trim().length > 0)
+    .map(({ key, text }) => formatEphemeralReference(key, text.trim()));
+  if (rendered.length === 0) return undefined;
+  return `<ephemeral-turn-context trust="untrusted">\n${staticText('application-context.ephemeral-reference')}\n\n${rendered.join('\n\n')}\n</ephemeral-turn-context>`;
+}
+
 /**
  * Untrusted per-turn text-only reference entries rendered for `ephemeralSuffix`; never persisted.
  * Used as the `ephemeralSuffix` fallback on CLI-bridge (`last-user-message`) providers and for
@@ -267,14 +280,8 @@ export function renderApplicationRules(spec: KodaXPromptSpec | undefined): strin
 export function renderEphemeralContextSuffix(spec: KodaXPromptSpec | undefined): KodaXEphemeralSuffix | undefined {
   const entries = spec?.ephemeral;
   if (!entries || entries.length === 0) return undefined;
-  const rendered = entries
-    .filter((entry) => !entry.images || entry.images.length === 0)
-    .filter((entry): entry is KodaXEphemeralContextEntry & { readonly text: string } => typeof entry.text === 'string' && entry.text.trim().length > 0)
-    .map(({ key, text }) => `<ephemeral-reference key="${key}">\n${escapeWrapperTags(text.trim(), EPHEMERAL_WRAPPER_TAGS)}\n</ephemeral-reference>`);
-  if (rendered.length === 0) return undefined;
-  return {
-    content: `<ephemeral-turn-context trust="untrusted">\n${staticText('application-context.ephemeral-reference')}\n\n${rendered.join('\n\n')}\n</ephemeral-turn-context>`,
-  };
+  const content = formatEphemeralTextGroup(entries);
+  return content !== undefined ? { content } : undefined;
 }
 
 /**
@@ -293,18 +300,8 @@ export function buildRunEphemeralObservationBlocks(
   const entries = spec?.ephemeral;
   if (!entries || entries.length === 0) return undefined;
   if (!hasEphemeralMedia(spec)) {
-    const rendered = entries
-      .filter((entry): entry is KodaXEphemeralContextEntry & { readonly text: string } =>
-        typeof entry.text === 'string' && entry.text.trim().length > 0)
-      .map(({ key, text }) =>
-        `<ephemeral-reference key="${key}">\n${escapeWrapperTags(text.trim(), EPHEMERAL_WRAPPER_TAGS)}\n</ephemeral-reference>`);
-    if (rendered.length === 0) return undefined;
-    return [
-      {
-        type: 'text',
-        text: `\n<ephemeral-turn-context trust="untrusted">\n${staticText('application-context.ephemeral-reference')}\n\n${rendered.join('\n\n')}\n</ephemeral-turn-context>`,
-      },
-    ];
+    const content = formatEphemeralTextGroup(entries);
+    return content !== undefined ? [{ type: 'text', text: `\n${content}` }] : undefined;
   }
   const blocks: KodaXContentBlock[] = [
     {
@@ -313,19 +310,17 @@ export function buildRunEphemeralObservationBlocks(
     },
   ];
   for (const entry of entries) {
-    const escapedText = entry.text !== undefined
-      ? escapeWrapperTags(entry.text.trim(), EPHEMERAL_WRAPPER_TAGS)
-      : undefined;
+    const trimmedText = entry.text?.trim();
     if (!entry.images || entry.images.length === 0) {
-      if (escapedText !== undefined && escapedText.length > 0) {
-        blocks.push({
-          type: 'text',
-          text: `\n<ephemeral-reference key="${entry.key}">\n${escapedText}\n</ephemeral-reference>`,
-        });
+      if (trimmedText !== undefined && trimmedText.length > 0) {
+        blocks.push({ type: 'text', text: `\n${formatEphemeralReference(entry.key, trimmedText)}` });
       }
       continue;
     }
-    const header = escapedText !== undefined && escapedText.length > 0
+    const escapedText = trimmedText !== undefined && trimmedText.length > 0
+      ? escapeWrapperTags(trimmedText, EPHEMERAL_WRAPPER_TAGS)
+      : undefined;
+    const header = escapedText !== undefined
       ? `\n<ephemeral-observation key="${entry.key}">\n${escapedText}`
       : `\n<ephemeral-observation key="${entry.key}">`;
     blocks.push({ type: 'text', text: header });

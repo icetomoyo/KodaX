@@ -19,6 +19,7 @@ import {
 
 import { createKodaXHost } from '../kodax-host.js';
 import { createRequestId } from './host-client.js';
+import { RunPromptSpec } from './run.js';
 
 class EphemeralExampleProvider extends KodaXBaseProvider {
   readonly name: string;
@@ -243,4 +244,23 @@ describe('FEATURE_345 §5 headless KodaXHostClient example contract (kodax/2 rev
     const storedPolicy = await client.call('session.policy.get', { sessionId: session.id });
     expect(storedPolicy.policy?.prompt).toEqual({ kodaxGuidance: 'omit' });
   }, 60_000);
+
+  it('rejects CR, LF, and closing bracket characters in RunPromptSpec ephemeral image names at protocol schema boundary', () => {
+    for (const badName of ['shot\ninjected', 'shot\rinjected', 'shot]injected']) {
+      const parsed = RunPromptSpec.safeParse({
+        ephemeral: [{
+          key: 'screen',
+          images: [{ blobId: 'blob_1', name: badName }],
+        }],
+      });
+      expect(parsed.success, `expected "${JSON.stringify(badName)}" to be rejected`).toBe(false);
+    }
+    const ok = RunPromptSpec.safeParse({
+      ephemeral: [{
+        key: 'screen',
+        images: [{ blobId: 'blob_1', name: 'desktop-top.png' }],
+      }],
+    });
+    expect(ok.success).toBe(true);
+  });
 });

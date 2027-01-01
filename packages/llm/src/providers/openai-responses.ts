@@ -224,7 +224,8 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
             if (!options?.singleAttempt && !signal?.aborted) continue;
           }
           if (
-            sentToolChoiceNone
+            !rejection
+            && sentToolChoiceNone
             && !signal?.aborted
             && this.shouldFallbackForToolChoiceNoneError(error, options?.singleAttempt)
           ) {

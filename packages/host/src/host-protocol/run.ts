@@ -87,6 +87,13 @@ export const RunPromptSpec = z.strictObject({
             message: 'ephemeral image name contains a Managed Run Context marker',
           });
         }
+        if (image.name !== undefined && /[\r\n\]]/.test(image.name)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['ephemeral', i, 'images', j, 'name'],
+            message: 'ephemeral image name cannot contain line breaks or "]"',
+          });
+        }
       }
       totalImages += entry.images.length;
     }

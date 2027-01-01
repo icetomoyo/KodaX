@@ -473,7 +473,12 @@ negotiated down to revision 12 or earlier reject it with `invalid_params` and
   `transport: 'auto'` OpenAI Responses WebSockets, a pre-dispatch WebSocket
   handshake failure may fall back to the single HTTP generation request; once a
   generation request has been dispatched, implicit resends are forbidden under
-  the budget. Where both `SessionPolicy.budget.maxProviderAttempts` and
+  the budget, with one narrow protocol-compatibility exception: on a
+  `budget.wrapUpOnLastIter` final turn that sends `tool_choice: 'none'`, an
+  upstream HTTP 400/422 rejection (not a reasoning-parameter, auth, rate-limit,
+  or context-overflow error) may drop `tool_choice` and retry once so the
+  wrap-up turn can still synthesize on gateways that reject `tool_choice: 'none'`.
+  Where both `SessionPolicy.budget.maxProviderAttempts` and
   `input.submit.budget.maxProviderAttempts` are set, the lower value holds;
   omitting the field keeps existing retry and recovery defaults unchanged.
 - **Structured retry progress (`activity.providerRetry`)**: additive optional

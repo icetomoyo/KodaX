@@ -377,7 +377,10 @@ Host 在交付前逐条核对普通 `after_turn` 输入的 Session 策略和私�
   `next_step_suggestion`、后台 `memory_reflect`、首轮自动标题）不计入该上限。在
   `transport: 'auto'` 的 OpenAI Responses WebSocket 路径下，尚未发送生成请求前的
   WebSocket 握手失败仍允许安全回退为单次 HTTP 生成请求；生成请求一旦发出或状态不确
-  定时禁止隐式重发。`SessionPolicy.budget` 与 `input.submit.budget` 同时指定时取较小
+  定时禁止隐式重发，仅保留一项窄口径协议兼容例外：在 `budget.wrapUpOnLastIter` 尾
+  轮发送 `tool_choice: 'none'` 时，若上游返回非推理参数/非鉴权限流/非上下文溢出的
+  HTTP 400/422 拒绝，允许剥离 `tool_choice` 一次性降级重发，以确保不兼容网关仍可完成
+  收尾总结。`SessionPolicy.budget` 与 `input.submit.budget` 同时指定时取较小
   值；省略该字段时既有重试与恢复行为完全不变。
 - **结构化重试状态（`activity.providerRetry`）**：`View.activity` 新增可选对象
   `{ attempt, maxAttempts, delayMs, errorClass, httpStatus?, retryAfterMs? }`，仅在

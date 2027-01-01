@@ -32,6 +32,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { SKILL_CATALOG_INSTRUCTIONS } from '../packages/agent/src/capabilities/skills/skill-registry.js';
 import {
   createCustomProvider,
   getProvider,
@@ -76,16 +77,22 @@ const DIRECT_TARGETS: Readonly<Partial<Record<EvalTarget, DirectModelSpec>>> = {
   'local/qwen4-35b': {
     providerKey: 'local-tokenhub',
     model: 'qwen4-35b-a3b',
-    createProvider: () => createCustomProvider({
-      name: 'local-tokenhub',
-      protocol: 'openai',
-      api: 'chat-completions',
-      baseUrl: 'http://10.10.20.246:8078/v1',
-      model: 'qwen4-35b-a3b',
-      apiKeyEnv: 'HAIZHI_TOKENHUB_API_KEY',
-      contextWindow: 384_000,
-      reasoning: { efforts: ['off', 'low', 'high', 'xhigh'], default: 'low' },
-    }),
+    createProvider: () => {
+      const baseUrl = process.env.HAIZHI_TOKENHUB_BASE_URL;
+      if (!baseUrl) {
+        throw new Error('HAIZHI_TOKENHUB_BASE_URL must be set to run the local/qwen4-35b eval target');
+      }
+      return createCustomProvider({
+        name: 'local-tokenhub',
+        protocol: 'openai',
+        api: 'chat-completions',
+        baseUrl,
+        model: 'qwen4-35b-a3b',
+        apiKeyEnv: 'HAIZHI_TOKENHUB_API_KEY',
+        contextWindow: 384_000,
+        reasoning: { efforts: ['off', 'low', 'high', 'xhigh'], default: 'low' },
+      });
+    },
     reasoning: { effort: 'low' },
   },
 };
@@ -109,14 +116,7 @@ const BASELINE_SKILL_CATALOG_INSTRUCTIONS = [
   '',
 ].join('\n');
 
-const CANDIDATE_SKILL_CATALOG_INSTRUCTIONS = [
-  '## Available Skills',
-  '',
-  'When the user names a listed Skill or a description clearly covers the task, call `skill` before any other tool or answer — even before other "first step" rules — because it governs the approach. Pass text after `/name` or `/skill:name` as `args` unless already expanded.',
-  '',
-  'When no description clearly covers the request, work on it directly without mentioning Skills (a forced or guessed Skill derails the work). Only listed names exist; do not `read` SKILL.md (bypasses resolver).',
-  '',
-].join('\n');
+const CANDIDATE_SKILL_CATALOG_INSTRUCTIONS = SKILL_CATALOG_INSTRUCTIONS;
 
 const NO_REPEAT_SENTENCE = 'This Skill is already expanded below; follow it without calling `skill` for it again (re-loading duplicates instructions).';
 

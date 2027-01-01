@@ -1557,4 +1557,208 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
     expect(bodies).toHaveLength(1);
     expect(bodies[0]?.tool_choice).toEqual({ type: 'function', function: { name: 'judge' } });
   });
+
+  it('does not let tool_choice="none" fallback intercept recognized reasoning-effort 400 rejections under singleAttempt=true or normal fallback', async () => {
+    vi.stubEnv('TEST_REASONING_TC_KEY', 'sk-test');
+    const tools = [{ name: 'read', description: 'Read file', input_schema: { type: 'object', properties: {} } }];
+
+    // 1. Anthropic: recognized effort rejection must NOT drop tool_choice='none' or bypass singleAttempt=true.
+    const anthropicPayloads: Array<Record<string, unknown>> = [];
+    const anthropicProvider = createCustomProvider({
+      name: 'anthropic-reasoning-tc',
+      protocol: 'anthropic',
+      model: 'claude-opus-4-6',
+      baseUrl: 'https://local.invalid',
+      apiKeyEnv: 'TEST_REASONING_TC_KEY',
+      supportsThinking: true,
+      reasoningCapability: 'native-adaptive',
+    });
+    const fakeAnthropicClient = {
+      messages: {
+        create: vi.fn(async (params: Record<string, unknown>) => {
+          anthropicPayloads.push(structuredClone(params));
+          if (params.output_config || params.thinking) {
+            throw Object.assign(new Error("Invalid reasoning effort: 'high' is not supported for thinking"), { status: 400 });
+          }
+          return {
+            content: [{ type: 'text', text: 'Anthropic fallback preserved tool_choice.' }],
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 50, output_tokens: 10 },
+          };
+        }),
+      },
+    };
+    (anthropicProvider as unknown as { getClient: () => Promise<typeof fakeAnthropicClient> }).getClient = async () => fakeAnthropicClient;
+
+    await expect(
+      anthropicProvider.complete(
+        [{ role: 'user', content: 'Wrap up.' }],
+        tools,
+        'System',
+        true,
+        { toolChoice: 'none', reasoningEffort: 'high', singleAttempt: true },
+      ),
+    ).rejects.toThrow(/Invalid reasoning effort/);
+    expect(anthropicPayloads).toHaveLength(1);
+    expect(anthropicPayloads[0]?.tool_choice).toEqual({ type: 'none' });
+
+    // Under singleAttempt=false, Anthropic falls back across reasoning capabilities while KEEPING tool_choice='none'.
+    const anthropicNormalProvider = createCustomProvider({
+      name: 'anthropic-reasoning-tc-normal',
+      protocol: 'anthropic',
+      model: 'claude-opus-4-6',
+      baseUrl: 'https://local.invalid',
+      apiKeyEnv: 'TEST_REASONING_TC_KEY',
+      supportsThinking: true,
+      reasoningCapability: 'native-adaptive',
+    });
+    const anthropicNormalPayloads: Array<Record<string, unknown>> = [];
+    const fakeAnthropicNormalClient = {
+      messages: {
+        create: vi.fn(async (params: Record<string, unknown>) => {
+          anthropicNormalPayloads.push(structuredClone(params));
+          if (params.output_config || params.thinking) {
+            throw Object.assign(new Error("Invalid reasoning effort: 'high' is not supported for thinking"), { status: 400 });
+          }
+          return {
+            content: [{ type: 'text', text: 'Anthropic fallback preserved tool_choice.' }],
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 50, output_tokens: 10 },
+          };
+        }),
+      },
+    };
+    (anthropicNormalProvider as unknown as { getClient: () => Promise<typeof fakeAnthropicNormalClient> }).getClient = async () => fakeAnthropicNormalClient;
+    const anthropicRes = await anthropicNormalProvider.complete(
+      [{ role: 'user', content: 'Wrap up.' }],
+      tools,
+      'System',
+      true,
+      { toolChoice: 'none', reasoningEffort: 'high' },
+    );
+    expect(anthropicRes.textBlocks.map(b => b.text).join('')).toBe('Anthropic fallback preserved tool_choice.');
+    expect(anthropicNormalPayloads.length).toBeGreaterThanOrEqual(2);
+    expect(anthropicNormalPayloads.every(p => (p.tool_choice as { type?: string } | undefined)?.type === 'none')).toBe(true);
+
+    // 2. OpenAI Chat: recognized reasoning_effort rejection must NOT drop tool_choice='none' or bypass singleAttempt=true.
+    const openaiPayloads: Array<Record<string, unknown>> = [];
+    const openaiProvider = createCustomProvider({
+      name: 'openai-reasoning-tc',
+      protocol: 'openai',
+      model: 'o3-mini',
+      baseUrl: 'https://local.invalid/v1',
+      apiKeyEnv: 'TEST_REASONING_TC_KEY',
+      supportsThinking: true,
+      reasoningCapability: 'openai-reasoning',
+    });
+    const fakeOpenAIClient = {
+      chat: {
+        completions: {
+          create: vi.fn(async (params: Record<string, unknown>) => {
+            openaiPayloads.push(structuredClone(params));
+            if (params.reasoning_effort !== undefined) {
+              throw Object.assign(new Error("Invalid value for 'reasoning_effort': 'high' is not supported"), { status: 400 });
+            }
+            return {
+              choices: [{ message: { content: 'OpenAI fallback preserved tool_choice.' }, finish_reason: 'stop' }],
+              usage: { prompt_tokens: 50, completion_tokens: 10 },
+            };
+          }),
+        },
+      },
+    };
+    (openaiProvider as unknown as { getClient: () => Promise<typeof fakeOpenAIClient> }).getClient = async () => fakeOpenAIClient;
+
+    await expect(
+      openaiProvider.complete(
+        [{ role: 'user', content: 'Wrap up.' }],
+        tools,
+        'System',
+        true,
+        { toolChoice: 'none', reasoningEffort: 'high', singleAttempt: true },
+      ),
+    ).rejects.toThrow(/reasoning_effort/);
+    expect(openaiPayloads).toHaveLength(1);
+    expect(openaiPayloads[0]?.tool_choice).toBe('none');
+
+    // Under singleAttempt=false, OpenAI falls back to plain request while KEEPING tool_choice='none'.
+    const openaiNormalProvider = createCustomProvider({
+      name: 'openai-reasoning-tc-normal',
+      protocol: 'openai',
+      model: 'o3-mini',
+      baseUrl: 'https://local.invalid/v1',
+      apiKeyEnv: 'TEST_REASONING_TC_KEY',
+      supportsThinking: true,
+      reasoningCapability: 'openai-reasoning',
+    });
+    const openaiNormalPayloads: Array<Record<string, unknown>> = [];
+    const fakeOpenAINormalClient = {
+      chat: {
+        completions: {
+          create: vi.fn(async (params: Record<string, unknown>) => {
+            openaiNormalPayloads.push(structuredClone(params));
+            if (params.reasoning_effort !== undefined) {
+              throw Object.assign(new Error("Invalid value for 'reasoning_effort': 'high' is not supported"), { status: 400 });
+            }
+            return {
+              choices: [{ message: { content: 'OpenAI fallback preserved tool_choice.' }, finish_reason: 'stop' }],
+              usage: { prompt_tokens: 50, completion_tokens: 10 },
+            };
+          }),
+        },
+      },
+    };
+    (openaiNormalProvider as unknown as { getClient: () => Promise<typeof fakeOpenAINormalClient> }).getClient = async () => fakeOpenAINormalClient;
+    const openaiRes = await openaiNormalProvider.complete(
+      [{ role: 'user', content: 'Wrap up.' }],
+      tools,
+      'System',
+      true,
+      { toolChoice: 'none', reasoningEffort: 'high' },
+    );
+    expect(openaiRes.textBlocks.map(b => b.text).join('')).toBe('OpenAI fallback preserved tool_choice.');
+    expect(openaiNormalPayloads.length).toBeGreaterThanOrEqual(2);
+    expect(openaiNormalPayloads.every(p => p.tool_choice === 'none')).toBe(true);
+
+    // 3. OpenAI Responses: recognized reasoning.effort rejection under singleAttempt=true must NOT resend without tool_choice='none'.
+    class LocalResponsesReasoning extends KodaXOpenAIResponsesProvider {
+      readonly name = 'responses-reasoning-tc';
+      readonly supportsThinking = true;
+      protected readonly config: KodaXProviderConfig = {
+        model: 'gpt-5-mini',
+        baseUrl: 'https://local.invalid/v1',
+        apiKeyEnv: 'TEST_REASONING_TC_KEY',
+        supportsThinking: true,
+        reasoningProfile: {
+          effortStrategy: 'openai-responses-effort',
+          defaultEffort: 'high',
+          supportedEfforts: [{ value: 'high', isDefault: true }],
+        },
+      };
+    }
+    const responsesPayloads: Array<Record<string, unknown>> = [];
+    const responsesProvider = new LocalResponsesReasoning();
+    const fakeResponsesClient = {
+      responses: {
+        create: vi.fn(async (params: Record<string, unknown>) => {
+          responsesPayloads.push(structuredClone(params));
+          throw Object.assign(new Error("Unsupported value for reasoning.effort: 'high'"), { status: 400 });
+        }),
+      },
+    };
+    (responsesProvider as unknown as { getClient: () => Promise<typeof fakeResponsesClient> }).getClient = async () => fakeResponsesClient;
+
+    await expect(
+      responsesProvider.complete(
+        [{ role: 'user', content: 'Wrap up.' }],
+        tools,
+        'System',
+        true,
+        { toolChoice: 'none', singleAttempt: true },
+      ),
+    ).rejects.toThrow(/reasoning\.effort/);
+    expect(responsesPayloads).toHaveLength(1);
+    expect(responsesPayloads[0]?.reasoning).toEqual({ effort: 'high' });
+    expect(responsesPayloads[0]?.tool_choice).toBe('none');
+  });
 });

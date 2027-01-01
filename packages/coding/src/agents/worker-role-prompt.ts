@@ -9,7 +9,6 @@ import { EXECUTION_GUIDANCE, PLAN_BATCH_GUIDANCE, TOOL_RECOVERY_GUIDANCE } from 
 import type { KodaXPromptSectionTag } from '../prompts/sections.js';
 import {
   AGENT_CONTROL_TOOLS,
-  DIFF_TOOL_NAMES,
   hasAnyToolName,
   LOCAL_WORKSPACE_TOOL_NAMES,
   REPO_GUIDED_TOOLS,
@@ -390,7 +389,7 @@ function renderExecutionAndDelivery(tools: WorkerTools): string {
 }
 
 const repoIntelligenceSectionTag = (tools: WorkerTools): KodaXPromptSectionTag => (
-  REPO_GUIDED_TOOLS.some(tools.has) || DIFF_TOOL_NAMES.some(tools.has) ? 'capability' : 'guidance'
+  REPO_GUIDED_TOOLS.some(tools.has) ? 'capability' : 'guidance'
 );
 
 const FULL_WORKER_SECTIONS: readonly WorkerSectionDefinition[] = [
