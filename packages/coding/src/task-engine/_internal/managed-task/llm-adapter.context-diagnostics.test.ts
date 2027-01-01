@@ -68,6 +68,45 @@ class ManagedDiagnosticFailOpenProvider extends KodaXBaseProvider {
   }
 }
 
+class PagingEphemeralProvider extends KodaXBaseProvider {
+  readonly name = 'managed-diagnostic-paging-ephemeral';
+  readonly supportsThinking = false;
+  protected readonly config: KodaXProviderConfig = {
+    apiKeyEnv: PROVIDER_KEY_ENV,
+    model: 'paging-ephemeral-model',
+    supportsThinking: false,
+    contextWindow: 12_000,
+    maxOutputTokens: 512,
+  };
+  readonly observedMessages: KodaXMessage[][] = [];
+
+  override supportsEphemeralSuffix(): boolean {
+    return true;
+  }
+
+  override supportsEphemeralMedia(): boolean {
+    return true;
+  }
+
+  async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[]): Promise<KodaXStreamResult> {
+    if (tools.length === 0) {
+      return {
+        textBlocks: [{ type: 'text', text: '["LINE_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ"]' }],
+        toolBlocks: [],
+        thinkingBlocks: [],
+        usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 },
+      };
+    }
+    this.observedMessages.push(structuredClone(messages));
+    return {
+      textBlocks: [{ type: 'text', text: 'ok' }],
+      toolBlocks: [],
+      thinkingBlocks: [],
+      usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 },
+    };
+  }
+}
+
 describe('managed LLM adapter context diagnostics', () => {
   beforeEach(() => {
     ManagedDiagnosticFailOpenProvider.calls = 0;
@@ -310,46 +349,9 @@ describe('managed LLM adapter context diagnostics', () => {
     }
   });
 
-  it('retains Run-start prompt.ephemeral when degradeIrreducibleUserInputs clones an oversized opening user message without inputId or turnId', async () => {
-    const PAGING_PROVIDER = 'managed-diagnostic-paging-ephemeral';
-    const observedMessages: KodaXMessage[][] = [];
-
-    class PagingEphemeralProvider extends KodaXBaseProvider {
-      readonly name = PAGING_PROVIDER;
-      readonly supportsThinking = false;
-      protected readonly config: KodaXProviderConfig = {
-        apiKeyEnv: PROVIDER_KEY_ENV,
-        model: 'paging-ephemeral-model',
-        supportsThinking: false,
-        contextWindow: 12_000,
-        maxOutputTokens: 512,
-      };
-      override supportsEphemeralSuffix(): boolean {
-        return true;
-      }
-      override supportsEphemeralMedia(): boolean {
-        return true;
-      }
-      async stream(messages: KodaXMessage[], tools: KodaXToolDefinition[]): Promise<KodaXStreamResult> {
-        if (tools.length === 0) {
-          return {
-            textBlocks: [{ type: 'text', text: '["LINE_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ"]' }],
-            toolBlocks: [],
-            thinkingBlocks: [],
-            usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 },
-          };
-        }
-        observedMessages.push(structuredClone(messages));
-        return {
-          textBlocks: [{ type: 'text', text: 'ok' }],
-          toolBlocks: [],
-          thinkingBlocks: [],
-          usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 },
-        };
-      }
-    }
-
-    registerModelProvider(PAGING_PROVIDER, () => new PagingEphemeralProvider());
+  it('retains Run-start prompt.ephemeral across Turn 1 paging and Turn 2+ without mutating canonical runAnchorUserMessage', async () => {
+    const pagingProvider = new PagingEphemeralProvider();
+    registerModelProvider(pagingProvider.name, () => pagingProvider);
     const agent: Agent = {
       name: 'kodax/role/worker',
       instructions: 'Be concise.',
@@ -362,10 +364,11 @@ describe('managed LLM adapter context diagnostics', () => {
       reasoning: { default: 'none', max: 'none' },
     };
     const degradationCache = createUserInputDegradationCache();
+    const snapshotRef = { contextWindow: 12_000 };
     try {
       const adapter = buildRunnerLlmAdapter(
         {
-          provider: PAGING_PROVIDER,
+          provider: pagingProvider.name,
           effort: 'none',
           context: {
             executionCwd: process.cwd(),
@@ -379,7 +382,7 @@ describe('managed LLM adapter context diagnostics', () => {
         undefined,
         undefined,
         undefined,
-        { contextWindow: 12_000 },
+        snapshotRef,
         undefined,
         undefined,
         undefined,
@@ -389,16 +392,25 @@ describe('managed LLM adapter context diagnostics', () => {
         degradationCache,
       );
 
-      const hugeOpeningUser = `Analyze this dump:\n${'LINE_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ\n'.repeat(1200)}`;
+      const openingUser: KodaXMessage = {
+        role: 'user',
+        content: `Analyze this dump:\n${'LINE_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ\n'.repeat(1200)}`,
+      };
+      // Turn 1: oversized opening message gets cloned/paged by degradeIrreducibleUserInputs.
+      await adapter([{ role: 'system', content: 'Be concise.' }, openingUser], agent);
+      // Turn 2: larger window (no paging) passing canonical openingUser + tool turn — ephemeral must STILL project!
+      snapshotRef.contextWindow = 200_000;
       await adapter([
         { role: 'system', content: 'Be concise.' },
-        { role: 'user', content: hugeOpeningUser },
+        openingUser,
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'c1', name: 'read', input: { path: 'a' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'ok' }] },
       ], agent);
 
-      expect(observedMessages).toHaveLength(1);
-      const wireJson = JSON.stringify(observedMessages[0]);
-      expect(wireJson).toMatch(/read reference|Verbatim task memory/);
-      expect(wireJson).toContain('EPHEMERAL_SURVIVES_CLONE_999');
+      expect(pagingProvider.observedMessages).toHaveLength(2);
+      expect(JSON.stringify(pagingProvider.observedMessages[0])).toMatch(/read reference|Verbatim task memory/);
+      expect(JSON.stringify(pagingProvider.observedMessages[0])).toContain('EPHEMERAL_SURVIVES_CLONE_999');
+      expect(JSON.stringify(pagingProvider.observedMessages[1])).toContain('EPHEMERAL_SURVIVES_CLONE_999');
     } finally {
       cleanupUserInputDegradationCache(degradationCache);
     }

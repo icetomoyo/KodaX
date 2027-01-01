@@ -2006,8 +2006,13 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
       ),
     ).rejects.toThrow(/content policy violation/);
     expect(policyPayloads).toHaveLength(1);
+  });
 
-    // 4. Anthropic output_config 400 (native-adaptive) degrades reasoning while preserving tool_choice='none' in 2 calls.
+  it('degrades Anthropic output_config and non-"unsupported" thinking 400s while preserving tool_choice="none", and allows explicit tool_choice+thinking fallback', async () => {
+    vi.stubEnv('TEST_STRICT_TC_KEY', 'sk-test');
+    const tools = [{ name: 'read', description: 'Read file', input_schema: { type: 'object', properties: {} } }];
+
+    // 1. Anthropic output_config 400 (native-adaptive) degrades reasoning while preserving tool_choice='none' in 2 calls.
     const outCfgPayloads: Array<Record<string, unknown>> = [];
     const outCfgProvider = createCustomProvider({
       name: 'anth-output-config-tc',
@@ -2045,7 +2050,45 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
     expect(outCfgPayloads).toHaveLength(2);
     expect(outCfgPayloads.every(p => (p.tool_choice as { type?: string } | undefined)?.type === 'none')).toBe(true);
 
-    // 5. Explicit tool_choice rejection mentioning "thinking" still falls back under singleAttempt=true.
+    // 2. Anthropic non-"unsupported" thinking 400 ("thinking is not supported") degrades cleanly while preserving tool_choice='none'.
+    const notSupportedPayloads: Array<Record<string, unknown>> = [];
+    const notSupportedProvider = createCustomProvider({
+      name: 'anth-thinking-not-supported-tc',
+      protocol: 'anthropic',
+      model: 'claude-budget-ns',
+      baseUrl: 'https://local.invalid',
+      apiKeyEnv: 'TEST_STRICT_TC_KEY',
+      supportsThinking: true,
+      reasoningCapability: 'native-budget',
+    });
+    const fakeNotSupportedClient = {
+      messages: {
+        create: vi.fn(async (params: Record<string, unknown>) => {
+          notSupportedPayloads.push(structuredClone(params));
+          if (params.thinking) {
+            throw Object.assign(new Error('thinking is not supported by this model'), { status: 400 });
+          }
+          return {
+            content: [{ type: 'text', text: 'Degraded thinking cleanly.' }],
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 10, output_tokens: 5 },
+          };
+        }),
+      },
+    };
+    (notSupportedProvider as unknown as { getClient: () => Promise<typeof fakeNotSupportedClient> }).getClient = async () => fakeNotSupportedClient;
+    const notSupportedRes = await notSupportedProvider.complete(
+      [{ role: 'user', content: 'Wrap up.' }],
+      tools,
+      'System',
+      true,
+      { toolChoice: 'none' },
+    );
+    expect(notSupportedRes.textBlocks.map(b => b.text).join('')).toBe('Degraded thinking cleanly.');
+    expect(notSupportedPayloads).toHaveLength(2);
+    expect(notSupportedPayloads.every(p => (p.tool_choice as { type?: string } | undefined)?.type === 'none')).toBe(true);
+
+    // 3. Explicit tool_choice rejection mentioning "thinking" still falls back under singleAttempt=true.
     const tcWithThinkingPayloads: Array<Record<string, unknown>> = [];
     const tcWithThinkingProvider = createCustomProvider({
       name: 'anth-tc-with-thinking',
@@ -2082,43 +2125,50 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
     expect(tcWithThinkingRes.textBlocks.map(b => b.text).join('')).toBe('Dropped tool_choice when thinking enabled.');
     expect(tcWithThinkingPayloads).toHaveLength(2);
     expect(tcWithThinkingPayloads[1]?.tool_choice).toBeUndefined();
+  });
 
-    // 6. Realistic non-"unsupported" stream_options 400s ("not supported", "Unrecognized request argument") keep tool_choice='none'.
-    for (const errText of ['stream_options is not supported', 'Unrecognized request argument supplied: stream_options']) {
-      const payloads: Array<Record<string, unknown>> = [];
-      const p = createCustomProvider({
-        name: `oai-streamopts-variant-${payloads.length}`,
-        protocol: 'openai',
-        model: 'qwen-local',
-        baseUrl: 'https://local.invalid/v1',
-        apiKeyEnv: 'TEST_STRICT_TC_KEY',
-        supportsThinking: false,
-      });
-      const c = {
-        chat: {
-          completions: {
-            create: vi.fn(async (params: Record<string, unknown>) => {
-              payloads.push(structuredClone(params));
-              if (params.stream_options) {
-                throw Object.assign(new Error(errText), { status: 400 });
-              }
-              return {
-                async *[Symbol.asyncIterator]() {
-                  yield { choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] };
-                },
-              };
-            }),
-          },
+  it.each([
+    'stream_options is not supported',
+    'Unrecognized request argument supplied: stream_options',
+  ])('keeps tool_choice="none" when OpenAI Chat stream() rejects stream_options with "%s"', async (errText) => {
+    vi.stubEnv('TEST_STRICT_TC_KEY', 'sk-test');
+    const tools = [{ name: 'read', description: 'Read file', input_schema: { type: 'object', properties: {} } }];
+    const payloads: Array<Record<string, unknown>> = [];
+    const provider = createCustomProvider({
+      name: `oai-streamopts-variant-${errText.slice(0, 8)}`,
+      protocol: 'openai',
+      model: 'qwen-local',
+      baseUrl: 'https://local.invalid/v1',
+      apiKeyEnv: 'TEST_STRICT_TC_KEY',
+      supportsThinking: false,
+    });
+    const fakeClient = {
+      chat: {
+        completions: {
+          create: vi.fn(async (params: Record<string, unknown>) => {
+            payloads.push(structuredClone(params));
+            if (params.stream_options) {
+              throw Object.assign(new Error(errText), { status: 400 });
+            }
+            return {
+              async *[Symbol.asyncIterator]() {
+                yield { choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] };
+              },
+            };
+          }),
         },
-      };
-      (p as unknown as { getClient: () => Promise<typeof c> }).getClient = async () => c;
-      const r = await p.stream([{ role: 'user', content: 'Wrap up.' }], tools, 'System', false, { toolChoice: 'none' });
-      expect(r.textBlocks.map(b => b.text).join('')).toBe('ok');
-      expect(payloads).toHaveLength(2);
-      expect(payloads.every(item => item.tool_choice === 'none')).toBe(true);
-    }
+      },
+    };
+    (provider as unknown as { getClient: () => Promise<typeof fakeClient> }).getClient = async () => fakeClient;
+    const res = await provider.stream([{ role: 'user', content: 'Wrap up.' }], tools, 'System', false, { toolChoice: 'none' });
+    expect(res.textBlocks.map(b => b.text).join('')).toBe('ok');
+    expect(payloads).toHaveLength(2);
+    expect(payloads.every(item => item.tool_choice === 'none')).toBe(true);
+  });
 
-    // 7. Typed KodaXContextOverflowError never triggers tool_choice='none' fallback even with status=400 or mentioning tool_choice.
+  it('preserves typed KodaXContextOverflowError capacity facts without triggering tool_choice="none" fallback', async () => {
+    vi.stubEnv('TEST_STRICT_TC_KEY', 'sk-test');
+    const tools = [{ name: 'read', description: 'Read file', input_schema: { type: 'object', properties: {} } }];
     const overflowPayloads: Array<Record<string, unknown>> = [];
     const overflowProvider = createCustomProvider({
       name: 'oai-typed-overflow-tc',
@@ -2133,10 +2183,10 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
         completions: {
           create: vi.fn(async (params: Record<string, unknown>) => {
             overflowPayloads.push(structuredClone(params));
-            const err = new KodaXContextOverflowError({
-              provider: 'oai-typed-overflow-tc',
-              rawMessage: 'maximum context exceeded near tool_choice',
-            });
+            const err = new KodaXContextOverflowError(
+              { inputTokens: 200_000, contextWindow: 128_000, inputTokensKind: 'exact' },
+              'oai-typed-overflow-tc',
+            );
             Object.assign(err, { status: 400, message: 'Context overflow near tool_choice' });
             throw err;
           }),
@@ -2144,9 +2194,18 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
       },
     };
     (overflowProvider as unknown as { getClient: () => Promise<typeof fakeOverflowClient> }).getClient = async () => fakeOverflowClient;
-    await expect(
-      overflowProvider.complete([{ role: 'user', content: 'Wrap up.' }], tools, 'System', false, { toolChoice: 'none', singleAttempt: true }),
-    ).rejects.toThrow(KodaXContextOverflowError);
+    let caught: unknown;
+    try {
+      await overflowProvider.complete([{ role: 'user', content: 'Wrap up.' }], tools, 'System', false, { toolChoice: 'none', singleAttempt: true });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(KodaXContextOverflowError);
+    expect((caught as KodaXContextOverflowError).capacity).toEqual({
+      inputTokens: 200_000,
+      contextWindow: 128_000,
+      inputTokensKind: 'exact',
+    });
     expect(overflowPayloads).toHaveLength(1);
   });
 });

@@ -1017,6 +1017,12 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             : [];
   }
 
+  private isSpecificReasoningRejection(error: unknown, capability: string): boolean {
+    const fallbackTerms = this.reasoningFallbackTerms(capability);
+    return !this.mentionsToolChoice(error)
+      && this.shouldFallbackForSpecificReasoningError(error, ...fallbackTerms);
+  }
+
   private async streamInternal(
     messages: KodaXMessage[],
     tools: KodaXToolDefinition[],
@@ -1213,8 +1219,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const learned = this.learnRejectedControl(error, request, model, trackedOptions);
             const fallbackTerms = this.reasoningFallbackTerms(capability);
-            const isSpecificReasoningError = !this.isExplicitToolChoiceRejection(error)
-              && this.shouldFallbackForSpecificReasoningError(error, ...fallbackTerms);
+            const isSpecificReasoningError = this.isSpecificReasoningRejection(error, capability);
             if (
               !learned
               && !isSpecificReasoningError
@@ -1241,7 +1246,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
               continue;
             }
 
-            if (!this.shouldFallbackForReasoningError(error, ...fallbackTerms)) {
+            if (!isSpecificReasoningError && !this.shouldFallbackForReasoningError(error, ...fallbackTerms)) {
               throw error;
             }
             break;
@@ -1746,8 +1751,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const learned = this.learnRejectedControl(error, request, model, trackedOptions);
             const fallbackTerms = this.reasoningFallbackTerms(capability);
-            const isSpecificReasoningError = !this.isExplicitToolChoiceRejection(error)
-              && this.shouldFallbackForSpecificReasoningError(error, ...fallbackTerms);
+            const isSpecificReasoningError = this.isSpecificReasoningRejection(error, capability);
             if (
               !learned
               && !isSpecificReasoningError
@@ -1774,7 +1778,7 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
               continue;
             }
 
-            if (!this.shouldFallbackForReasoningError(error, ...fallbackTerms)) {
+            if (!isSpecificReasoningError && !this.shouldFallbackForReasoningError(error, ...fallbackTerms)) {
               throw error;
             }
             break;

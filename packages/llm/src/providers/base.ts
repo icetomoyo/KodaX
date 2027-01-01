@@ -800,17 +800,7 @@ export abstract class KodaXBaseProvider {
     });
   }
 
-  /**
-   * Fallback for `tool_choice: 'none'` (wrap-up turns).
-   * Backends (vLLM, SGLang, llama.cpp, Ollama, DashScope, relays) vary widely in
-   * 400/422 error phrasing when rejecting `tool_choice: 'none'`. Under default retries
-   * (`singleAttempt: false`), drop `tool_choice` and retry once on any non-overflow,
-   * non-auth/rate-limit 400/422 or server error. Under `singleAttempt: true`
-   * (`budget.maxProviderAttempts`), restrict the one-time compatibility retry to
-   * explicit `tool_choice` rejection messages so unrelated 400/422 and 5xx errors
-   * respect the physical attempt ceiling.
-   */
-  protected isExplicitToolChoiceRejection(error: unknown): boolean {
+  protected mentionsToolChoice(error: unknown): boolean {
     const message = getErrorMessage(error);
     return (
       message.includes('tool_choice')
@@ -821,6 +811,16 @@ export abstract class KodaXBaseProvider {
     );
   }
 
+  /**
+   * Fallback for `tool_choice: 'none'` (wrap-up turns).
+   * Backends (vLLM, SGLang, llama.cpp, Ollama, DashScope, relays) vary widely in
+   * 400/422 error phrasing when rejecting `tool_choice: 'none'`. Under default retries
+   * (`singleAttempt: false`), drop `tool_choice` and retry once on any non-overflow,
+   * non-auth/rate-limit 400/422 or server error. Under `singleAttempt: true`
+   * (`budget.maxProviderAttempts`), restrict the one-time compatibility retry to
+   * explicit `tool_choice` rejection messages so unrelated 400/422 and 5xx errors
+   * respect the physical attempt ceiling.
+   */
   protected shouldFallbackForToolChoiceNoneError(error: unknown, singleAttempt = false): boolean {
     if (this.isContextOverflowError(error)) return false;
     if (
@@ -831,7 +831,7 @@ export abstract class KodaXBaseProvider {
     }
     const status = extractHttpStatus(error);
     if (status === 401 || status === 403 || status === 429) return false;
-    if (this.isExplicitToolChoiceRejection(error)) {
+    if (this.mentionsToolChoice(error)) {
       return true;
     }
     if (singleAttempt) return false;

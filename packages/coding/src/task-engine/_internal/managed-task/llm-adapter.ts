@@ -1025,12 +1025,13 @@ export function buildRunnerLlmAdapter(
         ? requestEphemeralSuffix
         : undefined;
       let lastEphemeralAnchorIndex = -1;
+      let requestAnchorUserMessage = runAnchorUserMessage;
       const resolveRunEphemeralAnchor = () => (
         options.session?.inputId !== undefined
           ? { inputId: options.session.inputId }
           : {
-              fallbackMessage: runAnchorUserMessage,
-              ...(runAnchorUserMessage?.turnId !== undefined ? { turnId: runAnchorUserMessage.turnId } : {}),
+              fallbackMessage: requestAnchorUserMessage,
+              ...(requestAnchorUserMessage?.turnId !== undefined ? { turnId: requestAnchorUserMessage.turnId } : {}),
             }
       );
       const projectDiagnosticRunEphemeral = (
@@ -1252,8 +1253,8 @@ export function buildRunnerLlmAdapter(
       const canonicalInputEstimate = estimateTokens(providerMessages, wireEstimateOpts);
       let requestMaxOutputTokens = provider.getEffectiveMaxOutputTokens(activeModel);
       if (recoveryContextWindow !== undefined) {
-        const anchorIdxBeforeDegrade = runAnchorUserMessage !== undefined
-          ? providerMessages.indexOf(runAnchorUserMessage)
+        const anchorIdxBeforeDegrade = requestAnchorUserMessage !== undefined
+          ? providerMessages.indexOf(requestAnchorUserMessage)
           : -1;
         const countBeforeDegrade = providerMessages.length;
         providerMessages = await degradeIrreducibleUserInputs(
@@ -1277,7 +1278,7 @@ export function buildRunnerLlmAdapter(
           && providerMessages[anchorIdxBeforeDegrade]?.role === 'user'
           && !providerMessages[anchorIdxBeforeDegrade]?._synthetic
         ) {
-          runAnchorUserMessage = providerMessages[anchorIdxBeforeDegrade];
+          requestAnchorUserMessage = providerMessages[anchorIdxBeforeDegrade];
         }
         requestMaxOutputTokens = applyContextCapacityReserveOverride(provider, {
           ...(activeModel !== undefined ? { model: activeModel } : {}),
