@@ -181,7 +181,8 @@ describe('createKodaXHost L0 universal taste kernel (FEATURE_335 T03)', () => {
     expect(omitSystem).not.toContain('RECOVERY AND DELIVERY');
     expect(omitSystem).toContain('TERMINATION:');
     expect(omitSystem).toContain('policy or permission refusal');
-    expect(omitSystem).toContain('settle live child Agents');
+    expect(omitSystem).toContain('settle live descendants');
+    expect(omitSystem).not.toContain('settle live child Agents');
     expect(omitSystem).toContain('No special finish tool is required');
     expect(omitSystem.length).toBeLessThan(defaultSystem.length);
 
