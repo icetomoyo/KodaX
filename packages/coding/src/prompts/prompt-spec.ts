@@ -40,17 +40,16 @@ const ENTRY_FIELDS = new Set(['key', 'kind', 'text']);
 const EPHEMERAL_ENTRY_FIELDS = new Set(['key', 'text', 'images']);
 const EPHEMERAL_IMAGE_FIELDS = new Set(['path', 'mediaType', 'sha256', 'name']);
 const SECTION_PREFIX = { rule: 'app-rule:', reference: 'app-reference:' } as const;
-const EPHEMERAL_WRAPPER_TAGS = ['ephemeral-turn-context', 'ephemeral-observation', 'ephemeral-reference'] as const;
-const APPLICATION_REFERENCE_WRAPPER_TAGS = ['application-reference'] as const;
+const EPHEMERAL_WRAPPER_TAG_PATTERN = /<(\s*\/?\s*(?:ephemeral-turn-context|ephemeral-observation|ephemeral-reference)\b)/gi;
+const APPLICATION_REFERENCE_TAG_PATTERN = /<(\s*\/?\s*application-reference\b)/gi;
 
 /** Deterministically escape forged opening/closing wrapper tags inside untrusted text without affecting normal DOM. */
-function escapeWrapperTags(text: string, tagNames: readonly string[]): string {
-  const pattern = new RegExp(`<(\\s*/?\\s*(?:${tagNames.join('|')})\\b)`, 'gi');
+function escapeWrapperTags(text: string, pattern: RegExp): string {
   return text.replace(pattern, '&lt;$1');
 }
 
 function sanitizeEphemeralImageName(name: string): string {
-  return escapeWrapperTags(name.replace(/[\r\n\]]+/g, ' ').trim(), EPHEMERAL_WRAPPER_TAGS);
+  return escapeWrapperTags(name.replace(/[\r\n\]]+/g, ' ').trim(), EPHEMERAL_WRAPPER_TAG_PATTERN);
 }
 
 export interface AssertKodaXPromptSpecOptions {
@@ -241,7 +240,7 @@ export interface ApplicationContextSection {
 function renderEntry({ key, kind, text }: KodaXPromptContextEntry): string {
   return kind === 'rule'
     ? `## Application rule: ${key}\n${staticText('application-context.rule')}\n${text.trim()}`
-    : `<application-reference key="${key}">\n${escapeWrapperTags(text.trim(), APPLICATION_REFERENCE_WRAPPER_TAGS)}\n</application-reference>`;
+    : `<application-reference key="${key}">\n${escapeWrapperTags(text.trim(), APPLICATION_REFERENCE_TAG_PATTERN)}\n</application-reference>`;
 }
 
 export function renderApplicationContextSections(spec: KodaXPromptSpec | undefined): readonly ApplicationContextSection[] {
@@ -259,7 +258,7 @@ export function renderApplicationRules(spec: KodaXPromptSpec | undefined): strin
 }
 
 function formatEphemeralReference(key: string, trimmedText: string): string {
-  return `<ephemeral-reference key="${key}">\n${escapeWrapperTags(trimmedText, EPHEMERAL_WRAPPER_TAGS)}\n</ephemeral-reference>`;
+  return `<ephemeral-reference key="${key}">\n${escapeWrapperTags(trimmedText, EPHEMERAL_WRAPPER_TAG_PATTERN)}\n</ephemeral-reference>`;
 }
 
 function formatEphemeralTextGroup(entries: readonly KodaXEphemeralContextEntry[]): string | undefined {
@@ -318,7 +317,7 @@ export function buildRunEphemeralObservationBlocks(
       continue;
     }
     const escapedText = trimmedText !== undefined && trimmedText.length > 0
-      ? escapeWrapperTags(trimmedText, EPHEMERAL_WRAPPER_TAGS)
+      ? escapeWrapperTags(trimmedText, EPHEMERAL_WRAPPER_TAG_PATTERN)
       : undefined;
     const header = escapedText !== undefined
       ? `\n<ephemeral-observation key="${entry.key}">\n${escapedText}`

@@ -31,33 +31,26 @@ export function createManagedRunContextMessage(
   applicationSections: readonly { readonly kind?: 'rule' | 'reference'; readonly content: string }[] = [],
 ): KodaXMessage {
   const bounded = boundManagedContext(content, MANAGED_RUN_CONTEXT_MAX_CHARS, 'Managed run context truncated');
-  // Insert admitted entries inside the envelope after bounding potentially large repository evidence.
-  const body = bounded.endsWith(END_MARKER) ? bounded.slice(0, -END_MARKER.length).trimEnd() : bounded;
-  const header = body.length > 0 ? body : START_MARKER;
-  if (applicationSections.length === 0) {
-    return {
-      role: 'user',
-      content: bounded,
-      _synthetic: true,
-      _source: MANAGED_RUN_CONTEXT_SOURCE,
-      ...metadata,
-    };
+  let resolvedContent = bounded;
+  if (applicationSections.length > 0) {
+    // Insert admitted entries inside the envelope after bounding potentially large repository evidence.
+    const body = bounded.endsWith(END_MARKER) ? bounded.slice(0, -END_MARKER.length).trimEnd() : bounded;
+    const header = body.length > 0 ? body : START_MARKER;
+    const nonReferenceSections: string[] = [];
+    const referenceSections: string[] = [];
+    for (const section of applicationSections) {
+      const isReference = section.kind === 'reference'
+        || (section.kind === undefined && section.content.trimStart().startsWith('<application-reference'));
+      (isReference ? referenceSections : nonReferenceSections).push(section.content);
+    }
+    const emittedSections = referenceSections.length > 0
+      ? [...nonReferenceSections, staticText('application-context.reference'), ...referenceSections]
+      : nonReferenceSections;
+    resolvedContent = [header, ...emittedSections, END_MARKER].join('\n\n');
   }
-  const isReferenceSection = (section: { readonly kind?: 'rule' | 'reference'; readonly content: string }): boolean =>
-    section.kind === 'reference'
-    || (section.kind === undefined && section.content.trimStart().startsWith('<application-reference'));
-  const nonReferenceSections = applicationSections
-    .filter((section) => !isReferenceSection(section))
-    .map((section) => section.content);
-  const referenceSections = applicationSections
-    .filter((section) => isReferenceSection(section))
-    .map((section) => section.content);
-  const emittedSections = referenceSections.length > 0
-    ? [...nonReferenceSections, staticText('application-context.reference'), ...referenceSections]
-    : nonReferenceSections;
   return {
     role: 'user',
-    content: [header, ...emittedSections, END_MARKER].join('\n\n'),
+    content: resolvedContent,
     _synthetic: true,
     _source: MANAGED_RUN_CONTEXT_SOURCE,
     ...metadata,

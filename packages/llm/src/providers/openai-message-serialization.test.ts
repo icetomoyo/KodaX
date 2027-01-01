@@ -1178,12 +1178,10 @@ describe('Run-start projected text ephemeral wire chronology (FEATURE_347 E03)',
       ],
     };
 
-    // Iter 1: opening user message with projected Run-start text ephemeral.
     await provider.stream([openingUser], TOOLS, 'system', false, {
       containsEphemeralContext: true,
     });
 
-    // Iter 2: assistant tool_use + tool_result after opening user message.
     await provider.stream(
       [
         openingUser,
@@ -1215,8 +1213,6 @@ describe('Run-start projected text ephemeral wire chronology (FEATURE_347 E03)',
       },
     ]);
 
-    // Iter 2 MUST preserve byte-identical prefix [system, openingUser] and end strictly on role: 'tool'
-    // (ZERO extra trailing { role: 'user' } message after tool!).
     expect(iter2Wire.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool']);
     expect(iter2Wire.slice(0, 2)).toEqual(iter1Wire);
     expect(iter2Wire.at(-1)).toMatchObject({ role: 'tool', content: 'clicked' });

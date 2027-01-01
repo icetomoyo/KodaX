@@ -528,7 +528,6 @@ describe('KodaXAnthropicCompatProvider.applyCacheControlToMessages', () => {
       ],
     };
 
-    // 1. Existing session (anchorIndex = 2): iter 1 sets messageCacheBreakpoint: 2 and containsEphemeralContext: true.
     const iter1Res = await provider.complete(
       [
         { role: 'user', content: 'Turn 1 question' },
@@ -546,7 +545,6 @@ describe('KodaXAnthropicCompatProvider.applyCacheControlToMessages', () => {
     );
     expect(iter1Res.nativeHistory).toBeUndefined();
 
-    // 2. Fresh session (anchorIndex = 0): iter 1 sets messageCacheBreakpoint: 'none'.
     const freshRes = await provider.complete(
       [openingUser],
       [],
@@ -560,7 +558,6 @@ describe('KodaXAnthropicCompatProvider.applyCacheControlToMessages', () => {
     );
     expect(freshRes.nativeHistory).toBeUndefined();
 
-    // 3. Iter 2 after tool_use / tool_result: messageCacheBreakpoint lifted, ephemeral stays on opening user message k=2.
     await provider.complete(
       [
         { role: 'user', content: 'Turn 1 question' },
@@ -585,18 +582,15 @@ describe('KodaXAnthropicCompatProvider.applyCacheControlToMessages', () => {
           : [],
       );
 
-    // Iter 1 (k=2): cache_control sits strictly on prior Turn 1 user turn (never assistant, never projected ephemeral block).
     const iter1Marked = findMarkedBlocks(capturedBodies[0]!.messages);
     expect(iter1Marked).toHaveLength(1);
     expect(JSON.stringify(iter1Marked)).toContain('Turn 1 question');
     expect(JSON.stringify(iter1Marked)).not.toContain('Page: Billing');
     expect(JSON.stringify(capturedBodies[0]!.messages[2])).toContain('Page: Billing');
 
-    // Fresh session (k=0): system cached, zero message cache_control on ephemeral opening turn.
     expect(capturedBodies[1]!.system[0]?.cache_control).toEqual({ type: 'ephemeral' });
     expect(findMarkedBlocks(capturedBodies[1]!.messages)).toHaveLength(0);
 
-    // Iter 2: ephemeral text remains on index 2 strictly BEFORE tool_use (3) and tool_result (4).
     const iter2Messages = capturedBodies[2]!.messages;
     expect(JSON.stringify(iter2Messages[2])).toContain('Page: Billing');
     expect(JSON.stringify(iter2Messages[4])).toContain('tool_result');

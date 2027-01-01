@@ -198,8 +198,6 @@ test('built SDK preserves Skill discovery, activation, permissions and refresh a
   await runKodaX({ ...base, context: { ...base.context, skillRegistry: registry,
     skillsPrompt: registry.getSystemPromptSnippet() },
     events: { ...base.events, onToolResult: event => refused.push(event.content) } }, 'Inspect source code.');
-  // When every discovered skill has disable-model-invocation: true, the model-visible catalog is empty
-  // and the builtin skill tool is hidden from declared provider tools (FEATURE_347 E01).
   assert.ok(!requests[0].tools.includes('skill'));
   assert.match(refused[0], /tool "skill" not declared/);
 
@@ -215,8 +213,6 @@ test('built SDK preserves Skill discovery, activation, permissions and refresh a
   assert.ok(catalog.length <= 8_000);
   assert.match(catalog, /\[Skill catalog shortened: .*Skills not listed\./);
   assert.ok(!catalog.includes('- z-catalog-39:'));
-  // Once model-visible skills exist, the builtin skill tool is declared again and still rejects
-  // skills marked disable-model-invocation: true at execution time.
   cursor = 0; requests = [];
   actions = [{ name: 'skill', input: { skill: 'bundle-audit' } }];
   const disabledRefused = [];

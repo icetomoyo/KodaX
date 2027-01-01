@@ -287,8 +287,6 @@ describe('managed LLM adapter context diagnostics', () => {
         baseMessages,
       );
 
-      // 1. Normal HTTP provider: projected runEphemeralBlocks MUST increase budget usedTokens & pendingInput,
-      //    payloadBytes, and requestMessagesHash/requestEnvelopeHash while keeping messagePrefixHash identical!
       expect(projected.budget.tokenBreakdown.pendingInput).toBeGreaterThan(
         baseline.budget.tokenBreakdown.pendingInput + 200,
       );
@@ -301,8 +299,6 @@ describe('managed LLM adapter context diagnostics', () => {
       expect(projected.cache.requestEnvelopeHash).not.toBe(baseline.cache.requestEnvelopeHash);
       expect(projected.cache.ephemeralSuffixHash).toBeUndefined();
 
-      // 2. Mid-Run compaction dropped opening anchor 'in-1' (lastEphemeralAnchorIndex === -1):
-      //    dropped runEphemeralBlocks MUST NOT be counted in budget, payloadBytes, or cache hash.
       const compactedMessages: KodaXMessage[] = [
         { role: 'system', content: 'stable rules' },
         { role: 'user', content: '[Compaction summary]', _synthetic: true, turnId: 'turn-1' },
@@ -318,8 +314,6 @@ describe('managed LLM adapter context diagnostics', () => {
       expect(compactedDropped.payloadBytes).toBe(compactedBaseline.payloadBytes);
       expect(compactedDropped.cache.requestMessagesHash).toBe(compactedBaseline.cache.requestMessagesHash);
 
-      // 3. ACP CLI-bridge fallback: routed via ephemeralSuffix (NOT projected into messages),
-      //    counted ONCE in budget & payloadBytes (no double-counting!), and hashed via ephemeralSuffixHash.
       const cliBaseline = await runWith(CLI_PROVIDER, undefined, baseMessages);
       const cliFallback = await runWith(
         CLI_PROVIDER,
@@ -396,9 +390,7 @@ describe('managed LLM adapter context diagnostics', () => {
         role: 'user',
         content: `Analyze this dump:\n${'LINE_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ\n'.repeat(1200)}`,
       };
-      // Turn 1: oversized opening message gets cloned/paged by degradeIrreducibleUserInputs.
       await adapter([{ role: 'system', content: 'Be concise.' }, openingUser], agent);
-      // Turn 2: larger window (no paging) passing canonical openingUser + tool turn — ephemeral must STILL project!
       snapshotRef.contextWindow = 200_000;
       await adapter([
         { role: 'system', content: 'Be concise.' },

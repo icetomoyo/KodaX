@@ -1116,7 +1116,6 @@ describe('FEATURE_345 T01 — tool-capability-gated role prompt', () => {
       'stable',
     );
 
-    // KBot-style omit + bash/read/grep/glob/skill on known host: no scratch guidance, no write-creates-parents, no REVIEW SCOPE, keeps shell safety.
     const omitBash = renderStable(['bash', 'read', 'grep', 'glob', 'skill'], true, knownHost);
     expect(omitBash).toContain('Workspace discipline:');
     expect(omitBash).toContain('host mkdir');
@@ -1125,13 +1124,11 @@ describe('FEATURE_345 T01 — tool-capability-gated role prompt', () => {
     expect(omitBash).not.toContain('write creates parents');
     expect(omitBash).not.toContain('REVIEW SCOPE:');
 
-    // keep + bash-only on known host: keeps scratch guidance and shell safety, omits write-creates-parents.
     const keepBash = renderStable(['bash'], false, knownHost);
     expect(keepBash).toContain('Helper scripts / scratch files are a last resort.');
     expect(keepBash).toContain('If command lookup fails, use the host shell equivalent.');
     expect(keepBash).not.toContain('write creates parents');
 
-    // omit + write-only on known host: keeps write-creates-parents, omits scratch guidance and shell safety.
     const omitWrite = renderStable(['write'], true, knownHost);
     expect(omitWrite).toContain('Workspace discipline:');
     expect(omitWrite).toContain('write creates parents; do not mkdir first.');
@@ -1139,11 +1136,9 @@ describe('FEATURE_345 T01 — tool-capability-gated role prompt', () => {
     expect(omitWrite).not.toContain('host mkdir');
     expect(omitWrite).not.toContain('host shell equivalent');
 
-    // omit + edit-only: omits Workspace discipline completely on both known and unknown hosts.
     expect(renderStable(['edit'], true, knownHost)).not.toContain('Workspace discipline:');
     expect(renderStable(['edit'], true, undefined)).not.toContain('Workspace discipline:');
 
-    // Unknown host + omit + bash-only: omits scratch guidance and write bullet, keeps empty-dir and cross-platform shell table.
     const omitBashUnknownHost = renderStable(['bash'], true, undefined);
     expect(omitBashUnknownHost).toContain('Workspace discipline:');
     expect(omitBashUnknownHost).toContain('If you truly need an empty directory:');
@@ -1151,7 +1146,6 @@ describe('FEATURE_345 T01 — tool-capability-gated role prompt', () => {
     expect(omitBashUnknownHost).not.toContain('Helper scripts / scratch files');
     expect(omitBashUnknownHost).not.toContain('The `write` tool creates parent directories');
 
-    // Unknown host + omit + write-only: keeps write bullet, omits scratch guidance, empty-dir, and cross-platform shell table.
     const omitWriteUnknownHost = renderStable(['write'], true, undefined);
     expect(omitWriteUnknownHost).toContain('Workspace discipline:');
     expect(omitWriteUnknownHost).toContain('The `write` tool creates parent directories');
@@ -1159,7 +1153,6 @@ describe('FEATURE_345 T01 — tool-capability-gated role prompt', () => {
     expect(omitWriteUnknownHost).not.toContain('If you truly need an empty directory:');
     expect(omitWriteUnknownHost).not.toContain('Cross-platform shell:');
 
-    // Systemic review prompt on non-workspace custom tools omits REVIEW BREADTH in context mode.
     const systemicReviewDecision = {
       ...decision,
       primaryTask: 'review' as const,

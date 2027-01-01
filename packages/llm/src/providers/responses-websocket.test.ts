@@ -240,7 +240,6 @@ it('propagates response.failed error details over WebSocket so tool_choice="none
   const provider = createCustomProvider(config);
   const tools = [{ name: 'read', description: 'Read file', input_schema: { type: 'object' as const, properties: {} } }];
 
-  // 1. WebSocket response.failed with tool_choice rejection falls back once without tool_choice (parity with SSE).
   const link = socket([
     {
       type: 'response.failed',
@@ -262,7 +261,6 @@ it('propagates response.failed error details over WebSocket so tool_choice="none
   expect(JSON.parse(link.send.mock.calls[0]![0])).toMatchObject({ tool_choice: 'none' });
   expect(JSON.parse(link.send.mock.calls[1]![0])).not.toHaveProperty('tool_choice');
 
-  // 2. transport='auto': after WS handshake fails once and SSE rejects tool_choice='none', retry stays on SSE without a 2nd WS probe.
   let sseCalls = 0;
   const http = vi.fn(async () => {
     sseCalls += 1;
@@ -289,7 +287,6 @@ it('propagates response.failed error details over WebSocket so tool_choice="none
   expect(wsFactory).toHaveBeenCalledTimes(1);
   expect(http).toHaveBeenCalledTimes(2);
 
-  // 3. Status-less WebSocket rate_limit_exceeded mentioning tool_choice must NOT trigger tool_choice fallback under singleAttempt=true.
   const rateLimitedLink = socket([
     {
       type: 'response.failed',

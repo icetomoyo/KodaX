@@ -206,7 +206,6 @@ describe('FEATURE_345 §5 headless KodaXHostClient example contract (kodax/2 rev
     expect(systemPrompt).not.toContain('Text edits use host write roots');
     expect(systemPrompt).not.toContain('Shell runs on the host without a sandbox');
 
-    // Ephemeral delivery via unified Run-start projection and clean canonical history (Phase 2 / FEATURE_347 E03).
     const messageText = (msg: KodaXMessage | undefined): string => {
       if (!msg) return '';
       if (typeof msg.content === 'string') return msg.content;

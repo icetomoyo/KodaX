@@ -89,28 +89,25 @@ function buildWorkerWorkspaceDiscipline(input: {
   const includeScratch = !omitGuidance && hasScratchTools;
   if (!includeScratch && !hasWriteTool && !hasShellTools) return undefined;
   if (knownHost) {
-    const parts = [
-      includeScratch ? staticText("managed-worker.workspace-discipline.known-host.scratch") : undefined,
-      hasWriteTool && hasShellTools
-        ? staticText("managed-worker.workspace-discipline.known-host.write-shell")
-        : hasWriteTool
-          ? staticText("managed-worker.workspace-discipline.known-host.write")
-          : hasShellTools
-            ? staticText("managed-worker.workspace-discipline.known-host.shell-empty-dir")
-            : undefined,
-      hasShellTools ? staticText("managed-worker.workspace-discipline.known-host.shell-lookup") : undefined,
-    ].filter((part): part is string => part !== undefined);
+    const parts: string[] = [];
+    if (includeScratch) parts.push(staticText("managed-worker.workspace-discipline.known-host.scratch"));
+    if (hasWriteTool && hasShellTools) {
+      parts.push(staticText("managed-worker.workspace-discipline.known-host.write-shell"));
+    } else if (hasWriteTool) {
+      parts.push(staticText("managed-worker.workspace-discipline.known-host.write"));
+    } else if (hasShellTools) {
+      parts.push(staticText("managed-worker.workspace-discipline.known-host.shell-empty-dir"));
+    }
+    if (hasShellTools) parts.push(staticText("managed-worker.workspace-discipline.known-host.shell-lookup"));
     return `Workspace discipline:\n${parts.join(' ')}`;
   }
-  const disciplineBullets = [
-    includeScratch ? staticText("managed-worker.workspace-discipline.scratch") : undefined,
-    hasWriteTool ? staticText("managed-worker.workspace-discipline.write") : undefined,
-    hasShellTools ? staticText("managed-worker.workspace-discipline.empty-dir") : undefined,
-  ].filter((line): line is string => line !== undefined);
-  const sections = [
-    disciplineBullets.length > 0 ? ['Workspace discipline:', ...disciplineBullets].join('\n') : undefined,
-    hasShellTools ? staticText("managed-worker.workspace-discipline.cross-platform-shell") : undefined,
-  ].filter((section): section is string => section !== undefined);
+  const disciplineBullets: string[] = [];
+  if (includeScratch) disciplineBullets.push(staticText("managed-worker.workspace-discipline.scratch"));
+  if (hasWriteTool) disciplineBullets.push(staticText("managed-worker.workspace-discipline.write"));
+  if (hasShellTools) disciplineBullets.push(staticText("managed-worker.workspace-discipline.empty-dir"));
+  const sections: string[] = [];
+  if (disciplineBullets.length > 0) sections.push(['Workspace discipline:', ...disciplineBullets].join('\n'));
+  if (hasShellTools) sections.push(staticText("managed-worker.workspace-discipline.cross-platform-shell"));
   return sections.length > 0 ? sections.join('\n\n') : undefined;
 }
 

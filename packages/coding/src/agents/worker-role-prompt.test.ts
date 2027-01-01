@@ -367,13 +367,11 @@ describe('buildWorkerInstructions', () => {
     expect(customOnly).toContain('TERMINATION:');
     expect(customOnly).toContain('report checks you could not perform.');
 
-    // Read-only code review tools still preserve REVIEW SCOPE under keep while omitting descendant termination wording.
     const readOnlyReview = buildWorkerInstructions(baseDecision, undefined, false, undefined, ['read', 'grep']);
     expect(readOnlyReview).toContain('REVIEW SCOPE:');
     expect(readOnlyReview).not.toContain('live descendants');
     expect(readOnlyReview).not.toContain('unresolved ownership');
 
-    // Skill-only sessions must NOT emit REVIEW SCOPE or its skill-first line; shell-only still retains REVIEW SCOPE under keep.
     const skillOnly = buildWorkerInstructions(baseDecision, undefined, false, undefined, ['skill']);
     expect(skillOnly).not.toContain('REVIEW SCOPE:');
     expect(skillOnly).not.toContain('Load any matching listed Skill via `skill` first');

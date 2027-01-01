@@ -44,10 +44,7 @@ function catalogText(value: string, limit: number): string {
  * Canonical catalog teaching, the single model-facing source (request views must not
  * restate it). Conditional by design: an unconditional "invoke first" mandate made
  * models hunt for, guess or force a Skill on ordinary requests (beta.5-beta.11 regression).
- *
- * FEATURE_347 E05 (`S-Lite`): trimmed from 1,213c to 503c while retaining all 4 causal
- * invariants; the host-expanded no-repeat rule now lives next to the expanded block in
- * `formatFullSkillSection`.
+ * Host-expanded no-repeat rule lives in `formatFullSkillSection`.
  */
 export const SKILL_CATALOG_INSTRUCTIONS = [
   '## Available Skills',

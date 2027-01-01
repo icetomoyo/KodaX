@@ -100,15 +100,16 @@ export function filterModelToolAliases<T extends KodaXToolDefinition>(tools: rea
 export function hasModelVisibleSkillCatalog(
   context?: Pick<KodaXContextOptions, 'skillsPrompt' | 'allowedSkills' | 'skillRegistry'>,
 ): boolean {
-  if (context?.allowedSkills !== undefined && context.allowedSkills.length === 0) {
+  if (!context) return true;
+  if (context.allowedSkills !== undefined && context.allowedSkills.length === 0) {
     return false;
   }
-  if (context?.skillsPrompt !== undefined && context.skillsPrompt.trim().length === 0) {
+  if (context.skillsPrompt !== undefined && context.skillsPrompt.trim().length === 0) {
     return false;
   }
   if (
-    context?.skillsPrompt === undefined
-    && context?.skillRegistry !== undefined
+    context.skillsPrompt === undefined
+    && context.skillRegistry !== undefined
     && context.skillRegistry.skills.size > 0
     && !context.skillRegistry.discoveryIncomplete
   ) {

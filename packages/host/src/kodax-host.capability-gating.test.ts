@@ -99,11 +99,17 @@ async function createDirectSession(
   providerName: string,
   tools: string[],
   permissionMode: 'full-access' | 'accept-edits' = 'full-access',
+  policyOverrides?: { readonly skills?: string[]; readonly kodaxGuidance?: 'keep' | 'omit' },
 ) {
   const { session } = await client.call('session.create', {
     requestId: createRequestId(),
     projectRoot,
-    policy: { tools, mcpServers: [], skills: [], prompt: { kodaxGuidance: 'omit' } },
+    policy: {
+      tools,
+      mcpServers: [],
+      skills: policyOverrides?.skills ?? [],
+      prompt: { kodaxGuidance: policyOverrides?.kodaxGuidance ?? 'omit' },
+    },
   });
   await client.call('session.settings.update', {
     requestId: createRequestId(),
@@ -245,17 +251,7 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
     initRealGitWorkspace(workspace, 'FEATURE_345_REVIEW_AGENTS');
     const { client } = await openConnectedHost(home, providerName, 'feature-345-review-e2e');
 
-    // 1. Default kodaxGuidance: 'keep' preserves REVIEW SCOPE for read-only code reviewers.
-    const { session: keepSession } = await client.call('session.create', {
-      requestId: createRequestId(),
-      projectRoot: workspace,
-      policy: { tools: ['read', 'grep'], mcpServers: [], skills: [], prompt: { kodaxGuidance: 'keep' } },
-    });
-    await client.call('session.settings.update', {
-      requestId: createRequestId(),
-      sessionId: keepSession.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, workMode: 'agent', toolMode: 'direct' },
-    });
+    const keepSession = await createDirectSession(client, workspace, providerName, ['read', 'grep'], 'full-access', { kodaxGuidance: 'keep' });
     const keepRunInput = await client.call('input.submit', {
       requestId: createRequestId(),
       sessionId: keepSession.id,
@@ -275,7 +271,6 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
     expect(keepFullContext).toContain(`Project: ${path.basename(workspace)}`);
     expect(keepFullContext).toContain('Git Branch:');
 
-    // 2. kodaxGuidance: 'omit' omits generic REVIEW SCOPE when no repo-intel/diff/LSP tools are active.
     provider.observedSystems.length = 0;
     provider.observedUserTexts.length = 0;
     const omitSession = await createDirectSession(client, workspace, providerName, ['read', 'grep']);
@@ -319,8 +314,6 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
 
     const { client } = await openConnectedHost(home, providerName, 'feature-347-e01-e2e');
 
-    // 1. KBot-style omit + ['bash', 'read', 'grep', 'glob', 'skill'] with skills: []:
-    //    hides `skill`, omits REVIEW SCOPE / scratch guidance / write-creates-parents, keeps shell safety.
     const kbotSession = await createDirectSession(client, workspace, providerName, ['bash', 'read', 'grep', 'glob', 'skill']);
     const run1Input = await client.call('input.submit', {
       requestId: createRequestId(),
@@ -346,19 +339,9 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
       expect(system1, `system1 should omit "${absent}"`).not.toContain(absent);
     }
 
-    // 2. All allowed skills have disable-model-invocation: true -> hides `skill` tool from model while explicit /skill: works.
     provider.observedSystems.length = 0;
     provider.observedUserTexts.length = 0;
-    const { session: disabledSkillSession } = await client.call('session.create', {
-      requestId: createRequestId(),
-      projectRoot: workspace,
-      policy: { tools: ['read', 'skill'], mcpServers: [], skills: ['hidden-only'], prompt: { kodaxGuidance: 'omit' } },
-    });
-    await client.call('session.settings.update', {
-      requestId: createRequestId(),
-      sessionId: disabledSkillSession.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, workMode: 'agent', toolMode: 'direct' },
-    });
+    const disabledSkillSession = await createDirectSession(client, workspace, providerName, ['read', 'skill'], 'full-access', { skills: ['hidden-only'] });
     const run2Input = await client.call('input.submit', {
       requestId: createRequestId(),
       sessionId: disabledSkillSession.id,
@@ -377,17 +360,10 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
     expect(run2ExplicitDone.run.outcome?.status).toBe('completed');
     expect(provider.observedUserTexts.join('\n')).toContain('HIDDEN_SKILL_BODY');
 
-    // 3. Skill-only session with a visible skill keeps `skill` tool, and does NOT emit REVIEW SCOPE.
     provider.observedSystems.length = 0;
-    const { session: skillOnlySession } = await client.call('session.create', {
-      requestId: createRequestId(),
-      projectRoot: workspace,
-      policy: { tools: ['skill'], mcpServers: [], skills: ['visible-only'], prompt: { kodaxGuidance: 'keep' } },
-    });
-    await client.call('session.settings.update', {
-      requestId: createRequestId(),
-      sessionId: skillOnlySession.id,
-      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, workMode: 'agent', toolMode: 'direct' },
+    const skillOnlySession = await createDirectSession(client, workspace, providerName, ['skill'], 'full-access', {
+      skills: ['visible-only'],
+      kodaxGuidance: 'keep',
     });
     const run3Input = await client.call('input.submit', {
       requestId: createRequestId(),
@@ -775,10 +751,7 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
       vi.unstubAllEnvs();
     });
 
-    const host = await createKodaXHost({ home, defaultProvider: providerName });
-    cleanup.push(() => host.close());
-    const client = await host.connect({ client: { name: 'child-skill-client', version: '1.0.0' } });
-    cleanup.push(() => client.close());
+    const { client } = await openConnectedHost(home, providerName, 'child-skill-client');
 
     const { session } = await client.call('session.create', {
       requestId: createRequestId(),

@@ -96,8 +96,6 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
     expect(Array.isArray(seenPayloads[1]?.tools)).toBe(true);
     expect(result.textBlocks.map(b => b.text).join('')).toBe('Wrap-up answer.');
 
-    // FEATURE_347: singleAttempt=true (from budget.maxProviderAttempts) still allows
-    // the one-time protocol-compatibility fallback when tool_choice="none" returns 400.
     seenPayloads.length = 0;
     const singleAttemptStream = await provider.stream(
       [{ role: 'user', content: 'Summarize findings.' }],
@@ -465,7 +463,6 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
     expect(seenPayloads[1]?.tool_choice).toBeUndefined();
     expect(streamed.textBlocks.map(b => b.text).join('')).toBe('SSE fallback answer.');
 
-    // FEATURE_347: singleAttempt=true still allows the one-time tool_choice="none" 400 fallback on complete().
     seenPayloads.length = 0;
     const completed = await provider.complete(
       [{ role: 'user', content: 'Wrap up.' }],
@@ -479,7 +476,6 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
     expect(seenPayloads[1]?.tool_choice).toBeUndefined();
     expect(completed.textBlocks.map(b => b.text).join('')).toBe('Complete fallback answer.');
 
-    // Transient 503 still respects singleAttempt=true (1 attempt only).
     seenPayloads.length = 0;
     transient503 = true;
     await expect(

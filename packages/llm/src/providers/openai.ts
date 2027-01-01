@@ -945,6 +945,22 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
     reasoning?: boolean | KodaXReasoningRequest, options?: KodaXProviderStreamOptions, signal?: AbortSignal): Promise<KodaXStreamResult> {
     return this.withRequestContext(options, signal, requestSignal => this.completeInternal(messages, tools, system, reasoning, options, requestSignal));
   }
+  private tryRetryWithoutToolChoiceNone(
+    error: unknown,
+    createParams: OpenAI.Chat.ChatCompletionCreateParams,
+    blocked: boolean,
+    shouldDisableToolChoice: boolean,
+    signal: AbortSignal | undefined,
+    singleAttempt: boolean | undefined,
+  ): boolean {
+    if (blocked || !shouldDisableToolChoice || signal?.aborted || !this.shouldFallbackForToolChoiceNoneError(error, singleAttempt)) {
+      return false;
+    }
+    delete createParams.tool_choice;
+    this.logStreamDiagnostic(`[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`);
+    return true;
+  }
+
   private async streamInternal(
     messages: KodaXMessage[],
     tools: KodaXToolDefinition[],
@@ -1063,18 +1079,15 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
             const rejected = this.recordReasoningRejection(error, attemptParams, model, trackedOptions, reasoningResolution);
             const isStreamOptionsRejection = includeUsage
               && this.shouldFallbackForSpecificReasoningError(error, 'stream_options', 'include_usage');
-            if (
-              !rejected
-              && !isStreamOptionsRejection
-              && shouldDisableToolChoice
-              && !signal?.aborted
-              && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)
-            ) {
+            if (this.tryRetryWithoutToolChoiceNone(
+              error,
+              createParams,
+              rejected || isStreamOptionsRejection,
+              shouldDisableToolChoice,
+              signal,
+              streamOptions?.singleAttempt,
+            )) {
               shouldDisableToolChoice = false;
-              delete createParams.tool_choice;
-              this.logStreamDiagnostic(
-                `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
-              );
               continue;
             }
             if (streamOptions?.singleAttempt) throw error;
@@ -1367,12 +1380,15 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
           } catch (error) {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const rejected = this.recordReasoningRejection(error, attemptParams, model, trackedOptions, reasoningResolution);
-            if (!rejected && shouldDisableToolChoice && !signal?.aborted && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)) {
+            if (this.tryRetryWithoutToolChoiceNone(
+              error,
+              createParams,
+              rejected,
+              shouldDisableToolChoice,
+              signal,
+              streamOptions?.singleAttempt,
+            )) {
               shouldDisableToolChoice = false;
-              delete createParams.tool_choice;
-              this.logStreamDiagnostic(
-                `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
-              );
               continue;
             }
             if (streamOptions?.singleAttempt) throw error;

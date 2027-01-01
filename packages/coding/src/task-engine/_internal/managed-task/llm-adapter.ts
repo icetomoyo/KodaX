@@ -895,31 +895,34 @@ export function buildRunnerLlmAdapter(
       usage?: KodaXTokenUsage;
       stopReason?: string;
     };
+    if (!runAnchorCaptured && runEphemeralBlocks !== undefined) {
+      runAnchorCaptured = true;
+      if (options.session?.inputId === undefined) {
+        runAnchorUserMessage = [...transcript].reverse().find(
+          (message) => message.role === 'user'
+            && !message._synthetic
+            && !(Array.isArray(message.content) && message.content.length > 0
+              && message.content.every((block) => block.type === 'tool_result')),
+        );
+      }
+    }
+    const buildRunEphemeralAnchor = (fallbackMessage: KodaXMessage | undefined) => (
+      options.session?.inputId !== undefined
+        ? { inputId: options.session.inputId }
+        : {
+            fallbackMessage,
+            ...(fallbackMessage?.turnId !== undefined ? { turnId: fallbackMessage.turnId } : {}),
+          }
+    );
     if (overrideStream) {
       emitEffectiveTaskConfig(options, { agentMode: 'ama',
         toolScope: (agent.tools ?? []).map(tool => tool.name), modelToolScope: wireTools.map(tool => tool.name) });
       system = buildWireSystem(baseSystem, wireTools);
-      if (!runAnchorCaptured && runEphemeralBlocks !== undefined) {
-        runAnchorCaptured = true;
-        if (options.session?.inputId === undefined) {
-          runAnchorUserMessage = [...transcript].reverse().find(
-            (message) => message.role === 'user'
-              && !message._synthetic
-              && !(Array.isArray(message.content) && message.content.length > 0
-                && message.content.every((block) => block.type === 'tool_result')),
-          );
-        }
-      }
       const overrideMessages = runEphemeralBlocks !== undefined
         ? projectRunStartEphemeralBlocks(
             projectSearchResults(transcript),
             runEphemeralBlocks,
-            options.session?.inputId !== undefined
-              ? { inputId: options.session.inputId }
-              : {
-                  fallbackMessage: runAnchorUserMessage,
-                  ...(runAnchorUserMessage?.turnId !== undefined ? { turnId: runAnchorUserMessage.turnId } : {}),
-                },
+            buildRunEphemeralAnchor(runAnchorUserMessage),
           ).messages
         : projectSearchResults(transcript);
       streamResult = await overrideStream(
@@ -1010,30 +1013,12 @@ export function buildRunnerLlmAdapter(
       const requestEphemeralSuffix = usesEphemeralSuffixFallback
         ? composeEphemeralSuffixes(runEphemeralText, ephemeralSuffix)
         : ephemeralSuffix;
-      if (!runAnchorCaptured && runEphemeralBlocks !== undefined) {
-        runAnchorCaptured = true;
-        if (options.session?.inputId === undefined) {
-          runAnchorUserMessage = [...transcript].reverse().find(
-            (message) => message.role === 'user'
-              && !message._synthetic
-              && !(Array.isArray(message.content) && message.content.length > 0
-                && message.content.every((block) => block.type === 'tool_result')),
-          );
-        }
-      }
       const nativeEphemeralSuffix = supportsNativeEphemeralSuffix
         ? requestEphemeralSuffix
         : undefined;
       let lastEphemeralAnchorIndex = -1;
       let requestAnchorUserMessage = runAnchorUserMessage;
-      const resolveRunEphemeralAnchor = () => (
-        options.session?.inputId !== undefined
-          ? { inputId: options.session.inputId }
-          : {
-              fallbackMessage: requestAnchorUserMessage,
-              ...(requestAnchorUserMessage?.turnId !== undefined ? { turnId: requestAnchorUserMessage.turnId } : {}),
-            }
-      );
+      const resolveRunEphemeralAnchor = () => buildRunEphemeralAnchor(requestAnchorUserMessage);
       const projectDiagnosticRunEphemeral = (
         sourceMessages: readonly KodaXMessage[],
       ): KodaXMessage[] => {
@@ -1360,7 +1345,8 @@ export function buildRunnerLlmAdapter(
         throwIfManagedProviderAborted(options.abortSignal, recoveryTranscript);
         attempt += 1;
         const wireProviderMessages = lowerProviderMessages(providerMessages, requestEphemeralSuffix);
-        lastSentWireMessages = projectDiagnosticRunEphemeral(providerMessages);
+        const diagnosticWireMessages = projectDiagnosticRunEphemeral(providerMessages);
+        lastSentWireMessages = diagnosticWireMessages;
         lastSentEphemeralSuffix = requestEphemeralSuffix;
         boundaryTracker.beginRequest(
           providerName,
@@ -1407,7 +1393,7 @@ export function buildRunnerLlmAdapter(
           : retryTimeoutController.signal;
 
         const payloadBytes = estimateProviderPayloadBytes(
-          projectDiagnosticRunEphemeral(providerMessages),
+          diagnosticWireMessages,
           system,
         ) + Buffer.byteLength(requestEphemeralSuffix?.content ?? '', 'utf8');
         emitResilienceDebug('[resilience:request]', {

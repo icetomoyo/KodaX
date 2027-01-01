@@ -367,7 +367,6 @@ Updated project skill
     // Tool-of-record is the `skill` tool, not `read SKILL.md`.
     expect(snippet).toContain('call `skill` before any other tool or answer');
     expect(snippet).toContain('do not `read` SKILL.md (bypasses resolver)');
-    // Relocated to `formatFullSkillSection` in FEATURE_347 E05 so unmatched turns don't pay for it.
     expect(snippet).not.toContain('Active skill invocation');
     // Conditional, with an explicit no-match path: an unconditional "invoke first"
     // mandate made models hunt for or force a Skill on ordinary requests.

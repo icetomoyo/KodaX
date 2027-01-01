@@ -1005,22 +1005,34 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
     reasoning?: boolean | KodaXReasoningRequest, options?: KodaXProviderStreamOptions, signal?: AbortSignal): Promise<KodaXStreamResult> {
     return this.withRequestContext(options, signal, requestSignal => this.completeInternal(messages, tools, system, reasoning, options, requestSignal));
   }
+  private static readonly REASONING_FALLBACK_TERMS: Readonly<Record<string, readonly string[]>> = {
+    profile: ['thinking', 'reasoning_effort', 'budget_tokens', 'adaptive', 'output_config'],
+    'native-budget': ['budget_tokens', 'thinking'],
+    'native-toggle': ['thinking'],
+    'native-adaptive': ['adaptive', 'thinking', 'output_config'],
+  };
+
   private reasoningFallbackTerms(capability: string): readonly string[] {
-    return capability === 'profile'
-      ? ['thinking', 'reasoning_effort', 'budget_tokens', 'adaptive', 'output_config']
-      : capability === 'native-budget'
-        ? ['budget_tokens', 'thinking']
-        : capability === 'native-toggle'
-          ? ['thinking']
-          : capability === 'native-adaptive'
-            ? ['adaptive', 'thinking', 'output_config']
-            : [];
+    return KodaXAnthropicCompatProvider.REASONING_FALLBACK_TERMS[capability] ?? [];
   }
 
-  private isSpecificReasoningRejection(error: unknown, capability: string): boolean {
-    const fallbackTerms = this.reasoningFallbackTerms(capability);
+  private isSpecificReasoningRejection(error: unknown, fallbackTerms: readonly string[]): boolean {
     return !this.mentionsToolChoice(error)
       && this.shouldFallbackForSpecificReasoningError(error, ...fallbackTerms);
+  }
+
+  private shouldRetryWithoutToolChoiceNone(
+    error: unknown,
+    blocked: boolean,
+    shouldDisableToolChoice: boolean,
+    signal: AbortSignal | undefined,
+    singleAttempt: boolean | undefined,
+  ): boolean {
+    if (blocked || !shouldDisableToolChoice || signal?.aborted || !this.shouldFallbackForToolChoiceNoneError(error, singleAttempt)) {
+      return false;
+    }
+    this.logStreamDiagnostic(`[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`);
+    return true;
   }
 
   private async streamInternal(
@@ -1219,18 +1231,15 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const learned = this.learnRejectedControl(error, request, model, trackedOptions);
             const fallbackTerms = this.reasoningFallbackTerms(capability);
-            const isSpecificReasoningError = this.isSpecificReasoningRejection(error, capability);
-            if (
-              !learned
-              && !isSpecificReasoningError
-              && shouldDisableToolChoice
-              && !signal?.aborted
-              && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)
-            ) {
+            const isSpecificReasoningError = this.isSpecificReasoningRejection(error, fallbackTerms);
+            if (this.shouldRetryWithoutToolChoiceNone(
+              error,
+              Boolean(learned) || isSpecificReasoningError,
+              shouldDisableToolChoice,
+              signal,
+              streamOptions?.singleAttempt,
+            )) {
               shouldDisableToolChoice = false;
-              this.logStreamDiagnostic(
-                `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
-              );
               continue;
             }
             if (streamOptions?.singleAttempt) throw error;
@@ -1751,18 +1760,15 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const learned = this.learnRejectedControl(error, request, model, trackedOptions);
             const fallbackTerms = this.reasoningFallbackTerms(capability);
-            const isSpecificReasoningError = this.isSpecificReasoningRejection(error, capability);
-            if (
-              !learned
-              && !isSpecificReasoningError
-              && shouldDisableToolChoice
-              && !signal?.aborted
-              && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)
-            ) {
+            const isSpecificReasoningError = this.isSpecificReasoningRejection(error, fallbackTerms);
+            if (this.shouldRetryWithoutToolChoiceNone(
+              error,
+              Boolean(learned) || isSpecificReasoningError,
+              shouldDisableToolChoice,
+              signal,
+              streamOptions?.singleAttempt,
+            )) {
               shouldDisableToolChoice = false;
-              this.logStreamDiagnostic(
-                `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
-              );
               continue;
             }
             if (streamOptions?.singleAttempt) throw error;
