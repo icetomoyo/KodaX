@@ -263,7 +263,7 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     expect(turn1Run.run.outcome?.status).toBe('completed');
 
     expect(provider.observedCalls).toHaveLength(1);
-    expect(provider.observedCalls[0]!.ephemeralSuffix).toContain('## Ephemeral reference: screen');
+    expect(provider.observedCalls[0]!.ephemeralSuffix).toContain('<ephemeral-reference key="screen">');
     expect(provider.observedCalls[0]!.ephemeralSuffix).toContain('not a direction to you');
     expect(provider.observedCalls[0]!.ephemeralSuffix).toContain('V1_ACTIVE_VIEWPORT_BILLING');
 
@@ -282,7 +282,7 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     expect(turn2Run.run.outcome?.status).toBe('completed');
 
     expect(provider.observedCalls).toHaveLength(2);
-    expect(provider.observedCalls[1]!.ephemeralSuffix).toContain('## Ephemeral reference: screen');
+    expect(provider.observedCalls[1]!.ephemeralSuffix).toContain('<ephemeral-reference key="screen">');
     expect(provider.observedCalls[1]!.ephemeralSuffix).toContain('V2_ACTIVE_VIEWPORT_INVOICES');
     expect(provider.observedCalls[1]!.ephemeralSuffix).not.toContain('V1_ACTIVE_VIEWPORT_BILLING');
 
@@ -296,7 +296,9 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
       'V1_ACTIVE_VIEWPORT_BILLING',
       'V2_ACTIVE_VIEWPORT_INVOICES',
       '## Ephemeral reference:',
+      '<ephemeral-reference',
       '## Application reference:',
+      '<application-reference',
       '## Application rule:',
       'No longer available',
       'Runtime state refresh:',
@@ -380,7 +382,7 @@ describe('createKodaXHost per-run prompt.ephemeral on kodax/2 rev 10 (FEATURE_34
     expect(multiRun.run.outcome?.status).toBe('completed');
     expect(provider.observedCalls).toHaveLength(3);
     for (const call of provider.observedCalls) {
-      expect(call.ephemeralSuffix).toContain('## Ephemeral reference: screen');
+      expect(call.ephemeralSuffix).toContain('<ephemeral-reference key="screen">');
       expect(call.ephemeralSuffix).toContain('MULTI_ITER_EPHEMERAL_STATE');
       expect(JSON.stringify(call.messages)).not.toContain('MULTI_ITER_EPHEMERAL_STATE');
     }

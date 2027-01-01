@@ -207,7 +207,7 @@ describe('FEATURE_345 §5 headless KodaXHostClient example contract (kodax/2 rev
 
     // Ephemeral delivery and strictly append-only persistent history (Phase 2).
     expect(provider.observedEphemeralSuffixes).toHaveLength(2);
-    expect(provider.observedEphemeralSuffixes[0]).toContain('## Ephemeral reference: viewport');
+    expect(provider.observedEphemeralSuffixes[0]).toContain('<ephemeral-reference key="viewport">');
     expect(provider.observedEphemeralSuffixes[0]).toContain('Primary CTA: Upgrade Plan');
     expect(provider.observedEphemeralSuffixes[1]).toContain('Table rows: 3');
     expect(provider.observedEphemeralSuffixes[1]).not.toContain('Upgrade Plan');

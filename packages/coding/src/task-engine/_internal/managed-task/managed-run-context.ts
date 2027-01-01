@@ -1,4 +1,5 @@
 import type { KodaXMessage } from '../../../types.js';
+import { staticText } from '../../../prompts/static-text.js';
 
 export const MANAGED_RUN_CONTEXT_SOURCE = 'managed-run-context';
 export const MANAGED_RUNTIME_CONTEXT_SOURCE = 'managed-runtime-context';
@@ -27,17 +28,33 @@ export function isManagedRunContextMessage(message: KodaXMessage): boolean {
 export function createManagedRunContextMessage(
   content: string,
   metadata: Pick<KodaXMessage, 'turnId' | 'timestamp'> = {},
-  applicationSections: readonly { readonly content: string }[] = [],
+  applicationSections: readonly { readonly kind?: 'rule' | 'reference'; readonly content: string }[] = [],
 ): KodaXMessage {
   const bounded = boundManagedContext(content, MANAGED_RUN_CONTEXT_MAX_CHARS, 'Managed run context truncated');
   // Insert admitted entries inside the envelope after bounding potentially large repository evidence.
   const body = bounded.endsWith(END_MARKER) ? bounded.slice(0, -END_MARKER.length).trimEnd() : bounded;
   const header = body.length > 0 ? body : START_MARKER;
+  if (applicationSections.length === 0) {
+    return {
+      role: 'user',
+      content: bounded,
+      _synthetic: true,
+      _source: MANAGED_RUN_CONTEXT_SOURCE,
+      ...metadata,
+    };
+  }
+  const nonReferenceSections = applicationSections
+    .filter((section) => section.kind !== 'reference')
+    .map((section) => section.content);
+  const referenceSections = applicationSections
+    .filter((section) => section.kind === 'reference')
+    .map((section) => section.content);
+  const emittedSections = referenceSections.length > 0
+    ? [...nonReferenceSections, staticText('application-context.reference'), ...referenceSections]
+    : nonReferenceSections;
   return {
     role: 'user',
-    content: applicationSections.length
-      ? [header, ...applicationSections.map(section => section.content), END_MARKER].join('\n\n')
-      : bounded,
+    content: [header, ...emittedSections, END_MARKER].join('\n\n'),
     _synthetic: true,
     _source: MANAGED_RUN_CONTEXT_SOURCE,
     ...metadata,

@@ -39,6 +39,18 @@ const ENTRY_FIELDS = new Set(['key', 'kind', 'text']);
 const EPHEMERAL_ENTRY_FIELDS = new Set(['key', 'text', 'images']);
 const EPHEMERAL_IMAGE_FIELDS = new Set(['path', 'mediaType', 'sha256', 'name']);
 const SECTION_PREFIX = { rule: 'app-rule:', reference: 'app-reference:' } as const;
+const EPHEMERAL_WRAPPER_TAGS = ['ephemeral-turn-context', 'ephemeral-observation', 'ephemeral-reference'] as const;
+const APPLICATION_REFERENCE_WRAPPER_TAGS = ['application-reference'] as const;
+
+/** Deterministically escape forged opening/closing wrapper tags inside untrusted text without affecting normal DOM. */
+function escapeWrapperTags(text: string, tagNames: readonly string[]): string {
+  const pattern = new RegExp(`<(\\s*/?\\s*(?:${tagNames.join('|')})\\b)`, 'gi');
+  return text.replace(pattern, '&lt;$1');
+}
+
+function sanitizeEphemeralImageName(name: string): string {
+  return escapeWrapperTags(name.replace(/[\r\n\]]+/g, ' ').trim(), EPHEMERAL_WRAPPER_TAGS);
+}
 
 export interface AssertKodaXPromptSpecOptions {
   readonly allowEphemeral?: boolean;
@@ -105,6 +117,9 @@ function assertEphemeralImage(value: unknown, where: string): KodaXEphemeralImag
   if (name !== undefined) {
     if (typeof name !== 'string' || name.trim().length === 0 || name.length > 256) {
       throw invalid(`${where}.name must be a nonempty string up to 256 characters`);
+    }
+    if (/[\r\n\]]/.test(name)) {
+      throw invalid(`${where}.name must not contain newlines or ']'`);
     }
     if (PROMPT_SPEC_ENVELOPE_MARKER.test(name)) {
       throw invalid(`${where}.name contains a Managed Run Context marker`);
@@ -225,7 +240,7 @@ export interface ApplicationContextSection {
 function renderEntry({ key, kind, text }: KodaXPromptContextEntry): string {
   return kind === 'rule'
     ? `## Application rule: ${key}\n${staticText('application-context.rule')}\n${text.trim()}`
-    : `## Application reference: ${key}\n${staticText('application-context.reference')}\n${text.trim()}`;
+    : `<application-reference key="${key}">\n${escapeWrapperTags(text.trim(), APPLICATION_REFERENCE_WRAPPER_TAGS)}\n</application-reference>`;
 }
 
 export function renderApplicationContextSections(spec: KodaXPromptSpec | undefined): readonly ApplicationContextSection[] {
@@ -254,9 +269,11 @@ export function renderEphemeralContextSuffix(spec: KodaXPromptSpec | undefined):
   const rendered = entries
     .filter((entry) => !entry.images || entry.images.length === 0)
     .filter((entry): entry is KodaXEphemeralContextEntry & { readonly text: string } => typeof entry.text === 'string' && entry.text.trim().length > 0)
-    .map(({ key, text }) => `## Ephemeral reference: ${key}\n${staticText('application-context.ephemeral-reference')}\n${text.trim()}`);
+    .map(({ key, text }) => `<ephemeral-reference key="${key}">\n${escapeWrapperTags(text.trim(), EPHEMERAL_WRAPPER_TAGS)}\n</ephemeral-reference>`);
   if (rendered.length === 0) return undefined;
-  return { content: rendered.join('\n\n') };
+  return {
+    content: `<ephemeral-turn-context trust="untrusted">\n${staticText('application-context.ephemeral-reference')}\n\n${rendered.join('\n\n')}\n</ephemeral-turn-context>`,
+  };
 }
 
 /**
@@ -271,17 +288,26 @@ export function buildRunEphemeralObservationBlocks(
   const entries = spec?.ephemeral;
   if (!entries || entries.length === 0 || !hasEphemeralMedia(spec)) return undefined;
   const blocks: KodaXContentBlock[] = [
-    { type: 'text', text: staticText('application-context.ephemeral-observation') },
+    {
+      type: 'text',
+      text: `\n<ephemeral-turn-context trust="untrusted">\n${staticText('application-context.ephemeral-observation')}`,
+    },
   ];
   for (const entry of entries) {
     if (!entry.images || entry.images.length === 0) continue;
-    const header = entry.text !== undefined
-      ? `## Ephemeral observation: ${entry.key}\n${entry.text.trim()}`
-      : `## Ephemeral observation: ${entry.key}`;
+    const escapedText = entry.text !== undefined
+      ? escapeWrapperTags(entry.text.trim(), EPHEMERAL_WRAPPER_TAGS)
+      : undefined;
+    const header = escapedText !== undefined && escapedText.length > 0
+      ? `\n<ephemeral-observation key="${entry.key}">\n${escapedText}`
+      : `\n<ephemeral-observation key="${entry.key}">`;
     blocks.push({ type: 'text', text: header });
     for (const image of entry.images) {
       if (image.name !== undefined) {
-        blocks.push({ type: 'text', text: `[Ephemeral image: ${image.name}]` });
+        const safeName = sanitizeEphemeralImageName(image.name);
+        if (safeName.length > 0) {
+          blocks.push({ type: 'text', text: `[Ephemeral image: ${safeName}]` });
+        }
       }
       blocks.push({
         type: 'image',
@@ -289,7 +315,9 @@ export function buildRunEphemeralObservationBlocks(
         mediaType: image.mediaType,
       });
     }
+    blocks.push({ type: 'text', text: '</ephemeral-observation>' });
   }
+  blocks.push({ type: 'text', text: '</ephemeral-turn-context>' });
   return blocks;
 }
 

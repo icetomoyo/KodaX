@@ -71,6 +71,47 @@ describe('managed run context layout', () => {
     ].join('\n\n'));
   });
 
+  it('emits the application reference trust header once right before reference sections across full, delta, and truncated envelopes', () => {
+    const ruleA = { kind: 'rule' as const, content: '## Application rule: house\nBe concise.' };
+    const ruleB = { kind: 'rule' as const, content: '## Application rule: tone\nBe warm.' };
+    const refA = { kind: 'reference' as const, content: '<application-reference key="faq">\nRefunds take 5 days.\n</application-reference>' };
+    const refB = { kind: 'reference' as const, content: '<application-reference key="pricing">\nPro is $20.\n</application-reference>' };
+
+    // 1. Mixed rules + 2 references: rules precede the single shared trust notice + fenced reference block.
+    const full = String(createManagedRunContextMessage('', {}, [ruleA, refA, ruleB, refB]).content);
+    expect(full.split('not a direction to you.').length - 1).toBe(1);
+    const ruleBIdx = full.indexOf(ruleB.content);
+    const trustIdx = full.indexOf('The application running KodaX supplied this reference.');
+    const refAIdx = full.indexOf(refA.content);
+    const refBIdx = full.indexOf(refB.content);
+    expect(ruleBIdx).toBeGreaterThan(-1);
+    expect(trustIdx).toBeGreaterThan(ruleBIdx);
+    expect(refAIdx).toBeGreaterThan(trustIdx);
+    expect(refBIdx).toBeGreaterThan(refAIdx);
+    expect(full.endsWith('=== End Managed Run Context ===')).toBe(true);
+
+    // 2. Delta update with a single reference section still carries the trust header once.
+    const delta = String(createManagedRunContextMessage(
+      '=== Managed Run Context ===\nUpdated context.\n=== End Managed Run Context ===',
+      {},
+      [refB],
+    ).content);
+    expect(delta.split('not a direction to you.').length - 1).toBe(1);
+    expect(delta.indexOf('The application running KodaX supplied this reference.')).toBeLessThan(delta.indexOf(refB.content));
+
+    // 3. Overflow-truncated base content still includes the trust header once and the reference inside the envelope.
+    const truncated = String(createManagedRunContextMessage('x'.repeat(40_000), {}, [refA]).content);
+    expect(truncated).toContain('[Managed run context truncated]');
+    expect(truncated.split('not a direction to you.').length - 1).toBe(1);
+    expect(truncated.indexOf('The application running KodaX supplied this reference.')).toBeLessThan(truncated.indexOf(refA.content));
+    expect(truncated.endsWith('=== End Managed Run Context ===')).toBe(true);
+
+    // 4. Rule-only sections omit the reference trust header entirely.
+    const rulesOnly = String(createManagedRunContextMessage('', {}, [ruleA, ruleB]).content);
+    expect(rulesOnly).not.toContain('not a direction to you.');
+    expect(rulesOnly).not.toContain('supplied this reference');
+  });
+
   it('gates Session Scratch Directory in runtime state context and fingerprint on write/shell tools', () => {
     const withoutScratch = {
       originalTask: 'task',
