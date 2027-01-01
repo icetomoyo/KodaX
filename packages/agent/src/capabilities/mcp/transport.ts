@@ -23,15 +23,29 @@ export interface McpTransportEvents {
   onClose(reason: string): void;
 }
 
+export interface McpTransportSendOptions {
+  readonly signal?: AbortSignal;
+}
+
 export interface McpTransport {
   open(events: McpTransportEvents): Promise<void>;
   /** Send a JSON string. The transport handles framing. */
-  send(json: string): Promise<void>;
+  send(json: string, options?: McpTransportSendOptions): Promise<void>;
   setProtocolVersion?(version: string | undefined): void;
   close(): Promise<void>;
   readonly connected: boolean;
   /** Effective transport after auto-detection (diagnostics only). */
   readonly resolvedTransport?: string;
+}
+
+function combineAbortSignals(
+  transportSignal: AbortSignal | undefined,
+  requestSignal: AbortSignal | undefined,
+): AbortSignal | undefined {
+  if (transportSignal && requestSignal) {
+    return AbortSignal.any([transportSignal, requestSignal]);
+  }
+  return requestSignal ?? transportSignal;
 }
 
 export class McpExpiredSessionError extends Error {
@@ -481,7 +495,7 @@ export function createSseTransport(config: {
       await Promise.race([endpointReady, timeout]);
     },
 
-    async send(json) {
+    async send(json, options) {
       if (!postEndpoint || !isConnected) {
         throw new Error('SSE transport is not connected.');
       }
@@ -492,7 +506,7 @@ export function createSseTransport(config: {
           ...(config.headers ?? {}),
         },
         body: json,
-        signal: abortController?.signal,
+        signal: combineAbortSignals(abortController?.signal, options?.signal),
       });
       if (!response.ok) {
         throw new Error(`SSE POST failed: ${response.status} ${response.statusText}`);
@@ -692,10 +706,12 @@ export function createStreamableHttpTransport(config: {
       isConnected = true;
     },
 
-    async send(json) {
+    async send(json, options) {
       if (!isConnected) {
         throw new Error('Streamable HTTP transport is not connected.');
       }
+      const requestSignal = options?.signal;
+      const signal = combineAbortSignals(abortController?.signal, requestSignal);
       const method = readMessageMethod(json);
       const response = await fetch(config.url, {
         method: 'POST',
@@ -704,7 +720,7 @@ export function createStreamableHttpTransport(config: {
           'Accept': 'application/json, text/event-stream',
         }),
         body: json,
-        signal: abortController?.signal,
+        signal,
       });
       captureSessionId(response);
       if (!response.ok) {
@@ -731,21 +747,43 @@ export function createStreamableHttpTransport(config: {
         const reader = (response.body as ReadableStream<Uint8Array>).getReader();
         const decoder = new TextDecoder();
         let remainder = '';
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) {
-            break;
+        const onRequestAbort = (): void => {
+          void reader.cancel().catch(() => undefined);
+        };
+        requestSignal?.addEventListener('abort', onRequestAbort, { once: true });
+        try {
+          if (requestSignal?.aborted) {
+            await reader.cancel().catch(() => undefined);
+            return;
           }
-          remainder = parseSseChunks(decoder.decode(value, { stream: true }), remainder, {
-            onEvent: (event) => {
-              if (event.id !== undefined) {
-                lastEventId = event.id;
-              }
-              if (event.event === 'message') {
-                events?.onMessage(event.data);
-              }
-            },
-          });
+          while (true) {
+            if (requestSignal?.aborted) {
+              await reader.cancel().catch(() => undefined);
+              return;
+            }
+            const { done, value } = await reader.read();
+            if (done) {
+              break;
+            }
+            remainder = parseSseChunks(decoder.decode(value, { stream: true }), remainder, {
+              onEvent: (event) => {
+                if (event.id !== undefined) {
+                  lastEventId = event.id;
+                }
+                if (event.event === 'message') {
+                  events?.onMessage(event.data);
+                }
+              },
+            });
+          }
+        } catch (error) {
+          if (requestSignal?.aborted) {
+            await reader.cancel().catch(() => undefined);
+            return;
+          }
+          throw error;
+        } finally {
+          requestSignal?.removeEventListener('abort', onRequestAbort);
         }
         return;
       }
@@ -854,12 +892,12 @@ export function createAutoHttpTransport(config: {
       await transport.open(ev);
     },
 
-    async send(json) {
+    async send(json, options) {
       if (!transport) {
         throw new Error('HTTP auto transport is not connected.');
       }
       try {
-        await transport.send(json);
+        await transport.send(json, options);
         if (!resolvedTransport) {
           resolvedTransport = 'http:auto->streamable-http';
         }
@@ -875,7 +913,7 @@ export function createAutoHttpTransport(config: {
         resolvedTransport = 'http:auto->sse';
         try {
           await transport.open(events);
-          await transport.send(json);
+          await transport.send(json, options);
         } catch (sseError) {
           throw autoHttpFallbackError(error, sseError);
         }

@@ -1715,4 +1715,96 @@ describe('F270 coding Actor runtime adapter', () => {
     expect(executeChildAgentsMock).toHaveBeenCalledOnce();
     expect(managedWorkBudget.spentBudget).toBe(499);
   });
+
+  it('HC-11: preserves partial output and artifacts on an aborted external A2A canceled task via recordInterruptedObservation', async () => {
+    const partialArtifact = {
+      name: 'partial-report.md',
+      uri: 'https://remote.example/partial-report.md',
+      mimeType: 'text/markdown',
+      size: 128,
+    };
+    const tasks = {
+      start: vi.fn(async () => externalTask('working', { message: 'Running remote step' })),
+      get: vi.fn(async () => externalTask('working')),
+      sendInput: vi.fn(async () => externalTask('working')),
+      cancel: vi.fn(async () => ({
+        ...externalTask('canceled', undefined, [partialArtifact]),
+        output: 'Step 1 completed before cancel',
+        cancellation: 'confirmed' as const,
+      })),
+    };
+    const binding = {
+      context: { actorId: 'root-actor' },
+      plane: { tasks } as unknown as AgentExecutorPlaneBinding['plane'],
+    } satisfies AgentExecutorPlaneBinding;
+    const session = new CodingActorSession({ sessionId: 'session-1' });
+    const { ctx, options } = environment();
+    ctx.agentExecutorPlane = binding;
+    const root = session.attach(ctx, options);
+
+    const turn = await root.spawn({
+      taskName: 'reviewer',
+      objective: 'Review.',
+      kind: 'external',
+      metadata: { agentId: 'external:reviewer' },
+    });
+    await vi.waitFor(() => expect(tasks.start).toHaveBeenCalledOnce());
+
+    await root.interrupt(turn.actorPath, 'stop requested');
+
+    await vi.waitFor(() => {
+      const out = root.output(turn.actorPath, turn.turnId);
+      expect(out).toMatchObject({
+        state: 'interrupted',
+        error: 'stop requested',
+        output: 'Step 1 completed before cancel',
+        artifacts: ['https://remote.example/partial-report.md'],
+        artifactDetails: [partialArtifact],
+      });
+    });
+    expect(root.get(turn.actorPath).turns.at(-1)?.metadata).toMatchObject({
+      interruptRequested: true,
+      stopConfirmed: true,
+    });
+  });
+
+  it('HC-11: includes bounded partial output excerpt and artifact summary when an external A2A task fails', async () => {
+    const failedTask: AgentTaskSnapshot = {
+      ...externalTask('failed', undefined, [
+        { name: 'crash-dump.log', uri: 'https://remote.example/crash-dump.log' },
+      ]),
+      error: 'Remote build failed at step 3',
+      output: 'x'.repeat(500),
+    };
+    const tasks = {
+      start: vi.fn(async () => failedTask),
+      get: vi.fn(async () => failedTask),
+      sendInput: vi.fn(async () => failedTask),
+      cancel: vi.fn(async () => externalTask('canceled')),
+    };
+    const binding = {
+      context: { actorId: 'root-actor' },
+      plane: { tasks } as unknown as AgentExecutorPlaneBinding['plane'],
+    } satisfies AgentExecutorPlaneBinding;
+    const session = new CodingActorSession({ sessionId: 'session-1' });
+    const { ctx, options } = environment();
+    ctx.agentExecutorPlane = binding;
+    const root = session.attach(ctx, options);
+
+    const turn = await root.spawn({
+      taskName: 'builder',
+      objective: 'Build.',
+      kind: 'external',
+      metadata: { agentId: 'external:reviewer' },
+    });
+
+    await vi.waitFor(() => {
+      const out = root.output(turn.actorPath, turn.turnId);
+      expect(out.state).toBe('failed');
+      expect(out.error).toContain('Remote build failed at step 3');
+      expect(out.error).toContain('https://remote.example/crash-dump.log');
+      expect(out.error).toContain('xxx');
+      expect(out.error!.length).toBeLessThan(600);
+    });
+  });
 });

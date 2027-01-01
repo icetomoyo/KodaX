@@ -1438,4 +1438,23 @@ describe('F270 canonical collaboration tools', () => {
       status: 'wait_expired',
     });
   });
+
+  it('HC-11: interrupt_agent reports stopConfirmed: false and an async-settlement warning note while executor has not settled', async () => {
+    const { ctx } = await context();
+    await executeText('spawn_agent', { task_name: 'worker', objective: 'Deploy.' }, ctx);
+
+    const result = JSON.parse(await executeText('interrupt_agent', {
+      target: 'worker',
+      reason: 'user stop',
+    }, ctx)) as Record<string, unknown>;
+
+    expect(result).toMatchObject({
+      ok: true,
+      actorPath: '/root/worker',
+      state: 'interrupted',
+      scope: 'turn',
+      stopConfirmed: false,
+      note: expect.stringMatching(/still be settling|side effects/i),
+    });
+  });
 });

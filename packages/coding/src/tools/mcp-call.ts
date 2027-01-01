@@ -11,7 +11,8 @@ import {
   renderHostToolCapabilityResult,
 } from './capability-result.js';
 import { admitRunToolImages } from './tool-image-admission.js';
-import type { ToolResult } from './types.js';
+import { CANCELLED_TOOL_RESULT_MESSAGE } from '../constants.js';
+import type { StructuredToolResult, ToolResult } from './types.js';
 import {
   assertMcpCapabilityAllowed,
   extractMcpServerId,
@@ -82,10 +83,60 @@ export function mcpExecuteOptions(ctx: KodaXToolExecutionContext): CapabilityExe
   };
 }
 
-export async function toolMcpCall(
+export async function classifyMcpExecutionError(
+  toolLabel: string,
+  error: unknown,
+  isReadOnly: () => boolean | Promise<boolean>,
+  aborted: boolean,
+): Promise<StructuredToolResult> {
+  const code = error && typeof error === 'object' && 'code' in error
+    ? (error as { readonly code?: unknown }).code
+    : undefined;
+  if (code === 'mcp_cancelled_before_send') {
+    return {
+      content: CANCELLED_TOOL_RESULT_MESSAGE,
+      isError: true,
+      stopTurn: true,
+      metadata: { cancelled: true },
+    };
+  }
+  if (code === 'mcp_cancelled_in_flight') {
+    if (await isReadOnly()) {
+      return {
+        content: `[Cancelled] ${toolLabel}: read-only remote call was cancelled in flight.`,
+        isError: true,
+        stopTurn: true,
+        metadata: { cancelled: true },
+      };
+    }
+    return {
+      content: `[Tool Error] ${toolLabel}: cancelled in flight after dispatch; advisory notifications/cancelled sent, remote server may still be executing or have applied side effects. Check remote state and wait or stop before retrying.`,
+      isError: true,
+      stopTurn: true,
+      metadata: { outcomeUnknown: true, cancelled: true },
+    };
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  if (code === 'host_tool_unknown') {
+    return {
+      content: `[Tool Error] ${toolLabel}: ${message}`,
+      isError: true,
+      ...(aborted ? { stopTurn: true } : {}),
+      metadata: aborted
+        ? { outcomeUnknown: true, cancelled: true }
+        : { outcomeUnknown: true },
+    };
+  }
+  return {
+    content: `[Tool Error] ${toolLabel}: ${message}`,
+    isError: true,
+  };
+}
+
+export async function toolMcpCallStructured(
   input: Record<string, unknown>,
   ctx: KodaXToolExecutionContext,
-): Promise<ToolResult> {
+): Promise<StructuredToolResult> {
   try {
     if (!ctx.extensionRuntime) {
       throw new Error('mcp_call requires an active extension runtime.');
@@ -107,24 +158,42 @@ export async function toolMcpCall(
     const result = isHost && runTool ? await admitRunToolImages(ctx, runTool.name, raw) : raw;
     if (isHost) {
       const toolName = runTool?.name ?? (capabilityId.split(':').slice(2).join(':') || capabilityId);
-      return renderHostToolCapabilityResult(ctx, toolName, result);
+      const isError = (result.isError ?? result.metadata?.isError) === true;
+      return {
+        content: renderHostToolCapabilityResult(ctx, toolName, result),
+        ...(isError ? { isError: true } : {}),
+      };
     }
-    return renderCapabilityToolResult(result, (content) => renderRetrievalResult({
-      tool: 'mcp_call',
-      scope: 'remote',
-      trust: 'provider',
-      freshness: 'unknown',
-      provider: 'mcp',
-      summary: `Executed MCP tool ${capabilityId}.`,
-      content,
-      items: [],
-      metadata: {
-        capabilityKind: result.kind,
-        ...omitRepeatedMetadata(result.metadata),
-      },
-    }), ctx);
+    return {
+      content: renderCapabilityToolResult(result, (content) => renderRetrievalResult({
+        tool: 'mcp_call',
+        scope: 'remote',
+        trust: 'provider',
+        freshness: 'unknown',
+        provider: 'mcp',
+        summary: `Executed MCP tool ${capabilityId}.`,
+        content,
+        items: [],
+        metadata: {
+          capabilityKind: result.kind,
+          ...omitRepeatedMetadata(result.metadata),
+        },
+      }), ctx),
+    };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return `[Tool Error] mcp_call: ${message}`;
+    return classifyMcpExecutionError(
+      'mcp_call',
+      error,
+      () => isReadOnlyMcpCall(input, ctx.extensionRuntime, ctx.allowedMcpServers),
+      ctx.abortSignal?.aborted === true,
+    );
   }
+}
+
+export async function toolMcpCall(
+  input: Record<string, unknown>,
+  ctx: KodaXToolExecutionContext,
+): Promise<ToolResult> {
+  const result = await toolMcpCallStructured(input, ctx);
+  return result.content;
 }

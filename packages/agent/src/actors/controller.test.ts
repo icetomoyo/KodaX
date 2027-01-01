@@ -1698,7 +1698,7 @@ describe('F270 actor tree and scheduler', () => {
     });
   });
 
-  it('does not persist a late executor completion after interruption', async () => {
+  it('does not overwrite an interrupted turn state with a late executor completion, while recording partial observation', async () => {
     const save = vi.fn(async () => undefined);
     const executor = new DeferredExecutor();
     const controller = await createAgentActorController({
@@ -1707,17 +1707,21 @@ describe('F270 actor tree and scheduler', () => {
     });
     const turn = await controller.spawn('/root', { taskName: 'late', objective: 'Finish late.' });
     await controller.interrupt('/root', turn.actorPath, 'superseded');
-    const savesAfterInterrupt = save.mock.calls.length;
-    const revisionAfterInterrupt = controller.list('/root').revision;
+    const eventsAfterInterrupt = controller.eventSnapshot('/root').length;
 
-    executor.pending[0]?.resolve({ output: 'obsolete result' });
+    executor.pending[0]?.resolve({ output: 'partial result' });
     await settle();
     await settle();
 
-    expect(save).toHaveBeenCalledTimes(savesAfterInterrupt);
-    expect(controller.list('/root').revision).toBe(revisionAfterInterrupt);
+    expect(controller.eventSnapshot('/root')).toHaveLength(eventsAfterInterrupt);
     expect(controller.output('/root', turn.actorPath, turn.turnId)).toMatchObject({
-      state: 'interrupted', error: 'superseded',
+      state: 'interrupted',
+      error: 'superseded',
+      output: 'partial result',
+    });
+    expect(controller.get('/root', turn.actorPath).turns.at(-1)?.metadata).toMatchObject({
+      interruptRequested: true,
+      stopConfirmed: true,
     });
   });
 
@@ -5004,4 +5008,98 @@ it('retains iteration outside the bounded progress batch and persists exhausted 
   const restored = await createAgentActorController({ store: state.store });
   expect(restored.output('/root', child.actorPath, child.turnId)).toMatchObject({ state: 'failed', terminationReason: 'iteration_limit', iteration: { current: 2, max: 2 }, output: 'partial output', artifacts: ['partial.txt'] });
   expect(restored.list('/root').actors.find(a => a.path === child.actorPath)?.latestTurn).toMatchObject({ state: 'failed', terminationReason: 'iteration_limit', iteration: { current: 2, max: 2 } });
+});
+
+describe('HC-11: interrupted actor turn honesty and post-abort observation', () => {
+  it('initializes interruptRequested/stopConfirmed=false on interrupt and merges post-abort partial output and artifacts without re-emitting completion events', async () => {
+    const executor = new DeferredExecutor();
+    const state = revisionedActorStore();
+    const controller = await createAgentActorController({ executor, store: state.store });
+    const root = controller.bind('/root');
+
+    const child = await root.spawn({ taskName: 'worker', objective: 'Deploy.' });
+    await settle();
+    const execution = executor.pending[0]!;
+
+    // interrupt() returns Promise<void> and sets stopConfirmed: false immediately.
+    const interruptReturn = await root.interrupt(child.actorPath, 'user stop');
+    expect(interruptReturn).toBeUndefined();
+    expect(execution.input.signal.aborted).toBe(true);
+
+    const turnBeforeSettle = root.get(child.actorPath).turns.at(-1);
+    expect(turnBeforeSettle?.state).toBe('interrupted');
+    expect(turnBeforeSettle?.metadata).toMatchObject({
+      interruptRequested: true,
+      stopConfirmed: false,
+    });
+    const eventsAfterInterrupt = root.eventSnapshot();
+    const mailboxAfterInterrupt = root.get('/root').mailbox;
+
+    // Aborted executor settles cleanly with partial output and artifacts.
+    execution.resolve({
+      output: 'partial deploy progress',
+      artifacts: ['https://remote.example/partial.log'],
+      artifactDetails: [{
+        name: 'partial.log',
+        uri: 'https://remote.example/partial.log',
+        mimeType: 'text/plain',
+      }],
+    });
+    await settle();
+
+    // Partial output/artifacts persisted onto the write-once interrupted turn, stopConfirmed flips true.
+    const output = root.output(child.actorPath, child.turnId);
+    expect(output).toMatchObject({
+      state: 'interrupted',
+      error: 'user stop',
+      output: 'partial deploy progress',
+      artifacts: ['https://remote.example/partial.log'],
+      artifactDetails: [{
+        name: 'partial.log',
+        uri: 'https://remote.example/partial.log',
+        mimeType: 'text/plain',
+      }],
+    });
+    const turnAfterSettle = root.get(child.actorPath).turns.at(-1);
+    expect(turnAfterSettle?.metadata).toMatchObject({
+      interruptRequested: true,
+      stopConfirmed: true,
+    });
+    // No state change or duplicate completion/terminal events.
+    expect(root.eventSnapshot()).toHaveLength(eventsAfterInterrupt.length);
+    expect(root.get('/root').mailbox).toHaveLength(mailboxAfterInterrupt.length);
+
+    // Persisted in durable store.
+    const restored = await createAgentActorController({ store: state.store });
+    expect(restored.output('/root', child.actorPath, child.turnId)).toMatchObject({
+      state: 'interrupted',
+      output: 'partial deploy progress',
+      artifacts: ['https://remote.example/partial.log'],
+    });
+    expect(restored.get('/root', child.actorPath).turns.at(-1)?.metadata).toMatchObject({
+      interruptRequested: true,
+      stopConfirmed: true,
+    });
+  });
+
+  it('keeps stopConfirmed=false when an interrupted executor rejects with an error', async () => {
+    const executor = new DeferredExecutor();
+    const controller = await createAgentActorController({ executor });
+    const root = controller.bind('/root');
+
+    const child = await root.spawn({ taskName: 'worker', objective: 'Deploy.' });
+    await settle();
+    const execution = executor.pending[0]!;
+
+    await root.interrupt(child.actorPath, 'user stop');
+    execution.reject(new Error('remote cancel failed'));
+    await settle();
+
+    const turn = root.get(child.actorPath).turns.at(-1);
+    expect(turn?.state).toBe('interrupted');
+    expect(turn?.metadata).toMatchObject({
+      interruptRequested: true,
+      stopConfirmed: false,
+    });
+  });
 });

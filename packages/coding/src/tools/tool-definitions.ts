@@ -74,7 +74,7 @@ import { toolCodeSearch } from './code-search.js';
 import { toolSemanticLookup } from './semantic-lookup.js';
 import { toolMcpSearch } from './mcp-search.js';
 import { toolMcpDescribe } from './mcp-describe.js';
-import { toolMcpCall } from './mcp-call.js';
+import { toolMcpCallStructured } from './mcp-call.js';
 import { toolMcpReadResource } from './mcp-read-resource.js';
 import { toolMcpGetPrompt } from './mcp-get-prompt.js';
 import { toolWorktreeCreate, toolWorktreeRemove } from './worktree.js';
@@ -726,7 +726,7 @@ const BUILTIN_TOOL_DEFINITION_SOURCE: LocalToolDefinition[] = [
       },
       required: ['id'],
     },
-    handler: toolMcpCall,
+    handler: toolMcpCallStructured,
     sideEffect: 'mutates-network',
     scriptCallable: true,
     toClassifierInput: (input) => {

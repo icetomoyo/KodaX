@@ -1081,4 +1081,150 @@ describe('Streamable HTTP notification stream resumption', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('HC-10: aborts only one Streamable HTTP SSE request via per-request signal without closing the shared transport', async () => {
+    const openSseResponses = new Set<http.ServerResponse>();
+    let slowSseClosed = false;
+    const server = http.createServer((req, res) => {
+      if (req.method === 'GET') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      if (req.method !== 'POST') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      let body = '';
+      req.on('data', (chunk: Buffer) => { body += chunk.toString(); });
+      req.on('end', () => {
+        const parsed = JSON.parse(body) as { id?: number; method?: string };
+        if (parsed.method === 'slow_sse') {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+          res.write(': keepalive\n\n');
+          openSseResponses.add(res);
+          res.on('close', () => {
+            slowSseClosed = true;
+            openSseResponses.delete(res);
+          });
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: parsed.id, result: { ok: parsed.method } }));
+      });
+    });
+
+    const { url } = await listenForFetch(server);
+    const messages: string[] = [];
+    const transport = createStreamableHttpTransport({ url });
+    await transport.open({
+      onMessage: (raw) => messages.push(raw),
+      onError: () => {},
+      onClose: () => {},
+    });
+
+    try {
+      const requestAbort = new AbortController();
+      const slowSend = transport.send(
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'slow_sse', params: {} }),
+        { signal: requestAbort.signal },
+      );
+
+      // Wait until the SSE headers are active and stream is open on the server.
+      await expect.poll(() => openSseResponses.size, { timeout: 2_000 }).toBe(1);
+
+      // Abort ONLY the slow request.
+      requestAbort.abort();
+      await slowSend.catch(() => undefined);
+
+      // The shared transport remains connected and sibling requests succeed.
+      expect(transport.connected).toBe(true);
+      await expect.poll(() => slowSseClosed, { timeout: 2_000 }).toBe(true);
+
+      await transport.send(
+        JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'fast_sibling', params: {} }),
+      );
+      expect(messages.some((raw) => raw.includes('"ok":"fast_sibling"'))).toBe(true);
+    } finally {
+      for (const res of openSseResponses) res.end();
+      await transport.close();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('HC-10: aborts only one legacy SSE POST via per-request signal without closing the shared SSE stream', async () => {
+    let sseStream: http.ServerResponse | undefined;
+    const heldPosts = new Set<http.ServerResponse>();
+    let postEndpoint = '';
+    const server = http.createServer((req, res) => {
+      if (req.method === 'GET' && req.headers.accept?.includes('text/event-stream')) {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          'Connection': 'keep-alive',
+        });
+        sseStream = res;
+        res.write(`event:endpoint\ndata:${postEndpoint}\n\n`);
+        return;
+      }
+      if (req.method === 'POST') {
+        let body = '';
+        req.on('data', (chunk: Buffer) => { body += chunk.toString(); });
+        req.on('end', () => {
+          const parsed = JSON.parse(body) as { id?: number; method?: string };
+          if (parsed.method === 'hang_post') {
+            heldPosts.add(res);
+            res.on('close', () => heldPosts.delete(res));
+            return;
+          }
+          sseStream?.write(`event:message\ndata:${JSON.stringify({
+            jsonrpc: '2.0',
+            id: parsed.id,
+            result: { ok: parsed.method },
+          })}\n\n`);
+          res.writeHead(202);
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const { url } = await listenForFetch(server);
+    postEndpoint = `${url}/messages`;
+    const messages: string[] = [];
+    const transport = createSseTransport({ url });
+    await transport.open({
+      onMessage: (raw) => messages.push(raw),
+      onError: () => {},
+      onClose: () => {},
+    });
+
+    try {
+      const requestAbort = new AbortController();
+      const hangingPost = transport.send(
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'hang_post', params: {} }),
+        { signal: requestAbort.signal },
+      );
+      await expect.poll(() => heldPosts.size, { timeout: 2_000 }).toBe(1);
+
+      requestAbort.abort();
+      await expect(hangingPost).rejects.toMatchObject({ name: 'AbortError' });
+
+      expect(transport.connected).toBe(true);
+      await transport.send(
+        JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'sibling_ok', params: {} }),
+      );
+      await expect.poll(() => messages.some((raw) => raw.includes('"ok":"sibling_ok"')), { timeout: 2_000 }).toBe(true);
+    } finally {
+      for (const res of heldPosts) res.end();
+      sseStream?.end();
+      await transport.close();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

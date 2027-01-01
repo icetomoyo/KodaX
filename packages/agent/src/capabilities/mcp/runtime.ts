@@ -66,9 +66,19 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function createMcpCancelledError(serverId: string, method: string): Error {
-  const error = new Error(`MCP request cancelled for ${serverId}:${method}`);
+type McpCancelledCode = 'mcp_cancelled_before_send' | 'mcp_cancelled_in_flight';
+
+function createMcpCancelledError(
+  serverId: string,
+  method: string,
+  code: McpCancelledCode,
+): Error & { readonly code: McpCancelledCode } {
+  const message = code === 'mcp_cancelled_in_flight'
+    ? `MCP request cancelled in flight for ${serverId}:${method}; advisory notifications/cancelled sent, remote execution outcome is unknown and may still be running.`
+    : `MCP request cancelled before send for ${serverId}:${method}`;
+  const error = new Error(message) as Error & { code: McpCancelledCode };
   error.name = 'AbortError';
+  error.code = code;
   return error;
 }
 
@@ -857,11 +867,11 @@ export class McpServerRuntime {
     if (!isToolExposed(this.config, name)) {
       throw new Error(`MCP tool "${name}" on "${this.serverId}" is disabled by this server's enabledTools/disabledTools config.`);
     }
-    await this.connect();
+    await this.waitForSetup('tools/call', options.signal, () => this.connect());
     // A tool marked execution.taskSupport: "required" only runs via task
     // augmentation (2025-11-25). KodaX does not implement tasks yet, so surface
     // a clear error instead of a plain tools/call the server will reject.
-    const catalog = this.catalog ?? await this.getCatalog();
+    const catalog = this.catalog ?? await this.waitForSetup('tools/call', options.signal, () => this.getCatalog());
     const descriptor = catalog.descriptors.find(
       (entry) => entry.kind === 'tool' && entry.name === name,
     );
@@ -1114,13 +1124,15 @@ export class McpServerRuntime {
   /** Stop this caller's wait without aborting a handshake that other requests may need. */
   private async waitForSetup<T>(method: string, signal: AbortSignal | undefined, start: () => Promise<T>): Promise<T> {
     if (!signal) return start();
-    const cancelled = () => createMcpCancelledError(this.serverId, method);
+    const cancelled = () => createMcpCancelledError(this.serverId, method, 'mcp_cancelled_before_send');
     if (signal.aborted) throw cancelled();
     let onAbort!: () => void;
     const aborted = new Promise<never>((_, reject) => { onAbort = () => reject(cancelled()); });
     signal.addEventListener('abort', onAbort, { once: true });
+    const setup = start();
+    setup.catch(() => undefined);
     try {
-      return await Promise.race([start(), aborted]);
+      return await Promise.race([setup, aborted]);
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -1434,7 +1446,7 @@ export class McpServerRuntime {
   ): Promise<unknown> {
     const { signal, trackProgress } = options;
     if (signal?.aborted) {
-      return Promise.reject(createMcpCancelledError(this.serverId, method));
+      return Promise.reject(createMcpCancelledError(this.serverId, method, 'mcp_cancelled_before_send'));
     }
     if (!this.transport?.connected) {
       throw new Error(`MCP server "${this.serverId}" is not connected.`);
@@ -1452,8 +1464,10 @@ export class McpServerRuntime {
       method,
       params: sentParams,
     });
+    const requestAbort = new AbortController();
 
     return new Promise<unknown>((resolve, reject) => {
+      let settled = false;
       // Spec (utilities/cancellation): when the client stops waiting it SHOULD
       // notify the server so it can stop work. initialize MUST NOT be cancelled.
       const cancelOnServer = (reason: string): void => {
@@ -1462,12 +1476,14 @@ export class McpServerRuntime {
           .catch((error: unknown) => this.recordSendError(error));
       };
       const onTimeout = (): void => {
-        record.reject(new Error(`MCP request timed out for ${this.serverId}:${method}`));
         cancelOnServer(`Client request timed out after ${timeoutMs}ms`);
+        record.reject(new Error(`MCP request timed out for ${this.serverId}:${method}`));
+        requestAbort.abort();
       };
       const onAbort = (): void => {
-        record.reject(createMcpCancelledError(this.serverId, method));
         cancelOnServer('Client cancelled the request');
+        record.reject(createMcpCancelledError(this.serverId, method, 'mcp_cancelled_in_flight'));
+        requestAbort.abort();
       };
       const armTimeout = (): NodeJS.Timeout => {
         const timeout = setTimeout(onTimeout, timeoutMs);
@@ -1477,15 +1493,18 @@ export class McpServerRuntime {
       // Every settle path (response, timeout, abort, send failure, transport
       // close) goes through these wrappers so the timer and abort listener
       // never outlive the request.
-      const settle = (): void => {
+      const settle = (): boolean => {
+        if (settled) return false;
+        settled = true;
         clearTimeout(record.timeout);
         signal?.removeEventListener('abort', onAbort);
         this.pending.delete(requestId);
+        return true;
       };
       const report = options.onProgress && progressReporter(options.onProgress);
       const record: JsonRpcRequestRecord = {
-        resolve: (value) => { settle(); resolve(value); },
-        reject: (error) => { settle(); reject(error); },
+        resolve: (value) => { if (settle()) resolve(value); },
+        reject: (error) => { if (settle()) reject(error); },
         timeout: armTimeout(),
         context: getActiveMcpCallContext(),
         ...(trackProgress ? {
@@ -1505,7 +1524,7 @@ export class McpServerRuntime {
       this.pending.set(requestId, record);
       signal?.addEventListener('abort', onAbort, { once: true });
 
-      this.transport!.send(json).catch((error) => {
+      this.transport!.send(json, { signal: requestAbort.signal }).catch((error) => {
         record.reject(error instanceof Error ? error : new Error(String(error)));
       });
     });

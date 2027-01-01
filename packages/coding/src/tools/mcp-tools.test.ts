@@ -7,9 +7,12 @@ import type { KodaXToolExecutionContext } from '../types.js';
 import { registerConfiguredMcpCapabilityProvider } from '../capabilities/providers/mcp-adapter.js';
 import { countTokens, createMcpTestServerFixture } from '@kodax-ai/agent';
 import { buildCapabilityContextSections } from '../prompts/capability-sections.js';
+import { CANCELLED_TOOL_RESULT_MESSAGE } from '../constants.js';
 import {
+  executeToolStructured,
   isReadOnlyMcpCall,
   toolMcpCall,
+  toolMcpCallStructured,
   toolMcpDescribe,
   toolMcpGetPrompt,
   toolMcpReadResource,
@@ -918,5 +921,92 @@ describe('MCP retrieval tools', () => {
     // An empty policy still asks: lease-bound Host tools stay callable and visible.
     await mcpSection([]);
     expect(getCapabilityPromptContext).toHaveBeenLastCalledWith('mcp', { servers: [] });
+  });
+
+  it('HC-10: toolMcpCallStructured classifies pre-send vs in-flight MCP cancellation by read-only vs mutating', async () => {
+    const createCodedAbortError = (code: 'mcp_cancelled_before_send' | 'mcp_cancelled_in_flight') => {
+      const error = new Error(`MCP request cancelled (${code})`) as Error & { code: string };
+      error.name = 'AbortError';
+      error.code = code;
+      return error;
+    };
+
+    const describeCapability = vi.fn(async (_provider: string, id: string) => ({
+      id,
+      serverId: 'alpha',
+      kind: 'tool',
+      name: id.endsWith('read_tool') ? 'read_tool' : 'write_tool',
+      annotations: id.endsWith('read_tool') ? { readOnlyHint: true } : {},
+    }));
+
+    const makeCtx = (error: Error): KodaXToolExecutionContext => ({
+      backups: new Map(),
+      executionCwd: process.cwd(),
+      extensionRuntime: {
+        describeCapability,
+        executeCapability: vi.fn(async () => {
+          throw error;
+        }),
+        listRunTools: () => [],
+      } as unknown as NonNullable<KodaXToolExecutionContext['extensionRuntime']>,
+    });
+
+    // 1. Pre-send abort -> CANCELLED_TOOL_RESULT_MESSAGE, stopTurn: true, cancelled: true (no outcomeUnknown)
+    const preSend = await toolMcpCallStructured(
+      { id: 'mcp:alpha:tool:write_tool', args: {} },
+      makeCtx(createCodedAbortError('mcp_cancelled_before_send')),
+    );
+    expect(preSend).toEqual({
+      content: CANCELLED_TOOL_RESULT_MESSAGE,
+      isError: true,
+      stopTurn: true,
+      metadata: { cancelled: true },
+    });
+
+    // 2. In-flight abort on read-only tool -> [Cancelled] read-only remote call, no outcomeUnknown
+    const inFlightRead = await toolMcpCallStructured(
+      { id: 'mcp:alpha:tool:read_tool', args: {} },
+      makeCtx(createCodedAbortError('mcp_cancelled_in_flight')),
+    );
+    expect(inFlightRead).toMatchObject({
+      isError: true,
+      stopTurn: true,
+      metadata: { cancelled: true },
+    });
+    expect(inFlightRead.metadata?.outcomeUnknown).toBeUndefined();
+    expect(textOf(inFlightRead.content)).toMatch(/^\[Cancelled\].*read-only remote call/i);
+
+    // 3. In-flight abort on mutating/unannotated tool -> [Tool Error], outcomeUnknown: true, cancelled: true, stopTurn: true
+    const inFlightMutate = await toolMcpCallStructured(
+      { id: 'mcp:alpha:tool:write_tool', args: {} },
+      makeCtx(createCodedAbortError('mcp_cancelled_in_flight')),
+    );
+    expect(inFlightMutate).toMatchObject({
+      isError: true,
+      stopTurn: true,
+      metadata: { outcomeUnknown: true, cancelled: true },
+    });
+    expect(textOf(inFlightMutate.content)).toMatch(/^\[Tool Error\]/);
+    expect(textOf(inFlightMutate.content)).toMatch(/notifications\/cancelled/i);
+    expect(textOf(inFlightMutate.content)).toMatch(/may still be executing|side effects/i);
+    expect(textOf(inFlightMutate.content)).toMatch(/wait or stop/i);
+
+    // 4. toolMcpCall wrapper returns `.content` and registered mcp_call handler uses toolMcpCallStructured
+    const wrapperContent = await toolMcpCall(
+      { id: 'mcp:alpha:tool:write_tool', args: {} },
+      makeCtx(createCodedAbortError('mcp_cancelled_in_flight')),
+    );
+    expect(wrapperContent).toBe(inFlightMutate.content);
+
+    const viaRegistry = await executeToolStructured(
+      'mcp_call',
+      { id: 'mcp:alpha:tool:write_tool', args: {} },
+      makeCtx(createCodedAbortError('mcp_cancelled_in_flight')),
+    );
+    expect(viaRegistry).toMatchObject({
+      isError: true,
+      stopTurn: true,
+      metadata: { outcomeUnknown: true, cancelled: true },
+    });
   });
 });

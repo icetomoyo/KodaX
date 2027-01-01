@@ -673,7 +673,10 @@ export class AgentActorController {
           const turnId = actor.currentTurnId;
           if (!turnId) return [];
           const abort = this.abortControllers.get(turnId);
-          this.finishTurn(turnId, 'interrupted', { error: reason });
+          this.finishTurn(turnId, 'interrupted', {
+            error: reason,
+            turnMetadata: { interruptRequested: true, stopConfirmed: false },
+          });
           return abort ? [abort] : [];
         });
       }, (active) => active !== undefined);
@@ -1149,11 +1152,13 @@ export class AgentActorController {
           () => this.completeExecution(plan.turn.turnId, result),
           settlementGeneration,
           abort.signal,
+          () => this.recordInterruptedObservation(plan.turn.turnId, result, undefined),
         ),
         (error: unknown) => this.trackSettlement(
           () => this.failExecution(plan.turn.turnId, error),
           settlementGeneration,
           abort.signal,
+          () => this.recordInterruptedObservation(plan.turn.turnId, undefined, error),
         ),
       )
       .catch((error: unknown) => {
@@ -1171,20 +1176,81 @@ export class AgentActorController {
     start: () => Promise<void>,
     generation: number,
     signal: AbortSignal,
+    onInterruptedSettle?: () => Promise<void>,
   ): Promise<void> {
     // Only the controller aborts an executor, and only while it writes that
     // turn's terminal fact itself (interrupt, close, quiesce) or hands every
-    // live turn to shutdown/fence recovery. That writer owns the fact, so the
-    // aborted executor's result must not race it as a second terminal write.
-    if (this.closing || generation !== this.settlementGeneration || signal.aborted) {
+    // live turn to shutdown/fence recovery. That writer owns the terminal state,
+    // so an aborted executor must never race it as a second terminal write;
+    // however, on an in-generation interrupt we still record post-abort partial
+    // observations and stop confirmation onto the write-once interrupted turn.
+    if (this.closing || generation !== this.settlementGeneration) {
       return Promise.resolve();
     }
-    const settlement = start();
+    const runner = signal.aborted ? onInterruptedSettle : start;
+    if (!runner) {
+      return Promise.resolve();
+    }
+    const settlement = runner();
     this.pendingSettlements.add(settlement);
     void settlement.finally(() => {
       this.pendingSettlements.delete(settlement);
     }).catch(() => undefined);
     return settlement;
+  }
+
+  private async recordInterruptedObservation(
+    turnId: string,
+    result: AgentExecutionResult | undefined,
+    error: unknown,
+  ): Promise<void> {
+    if (this.closing || this.ownershipLost || this.ownershipReleased) return;
+    try {
+      await this.mutate(() => {
+        const turn = this.turns.get(turnId);
+        if (!turn || turn.state !== 'interrupted') return false;
+        const nextOutput = result && nonEmptyText(result.output) !== undefined
+          ? result.output
+          : turn.output;
+        const nextArtifacts = result?.artifacts && result.artifacts.length > 0
+          ? [...new Set([...(turn.artifacts ?? []), ...result.artifacts])]
+          : turn.artifacts;
+        const nextArtifactDetails = result?.artifactDetails && result.artifactDetails.length > 0
+          ? [...(turn.artifactDetails ?? []), ...result.artifactDetails]
+          : turn.artifactDetails;
+        const stopConfirmed = error === undefined;
+        const metadataChanged = turn.metadata?.stopConfirmed !== stopConfirmed;
+        const outputChanged = nextOutput !== turn.output;
+        const artifactsChanged = nextArtifacts !== turn.artifacts;
+        const detailsChanged = nextArtifactDetails !== turn.artifactDetails;
+        if (!metadataChanged && !outputChanged && !artifactsChanged && !detailsChanged) {
+          return false;
+        }
+        this.turns.set(turnId, {
+          ...turn,
+          ...(nextOutput === undefined ? {} : { output: nextOutput }),
+          ...(nextArtifacts === undefined ? {} : { artifacts: nextArtifacts }),
+          ...(nextArtifactDetails === undefined ? {} : { artifactDetails: nextArtifactDetails }),
+          metadata: {
+            ...(turn.metadata ?? {}),
+            stopConfirmed,
+          },
+          revision: turn.revision + 1,
+        });
+        return true;
+      }, (changed) => changed);
+    } catch (observationError: unknown) {
+      if (
+        this.closing
+        || this.ownershipLost
+        || this.ownershipReleased
+        || (observationError instanceof AgentControlError && observationError.code === 'actor_closed')
+        || observationError instanceof AgentOwnerConflictError
+      ) {
+        return;
+      }
+      throw observationError;
+    }
   }
 
   private async flushPendingSettlements(): Promise<void> {

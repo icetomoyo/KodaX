@@ -2660,6 +2660,113 @@ describe('McpServerRuntime call lifecycle', () => {
       await server.stop();
     }
   });
+
+  it('HC-10: distinguishes mcp_cancelled_before_send from mcp_cancelled_in_flight over Streamable HTTP SSE and keeps sibling calls working', async () => {
+    const dir = await createTempDir();
+    const cancelledNotifications: JsonObject[] = [];
+    const openSlowStreams = new Set<http.ServerResponse>();
+    let slowStreamClosed = false;
+
+    const server = await startHttpServer(async (req, res) => {
+      if (req.method !== 'POST') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      const payload = asRecord(JSON.parse(await readRequestBody(req)));
+      const method = typeof payload?.method === 'string' ? payload.method : '';
+
+      if (method === 'notifications/cancelled') {
+        cancelledNotifications.push(asRecord(payload?.params) ?? {});
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (payload?.id === undefined) {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (method === 'initialize') {
+        writeJsonRpcResponse(res, payload.id, {
+          protocolVersion: '2025-11-25',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'sse-cancel-test', version: '1.0.0' },
+        });
+        return;
+      }
+      if (method === 'tools/list') {
+        writeJsonRpcResponse(res, payload.id, {
+          tools: [
+            { name: 'slow_mutate', inputSchema: { type: 'object' } },
+            { name: 'fast_sibling', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } },
+          ],
+        });
+        return;
+      }
+      if (method === 'tools/call') {
+        const params = asRecord(payload.params);
+        if (params?.name === 'slow_mutate') {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+          res.write(': working\n\n');
+          openSlowStreams.add(res);
+          res.on('close', () => {
+            slowStreamClosed = true;
+            openSlowStreams.delete(res);
+          });
+          return;
+        }
+        writeJsonRpcResponse(res, payload.id, {
+          content: [{ type: 'text', text: 'sibling-ok' }],
+        });
+        return;
+      }
+      writeJsonRpcResponse(res, payload.id, emptyListResponse(method));
+    });
+
+    const runtime = new McpServerRuntime(
+      'remote-sse',
+      { type: 'streamable-http', url: server.url, connect: 'lazy', startupTimeoutMs: 2_000, requestTimeoutMs: 5_000 },
+      path.join(dir, 'cache'),
+    );
+
+    try {
+      await runtime.getCatalog(true);
+
+      // 1. Pre-send abort: rejects with mcp_cancelled_before_send and sends NO notifications/cancelled.
+      await expect(
+        runtime.callTool('slow_mutate', {}, { signal: AbortSignal.abort() }),
+      ).rejects.toMatchObject({
+        name: 'AbortError',
+        code: 'mcp_cancelled_before_send',
+      });
+      expect(cancelledNotifications).toHaveLength(0);
+
+      // 2. In-flight abort: sends advisory notifications/cancelled, cancels only this SSE reader,
+      // rejects with mcp_cancelled_in_flight, and sibling calls still succeed on the shared transport.
+      const abort = new AbortController();
+      const inFlight = runtime.callTool('slow_mutate', {}, { signal: abort.signal });
+      await expect.poll(() => openSlowStreams.size, { timeout: 2_000 }).toBe(1);
+
+      abort.abort();
+      await expect(inFlight).rejects.toMatchObject({
+        name: 'AbortError',
+        code: 'mcp_cancelled_in_flight',
+        message: expect.stringMatching(/notifications\/cancelled.*unknown|may still be running/i),
+      });
+
+      await expect.poll(() => cancelledNotifications.length, { timeout: 2_000 }).toBe(1);
+      expect(cancelledNotifications[0]).toMatchObject({ requestId: expect.any(Number) });
+      await expect.poll(() => slowStreamClosed, { timeout: 2_000 }).toBe(true);
+
+      const sibling = await runtime.callTool('fast_sibling', {});
+      expect(sibling.content).toBe('sibling-ok');
+    } finally {
+      for (const res of openSlowStreams) res.end();
+      await runtime.dispose();
+      await server.stop();
+    }
+  });
 });
 
 describe('getToolCallTimeoutMs', () => {

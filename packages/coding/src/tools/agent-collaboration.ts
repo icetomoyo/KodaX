@@ -294,7 +294,20 @@ export async function toolInterruptAgent(
     const actorPath = resolveTarget(client, requiredString(input, 'target'));
     const scope = parseInterruptScope(input.scope);
     await client.interrupt(actorPath, optionalString(input.reason), scope);
-    return render({ ok: true, actorPath, state: 'interrupted', scope });
+    const latestTurn = client.get(actorPath)?.turns.at(-1);
+    const stopConfirmed = latestTurn?.metadata?.stopConfirmed === true;
+    return render({
+      ok: true,
+      actorPath,
+      state: 'interrupted',
+      scope,
+      stopConfirmed,
+      ...(stopConfirmed
+        ? {}
+        : {
+            note: 'Interruption was requested, but executor stop is not yet confirmed. Running tools, subprocesses, or external agents may still be settling or have partial side effects; inspect state before retrying.',
+          }),
+    });
   } catch (error) {
     return renderActorError('interrupt_agent', error);
   }

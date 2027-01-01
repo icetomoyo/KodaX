@@ -23,7 +23,7 @@ import type {
   ExtensionRuntimeContract,
   RunScopedToolDefinition,
 } from '../extensions/runtime-contract.js';
-import { mcpExecuteOptions } from '../tools/mcp-call.js';
+import { classifyMcpExecutionError, mcpExecuteOptions } from '../tools/mcp-call.js';
 import { admitRunToolImages } from '../tools/tool-image-admission.js';
 import { renderRetrievalResult } from '../tools/retrieval.js';
 import {
@@ -142,15 +142,12 @@ export async function executeRunScopedTool(
       ...(result.haltSerialScope === true ? { haltSerialScope: true } : {}),
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const code = error && typeof error === 'object' && 'code' in error
-      ? (error as { readonly code?: unknown }).code
-      : undefined;
-    return {
-      content: `[Tool Error] ${definition.name}: ${message}`,
-      isError: true,
-      ...(code === 'host_tool_unknown' ? { metadata: { outcomeUnknown: true } } : {}),
-    };
+    return classifyMcpExecutionError(
+      definition.name,
+      error,
+      () => definition.sideEffect === 'readonly' || definition.sideEffect === 'reads-network',
+      ctx.abortSignal?.aborted === true,
+    );
   }
 }
 

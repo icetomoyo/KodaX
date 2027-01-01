@@ -997,7 +997,9 @@ async function executeExternalActorTurn(
       throw error;
     }
     if (task.state === 'failed' || task.state === 'rejected') {
-      throw new Error(task.error ?? `External Agent entered ${task.state}.`);
+      throw new Error(
+        formatExternalTaskFailure(task, task.error ?? `External Agent entered ${task.state}.`),
+      );
     }
     if (input.signal.aborted && isExternalCancellationFailure(task.cancellation)) {
       throw new Error(
@@ -1005,9 +1007,11 @@ async function executeExternalActorTurn(
       );
     }
     let lastProgress = reportExternalProgress(task.progress, undefined, onProgress);
+    let cancellationObserved = false;
     while (!isExternalTerminal(task.state)) {
-      if (input.signal.aborted) {
+      if (input.signal.aborted && !cancellationObserved) {
         task = await requestCancellation();
+        cancellationObserved = true;
         if (
           !isExternalTerminal(task.state)
           && task.cancellation !== 'requested'
@@ -1027,7 +1031,10 @@ async function executeExternalActorTurn(
         }
       }
       if (!isExternalTerminal(task.state)) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 25));
+        await sleepExternalPoll(25, input.signal);
+        if (input.signal.aborted && !cancellationObserved) {
+          continue;
+        }
         task = await binding.plane.tasks.get(taskId);
         lastProgress = reportExternalProgress(task.progress, lastProgress, onProgress);
         if (input.signal.aborted && !isExternalTerminal(task.state)) {
@@ -1035,21 +1042,68 @@ async function executeExternalActorTurn(
         }
       }
     }
-    if (task.state !== 'completed') {
-      throw new Error(task.error ?? task.cancellationError ?? `External Agent ended in ${task.state}.`);
+    if (task.state === 'canceled' && input.signal.aborted) {
+      return externalTaskExecutionResult(task);
     }
-    return {
-      output: task.output ?? '',
-      ...(task.artifacts && task.artifacts.length > 0
-        ? {
-            artifacts: task.artifacts.map((artifact) => artifact.uri ?? artifact.name),
-            artifactDetails: task.artifacts.map((artifact) => ({ ...artifact })),
-          }
-        : {}),
-    };
+    if (task.state !== 'completed') {
+      throw new Error(
+        formatExternalTaskFailure(
+          task,
+          task.error ?? task.cancellationError ?? `External Agent ended in ${task.state}.`,
+        ),
+      );
+    }
+    return externalTaskExecutionResult(task);
   } finally {
     input.signal.removeEventListener('abort', cancel);
   }
+}
+
+const MAX_EXTERNAL_FAILURE_OUTPUT_EXCERPT = 400;
+
+function externalTaskExecutionResult(task: AgentTaskSnapshot): AgentExecutionResult {
+  return {
+    output: task.output ?? '',
+    ...(task.artifacts && task.artifacts.length > 0
+      ? {
+          artifacts: task.artifacts.map((artifact) => artifact.uri ?? artifact.name),
+          artifactDetails: task.artifacts.map((artifact) => ({ ...artifact })),
+        }
+      : {}),
+  };
+}
+
+function formatExternalTaskFailure(task: AgentTaskSnapshot, baseMessage: string): string {
+  const extras: string[] = [];
+  const output = task.output?.trim();
+  if (output) {
+    const excerpt = output.length > MAX_EXTERNAL_FAILURE_OUTPUT_EXCERPT
+      ? `${output.slice(0, MAX_EXTERNAL_FAILURE_OUTPUT_EXCERPT).trimEnd()}...`
+      : output;
+    extras.push(`Partial output: ${excerpt}`);
+  }
+  if (task.artifacts && task.artifacts.length > 0) {
+    const names = task.artifacts.map((artifact) => artifact.uri ?? artifact.name);
+    const shown = names.slice(0, 5).join(', ');
+    const more = names.length > 5 ? ` (+${names.length - 5} more)` : '';
+    extras.push(`Artifacts: ${shown}${more}`);
+  }
+  return extras.length > 0 ? `${baseMessage} (${extras.join('; ')})` : baseMessage;
+}
+
+function sleepExternalPoll(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function isExternalTerminal(state: AgentTaskSnapshot['state']): boolean {

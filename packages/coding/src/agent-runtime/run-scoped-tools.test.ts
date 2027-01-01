@@ -1,6 +1,7 @@
 import { allowAll } from './permission-gate.js';
 import { describe, expect, it, vi } from 'vitest';
 
+import { CANCELLED_TOOL_RESULT_MESSAGE } from '../constants.js';
 import type { RunScopedToolDefinition } from '../extensions/runtime-contract.js';
 import {
   executeRunScopedTool,
@@ -466,5 +467,94 @@ describe('run-scoped dispatch through executeToolCall', () => {
     const metaErrRes = await executeRunScopedTool(metaErrCtx, definition, {});
     expect(metaErrRes.isError).toBe(true);
     expect(metaErrRes.content).toBe('[Tool Error] failed via metadata');
+  });
+
+  it('HC-10: classifies MCP pre-send, in-flight read-only vs mutating, and host_tool_unknown cancellation honestly', async () => {
+    const codedError = (code: string, message = `failed (${code})`) => {
+      const error = new Error(message) as Error & { code: string };
+      error.name = code.startsWith('mcp_cancelled') ? 'AbortError' : 'Error';
+      error.code = code;
+      return error;
+    };
+
+    const mutatingDef = hostDefinition({
+      name: 'remote_deploy',
+      capabilityId: 'mcp:ops:tool:deploy',
+      origin: 'mcp',
+      sideEffect: 'mutates-network',
+    });
+    const readOnlyDef = hostDefinition({
+      name: 'remote_status',
+      capabilityId: 'mcp:ops:tool:status',
+      origin: 'mcp',
+      sideEffect: 'reads-network',
+    });
+
+    // 1. Pre-send abort -> CANCELLED_TOOL_RESULT_MESSAGE
+    const preSend = await executeRunScopedTool(
+      ctxWith(fakeRuntime([mutatingDef], async () => { throw codedError('mcp_cancelled_before_send'); })),
+      mutatingDef,
+      {},
+    );
+    expect(preSend).toEqual({
+      content: CANCELLED_TOOL_RESULT_MESSAGE,
+      isError: true,
+      stopTurn: true,
+      metadata: { cancelled: true },
+    });
+
+    // 2. In-flight abort on reads-network/readonly -> [Cancelled] read-only, no outcomeUnknown
+    const inFlightRead = await executeRunScopedTool(
+      ctxWith(fakeRuntime([readOnlyDef], async () => { throw codedError('mcp_cancelled_in_flight'); })),
+      readOnlyDef,
+      {},
+    );
+    expect(inFlightRead).toMatchObject({
+      isError: true,
+      stopTurn: true,
+      metadata: { cancelled: true },
+    });
+    expect(inFlightRead.metadata?.outcomeUnknown).toBeUndefined();
+    expect(String(inFlightRead.content)).toMatch(/^\[Cancelled\].*read-only remote call/i);
+
+    // 3. In-flight abort on mutating -> [Tool Error] outcomeUnknown + cancelled + stopTurn
+    const inFlightMutate = await executeRunScopedTool(
+      ctxWith(fakeRuntime([mutatingDef], async () => { throw codedError('mcp_cancelled_in_flight'); })),
+      mutatingDef,
+      {},
+    );
+    expect(inFlightMutate).toMatchObject({
+      isError: true,
+      stopTurn: true,
+      metadata: { outcomeUnknown: true, cancelled: true },
+    });
+    expect(String(inFlightMutate.content)).toMatch(/^\[Tool Error\]/);
+    expect(String(inFlightMutate.content)).toMatch(/notifications\/cancelled/i);
+    expect(String(inFlightMutate.content)).toMatch(/wait or stop/i);
+
+    // 4. host_tool_unknown preserves outcomeUnknown and adds cancelled + stopTurn when abortSignal is aborted
+    const hostDef = hostDefinition();
+    const unknownNotAborted = await executeRunScopedTool(
+      ctxWith(fakeRuntime([hostDef], async () => { throw codedError('host_tool_unknown', 'connection lost'); })),
+      hostDef,
+      {},
+    );
+    expect(unknownNotAborted).toMatchObject({
+      isError: true,
+      metadata: { outcomeUnknown: true },
+    });
+    expect(unknownNotAborted.stopTurn).toBeUndefined();
+    expect(unknownNotAborted.metadata?.cancelled).toBeUndefined();
+
+    const abortedCtx: KodaXToolExecutionContext = {
+      ...ctxWith(fakeRuntime([hostDef], async () => { throw codedError('host_tool_unknown', 'aborted in flight'); })),
+      abortSignal: AbortSignal.abort(),
+    };
+    const unknownAborted = await executeRunScopedTool(abortedCtx, hostDef, {});
+    expect(unknownAborted).toMatchObject({
+      isError: true,
+      stopTurn: true,
+      metadata: { outcomeUnknown: true, cancelled: true },
+    });
   });
 });
