@@ -2508,10 +2508,12 @@ describe('toolBash', () => {
       });
 
       expect(aborted.isError).toBe(true);
+      expect(aborted.stopTurn).toBe(true);
       expect(aborted.metadata).toEqual({
         exitCode: null,
         interrupted: true,
         hasStderr: false,
+        cancelled: true,
       });
 
       const timedOut = await executeToolStructured('bash', {
@@ -2524,9 +2526,11 @@ describe('toolBash', () => {
 
       expect(timedOut.content).toContain('[Timeout]');
       expect(timedOut.isError).toBe(true);
+      expect(timedOut.stopTurn).toBeUndefined();
       expect(timedOut.metadata?.interrupted).toBe(true);
       expect(timedOut.metadata?.exitCode).toBeNull();
       expect(timedOut.metadata?.hasStderr).toBe(false);
+      expect(timedOut.metadata?.cancelled).toBeUndefined();
     });
 
     it('returns outputPath on oversized spillover and readBashCaptureArtifact reads clean output from it', async () => {

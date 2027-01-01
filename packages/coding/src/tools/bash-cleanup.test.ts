@@ -11,7 +11,7 @@ vi.mock('@kodax-ai/agent', async (importOriginal) => ({
   ...agentMocks,
 }));
 
-import { toolBash } from './bash.js';
+import { toolBash, toolBashStructured } from './bash.js';
 
 function nextTurn(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -25,6 +25,37 @@ describe('toolBash cleanup rejection handling', () => {
     expect(result).toContain('[Unknown]');
     expect(result).not.toContain('[Cancelled]');
   }, 5_000);
+
+  it('HC-05: sets outcomeUnknown without cancelled/stopTurn on non-abort cleanup rejection, and sets all three on user-abort cleanup rejection', async () => {
+    const natural = await toolBashStructured({
+      command: 'node -e "setTimeout(() => {}, 50)"',
+    }, { backups: new Map(), executionCwd: process.cwd() });
+    expect(String(natural.content)).toContain('[Unknown]');
+    expect(String(natural.content)).not.toContain('[Cancelled]');
+    expect(natural.isError).toBe(true);
+    expect(natural.metadata?.outcomeUnknown).toBe(true);
+    expect(natural.metadata?.cancelled).toBeUndefined();
+    expect(natural.stopTurn).toBeUndefined();
+
+    const controller = new AbortController();
+    const aborted = await toolBashStructured({
+      command: 'node -e "process.stdout.write(\'READY\\n\'); setTimeout(() => {}, 300)"',
+    }, {
+      backups: new Map(),
+      executionCwd: process.cwd(),
+      abortSignal: controller.signal,
+      reportToolProgress: (msg) => {
+        if (msg.includes('READY') && !controller.signal.aborted) {
+          controller.abort();
+        }
+      },
+    });
+    expect(String(aborted.content)).toContain('[Unknown]');
+    expect(aborted.isError).toBe(true);
+    expect(aborted.metadata?.outcomeUnknown).toBe(true);
+    expect(aborted.metadata?.cancelled).toBe(true);
+    expect(aborted.stopTurn).toBe(true);
+  }, 10_000);
 
   it('does not surface unhandled rejections when aborted background cleanup rejects', async () => {
     const unhandled: unknown[] = [];

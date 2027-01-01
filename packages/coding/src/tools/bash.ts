@@ -261,6 +261,8 @@ export interface BashToolMetadata extends Readonly<Record<string, unknown>> {
   readonly interrupted: boolean;
   readonly hasStderr: boolean;
   readonly outputPath?: string;
+  readonly cancelled?: true;
+  readonly outcomeUnknown?: true;
 }
 
 function bashResult(
@@ -271,6 +273,9 @@ function bashResult(
     readonly interrupted: boolean;
     readonly hasStderr: boolean;
     readonly outputPath?: string;
+    readonly cancelled?: true;
+    readonly outcomeUnknown?: true;
+    readonly stopTurn?: true;
   },
 ): StructuredToolResult {
   const metadata: BashToolMetadata = {
@@ -278,11 +283,14 @@ function bashResult(
     interrupted: meta.interrupted,
     hasStderr: meta.hasStderr,
     ...(meta.outputPath !== undefined ? { outputPath: meta.outputPath } : {}),
+    ...(meta.cancelled === true ? { cancelled: true } : {}),
+    ...(meta.outcomeUnknown === true ? { outcomeUnknown: true } : {}),
   };
   return {
     content,
     isError: meta.isError,
     metadata,
+    ...(meta.stopTurn === true ? { stopTurn: true } : {}),
   };
 }
 
@@ -667,7 +675,7 @@ async function toolBashInHome(
   if (ctx.shellExecution !== undefined) {
     if (ctx.abortSignal?.aborted) {
       return bashResult(cancelledCommandResult(command), {
-        isError: true, exitCode: null, interrupted: true, hasStderr: false,
+        isError: true, exitCode: null, interrupted: true, hasStderr: false, cancelled: true, stopTurn: true,
       });
     }
     try {
@@ -688,7 +696,7 @@ async function toolBashInHome(
       }
       if (error instanceof Error && error.name === 'AbortError') {
         return bashResult(cancelledCommandResult(command), {
-          isError: true, exitCode: null, interrupted: true, hasStderr: false,
+          isError: true, exitCode: null, interrupted: true, hasStderr: false, cancelled: true, stopTurn: true,
         });
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -726,7 +734,7 @@ async function toolBashInHome(
     } catch (error: unknown) {
       if (ctx.abortSignal?.aborted) {
         return bashResult(cancelledCommandResult(command), {
-          isError: true, exitCode: null, interrupted: true, hasStderr: false,
+          isError: true, exitCode: null, interrupted: true, hasStderr: false, cancelled: true, stopTurn: true,
         });
       }
       if (Date.now() >= deadlineAt) {
@@ -759,7 +767,7 @@ async function toolBashInHome(
   ): Promise<StructuredToolResult> => {
     if (ctx.abortSignal?.aborted) {
       return bashResult(cancelledCommandResult(command), {
-        isError: true, exitCode: null, interrupted: true, hasStderr: false,
+        isError: true, exitCode: null, interrupted: true, hasStderr: false, cancelled: true, stopTurn: true,
       });
     }
     const memoryDenial = getGovernedMemoryShellWriteDenial(command, cwd, ctx.configHome);
@@ -797,7 +805,7 @@ async function toolBashInHome(
     });
     if (ctx.abortSignal?.aborted) {
       return bashResult(cancelledCommandResult(command), {
-        isError: true, exitCode: null, interrupted: true, hasStderr: false,
+        isError: true, exitCode: null, interrupted: true, hasStderr: false, cancelled: true, stopTurn: true,
       });
     }
     if (decision !== true) {
@@ -829,7 +837,7 @@ async function toolBashInHome(
   if (ctx.shellSandbox !== undefined && sandboxInvocation === undefined) {
     if (ctx.abortSignal?.aborted) {
       return bashResult(cancelledCommandResult(command), {
-        isError: true, exitCode: null, interrupted: true, hasStderr: false,
+        isError: true, exitCode: null, interrupted: true, hasStderr: false, cancelled: true, stopTurn: true,
       });
     }
     if (Date.now() >= deadlineAt) {
@@ -955,7 +963,13 @@ async function executePreparedShellCommand(
   if (ctx.abortSignal?.aborted) {
     await cleanupSandbox();
     return bashResult(withSandboxCleanupFailure(cancelledCommandResult(command)), {
-      isError: true, exitCode: null, interrupted: true, hasStderr: false,
+      isError: true,
+      exitCode: null,
+      interrupted: true,
+      hasStderr: false,
+      cancelled: true,
+      stopTurn: true,
+      ...(sandboxCleanupError !== undefined ? { outcomeUnknown: true } : {}),
     });
   }
   if (Date.now() >= deadlineAt) {
@@ -1306,7 +1320,13 @@ async function executePreparedShellCommand(
       }
       if (error instanceof Error && error.name === 'AbortError') {
         return bashResult(withSandboxCleanupFailure(cancelledCommandResult(command)), {
-          isError: true, exitCode: null, interrupted: true, hasStderr: false,
+          isError: true,
+          exitCode: null,
+          interrupted: true,
+          hasStderr: false,
+          cancelled: true,
+          stopTurn: true,
+          ...(sandboxCleanupError !== undefined ? { outcomeUnknown: true } : {}),
         });
       }
       throw error;
@@ -1430,7 +1450,13 @@ async function executePreparedShellCommand(
     }
     if (error instanceof Error && error.name === 'AbortError') {
       return bashResult(withSandboxCleanupFailure(cancelledCommandResult(command)), {
-        isError: true, exitCode: null, interrupted: true, hasStderr: false,
+        isError: true,
+        exitCode: null,
+        interrupted: true,
+        hasStderr: false,
+        cancelled: true,
+        stopTurn: true,
+        ...(sandboxCleanupError !== undefined ? { outcomeUnknown: true } : {}),
       });
     }
     throw error;
@@ -1612,6 +1638,9 @@ async function executePreparedShellCommand(
     };
 
     const settleStoppedCommand = async (reason: 'cancelled' | 'timeout'): Promise<void> => {
+      const cancelledMeta = reason === 'cancelled'
+        ? { cancelled: true as const, stopTurn: true as const }
+        : {};
       await finishForeground();
       const streamsClosed = await waitForProcessClose();
       const hasStderr = stderr.totalBytes > 0;
@@ -1627,6 +1656,8 @@ async function executePreparedShellCommand(
           exitCode: null,
           interrupted: true,
           hasStderr,
+          ...cancelledMeta,
+          outcomeUnknown: true,
           ...(recoveryPath !== undefined ? { outputPath: recoveryPath } : {}),
         }));
         return;
@@ -1646,14 +1677,26 @@ async function executePreparedShellCommand(
         settle(bashResult(
           `Command: ${command}\n[${reason === 'timeout' ? 'Timeout' : 'Cancelled'}] ` +
           `Command stopped, but captured output could not be decoded: ${message}`,
-          { isError: true, exitCode: null, interrupted: true, hasStderr },
+          {
+            isError: true,
+            exitCode: null,
+            interrupted: true,
+            hasStderr,
+            ...cancelledMeta,
+            ...(sandboxCleanupError !== undefined ? { outcomeUnknown: true } : {}),
+          },
         ));
         return;
       }
 
       disposeCollectors();
       settle(bashResult(buildStoppedResult(reason, partial, lifecycleWarnings), {
-        isError: true, exitCode: null, interrupted: true, hasStderr,
+        isError: true,
+        exitCode: null,
+        interrupted: true,
+        hasStderr,
+        ...cancelledMeta,
+        ...(sandboxCleanupError !== undefined ? { outcomeUnknown: true } : {}),
       }));
     };
 
@@ -1662,6 +1705,9 @@ async function executePreparedShellCommand(
       stopReason = reason;
       foregroundStopRequested = true;
       if (timer) clearTimeout(timer);
+      const cancelledMeta = reason === 'cancelled'
+        ? { cancelled: true as const, stopTurn: true as const }
+        : {};
       void settleStoppedCommand(reason).catch(async (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
         const hasStderr = stderr.totalBytes > 0;
@@ -1679,6 +1725,8 @@ async function executePreparedShellCommand(
               exitCode: null,
               interrupted: true,
               hasStderr,
+              ...cancelledMeta,
+              outcomeUnknown: true,
               ...(recoveryPath !== undefined ? { outputPath: recoveryPath } : {}),
             }));
           } else {
@@ -1688,7 +1736,12 @@ async function executePreparedShellCommand(
               partial = `[warn] Partial output unavailable: ${sandboxLifecycleErrorDetail(captureError)}`;
             } finally { disposeCollectors(); }
             settle(bashResult(buildStoppedResult(reason, partial, warnings), {
-              isError: true, exitCode: null, interrupted: true, hasStderr,
+              isError: true,
+              exitCode: null,
+              interrupted: true,
+              hasStderr,
+              ...cancelledMeta,
+              outcomeUnknown: true,
             }));
           }
           return;
@@ -1705,6 +1758,8 @@ async function executePreparedShellCommand(
             exitCode: null,
             interrupted: true,
             hasStderr,
+            ...cancelledMeta,
+            outcomeUnknown: true,
             ...(recoveryPath !== undefined ? { outputPath: recoveryPath } : {}),
           }));
           return;
@@ -1712,7 +1767,14 @@ async function executePreparedShellCommand(
         disposeCollectors();
         settle(bashResult(
           `Command: ${command}\n[warn] Failed to settle stopped command: ${message}`,
-          { isError: true, exitCode: null, interrupted: true, hasStderr },
+          {
+            isError: true,
+            exitCode: null,
+            interrupted: true,
+            hasStderr,
+            ...cancelledMeta,
+            outcomeUnknown: true,
+          },
         ));
       });
     };
@@ -1829,7 +1891,7 @@ async function executePreparedShellCommand(
               + '[Safety] The command was not retried because it may have started.\n'
               + `[Sandbox process exit: ${code}]`
               + (capturedProcessOutput ? `\n${capturedProcessOutput}` : ''),
-              { isError: true, exitCode: code, interrupted: false, hasStderr },
+              { isError: true, exitCode: code, interrupted: false, hasStderr, outcomeUnknown: true },
             ));
             return;
           }
@@ -1931,6 +1993,7 @@ async function executePreparedShellCommand(
                 exitCode: code,
                 interrupted: false,
                 hasStderr,
+                outcomeUnknown: true,
                 ...(outputPath !== undefined ? { outputPath } : {}),
               },
             ));

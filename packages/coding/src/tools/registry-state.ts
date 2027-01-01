@@ -662,6 +662,7 @@ async function executeScopedToolStructured(
         ...(rawOutput.handoff !== undefined ? { handoff: rawOutput.handoff } : {}),
         ...(rawOutput.endRun !== undefined ? { endRun: rawOutput.endRun } : {}),
         ...(rawOutput.haltSerialScope !== undefined ? { haltSerialScope: rawOutput.haltSerialScope } : {}),
+        ...(rawOutput.stopTurn !== undefined ? { stopTurn: rawOutput.stopTurn } : {}),
       };
     }
     const admitted = await admitSlottedToolResultImages(rawOutput, ctx);

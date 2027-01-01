@@ -1711,7 +1711,17 @@ describe('tool:after post-processing hook', () => {
     expect(abortFired).toBe(true);
     expect(seenSignal?.aborted).toBe(true);
     expect(abortedOutcome.failedClosed).toBe(true);
-    expect(abortedOutcome.result).toEqual({ content: CANCELLED_TOOL_RESULT_MESSAGE, isError: true });
+    expect(abortedOutcome.outputPathUpdate).toBeNull();
+    expect(abortedOutcome.result).toMatchObject({
+      isError: true,
+      metadata: { outcomeUnknown: true, cancelled: true },
+      stopTurn: true,
+    });
+    expect(String(abortedOutcome.result.content)).toContain('[Tool Error] read:');
+    expect(String(abortedOutcome.result.content)).toContain('finished executing');
+    expect(String(abortedOutcome.result.content)).toContain('withheld');
+    expect(String(abortedOutcome.result.content)).toContain('side effects');
+    expect(String(abortedOutcome.result.content)).not.toContain('sk-secret-12345');
     expect(abortedOutcome.result.handoff).toBeUndefined();
     expect(runtime.getDiagnostics().failures).toEqual([]);
 
@@ -1721,7 +1731,13 @@ describe('tool:after post-processing hook', () => {
     const callsBefore = neverSettles.mock.calls.length;
     const preAbortedOutcome = await runtime.runToolAfterHook(basePayload, preAbortedController.signal);
     expect(preAbortedOutcome.failedClosed).toBe(true);
-    expect(preAbortedOutcome.result.isError).toBe(true);
+    expect(preAbortedOutcome.outputPathUpdate).toBeNull();
+    expect(preAbortedOutcome.result).toMatchObject({
+      isError: true,
+      metadata: { outcomeUnknown: true, cancelled: true },
+      stopTurn: true,
+    });
+    expect(String(preAbortedOutcome.result.content)).toContain('finished executing');
     expect(String(preAbortedOutcome.result.content)).not.toContain('sk-secret-12345');
     expect(neverSettles.mock.calls.length).toBe(callsBefore);
 
@@ -1769,12 +1785,19 @@ describe('tool:after post-processing hook', () => {
       const controller = new AbortController();
       const abortable = runActiveToolAfterHook(basePayload, controller.signal);
       controller.abort();
-      expect(await abortable).toEqual({
-        result: { content: CANCELLED_TOOL_RESULT_MESSAGE, isError: true },
-        failedClosed: true,
-        modified: true,
-        outputPathUpdate: null,
+      const aborted = await abortable;
+      expect(aborted.failedClosed).toBe(true);
+      expect(aborted.modified).toBe(true);
+      expect(aborted.outputPathUpdate).toBeNull();
+      expect(aborted.result).toMatchObject({
+        isError: true,
+        metadata: { outcomeUnknown: true, cancelled: true },
+        stopTurn: true,
       });
+      expect(String(aborted.result.content)).toContain('[Tool Error] read:');
+      expect(String(aborted.result.content)).toContain('finished executing');
+      expect(String(aborted.result.content)).toContain('withheld');
+      expect(String(aborted.result.content)).not.toContain('sk-secret-12345');
     } finally {
       vi.useRealTimers();
       unbind();

@@ -76,6 +76,33 @@ describe('CAP-080: hasCancelledToolResult — predicate', () => {
     expect(hasCancelledToolResult([nonCancelledBlock('a')])).toBe(false);
     expect(hasCancelledToolResult([])).toBe(false);
   });
+
+  it('CAP-CANCEL-TERMINAL-PREDICATE-002: detects cancellation via metadata.cancelled even without [Cancelled] prefix', () => {
+    const bashCancelled: KodaXToolResultBlock = {
+      type: 'tool_result',
+      tool_use_id: 'b1',
+      content: 'Command: sleep 5\n[Cancelled] Operation cancelled by user',
+      is_error: true,
+      metadata: { cancelled: true },
+    };
+    const unknownCancelled: KodaXToolResultBlock = {
+      type: 'tool_result',
+      tool_use_id: 'm1',
+      content: '[Tool Error] deploy: Cancellation timed out after 750ms...',
+      is_error: true,
+      metadata: { cancelled: true, outcomeUnknown: true },
+    };
+    const nonCancelledUnknown: KodaXToolResultBlock = {
+      type: 'tool_result',
+      tool_use_id: 'b2',
+      content: 'Command: sleep 1\n[Unknown] Shell cleanup could not be verified',
+      is_error: true,
+      metadata: { outcomeUnknown: true },
+    };
+    expect(hasCancelledToolResult([bashCancelled])).toBe(true);
+    expect(hasCancelledToolResult([unknownCancelled])).toBe(true);
+    expect(hasCancelledToolResult([nonCancelledUnknown])).toBe(false);
+  });
 });
 
 describe('CAP-080: applyCancellationTerminal — terminal effects', () => {

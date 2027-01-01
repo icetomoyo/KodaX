@@ -55,6 +55,8 @@ export interface DiagnosticsWaitOptions {
   readonly afterMs: number;
   /** Give up waiting after this long and return what we have. */
   readonly timeoutMs: number;
+  /** Resolves the wait immediately when the caller aborts. */
+  readonly signal?: AbortSignal;
 }
 
 export interface LspClient {
@@ -469,6 +471,7 @@ export async function createLspClient(params: CreateLspClientParams): Promise<Ls
   }
 
   function waitForDiagnostics(file: string, options: DiagnosticsWaitOptions): Promise<void> {
+    if (options.signal?.aborted) return Promise.resolve();
     const key = normalizeFsPath(file);
     return new Promise<void>((resolve) => {
       let settled = false;
@@ -478,6 +481,7 @@ export async function createLspClient(params: CreateLspClientParams): Promise<Ls
         settled = true;
         clearTimeout(hardTimeout);
         if (debounce) clearTimeout(debounce);
+        options.signal?.removeEventListener('abort', finish);
         pushListeners.delete(listener);
         activeWaiters.delete(finish);
         resolve();
@@ -490,6 +494,10 @@ export async function createLspClient(params: CreateLspClientParams): Promise<Ls
       pushListeners.add(listener);
       activeWaiters.add(finish);
       const hardTimeout = setTimeout(finish, options.timeoutMs);
+      if (options.signal) {
+        options.signal.addEventListener('abort', finish, { once: true });
+        if (options.signal.aborted) finish();
+      }
     });
   }
 

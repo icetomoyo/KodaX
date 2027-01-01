@@ -75,4 +75,76 @@ describe('write tool reflux wiring', () => {
     expect(result).toContain('[Tool Error]');
     expect(getDiagnosticsBlock).not.toHaveBeenCalled();
   });
+
+  it('HC-07a: edit returns its committed receipt immediately when abortSignal fires during slow LSP wait', async () => {
+    const { LspService } = await import('../../lsp/service.js');
+    const filePath = path.join(tempDir, 'edit-abort.ts');
+    await fs.writeFile(filePath, 'export const value = 1;\n', 'utf8');
+
+    const controller = new AbortController();
+    let waitStarted!: () => void;
+    const waiting = new Promise<void>((resolve) => { waitStarted = resolve; });
+    const service = new LspService({
+      documentTimeoutMs: 5_000,
+      servers: [{
+        id: 'fake-slow',
+        languageIds: ['typescript'],
+        rootMarkers: ['package.json'],
+        discover: () => ({ command: 'noop', args: [] }),
+        installGuidance: 'n/a',
+      }],
+      createClient: async () => ({
+        serverId: 'fake-slow',
+        root: tempDir,
+        notifyOpenOrChange: async () => Date.now(),
+        waitForDiagnostics: (_file, opts) => new Promise<void>((resolve) => {
+          waitStarted();
+          if (opts.signal?.aborted) {
+            resolve();
+            return;
+          }
+          const timer = setTimeout(resolve, opts.timeoutMs);
+          opts.signal?.addEventListener('abort', () => {
+            clearTimeout(timer);
+            resolve();
+          }, { once: true });
+        }),
+        diagnostics: () => [],
+        definition: async () => [],
+        hover: async () => null,
+        references: async () => [],
+        documentSymbols: async () => [],
+        workspaceSymbols: async () => [],
+        implementation: async () => [],
+        prepareCallHierarchy: async () => [],
+        incomingCalls: async () => [],
+        outgoingCalls: async () => [],
+        shutdown: async () => undefined,
+        killSync: () => undefined,
+      }),
+    });
+
+    const ctx = {
+      backups: new Map(),
+      executionCwd: tempDir,
+      gitRoot: tempDir,
+      abortSignal: controller.signal,
+      lspService: service,
+    } as unknown as KodaXToolExecutionContext;
+
+    const editPromise = toolEdit({
+      path: filePath,
+      old_string: 'value = 1',
+      new_string: 'value = 2',
+    }, ctx);
+    await waiting;
+    const abortAt = Date.now();
+    controller.abort();
+    const result = await editPromise;
+    expect(Date.now() - abortAt).toBeLessThan(150);
+    expect(result).toContain('File edited:');
+    expect(result).not.toContain('[Cancelled]');
+    expect(await fs.readFile(filePath, 'utf8')).toBe('export const value = 2;\n');
+    await service.shutdownAll();
+  });
 });

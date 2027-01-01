@@ -1298,6 +1298,7 @@ async function runSubstrateInContext(
     const selectionRevision = runtimeSessionState.selectionRevision ?? 0;
     const capacityRevision = events.getContextRecoveryRevision?.();
     try {
+      throwCallerAbort(options.abortSignal);
       if (events.isGenerationSuspensionRequested?.()) throw new GenerationSuspensionError();
       if (
         options.context?.interruptInput
@@ -2644,6 +2645,7 @@ async function runSubstrateInContext(
         emitActiveExtensionEvent,
       });
 
+      let shouldStopTurn = false;
       if (preToolCancelled !== null) {
         // Pre-tool aborts skip the post-processing chain (CAP-078) — outcome
         // tracking, mutation reflection, and edit recovery are intentionally
@@ -2752,13 +2754,16 @@ async function runSubstrateInContext(
         });
         toolResults = postProcessed.toolResults;
         editRecoveryMessages = postProcessed.editRecoveryMessages;
+        shouldStopTurn = postProcessed.shouldStopTurn;
         if (notePlace !== undefined && toolBatchFailed(toolResults)) noteFailurePending = true;
       }
 
       // CAP-080: any cancelled tool result triggers the cancellation
       // terminal branch below. Pre-tool aborts (CAP-076) and bash-loop
       // mid-execution aborts (CAP-077) both surface here.
-      const hasCancellation = hasCancelledToolResult(toolResults);
+      const hasCancellation = shouldStopTurn
+        || options.abortSignal?.aborted === true
+        || hasCancelledToolResult(toolResults);
 
       if (toolResults.length === 0) {
         options.context?.interruptInput?.closeInputWindow();

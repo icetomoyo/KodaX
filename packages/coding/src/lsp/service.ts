@@ -63,6 +63,49 @@ export interface LspServiceConfig {
 
 const DEFAULT_DOCUMENT_TIMEOUT_MS = 5_000;
 
+/**
+ * Race a shared or long-running LSP operation against one caller's abort signal
+ * without cancelling the underlying shared task for other concurrent callers.
+ */
+function raceCallerAbort<T>(
+  task: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T | undefined> {
+  if (!signal) return task;
+  if (signal.aborted) {
+    task.catch(() => undefined);
+    return Promise.resolve(undefined);
+  }
+  return new Promise<T | undefined>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      resolve(undefined);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) {
+      onAbort();
+      task.catch(() => undefined);
+      return;
+    }
+    task.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export class LspService {
   private readonly clients = new Map<string, LspClient>();
   private readonly broken = new Set<string>();
@@ -92,23 +135,32 @@ export class LspService {
 
     const clients: LspClient[] = [];
     for (const server of servers) {
+      if (request.signal?.aborted) return '';
       const root = findNearestRoot(absolute, server.rootMarkers, stopDir);
-      const client = await this.getClient(server, root, request);
+      const client = await raceCallerAbort(this.getClient(server, root, request), request.signal);
+      if (request.signal?.aborted) return '';
       if (client) clients.push(client);
     }
-    if (clients.length === 0) return '';
+    if (clients.length === 0 || request.signal?.aborted) return '';
 
     await Promise.all(
       clients.map(async (client) => {
+        if (request.signal?.aborted) return;
         try {
-          const sentAt = await client.notifyOpenOrChange(absolute);
-          await client.waitForDiagnostics(absolute, { afterMs: sentAt, timeoutMs });
+          const sentAt = await raceCallerAbort(client.notifyOpenOrChange(absolute), request.signal);
+          if (sentAt === undefined || request.signal?.aborted) return;
+          await client.waitForDiagnostics(absolute, {
+            afterMs: sentAt,
+            timeoutMs,
+            signal: request.signal,
+          });
         } catch (error) {
           this.config.debug?.(`diagnostics wait failed (${client.serverId}): ${(error as Error).message}`);
         }
       }),
     );
 
+    if (request.signal?.aborted) return '';
     const issues: Diagnostic[] = [];
     for (const client of clients) issues.push(...client.diagnostics(absolute));
     const block = report(absolute, issues);
@@ -318,7 +370,9 @@ export class LspService {
         launch = await this.acquireIfEnabled(server, root, request);
       }
       if (!launch) {
-        this.broken.add(key);
+        if (!request.signal?.aborted) {
+          this.broken.add(key);
+        }
         this.config.debug?.(`${server.id} not installed at ${root} — ${server.installGuidance}`);
         return undefined;
       }
@@ -340,7 +394,9 @@ export class LspService {
       this.clients.set(key, client);
       return client;
     } catch (error) {
-      this.broken.add(key);
+      if (!request.signal?.aborted) {
+        this.broken.add(key);
+      }
       this.config.debug?.(`${server.id} failed to start at ${root}: ${(error as Error).message}`);
       return undefined;
     }

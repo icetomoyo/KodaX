@@ -128,6 +128,90 @@ describe('LspService.getDiagnosticsBlock', () => {
     expect(createClient).not.toHaveBeenCalled();
   });
 
+  it('HC-07a: aborts waitForDiagnostics immediately without poisoning broken blacklist', async () => {
+    const waitSignals: Array<AbortSignal | undefined> = [];
+    const client = fakeClient([err(0, 'late error')]);
+    let calls = 0;
+    client.waitForDiagnostics = vi.fn((_file, options) => {
+      calls += 1;
+      waitSignals.push(options.signal);
+      if (calls > 1) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        if (options.signal?.aborted) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(resolve, options.timeoutMs);
+        options.signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          resolve();
+        }, { once: true });
+      });
+    });
+    const service = new LspService({
+      servers: [fakeServer()],
+      createClient: async () => client,
+      documentTimeoutMs: 5_000,
+    });
+
+    const controller = new AbortController();
+    const startedAt = Date.now();
+    const pending = service.getDiagnosticsBlock(TS_FILE, { gitRoot: ROOT, signal: controller.signal });
+    await vi.waitFor(() => expect(client.waitForDiagnostics).toHaveBeenCalledTimes(1));
+    controller.abort();
+    const block = await pending;
+    expect(block).toBe('');
+    expect(Date.now() - startedAt).toBeLessThan(200);
+    expect(waitSignals[0]).toBe(controller.signal);
+
+    // Subsequent non-aborted edit still receives diagnostics (server not blacklisted).
+    const nextBlock = await service.getDiagnosticsBlock(TS_FILE, { gitRoot: ROOT });
+    expect(nextBlock).toContain('late error');
+  });
+
+  it('HC-07a: caller abort during shared cold spawn leaves sibling caller and server cache intact', async () => {
+    let resolveSpawn!: (client: LspClient) => void;
+    const spawnedClient = fakeClient([err(0, 'shared error')]);
+    const createClient = vi.fn(() => new Promise<LspClient>((resolve) => {
+      resolveSpawn = resolve;
+    }));
+    const service = new LspService({ servers: [fakeServer()], createClient });
+
+    const callerA = new AbortController();
+    const promiseA = service.getDiagnosticsBlock(TS_FILE, { gitRoot: ROOT, signal: callerA.signal });
+    const promiseB = service.getDiagnosticsBlock(TS_FILE, { gitRoot: ROOT });
+    await vi.waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
+
+    const abortAt = Date.now();
+    callerA.abort();
+    expect(await promiseA).toBe('');
+    expect(Date.now() - abortAt).toBeLessThan(150);
+
+    resolveSpawn(spawnedClient);
+    const blockB = await promiseB;
+    expect(blockB).toContain('shared error');
+    expect(createClient).toHaveBeenCalledTimes(1);
+  });
+
+  it('HC-07a: does not blacklist server when spawn fails after caller signal aborted', async () => {
+    const controller = new AbortController();
+    let attempt = 0;
+    const createClient = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        controller.abort();
+        throw new Error('aborted during startup');
+      }
+      return fakeClient([err(0, 'recovered error')]);
+    });
+    const service = new LspService({ servers: [fakeServer()], createClient });
+
+    expect(await service.getDiagnosticsBlock(TS_FILE, { gitRoot: ROOT, signal: controller.signal })).toBe('');
+    const second = await service.getDiagnosticsBlock(TS_FILE, { gitRoot: ROOT });
+    expect(second).toContain('recovered error');
+    expect(createClient).toHaveBeenCalledTimes(2);
+  });
+
   it('shutdownAll disposes spawned clients', async () => {
     const client = fakeClient([err(0, 'boom')]);
     const service = new LspService({ servers: [fakeServer()], createClient: async () => client });

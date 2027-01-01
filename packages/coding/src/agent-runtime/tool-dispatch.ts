@@ -137,6 +137,7 @@ import {
   executeTool,
   getToolDefinition,
   getRegisteredToolDefinition,
+  isToolMutation,
   toolRequiresSerialExecution,
   resolveToolBridgeTarget,
   TOOL_CALL_NAME,
@@ -144,7 +145,13 @@ import {
   withStructuredToolResultCapture,
 } from '../tools/index.js';
 import type { RunScopedToolDefinition } from '../extensions/runtime-contract.js';
-import { executeRunScopedTool, lookupRunScopedTool, toModelToolDefinition } from './run-scoped-tools.js';
+import {
+  executeRunScopedTool,
+  listRunScopedTools,
+  lookupRunScopedTool,
+  runScopedToolMap,
+  toModelToolDefinition,
+} from './run-scoped-tools.js';
 import { isToolDiscoverable } from '../tools/tool-search.js';
 import { emitActiveExtensionEvent, runActiveToolAfterHook } from '../extensions/runtime.js';
 import { isVisibleToolName } from './event-emitter.js';
@@ -226,36 +233,44 @@ async function executeWithToolAfter(params: ExecuteWithToolAfterParams): Promise
         ...(raw.metadata !== undefined ? { metadata: raw.metadata } : {}),
         ...(raw.handoff !== undefined ? { handoff: raw.handoff } : {}),
         ...(raw.endRun !== undefined ? { endRun: raw.endRun } : {}),
+        ...(raw.stopTurn === true ? { stopTurn: true } : {}),
       },
     },
     params.abortSignal ?? params.ctx.abortSignal,
   );
+  const exec = toolExecution(params.executionRecordTarget);
   if (!afterOutcome.failedClosed && afterOutcome.result.handoff) {
-    toolExecution(params.executionRecordTarget).handoffRequested = true;
+    exec.handoffRequested = true;
     params.ctx.onHandoffRequested?.(afterOutcome.result.handoff);
   }
   if (!afterOutcome.failedClosed && afterOutcome.result.endRun) {
-    toolExecution(params.executionRecordTarget).endRun = afterOutcome.result.endRun;
+    exec.endRun = afterOutcome.result.endRun;
   }
   const rawIsError = raw.isError ?? isToolResultErrorContent(withHint);
   // Lock scope-invalidating signals directly from the raw tool outcome so a
   // failing tool:after hook can never disarm fail-closed halting.
   if (raw.haltSerialScope === true && rawIsError) {
-    toolExecution(params.executionRecordTarget).haltSerialScope = true;
+    exec.haltSerialScope = true;
   }
-  if (raw.metadata?.outcomeUnknown === true) {
-    toolExecution(params.executionRecordTarget).outcomeUnknown = true;
+  if (raw.metadata?.outcomeUnknown === true || afterOutcome.result.metadata?.outcomeUnknown === true) {
+    exec.outcomeUnknown = true;
+  }
+  if (raw.metadata?.cancelled === true || afterOutcome.result.metadata?.cancelled === true) {
+    exec.cancelled = true;
+  }
+  if (raw.stopTurn === true || afterOutcome.result.stopTurn === true) {
+    exec.stopTurn = true;
   }
   if (afterOutcome.result.isError !== undefined) {
-    toolExecution(params.executionRecordTarget).isErrorOverride = afterOutcome.result.isError;
+    exec.isErrorOverride = afterOutcome.result.isError;
   }
   const contentRewritten = afterOutcome.result.content !== withHint;
   if (afterOutcome.failedClosed) {
-    toolExecution(params.executionRecordTarget).outputPathOverride = null;
+    exec.outputPathOverride = null;
   } else if (afterOutcome.outputPathUpdate !== undefined) {
-    toolExecution(params.executionRecordTarget).outputPathOverride = afterOutcome.outputPathUpdate;
+    exec.outputPathOverride = afterOutcome.outputPathUpdate;
   } else if (contentRewritten) {
-    toolExecution(params.executionRecordTarget).outputPathOverride = null;
+    exec.outputPathOverride = null;
   }
   return afterOutcome.result.content;
 }
@@ -388,6 +403,7 @@ export async function executeToolCall(
     events, nestedToolCall(toolCall, name, input), ctx, runtimeSessionState, activeToolNames, abortSignal, allowMcpFallback,
   ));
 
+  toolExecution(toolCall).executionStarted = true;
   events.onToolExecutionStart?.(
     { id: toolCall.id, name: toolCall.name },
     toolMeta,
@@ -665,6 +681,8 @@ async function executeBridgeToolCall(input: {
   const runScopedTarget = getToolDefinition(targetName) === undefined
     ? lookupRunScopedTool(input.ctx.extensionRuntime, targetName)
     : undefined;
+  toolExecution(input.bridgeCall).executionStarted = true;
+  toolExecution(targetCall).executionStarted = true;
   input.events.onToolExecutionStart?.(
     { id: targetCall.id, name: targetName },
     toolMeta,
@@ -794,6 +812,12 @@ interface ToolExecution {
   outcomeUnknown?: true;
   /** The tool failed with a scope-invalidating error for its `serialScope`. */
   haltSerialScope?: true;
+  /** Set right before tool execution starts (strictly after CAP-010 permission gate). */
+  executionStarted?: true;
+  /** The tool was cancelled by caller abort or cancel grace expiry. */
+  cancelled?: true;
+  /** Decoupled loop-control bit asking the turn loop to enter cancellation terminal. */
+  stopTurn?: true;
 }
 const toolExecutions = new WeakMap<object, ToolExecution>();
 export function toolExecution(call: { readonly id: string }): ToolExecution {
@@ -1028,6 +1052,9 @@ async function prepareToolBlock(
   return prepared;
 }
 
+const BASH_CANCEL_GRACE_MS = 3_000;
+const DEFAULT_CANCEL_GRACE_MS = 750;
+
 async function executePreparedToolCall(
   input: RunToolDispatchInput,
   call: RunnerToolCall,
@@ -1044,33 +1071,72 @@ async function executePreparedToolCall(
       const leaf = AbortSignal.any([signal, controller.signal]);
       const timeout = ['grep', 'glob', 'code_search'].includes(name) ? 30_000
         : ['read', 'edit', 'multi_edit', 'changed_diff', 'changed_diff_bundle'].includes(name) ? 60_000 : 3_660_000;
+      const cancelGraceMs = name === 'bash' ? BASH_CANCEL_GRACE_MS : DEFAULT_CANCEL_GRACE_MS;
       let timer: NodeJS.Timeout | undefined;
+      let cancelScheduled = false;
       let onCancel!: () => void;
-      const expired = new Promise<string>(resolve => {
+      const expired = new Promise<ToolResult>(resolve => {
         onCancel = () => {
+          if (cancelScheduled) return;
+          cancelScheduled = true;
           clearTimeout(timer);
           // Cooperative tools return their own receipt during cancellation.
           // Script detaches first and records an unknown effect for stuck calls.
-          timer = setTimeout(() => resolve(CANCELLED_TOOL_RESULT_MESSAGE), 750);
+          timer = setTimeout(() => {
+            const execution = toolExecution(call);
+            execution.cancelled = true;
+            execution.stopTurn = true;
+            if (!execution.executionStarted) {
+              resolve(CANCELLED_TOOL_RESULT_MESSAGE);
+              return;
+            }
+            const mutating = isToolMutation(
+              name,
+              runScopedToolMap(listRunScopedTools(input.ctx.extensionRuntime)),
+            );
+            if (!mutating) {
+              resolve(
+                `[Cancelled] ${name}: Operation cancelled while running (read-only tool; no state modified).`,
+              );
+              return;
+            }
+            execution.outcomeUnknown = true;
+            execution.isErrorOverride = true;
+            resolve(
+              `[Tool Error] ${name}: Cancellation timed out after ${cancelGraceMs}ms while the tool was running — its outcome is unknown and it may still be running or have partially modified state. Inspect files, processes, or external state and wait or stop any running work before retrying.`,
+            );
+          }, cancelGraceMs);
         };
         signal.addEventListener('abort', onCancel, { once: true });
-        timer = setTimeout(() => {
-          controller.abort(new Error('Tool deadline exceeded.'));
-          resolve('[Tool Error] ' + name + ' timed out. Effects may be incomplete.');
-        }, timeout);
+        if (signal.aborted) {
+          onCancel();
+        } else {
+          timer = setTimeout(() => {
+            controller.abort(new Error('Tool deadline exceeded.'));
+            resolve('[Tool Error] ' + name + ' timed out. Effects may be incomplete.');
+          }, timeout);
+        }
       });
+      const admittedTask = executeAdmittedTool({
+        ...input, abortSignal: leaf, ctx: { ...input.ctx, abortSignal: leaf },
+        guardrailContext: input.guardrailContext && { ...input.guardrailContext, abortSignal: leaf },
+      }, call);
+      // Avoid unhandled rejections if cancel/deadline grace resolves before a failing tool settles.
+      admittedTask.catch(() => undefined);
       try {
-        return await Promise.race([expired, executeAdmittedTool({
-          ...input, abortSignal: leaf, ctx: { ...input.ctx, abortSignal: leaf },
-          guardrailContext: input.guardrailContext && { ...input.guardrailContext, abortSignal: leaf },
-        }, call)]);
+        return await Promise.race([expired, admittedTask]);
       } finally {
         clearTimeout(timer);
         signal.removeEventListener('abort', onCancel);
       }
     });
   } catch (error) {
-    if (!entered && signal.aborted) return CANCELLED_TOOL_RESULT_MESSAGE;
+    if (!entered && signal.aborted) {
+      const execution = toolExecution(call);
+      execution.cancelled = true;
+      execution.stopTurn = true;
+      return CANCELLED_TOOL_RESULT_MESSAGE;
+    }
     throw error;
   }
 }
@@ -1205,6 +1271,8 @@ export interface PostToolProcessingOutput {
   readonly editRecoveryMessages: string[];
   /** Index-aligned with `toolResults`. */
   readonly admittedResults: readonly AdmittedToolResult[];
+  /** True when any executed tool requested turn termination via `stopTurn`. */
+  readonly shouldStopTurn: boolean;
 }
 
 /**
@@ -1231,9 +1299,14 @@ export async function applyPostToolProcessing(
 ): Promise<PostToolProcessingOutput> {
   const toolResults: KodaXToolResultBlock[] = [];
   const editRecoveryMessages: string[] = [];
+  let shouldStopTurn = false;
 
   for (const tc of input.toolBlocks) {
-    let content = input.resultMap.get(toolExecution(tc).resultKey) ?? '[Error] No result';
+    const execution = toolExecution(tc);
+    if (execution.stopTurn === true) {
+      shouldStopTurn = true;
+    }
+    let content = input.resultMap.get(execution.resultKey) ?? '[Error] No result';
     // Scope reflection: when mutation tracker crosses threshold, append
     // once to a write tool result.
     if (
@@ -1265,17 +1338,29 @@ export async function applyPostToolProcessing(
       }
     }
     if (isVisibleToolName(tc.name)) {
-      const execution = toolExecution(tc);
       const outputPath = execution.outputPathOverride !== undefined
         ? (execution.outputPathOverride ?? undefined)
         : input.toolResultArtifactPaths?.get(execution.resultKey);
       const fileChange = input.toolFileChanges?.get(execution.resultKey);
+      const metadata: Record<string, unknown> = {};
+      if (outputPath) {
+        metadata.truncated = true;
+        metadata.capacityFallback = true;
+        metadata.outputPath = outputPath;
+      }
+      if (fileChange) {
+        metadata.fileChange = fileChange;
+      }
+      if (execution.cancelled === true) {
+        metadata.cancelled = true;
+      }
+      if (execution.outcomeUnknown === true) {
+        metadata.outcomeUnknown = true;
+      }
       toolResults.push(createToolResultBlock(
         tc.id,
         content,
-        outputPath || fileChange
-          ? { ...(outputPath ? { truncated: true, capacityFallback: true, outputPath } : {}), ...(fileChange ? { fileChange } : {}) }
-          : undefined,
+        Object.keys(metadata).length > 0 ? metadata : undefined,
         execution.isErrorOverride,
       ));
     }
@@ -1290,6 +1375,7 @@ export async function applyPostToolProcessing(
     toolResults: admission.results,
     editRecoveryMessages,
     admittedResults: admission.admitted,
+    shouldStopTurn,
   };
 }
 

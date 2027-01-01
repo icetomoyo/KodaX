@@ -53,6 +53,12 @@ export interface StructuredToolResult {
    * or direct tool batch without invoking their handlers.
    */
   readonly haltSerialScope?: boolean;
+  /**
+   * Stops the current tool loop after this batch settles (entering the
+   * cancellation terminal) without coupling loop control to wording prefixes
+   * or `metadata.cancelled`.
+   */
+  readonly stopTurn?: true;
 }
 
 /** Return value accepted from local/extension tool handlers. */

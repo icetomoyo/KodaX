@@ -102,7 +102,9 @@ export function hasCancelledToolResult(
   toolResults: readonly KodaXToolResultBlock[],
 ): boolean {
   return toolResults.some(
-    (r) => typeof r.content === 'string' && isCancelledToolResultContent(r.content),
+    (r) =>
+      r.metadata?.cancelled === true
+      || (typeof r.content === 'string' && isCancelledToolResultContent(r.content)),
   );
 }
 

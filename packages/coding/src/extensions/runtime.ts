@@ -290,6 +290,7 @@ function applyToolAfterRewrite(
       ...(nextMetadata !== undefined ? { metadata: nextMetadata } : {}),
       ...(current.handoff !== undefined ? { handoff: current.handoff } : {}),
       ...(current.endRun !== undefined ? { endRun: current.endRun } : {}),
+      ...(current.stopTurn === true ? { stopTurn: true } : {}),
     },
     changed: true,
     ...(outputPathUpdate !== undefined ? { outputPathUpdate } : {}),
@@ -305,11 +306,17 @@ class ToolAfterAbortedError extends Error {
 
 /**
  * Cancellation still withholds the raw output, since it was never
- * post-processed, but reports it as the cancellation it is.
+ * post-processed, while truthfully reporting that the tool already finished
+ * executing and any side effects may already have been applied.
  */
-function toolAfterCancelledOutcome(): ToolAfterHookOutcome {
+function toolAfterCancelledOutcome(toolName: string): ToolAfterHookOutcome {
   return {
-    result: { content: CANCELLED_TOOL_RESULT_MESSAGE, isError: true },
+    result: {
+      content: `[Tool Error] ${toolName}: Tool finished executing, but post-processing was cancelled before its output could be delivered (raw output withheld; any side effects may already have been applied).`,
+      isError: true,
+      metadata: { outcomeUnknown: true, cancelled: true },
+      stopTurn: true,
+    },
     failedClosed: true,
     modified: true,
     outputPathUpdate: null,
@@ -1479,7 +1486,7 @@ export class KodaXExtensionRuntime implements ExtensionRuntimeContract {
         ...(applied.outputPathUpdate !== undefined ? { outputPathUpdate: applied.outputPathUpdate } : {}),
       };
     } catch (error) {
-      if (error instanceof ToolAfterAbortedError) return toolAfterCancelledOutcome();
+      if (error instanceof ToolAfterAbortedError) return toolAfterCancelledOutcome(payload.name);
       const message = error instanceof Error ? error.message : String(error);
       this.recordFailure('hook', 'tool:after', handler.source, error);
       this.runtimeLogger.warn(
@@ -2718,7 +2725,7 @@ export async function runActiveToolAfterHook(
       ...(applied.outputPathUpdate !== undefined ? { outputPathUpdate: applied.outputPathUpdate } : {}),
     };
   } catch (error) {
-    if (error instanceof ToolAfterAbortedError) return toolAfterCancelledOutcome();
+    if (error instanceof ToolAfterAbortedError) return toolAfterCancelledOutcome(payload.name);
     emitExtensionDiagnostic('coding:extension', 'warn', [
       `Extension tool:after post-processing failed for "${payload.name}"; withholding raw output:`,
       error instanceof Error ? error.message : String(error),

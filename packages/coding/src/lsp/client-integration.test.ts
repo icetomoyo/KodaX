@@ -194,6 +194,40 @@ describe('LSP protocol integration (real stdio handshake)', () => {
     }
   }, 15000);
 
+  it('HC-07a: waitForDiagnostics resolves immediately when AbortSignal aborts', async () => {
+    const stubbornFixture = path.join(tempDir, 'silent-lsp-server.mjs');
+    await fs.writeFile(stubbornFixture, STUBBORN_LSP_SOURCE, 'utf8');
+    const client = await createLspClient({
+      serverId: 'silent',
+      root: tempDir,
+      launch: { command: process.execPath, args: [stubbornFixture] },
+    });
+    try {
+      const sentAt = await client.notifyOpenOrChange(tsFile);
+      const controller = new AbortController();
+      const startedAt = Date.now();
+      const waitPromise = client.waitForDiagnostics(tsFile, {
+        afterMs: sentAt,
+        timeoutMs: 5_000,
+        signal: controller.signal,
+      });
+      setTimeout(() => controller.abort(), 20);
+      await waitPromise;
+      expect(Date.now() - startedAt).toBeLessThan(300);
+
+      // Already-aborted signal resolves immediately.
+      const instantStart = Date.now();
+      await client.waitForDiagnostics(tsFile, {
+        afterMs: sentAt,
+        timeoutMs: 5_000,
+        signal: controller.signal,
+      });
+      expect(Date.now() - instantStart).toBeLessThan(50);
+    } finally {
+      await client.shutdown();
+    }
+  }, 15_000);
+
   it('bounds shutdown when a server ignores the exit notification', async () => {
     const stubbornFixture = path.join(tempDir, 'stubborn-lsp-server.mjs');
     await fs.writeFile(stubbornFixture, STUBBORN_LSP_SOURCE, 'utf8');
