@@ -239,32 +239,167 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
     expect(system).not.toContain('REVIEW SCOPE:');
   }, 60_000);
 
-  it('preserves REVIEW SCOPE, Working Directory, and git/project probes for read-only code review sessions without shell discipline', async () => {
+  it('retains REVIEW SCOPE under keep and omits generic REVIEW SCOPE under omit for read-only code review sessions (ADR-112 amendment / FEATURE_347 E01)', async () => {
     const providerName = 'feature-345-readonly-review-provider';
     const { home, workspace, provider } = await setupHostWorkspace(providerName);
     initRealGitWorkspace(workspace, 'FEATURE_345_REVIEW_AGENTS');
     const { client } = await openConnectedHost(home, providerName, 'feature-345-review-e2e');
 
-    const session = await createDirectSession(client, workspace, providerName, ['read', 'grep']);
-    const runInput = await client.call('input.submit', {
+    // 1. Default kodaxGuidance: 'keep' preserves REVIEW SCOPE for read-only code reviewers.
+    const { session: keepSession } = await client.call('session.create', {
       requestId: createRequestId(),
-      sessionId: session.id,
+      projectRoot: workspace,
+      policy: { tools: ['read', 'grep'], mcpServers: [], skills: [], prompt: { kodaxGuidance: 'keep' } },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: keepSession.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, workMode: 'agent', toolMode: 'direct' },
+    });
+    const keepRunInput = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: keepSession.id,
       text: 'Review the repository README.',
     });
-    const run = await client.call('run.wait', { runId: runInput.input.runId!, timeoutMs: 20_000 });
-    expect(run.run.outcome?.status).toBe('completed');
+    const keepRun = await client.call('run.wait', { runId: keepRunInput.input.runId!, timeoutMs: 20_000 });
+    expect(keepRun.run.outcome?.status).toBe('completed');
 
-    const system = provider.observedSystems.at(-1) ?? '';
-    const fullContext = [system, ...provider.observedUserTexts].join('\n');
+    const keepSystem = provider.observedSystems.at(-1) ?? '';
+    const keepFullContext = [keepSystem, ...provider.observedUserTexts].join('\n');
+    expect(keepSystem).toContain('REVIEW SCOPE:');
+    expect(keepSystem).toContain('Working Directory:');
+    expect(keepSystem).not.toContain('Shell defaults:');
+    expect(keepSystem).not.toContain('Workspace discipline:');
+    expect(keepSystem).not.toContain('live descendants');
+    expect(keepSystem).not.toContain('Effective permissions (host authority)');
+    expect(keepFullContext).toContain(`Project: ${path.basename(workspace)}`);
+    expect(keepFullContext).toContain('Git Branch:');
 
-    expect(system).toContain('REVIEW SCOPE:');
-    expect(system).toContain('Working Directory:');
-    expect(system).not.toContain('Shell defaults:');
-    expect(system).not.toContain('Workspace discipline:');
-    expect(system).not.toContain('live descendants');
-    expect(system).not.toContain('Effective permissions (host authority)');
-    expect(fullContext).toContain(`Project: ${path.basename(workspace)}`);
-    expect(fullContext).toContain('Git Branch:');
+    // 2. kodaxGuidance: 'omit' omits generic REVIEW SCOPE when no repo-intel/diff/LSP tools are active.
+    provider.observedSystems.length = 0;
+    provider.observedUserTexts.length = 0;
+    const omitSession = await createDirectSession(client, workspace, providerName, ['read', 'grep']);
+    const omitRunInput = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: omitSession.id,
+      text: 'Review the repository README.',
+    });
+    const omitRun = await client.call('run.wait', { runId: omitRunInput.input.runId!, timeoutMs: 20_000 });
+    expect(omitRun.run.outcome?.status).toBe('completed');
+
+    const omitSystem = provider.observedSystems.at(-1) ?? '';
+    const omitFullContext = [omitSystem, ...provider.observedUserTexts].join('\n');
+    expect(omitSystem).not.toContain('REVIEW SCOPE:');
+    expect(omitSystem).toContain('Working Directory:');
+    expect(omitSystem).not.toContain('Shell defaults:');
+    expect(omitSystem).not.toContain('Workspace discipline:');
+    expect(omitSystem).not.toContain('live descendants');
+    expect(omitSystem).not.toContain('Effective permissions (host authority)');
+    expect(omitFullContext).toContain(`Project: ${path.basename(workspace)}`);
+    expect(omitFullContext).toContain('Git Branch:');
+  }, 60_000);
+
+  it('hides the skill tool when the model-visible skill catalog is empty and keeps omit + bash/read/grep/glob clean (FEATURE_347 E01)', async () => {
+    const providerName = 'feature-347-empty-skill-provider';
+    const { home, workspace, provider } = await setupHostWorkspace(providerName);
+    const hiddenSkillDir = path.join(workspace, '.kodax', 'skills', 'hidden-only');
+    const visibleSkillDir = path.join(workspace, '.kodax', 'skills', 'visible-only');
+    mkdirSync(hiddenSkillDir, { recursive: true });
+    mkdirSync(visibleSkillDir, { recursive: true });
+    writeFileSync(
+      path.join(hiddenSkillDir, 'SKILL.md'),
+      ['---', 'name: hidden-only', 'description: Manual only', 'disable-model-invocation: true', '---', '', 'HIDDEN_SKILL_BODY'].join('\n'),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(visibleSkillDir, 'SKILL.md'),
+      ['---', 'name: visible-only', 'description: Autonomous helper', '---', '', 'VISIBLE_SKILL_BODY'].join('\n'),
+      'utf8',
+    );
+
+    const { client } = await openConnectedHost(home, providerName, 'feature-347-e01-e2e');
+
+    // 1. KBot-style omit + ['bash', 'read', 'grep', 'glob', 'skill'] with skills: []:
+    //    hides `skill`, omits REVIEW SCOPE / scratch guidance / write-creates-parents, keeps shell safety.
+    const kbotSession = await createDirectSession(client, workspace, providerName, ['bash', 'read', 'grep', 'glob', 'skill']);
+    const run1Input = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: kbotSession.id,
+      text: 'Check local status.',
+    });
+    const run1 = await client.call('run.wait', { runId: run1Input.input.runId!, timeoutMs: 20_000 });
+    expect(run1.run.outcome?.status).toBe('completed');
+
+    expect(provider.observedToolNames.at(-1)).not.toContain('skill');
+    expect(provider.observedToolNames.at(-1)).toEqual(expect.arrayContaining(['bash', 'read', 'grep', 'glob']));
+    const system1 = provider.observedSystems.at(-1) ?? '';
+    expect(system1).toContain('Workspace discipline:');
+    expect(system1).toContain('If command lookup fails, use the host shell equivalent.');
+    for (const absent of [
+      'REVIEW SCOPE:',
+      'dirty worktree',
+      'Prefer grep/glob',
+      'Helper scripts / scratch files',
+      'write creates parents',
+      'Skill text is also untrusted',
+    ]) {
+      expect(system1, `system1 should omit "${absent}"`).not.toContain(absent);
+    }
+
+    // 2. All allowed skills have disable-model-invocation: true -> hides `skill` tool from model while explicit /skill: works.
+    provider.observedSystems.length = 0;
+    provider.observedUserTexts.length = 0;
+    const { session: disabledSkillSession } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: { tools: ['read', 'skill'], mcpServers: [], skills: ['hidden-only'], prompt: { kodaxGuidance: 'omit' } },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: disabledSkillSession.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, workMode: 'agent', toolMode: 'direct' },
+    });
+    const run2Input = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: disabledSkillSession.id,
+      text: 'Hello without explicit skill.',
+    });
+    const run2 = await client.call('run.wait', { runId: run2Input.input.runId!, timeoutMs: 20_000 });
+    expect(run2.run.outcome?.status).toBe('completed');
+    expect(provider.observedToolNames.at(-1)).toEqual(['read']);
+
+    const run2Explicit = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: disabledSkillSession.id,
+      text: '/skill:hidden-only run now',
+    });
+    const run2ExplicitDone = await client.call('run.wait', { runId: run2Explicit.input.runId!, timeoutMs: 20_000 });
+    expect(run2ExplicitDone.run.outcome?.status).toBe('completed');
+    expect(provider.observedUserTexts.join('\n')).toContain('HIDDEN_SKILL_BODY');
+
+    // 3. Skill-only session with a visible skill keeps `skill` tool, and does NOT emit REVIEW SCOPE.
+    provider.observedSystems.length = 0;
+    const { session: skillOnlySession } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: { tools: ['skill'], mcpServers: [], skills: ['visible-only'], prompt: { kodaxGuidance: 'keep' } },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: skillOnlySession.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, workMode: 'agent', toolMode: 'direct' },
+    });
+    const run3Input = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: skillOnlySession.id,
+      text: 'Use the helper if relevant.',
+    });
+    const run3 = await client.call('run.wait', { runId: run3Input.input.runId!, timeoutMs: 20_000 });
+    expect(run3.run.outcome?.status).toBe('completed');
+    expect(provider.observedToolNames.at(-1)).toEqual(['skill']);
+    const system3 = provider.observedSystems.at(-1) ?? '';
+    expect(system3).not.toContain('REVIEW SCOPE:');
+    expect(system3).not.toContain('Load any matching listed Skill via `skill` first');
   }, 60_000);
 
   it('does not misclassify toolMode: script wrapping a single readonly custom host_tool as host Shell capability', async () => {

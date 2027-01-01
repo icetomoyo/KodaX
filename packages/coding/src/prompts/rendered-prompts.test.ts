@@ -120,7 +120,7 @@ describe('rendered Worker contract for reduced tool sets', () => {
           "plan-first:guidance",
           "scope-commitment:guidance",
           "mutation-discipline:guidance",
-          "repo-intelligence-tools:capability",
+          "repo-intelligence-tools:guidance",
           "execution-guidance:guidance",
           "termination:contract",
         ],

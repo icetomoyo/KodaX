@@ -232,6 +232,7 @@ import {
   filterExcludedTools,
   getActiveToolDefinitions,
   getRuntimeActiveToolNames,
+  hasModelVisibleSkillCatalog,
 } from './tool-resolution.js';
 import { isToolDiscoverable } from '../tools/tool-search.js';
 import { listRunScopedTools, runScopedToolMap } from './run-scoped-tools.js';
@@ -1471,6 +1472,7 @@ async function runSubstrateInContext(
         options.context?.agentExecutorPlane !== undefined,
         runScopedToolDefs,
         ctx.visualObservationOwner !== undefined,
+        hasModelVisibleSkillCatalog(options.context),
       );
       // Apply the same host ceiling to model definitions and dispatch names,
       // before optional model-only schema hiding. Children use this path too.
@@ -2230,6 +2232,7 @@ async function runSubstrateInContext(
         options.context?.toolConstructionMode,
         options.context?.agentExecutorPlane !== undefined,
         listRunScopedTools(runtime, 'mcp').some((tool) => tool.hasOutputSchema === true),
+        hasModelVisibleSkillCatalog(options.context),
       ).filter((name) => isToolDiscoverable(name, ctx));
       result = { ...result, toolBlocks: repairToolBlockNames(result.toolBlocks, activeToolNamesForTurn) };
       const preparedResult = guardPagedInputResponse(result, userInputDegradationCache);

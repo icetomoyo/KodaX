@@ -9,6 +9,8 @@ import { EXECUTION_GUIDANCE, PLAN_BATCH_GUIDANCE, TOOL_RECOVERY_GUIDANCE } from 
 import type { KodaXPromptSectionTag } from '../prompts/sections.js';
 import {
   AGENT_CONTROL_TOOLS,
+  DIFF_TOOL_NAMES,
+  hasAnyToolName,
   LOCAL_WORKSPACE_TOOL_NAMES,
   REPO_GUIDED_TOOLS,
   REPO_INTELLIGENCE_SECTION_TOOL_NAMES,
@@ -66,6 +68,9 @@ export function buildWorkerReviewFanoutContract(
   decision: KodaXTaskRoutingDecision,
   availableToolNames?: readonly string[],
 ): string | undefined {
+  if (!hasAnyToolName(availableToolNames, LOCAL_WORKSPACE_TOOL_NAMES)) {
+    return undefined;
+  }
   const reviewTarget = decision.reviewTarget ?? 'general';
   const isDiffScopedReview = reviewTarget === 'current-worktree'
     || reviewTarget === 'compare-range';
@@ -124,7 +129,7 @@ export interface WorkerSection {
 
 interface WorkerSectionDefinition {
   readonly id: string;
-  readonly tag: KodaXPromptSectionTag;
+  readonly tag: KodaXPromptSectionTag | ((tools: WorkerTools) => KodaXPromptSectionTag);
   /** Returns undefined when the block does not apply to this tool set. */
   readonly render: (tools: WorkerTools) => string | undefined;
 }
@@ -332,8 +337,6 @@ function renderTermination(tools: WorkerTools): string {
   if (tools.omitGuidance) {
     return block('TERMINATION:', [
       staticText("worker.omit.refusal-safety"),
-      AGENT_CONTROL_TOOLS.some(tools.has)
-        ? staticText("worker.omit.actor-termination") : undefined,
       tools.has('todo_update')
         ? staticText("worker.limited-termination.todo-check") : undefined,
       staticText("worker.omit.termination"),
@@ -386,13 +389,17 @@ function renderExecutionAndDelivery(tools: WorkerTools): string {
     ]);
 }
 
+const repoIntelligenceSectionTag = (tools: WorkerTools): KodaXPromptSectionTag => (
+  REPO_GUIDED_TOOLS.some(tools.has) || DIFF_TOOL_NAMES.some(tools.has) ? 'capability' : 'guidance'
+);
+
 const FULL_WORKER_SECTIONS: readonly WorkerSectionDefinition[] = [
   { id: 'trust-and-scope', tag: 'contract', render: renderTrustAndScope },
   { id: 'task-and-plan', tag: 'guidance', render: renderTaskAndPlan },
   { id: 'parallel-work', tag: 'capability', render: renderParallelWork },
   { id: 'specialist-routing', tag: 'capability', render: tools => tools.has('list_dispatchable_agents')
     ? 'When a registered specialist matches the task domain, use its canonical agent_id from list_dispatchable_agents.' : undefined },
-  { id: 'repo-intelligence-tools', tag: 'capability', render: renderRepoIntelligenceTools },
+  { id: 'repo-intelligence-tools', tag: repoIntelligenceSectionTag, render: renderRepoIntelligenceTools },
   { id: 'execution-and-delivery', tag: 'contract', render: renderExecutionAndDelivery },
 ];
 
@@ -408,7 +415,7 @@ const WORKER_SECTIONS: readonly WorkerSectionDefinition[] = [
   { id: 'plan-list-hygiene', tag: 'guidance', render: renderPlanListHygiene },
   { id: 'scope-commitment', tag: 'guidance', render: renderScopeCommitment },
   { id: 'mutation-discipline', tag: 'guidance', render: renderMutationDiscipline },
-  { id: 'repo-intelligence-tools', tag: 'capability', render: renderRepoIntelligenceTools },
+  { id: 'repo-intelligence-tools', tag: repoIntelligenceSectionTag, render: renderRepoIntelligenceTools },
   { id: 'agent-collaboration', tag: 'capability', render: renderCollaboration },
   { id: 'agent-steering', tag: 'capability', render: tools => tools.fullCollaboration ? staticText("worker.agent-steering") : undefined },
   // Static EXECUTION GUIDANCE (shared with agentProfile leaf runs) replaces the
@@ -428,7 +435,7 @@ export function buildWorkerStableSections(
   const sections = tools.fullTodo && tools.fullCollaboration ? FULL_WORKER_SECTIONS : WORKER_SECTIONS;
   return sections.flatMap(({ id, tag, render }) => {
     const text = render(tools);
-    return text ? [{ id, tag, text }] : [];
+    return text ? [{ id, tag: typeof tag === 'function' ? tag(tools) : tag, text }] : [];
   });
 }
 

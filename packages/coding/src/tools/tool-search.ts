@@ -33,7 +33,7 @@ import { listRunScopedTools, lookupRunScopedTool, toModelToolDefinition } from '
 
 /** Context needed for run-scoped lookup and host-backed skill availability. */
 type ToolSearchContext = Pick<KodaXToolExecutionContext,
-  'extensionRuntime' | 'skillScriptRunner' | 'executionCwd' | 'excludeTools' | 'toolVisibilityPolicy'
+  'extensionRuntime' | 'skillScriptRunner' | 'allowedSkills' | 'hasModelVisibleSkills' | 'executionCwd' | 'excludeTools' | 'toolVisibilityPolicy'
   | 'discoveryToolNames' | 'workflowHost' | 'loadSessionHistory' | 'actorControl'
   | 'lspService' | 'lspNavigationDisabled' | 'repoIntel' | 'workMode' | 'visualObservationOwner' | 'backgroundShells' | 'allowBackgroundShell' | 'schedules' | 'sessionMessages'>;
 
@@ -117,6 +117,10 @@ export function isToolDiscoverable(name: string, context: ToolSearchContext): bo
     if (name === 'background_shells' && (context.allowBackgroundShell === false || !context.backgroundShells)) return false;
     if ((name === 'schedule' || name === 'schedules') && !context.schedules) return false;
     if ((name === 'list_sessions' || name === 'send_session_message') && !context.sessionMessages) return false;
+    if (name === 'skill' && (
+      context.hasModelVisibleSkills === false
+      || (context.allowedSkills !== undefined && context.allowedSkills.length === 0)
+    )) return false;
     if (name === 'run_skill_script' && (!context.skillScriptRunner || !context.executionCwd)) return false;
     if (isSessionHistoryTool(name) && !context.loadSessionHistory) return false;
     if (isMcpToolName(name)

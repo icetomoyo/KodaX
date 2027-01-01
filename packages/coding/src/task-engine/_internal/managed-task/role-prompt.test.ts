@@ -1037,9 +1037,19 @@ describe('FEATURE_345 T01 — tool-capability-gated role prompt', () => {
     expect(rendered).toContain('Preserve any exact machine-readable closing contract requested by the original task.');
   });
 
-  it('keeps Working Directory and REVIEW SCOPE for read-only code review tools while omitting shell defaults and workspace discipline', () => {
+  it('retains REVIEW SCOPE under keep and omits generic REVIEW SCOPE under omit for read-only code review tools (ADR-112 amendment / FEATURE_347 E01)', () => {
     const decision = buildFallbackRoutingDecision(userQuestion);
-    const rendered = createRolePrompt(
+    const baseContext = {
+      originalTask: userQuestion,
+      availableToolNames: ['read', 'grep'] as readonly string[],
+      workspace: {
+        executionCwd: '/fixture/repo',
+        platform: 'linux' as const,
+        provider: 'anthropic',
+        model: 'claude-sonnet',
+      },
+    };
+    const renderedKeep = createRolePrompt(
       'worker',
       userQuestion,
       decision,
@@ -1047,35 +1057,134 @@ describe('FEATURE_345 T01 — tool-capability-gated role prompt', () => {
       undefined,
       'kodax/role/worker',
       undefined,
-      {
-        originalTask: userQuestion,
-        omitKodaxGuidance: true,
-        availableToolNames: ['read', 'grep'],
-        workspace: {
-          executionCwd: '/fixture/repo',
-          platform: 'linux',
-          provider: 'anthropic',
-          model: 'claude-sonnet',
-        },
-      },
+      { ...baseContext, omitKodaxGuidance: false },
+      undefined,
+      false,
+      'stable',
+    );
+    expect(renderedKeep).toContain('Working Directory: /fixture/repo');
+    expect(renderedKeep).toContain('REVIEW SCOPE:');
+    expect(renderedKeep).not.toContain('Shell defaults:');
+    expect(renderedKeep).not.toContain('Workspace discipline:');
+    expect(renderedKeep).not.toContain('live descendants');
+
+    const renderedOmit = createRolePrompt(
+      'worker',
+      userQuestion,
+      decision,
+      undefined,
+      undefined,
+      'kodax/role/worker',
+      undefined,
+      { ...baseContext, omitKodaxGuidance: true },
+      undefined,
+      false,
+      'stable',
+    );
+    expect(renderedOmit).toContain('## Environment');
+    expect(renderedOmit).toContain('Working Directory: /fixture/repo');
+    expect(renderedOmit).toContain('Platform: linux');
+    expect(renderedOmit).toContain('Provider: anthropic');
+    expect(renderedOmit).toContain('Model: claude-sonnet');
+    expect(renderedOmit).toContain('All relative paths');
+    expect(renderedOmit).toContain('Preserve any exact machine-readable closing contract requested by the original task.');
+    expect(renderedOmit).not.toContain('REVIEW SCOPE:');
+    expect(renderedOmit).not.toContain('Shell defaults:');
+    expect(renderedOmit).not.toContain('Workspace discipline:');
+    expect(renderedOmit).not.toContain('Match host OS/shell');
+    expect(renderedOmit).not.toContain('live descendants');
+  });
+
+  it('splits Workspace discipline cleanly by omitGuidance, write, and bash capabilities (FEATURE_347 E01)', () => {
+    const decision = buildFallbackRoutingDecision(userQuestion);
+    const knownHost = { executionCwd: '/fixture/repo', platform: 'linux' as const };
+    const renderStable = (
+      availableToolNames: readonly string[] | undefined,
+      omitKodaxGuidance: boolean,
+      workspace?: { executionCwd: string; platform: 'linux' },
+    ) => createRolePrompt(
+      'worker',
+      userQuestion,
+      decision,
+      undefined,
+      undefined,
+      'kodax/role/worker',
+      undefined,
+      { originalTask: userQuestion, availableToolNames, omitKodaxGuidance, workspace },
       undefined,
       false,
       'stable',
     );
 
-    expect(rendered).toContain('## Environment');
-    expect(rendered).toContain('Working Directory: /fixture/repo');
-    expect(rendered).toContain('Platform: linux');
-    expect(rendered).toContain('Provider: anthropic');
-    expect(rendered).toContain('Model: claude-sonnet');
-    expect(rendered).toContain('All relative paths');
-    expect(rendered).toContain('REVIEW SCOPE:');
-    expect(rendered).toContain('Preserve any exact machine-readable closing contract requested by the original task.');
+    // KBot-style omit + bash/read/grep/glob/skill on known host: no scratch guidance, no write-creates-parents, no REVIEW SCOPE, keeps shell safety.
+    const omitBash = renderStable(['bash', 'read', 'grep', 'glob', 'skill'], true, knownHost);
+    expect(omitBash).toContain('Workspace discipline:');
+    expect(omitBash).toContain('host mkdir');
+    expect(omitBash).toContain('If command lookup fails, use the host shell equivalent.');
+    expect(omitBash).not.toContain('Helper scripts / scratch files');
+    expect(omitBash).not.toContain('write creates parents');
+    expect(omitBash).not.toContain('REVIEW SCOPE:');
 
-    expect(rendered).not.toContain('Shell defaults:');
-    expect(rendered).not.toContain('Workspace discipline:');
-    expect(rendered).not.toContain('Match host OS/shell');
-    expect(rendered).not.toContain('live descendants');
+    // keep + bash-only on known host: keeps scratch guidance and shell safety, omits write-creates-parents.
+    const keepBash = renderStable(['bash'], false, knownHost);
+    expect(keepBash).toContain('Helper scripts / scratch files are a last resort.');
+    expect(keepBash).toContain('If command lookup fails, use the host shell equivalent.');
+    expect(keepBash).not.toContain('write creates parents');
+
+    // omit + write-only on known host: keeps write-creates-parents, omits scratch guidance and shell safety.
+    const omitWrite = renderStable(['write'], true, knownHost);
+    expect(omitWrite).toContain('Workspace discipline:');
+    expect(omitWrite).toContain('write creates parents; do not mkdir first.');
+    expect(omitWrite).not.toContain('Helper scripts / scratch files');
+    expect(omitWrite).not.toContain('host mkdir');
+    expect(omitWrite).not.toContain('host shell equivalent');
+
+    // omit + edit-only: omits Workspace discipline completely on both known and unknown hosts.
+    expect(renderStable(['edit'], true, knownHost)).not.toContain('Workspace discipline:');
+    expect(renderStable(['edit'], true, undefined)).not.toContain('Workspace discipline:');
+
+    // Unknown host + omit + bash-only: omits scratch guidance and write bullet, keeps empty-dir and cross-platform shell table.
+    const omitBashUnknownHost = renderStable(['bash'], true, undefined);
+    expect(omitBashUnknownHost).toContain('Workspace discipline:');
+    expect(omitBashUnknownHost).toContain('If you truly need an empty directory:');
+    expect(omitBashUnknownHost).toContain('Cross-platform shell:');
+    expect(omitBashUnknownHost).not.toContain('Helper scripts / scratch files');
+    expect(omitBashUnknownHost).not.toContain('The `write` tool creates parent directories');
+
+    // Unknown host + omit + write-only: keeps write bullet, omits scratch guidance, empty-dir, and cross-platform shell table.
+    const omitWriteUnknownHost = renderStable(['write'], true, undefined);
+    expect(omitWriteUnknownHost).toContain('Workspace discipline:');
+    expect(omitWriteUnknownHost).toContain('The `write` tool creates parent directories');
+    expect(omitWriteUnknownHost).not.toContain('Helper scripts / scratch files');
+    expect(omitWriteUnknownHost).not.toContain('If you truly need an empty directory:');
+    expect(omitWriteUnknownHost).not.toContain('Cross-platform shell:');
+
+    // Systemic review prompt on non-workspace custom tools omits REVIEW BREADTH in context mode.
+    const systemicReviewDecision = {
+      ...decision,
+      primaryTask: 'review' as const,
+      complexity: 'systemic' as const,
+      reviewTarget: 'general' as const,
+    };
+    const customContext = createRolePrompt(
+      'worker',
+      'review the system-wide security feature',
+      systemicReviewDecision,
+      undefined,
+      undefined,
+      'kodax/role/worker',
+      undefined,
+      {
+        originalTask: 'review the system-wide security feature',
+        availableToolNames: ['lookup_active_tab', 'notify_user'],
+        omitKodaxGuidance: true,
+      },
+      undefined,
+      false,
+      'context',
+    );
+    expect(customContext).not.toContain('REVIEW BREADTH:');
+    expect(customContext).not.toContain('repository-wide review');
   });
 
   it('retains Actor-event resume language continuity in closing rule only when no workspace and actor tools are present without shell tools', () => {

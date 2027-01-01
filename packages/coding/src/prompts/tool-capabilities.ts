@@ -75,7 +75,6 @@ export const REPO_INTELLIGENCE_SECTION_TOOL_NAMES: readonly string[] = [
     ...DIFF_TOOL_NAMES,
     ...FS_READ_TOOL_NAMES,
     ...SHELL_TOOL_NAMES,
-    'skill',
   ]),
 ];
 

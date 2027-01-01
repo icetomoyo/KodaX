@@ -2956,6 +2956,8 @@ export interface KodaXToolExecutionContext {
   allowedMcpServers?: readonly string[];
   /** Allowlist of Skill names visible/invocable in this Run. Absent = unrestricted; `[]` = none. */
   allowedSkills?: readonly string[];
+  /** Whether the resolved model-visible Skill catalog has at least one entry (`false` hides builtin `skill`). */
+  hasModelVisibleSkills?: boolean;
   /** Skill dynamic execution controls (`dynamicContext`, `hooks`). */
   skillExecution?: KodaXSkillExecutionPolicy;
   /** Runtime-bound Skill registry; avoids process-global cross-session drift. */

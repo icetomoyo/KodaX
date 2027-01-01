@@ -78,7 +78,41 @@ const WORKER_CLOSING_RULE = [
     'When the user asks about another system, such as a Linux server, a container or a remote host, write commands for that system.',
   ].join('\n');
 
-const WORKER_WORKSPACE_DISCIPLINE = staticText("managed-worker.workspace-discipline");
+function buildWorkerWorkspaceDiscipline(input: {
+  readonly knownHost: boolean;
+  readonly omitGuidance: boolean;
+  readonly hasScratchTools: boolean;
+  readonly hasWriteTool: boolean;
+  readonly hasShellTools: boolean;
+}): string | undefined {
+  const { knownHost, omitGuidance, hasScratchTools, hasWriteTool, hasShellTools } = input;
+  const includeScratch = !omitGuidance && hasScratchTools;
+  if (!includeScratch && !hasWriteTool && !hasShellTools) return undefined;
+  if (knownHost) {
+    const parts = [
+      includeScratch ? staticText("managed-worker.workspace-discipline.known-host.scratch") : undefined,
+      hasWriteTool && hasShellTools
+        ? staticText("managed-worker.workspace-discipline.known-host.write-shell")
+        : hasWriteTool
+          ? staticText("managed-worker.workspace-discipline.known-host.write")
+          : hasShellTools
+            ? staticText("managed-worker.workspace-discipline.known-host.shell-empty-dir")
+            : undefined,
+      hasShellTools ? staticText("managed-worker.workspace-discipline.known-host.shell-lookup") : undefined,
+    ].filter((part): part is string => part !== undefined);
+    return `Workspace discipline:\n${parts.join(' ')}`;
+  }
+  const disciplineBullets = [
+    includeScratch ? staticText("managed-worker.workspace-discipline.scratch") : undefined,
+    hasWriteTool ? staticText("managed-worker.workspace-discipline.write") : undefined,
+    hasShellTools ? staticText("managed-worker.workspace-discipline.empty-dir") : undefined,
+  ].filter((line): line is string => line !== undefined);
+  const sections = [
+    disciplineBullets.length > 0 ? ['Workspace discipline:', ...disciplineBullets].join('\n') : undefined,
+    hasShellTools ? staticText("managed-worker.workspace-discipline.cross-platform-shell") : undefined,
+  ].filter((section): section is string => section !== undefined);
+  return sections.length > 0 ? sections.join('\n\n') : undefined;
+}
 
 /**
  * Build the system prompt for a single managed-task role.
@@ -133,6 +167,7 @@ export function createRolePrompt(
   // `C:\Works\GitWorks\...`).
   const availableToolNames = rolePromptContext?.availableToolNames;
   const hasShellTools = hasAnyToolName(availableToolNames, SHELL_TOOL_NAMES);
+  const hasWriteTool = hasAnyToolName(availableToolNames, ['write']);
   const hasFileTools = hasAnyToolName(availableToolNames, FS_READ_TOOL_NAMES)
     || hasAnyToolName(availableToolNames, FS_WRITE_TOOL_NAMES);
   const hasWorkspaceTools = hasShellTools || hasFileTools;
@@ -217,9 +252,13 @@ export function createRolePrompt(
   // project root / system tmp instead of `.agent/tmp/`. This shared block is
   // prepended to every role's prompt.
   // The workspace block states the host shell, so the dense rules drop the per-platform command table.
-  const sharedWorkerDiscipline = hasScratchTools
-    ? (workspace ? staticText("managed-worker.workspace-discipline.known-host") : WORKER_WORKSPACE_DISCIPLINE)
-    : undefined;
+  const sharedWorkerDiscipline = buildWorkerWorkspaceDiscipline({
+    knownHost: Boolean(workspace),
+    omitGuidance,
+    hasScratchTools,
+    hasWriteTool,
+    hasShellTools,
+  });
   const sharedClosingRule = hasShellTools
     ? (workspace ? staticText("managed-worker.closing.known-host") : WORKER_CLOSING_RULE)
     : (!workspace && hasActorTools

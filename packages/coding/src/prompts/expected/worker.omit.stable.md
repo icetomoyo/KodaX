@@ -45,11 +45,10 @@ REPO INTELLIGENCE TOOLS:
 
 TERMINATION:
 - After an explicit policy or permission refusal, do not pursue the prohibited effect through another tool or channel; honor cancellation and exhausted budgets.
-- Before ending, settle live child Agents or report intentionally active canonical paths and unresolved ownership.
 - Perform a final consistency check with `todo_update` only for genuinely finished items still open, or record failed items with a blocker note. This is a safety net; normal updates belong at milestone boundaries.
 - No special finish tool is required; end with a text-only response (no tool call) once you have sufficient evidence to answer or are blocked.
 
 Workspace discipline:
-Helper scripts / scratch files are a last resort. write creates parents; do not mkdir first (for empty dirs use host mkdir). If command lookup fails, use the host shell equivalent.
+write creates parents; do not mkdir first (for empty dirs use host mkdir). If command lookup fails, use the host shell equivalent.
 
 Preserve any exact machine-readable closing contract requested by the original task. Match host OS/shell locally; When the user asks about another system, write for the target OS/container/remote host.

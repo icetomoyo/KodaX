@@ -6,6 +6,7 @@ import {
   buildWorkerReviewFanoutContract,
   buildWorkerRoutingContext,
   buildWorkerStableInstructions,
+  buildWorkerStableSections,
   EXPLICIT_WORKFLOW_POLICY,
   ULTRA_AGENT_POLICY,
   WORKER_AGENT_NAME,
@@ -356,7 +357,7 @@ describe('buildWorkerInstructions', () => {
       .toContain('- Review scale: large\n- Review target: current-worktree');
   });
 
-  it('omits REVIEW SCOPE and live-descendant termination wording when no repo/file/shell/skill or actor tools are available (FEATURE_345 T01)', () => {
+  it('omits REVIEW SCOPE and live-descendant termination wording when no repo/file/shell or actor tools are available (FEATURE_345 T01 / FEATURE_347 E01)', () => {
     const customOnly = buildWorkerInstructions(baseDecision, undefined, false, undefined, ['lookup_active_tab', 'notify_user']);
     expect(customOnly).not.toContain('REVIEW SCOPE:');
     expect(customOnly).not.toContain('REPO INTELLIGENCE TOOLS:');
@@ -366,15 +367,84 @@ describe('buildWorkerInstructions', () => {
     expect(customOnly).toContain('TERMINATION:');
     expect(customOnly).toContain('report checks you could not perform.');
 
-    // Read-only code review tools still preserve REVIEW SCOPE while omitting descendant termination wording.
+    // Read-only code review tools still preserve REVIEW SCOPE under keep while omitting descendant termination wording.
     const readOnlyReview = buildWorkerInstructions(baseDecision, undefined, false, undefined, ['read', 'grep']);
     expect(readOnlyReview).toContain('REVIEW SCOPE:');
     expect(readOnlyReview).not.toContain('live descendants');
     expect(readOnlyReview).not.toContain('unresolved ownership');
 
-    // Skill-only or shell-only tool sets still retain REVIEW SCOPE.
-    expect(buildWorkerInstructions(baseDecision, undefined, false, undefined, ['skill'])).toContain('REVIEW SCOPE:');
+    // Skill-only sessions must NOT emit REVIEW SCOPE or its skill-first line; shell-only still retains REVIEW SCOPE under keep.
+    const skillOnly = buildWorkerInstructions(baseDecision, undefined, false, undefined, ['skill']);
+    expect(skillOnly).not.toContain('REVIEW SCOPE:');
+    expect(skillOnly).not.toContain('Load any matching listed Skill via `skill` first');
     expect(buildWorkerInstructions(baseDecision, undefined, false, undefined, ['bash'])).toContain('REVIEW SCOPE:');
+  });
+
+  it('tags generic REVIEW SCOPE as guidance (omitted under omitGuidance=true) while keeping explicit repo/diff/LSP tools as capability (FEATURE_347 E01)', () => {
+    const readOnlySections = buildWorkerStableSections(['read', 'grep']);
+    expect(readOnlySections.find((s) => s.id === 'repo-intelligence-tools')?.tag).toBe('guidance');
+
+    const kbotKeep = buildWorkerStableInstructions(['bash', 'read', 'grep', 'glob', 'skill'], false);
+    expect(kbotKeep).toContain('REVIEW SCOPE:');
+    expect(kbotKeep).toContain('Load any matching listed Skill via `skill` first');
+
+    const kbotOmit = buildWorkerStableInstructions(['bash', 'read', 'grep', 'glob', 'skill'], true);
+    expect(kbotOmit).not.toContain('REVIEW SCOPE:');
+    expect(kbotOmit).not.toContain('dirty worktree');
+    expect(kbotOmit).not.toContain('Prefer grep/glob');
+    expect(kbotOmit).not.toContain('Load any matching listed Skill via `skill` first');
+
+    for (const explicitTools of [
+      ['read', 'changed_diff'],
+      ['read', 'module_context'],
+      ['read', 'lsp_workspace_symbols'],
+    ]) {
+      const sections = buildWorkerStableSections(explicitTools);
+      expect(sections.find((s) => s.id === 'repo-intelligence-tools')?.tag).toBe('capability');
+      const omitText = buildWorkerStableInstructions(explicitTools, true);
+      expect(omitText).toContain('REPO INTELLIGENCE TOOLS:');
+    }
+  });
+
+  it('does not repeat live-descendant termination wording when collaboration already states it under omitGuidance=true (FEATURE_347 E01)', () => {
+    const fullOmit = buildWorkerStableInstructions(undefined, true);
+    expect(fullOmit.match(/unresolved ownership/g)).toHaveLength(1);
+    expect(fullOmit).not.toContain('Before ending, settle live child Agents');
+
+    const limitedActorOmit = buildWorkerStableInstructions(['read', 'spawn_agent', 'wait_agent'], true);
+    expect(limitedActorOmit).toContain('AGENT COLLABORATION (available capability):');
+    expect(limitedActorOmit.match(/unresolved ownership/g)).toHaveLength(1);
+    expect(limitedActorOmit).not.toContain('Before ending, settle live child Agents');
+
+    const singleActorOmit = buildWorkerStableInstructions(['send_message'], true);
+    expect(singleActorOmit).toContain('AGENT COLLABORATION (available capability):');
+    expect(singleActorOmit.match(/unresolved ownership/g)).toHaveLength(1);
+    expect(singleActorOmit).not.toContain('Before ending, settle live child Agents');
+  });
+
+  it('gates REVIEW BREADTH (buildWorkerReviewFanoutContract) on local workspace, repo, or diff tools (FEATURE_347 E01)', () => {
+    const systemicReviewDecision: KodaXTaskRoutingDecision = {
+      ...baseDecision,
+      primaryTask: 'review',
+      complexity: 'systemic',
+      reviewTarget: 'general',
+    };
+    const broadDiffDecision: KodaXTaskRoutingDecision = {
+      ...baseDecision,
+      primaryTask: 'review',
+      complexity: 'complex',
+      reviewScale: 'large',
+      reviewTarget: 'current-worktree',
+    };
+
+    for (const nonWorkspaceTools of [[], ['lookup_active_tab', 'notify_user'], ['skill'], ['spawn_agent']]) {
+      expect(buildWorkerReviewFanoutContract(systemicReviewDecision, nonWorkspaceTools)).toBeUndefined();
+      expect(buildWorkerReviewFanoutContract(broadDiffDecision, nonWorkspaceTools)).toBeUndefined();
+    }
+
+    expect(buildWorkerReviewFanoutContract(systemicReviewDecision, ['read', 'grep'])).toContain('REVIEW BREADTH:');
+    expect(buildWorkerReviewFanoutContract(broadDiffDecision, ['changed_scope', 'spawn_agent'])).toContain('REVIEW BREADTH:');
+    expect(buildWorkerReviewFanoutContract(systemicReviewDecision, undefined)).toContain('REVIEW BREADTH:');
   });
 
   it('keeps only the compact capability-gated security kernel and neutral termination protocol under omitGuidance=true', () => {

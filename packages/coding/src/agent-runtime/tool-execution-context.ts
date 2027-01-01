@@ -71,6 +71,7 @@ import { renderApplicationRules } from '../prompts/prompt-spec.js';
 import {
   applyToolVisibilityPolicy,
   filterExcludedTools,
+  hasModelVisibleSkillCatalog,
 } from './tool-resolution.js';
 
 /**
@@ -201,6 +202,7 @@ export function buildToolExecutionContext(
     skillDynamicContext: options.skillDynamicContext,
     allowedMcpServers: options.context?.allowedMcpServers,
     allowedSkills: options.context?.allowedSkills,
+    hasModelVisibleSkills: hasModelVisibleSkillCatalog(options.context),
     skillExecution: options.context?.skillExecution,
     skillRegistry: options.context?.skillRegistry,
     activateModelSkill: options.context?.activateModelSkill,

@@ -461,9 +461,14 @@ describe('createKodaXHost session.policy mcpServers, skills & skillExecution (FE
     const run4 = await client.call('run.wait', { runId: run4Input.input.runId! });
     expect(run4.run.outcome?.status).toBe('completed');
     const run4Context = [...provider.observedSystems, provider.lastTurnUserText].join('\n');
+    expect(provider.observedToolNames.at(-1)).not.toContain('skill');
     expect(run4Context).not.toContain('- alpha-skill:');
     expect(run4Context).toContain('No longer available: Skills catalog.');
-    expect(provider.observedResults.get('skill-alpha-empty')?.text).toContain('[Tool Error] skill:');
+    expect(provider.observedResults.get('skill-alpha-empty')).toMatchObject({
+      isError: true,
+      text: expect.stringContaining('not declared on agent'),
+    });
+    expect(provider.observedResults.get('skill-alpha-empty')?.text).not.toContain('ALPHA_ALLOWED_BODY');
   }, 60_000);
 
   it('enforces session.policy.allowBackgroundShell: false through Host RPC by folding bash into script_exec and hiding background_shells', async () => {

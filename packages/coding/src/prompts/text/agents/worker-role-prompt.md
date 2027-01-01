@@ -43,9 +43,6 @@ Use `run_workflow` only when the user explicitly requests a Workflow or names a 
 <!-- @key worker.omit.refusal-safety -->
 - After an explicit policy or permission refusal, do not pursue the prohibited effect through another tool or channel; honor cancellation and exhausted budgets.
 
-<!-- @key worker.omit.actor-termination -->
-- Before ending, settle live child Agents or report intentionally active canonical paths and unresolved ownership.
-
 <!-- @key worker.omit.termination -->
 - No special finish tool is required; end with a text-only response (no tool call) once you have sufficient evidence to answer or are blocked.
 

@@ -46,7 +46,12 @@
  * fields (function body + trailing blank).
  */
 
-import type { KodaXOptions, KodaXRepoIntelligenceMode, KodaXToolVisibilityPolicy } from '../types.js';
+import type {
+  KodaXContextOptions,
+  KodaXOptions,
+  KodaXRepoIntelligenceMode,
+  KodaXToolVisibilityPolicy,
+} from '../types.js';
 import type { KodaXToolDefinition } from '@kodax-ai/llm';
 import { VISUAL_TOOL_NAMES } from '@kodax-ai/agent/media';
 import type { RunScopedToolDefinition } from '../extensions/runtime-contract.js';
@@ -84,6 +89,23 @@ export function filterModelToolAliases<T extends KodaXToolDefinition>(tools: rea
       || !replacements.every(name => names.has(name)
         && getRegisteredToolDefinition(name)?.source.kind === 'builtin');
   });
+}
+
+/**
+ * Returns false only when the resolved model-visible Skill catalog is known to be empty
+ * (`allowedSkills: []` or an explicit empty `skillsPrompt`). Omitting both keeps `'skill'`
+ * visible for standalone/unit callers that do not pass a catalog snapshot.
+ */
+export function hasModelVisibleSkillCatalog(
+  context?: Pick<KodaXContextOptions, 'skillsPrompt' | 'allowedSkills'>,
+): boolean {
+  if (context?.allowedSkills !== undefined && context.allowedSkills.length === 0) {
+    return false;
+  }
+  if (context?.skillsPrompt !== undefined && context.skillsPrompt.trim().length === 0) {
+    return false;
+  }
+  return true;
 }
 
 /** Disclose the Skill catalog only when the same request admits its loader. */
@@ -138,6 +160,7 @@ export function getRuntimeActiveToolNames(
   toolConstructionMode?: boolean,
   hasAgentExecutorPlane = false,
   hasDescribableHostTool = false,
+  hasModelVisibleSkills = true,
 ): string[] {
   let result = resolveKodaXAutoRepoMode(repoIntelligenceMode) === 'off'
     ? filterRepoIntelligenceWorkingToolNames(activeToolNames)
@@ -155,6 +178,11 @@ export function getRuntimeActiveToolNames(
   if (!hasAgentExecutorPlane) {
     result = result.filter((name) => name !== 'list_dispatchable_agents');
   }
+  if (!hasModelVisibleSkills) {
+    result = result.filter((name) => (
+      name !== 'skill' || getRegisteredToolDefinition(name)?.source.kind !== 'builtin'
+    ));
+  }
   return result;
 }
 
@@ -170,6 +198,7 @@ export function getActiveToolDefinitions(
   hasAgentExecutorPlane = false,
   runScopedTools?: readonly RunScopedToolDefinition[],
   hasVisualObservationOwner = false,
+  hasModelVisibleSkills = true,
 ): ReturnType<typeof listToolDefinitions> {
   const registryTools = listToolDefinitions();
   const registeredNames = new Set(registryTools.map((tool) => tool.name));
@@ -191,6 +220,7 @@ export function getActiveToolDefinitions(
       toolConstructionMode,
       hasAgentExecutorPlane,
       (runScopedTools ?? []).some((tool) => tool.hasOutputSchema === true),
+      hasModelVisibleSkills,
     ),
   );
   return filterModelToolAliases(allTools
