@@ -316,7 +316,8 @@ Host 在交付前逐条核对普通 `after_turn` 输入的 Session 策略和私�
   传入 `attachments` / `host_tool` / `run.resume` / `handoff`）均返回
   `invalid_params`（`ephemeral_blob_mismatch`）。
 - **扩展的 `RunPromptSpec.ephemeral`**：条目形态为
-  `{ key, text?, images?: [{ blobId, name? }] }`（`text` 与 `images` 至少提供一项），
+  `{ key, text?, images?: [{ blobId, name? }] }`（`text` 与 `images` 至少提供一项；
+  可选 `name` 不得包含 Managed Run Context 标记、换行符 `\r`/`\n` 或 `]`），
   单 Run 跨全部条目最多 8 张图片（文本仍为 ≤ 16 条 / ≤ 16,000 字符），沿用
   `restricted.prompt = 'trusted'`、禁止出现在 `SessionPolicy.prompt`、独占 Run、
   不合批、拒绝 `delivery: 'steer'` 的既有契约。
@@ -378,9 +379,9 @@ Host 在交付前逐条核对普通 `after_turn` 输入的 Session 策略和私�
   `transport: 'auto'` 的 OpenAI Responses WebSocket 路径下，尚未发送生成请求前的
   WebSocket 握手失败仍允许安全回退为单次 HTTP 生成请求；生成请求一旦发出或状态不确
   定时禁止隐式重发，仅保留一项窄口径协议兼容例外：在 `budget.wrapUpOnLastIter` 尾
-  轮发送 `tool_choice: 'none'` 时，若上游返回非推理参数/非鉴权限流/非上下文溢出的
-  HTTP 400/422 拒绝，允许剥离 `tool_choice` 一次性降级重发，以确保不兼容网关仍可完成
-  收尾总结。`SessionPolicy.budget` 与 `input.submit.budget` 同时指定时取较小
+  轮发送 `tool_choice: 'none'` 时，若上游返回显式 `tool_choice` 拒绝（不含推理参数、
+  鉴权限流、上下文溢出或无关 HTTP 400/422 错误），允许剥离 `tool_choice` 一次性降
+  级重发，以确保不兼容网关仍可完成收尾总结。`SessionPolicy.budget` 与 `input.submit.budget` 同时指定时取较小
   值；省略该字段时既有重试与恢复行为完全不变。
 - **结构化重试状态（`activity.providerRetry`）**：`View.activity` 新增可选对象
   `{ attempt, maxAttempts, delayMs, errorClass, httpStatus?, retryAfterMs? }`，仅在

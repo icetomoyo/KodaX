@@ -34,6 +34,7 @@ import {
   FS_READ_TOOL_NAMES,
   FS_WRITE_TOOL_NAMES,
   hasAnyToolName,
+  REPO_GUIDED_TOOLS,
   SHELL_TOOL_NAMES,
 } from '../../../prompts/tool-capabilities.js';
 // FEATURE_193 (v0.7.43): MANAGED_TASK_CONTRACT_BLOCK, MANAGED_TASK_VERDICT_BLOCK,
@@ -320,10 +321,13 @@ export function createRolePrompt(
         rolePromptContext?.actorCapacity,
         rolePromptContext?.availableToolNames,
       );
-      const reviewFanoutContract = buildWorkerReviewFanoutContract(
-        decision,
-        rolePromptContext?.availableToolNames,
-      );
+      const reviewFanoutContract = omitGuidance
+        && !hasAnyToolName(rolePromptContext?.availableToolNames, REPO_GUIDED_TOOLS)
+        ? undefined
+        : buildWorkerReviewFanoutContract(
+            decision,
+            rolePromptContext?.availableToolNames,
+          );
       const workerInstructions = buildWorkerStableInstructions(rolePromptContext?.availableToolNames, omitGuidance);
       // Follows spawn_agent like the PARALLEL WORK block, so an application persona keeps it too.
       const collaborationPolicy = rolePromptContext?.availableToolNames === undefined

@@ -816,10 +816,10 @@ export abstract class KodaXBaseProvider {
     ) {
       return true;
     }
+    if (singleAttempt) return false;
     if (status === 400 || status === 422) {
       return true;
     }
-    if (singleAttempt) return false;
     return this.isServerError(error);
   }
 

@@ -40,9 +40,10 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
       : { authorization: `Bearer ${key}` }), ...this.responseRequestHeaders(messages) }));
   }
   private async responseEvents(params: ResponseCreateParamsBase, messages: readonly KodaXMessage[], options: KodaXProviderStreamOptions | undefined,
-    requestOptions: { signal?: AbortSignal; maxRetries: number; headers?: Record<string, string> }, customProperties: ReadonlyMap<string, string>): Promise<AsyncIterable<ResponseStreamEvent>> {
+    requestOptions: { signal?: AbortSignal; maxRetries: number; headers?: Record<string, string> }, customProperties: ReadonlyMap<string, string>,
+    onAutoHttpFallback?: () => void, forceSse = false): Promise<AsyncIterable<ResponseStreamEvent>> {
     const http = async () => (await this.getClient()).responses.create(await prepareProviderPayload({ ...params, stream: true as const }), requestOptions);
-    if (options?.transport === undefined || options.transport === 'sse') return http();
+    if (forceSse || options?.transport === undefined || options.transport === 'sse') return http();
     const url = new URL(`${this.getBaseUrl()?.replace(/\/$/, '') ?? 'https://api.openai.com/v1'}/responses`);
     if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:'
       && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) throw this.protocolError('Invalid WebSocket endpoint.');
@@ -56,7 +57,7 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
       allowContinuation,
       validateCompleted: response => projectResponsesMessages([{ role: 'assistant', content: this.parseOutput(response,
         this.getGenerationSource(options?.modelOverride), customProperties) }], this.getGenerationSource(options?.modelOverride), () => [], { settleTrailing: false }),
-      ...(options.transport === 'auto' ? { fallback: http } : {}) });
+      ...(options.transport === 'auto' ? { fallback: async () => { onAutoHttpFallback?.(); return http(); } } : {}) });
   }
   protected acceptsResponseToolNamespace(_namespace?: string): boolean { return true; }
   getGenerationSource(model?: string): KodaXGenerationSource {
@@ -148,6 +149,7 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
         ...(options?.resolveRejectedReasoningEfforts?.(learningKey) ?? options?.rejectedReasoningEfforts ?? [])];
       const fallbacks: NonNullable<KodaXStreamResult['reasoningResolution']>['fallbacks'] = [];
       let omitToolChoiceNone = false;
+      let autoFellBackToSse = false;
       for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
         const rawCandidate = candidates[candidateIndex];
         const candidate = rawCandidate === 'none' ? (profile?.effortAliases?.none ?? 'none') : rawCandidate;
@@ -184,7 +186,8 @@ export abstract class KodaXOpenAIResponsesProvider extends KodaXOpenAICompatProv
         let response: OpenAIResponse | undefined;
         try {
           if (streaming || this.requiresResponseStream() || (options?.transport !== undefined && options.transport !== 'sse')) {
-            const events = await this.responseEvents(params, messages, options, requestOptions, toolPlan.customProperties);
+            const events = await this.responseEvents(params, messages, options, requestOptions, toolPlan.customProperties,
+              () => { autoFellBackToSse = true; }, autoFellBackToSse);
             const toolInputs = new Map<string, { name: string; callId: string; property?: string }>();
             for await (const event of events) {
               providerStreamEvent(event);

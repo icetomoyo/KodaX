@@ -1200,7 +1200,23 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
           } catch (error) {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const learned = this.learnRejectedControl(error, request, model, trackedOptions);
-            if (!learned && shouldDisableToolChoice && !signal?.aborted && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)) {
+            const fallbackTerms =
+              capability === 'profile'
+                ? ['thinking', 'reasoning_effort', 'budget_tokens', 'adaptive']
+                : capability === 'native-budget'
+                  ? ['budget_tokens', 'thinking']
+                  : capability === 'native-toggle'
+                    ? ['thinking']
+                    : capability === 'native-adaptive'
+                      ? ['adaptive', 'thinking']
+                      : [];
+            if (
+              !learned
+              && !this.shouldFallbackForReasoningError(error, ...fallbackTerms)
+              && shouldDisableToolChoice
+              && !signal?.aborted
+              && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)
+            ) {
               shouldDisableToolChoice = false;
               this.logStreamDiagnostic(
                 `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
@@ -1219,16 +1235,6 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
               );
               continue;
             }
-            const fallbackTerms =
-              capability === 'profile'
-                ? ['thinking', 'reasoning_effort', 'budget_tokens', 'adaptive']
-                : capability === 'native-budget'
-                  ? ['budget_tokens', 'thinking']
-                  : capability === 'native-toggle'
-                    ? ['thinking']
-                    : capability === 'native-adaptive'
-                      ? ['adaptive', 'thinking']
-                      : [];
 
             if (!this.shouldFallbackForReasoningError(error, ...fallbackTerms)) {
               throw error;
@@ -1734,7 +1740,23 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
           } catch (error) {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const learned = this.learnRejectedControl(error, request, model, trackedOptions);
-            if (!learned && shouldDisableToolChoice && !signal?.aborted && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)) {
+            const fallbackTerms =
+              capability === 'profile'
+                ? ['thinking', 'reasoning_effort', 'budget_tokens', 'adaptive']
+                : capability === 'native-budget'
+                  ? ['budget_tokens', 'thinking']
+                  : capability === 'native-toggle'
+                    ? ['thinking']
+                    : capability === 'native-adaptive'
+                      ? ['adaptive', 'thinking']
+                      : [];
+            if (
+              !learned
+              && !this.shouldFallbackForReasoningError(error, ...fallbackTerms)
+              && shouldDisableToolChoice
+              && !signal?.aborted
+              && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)
+            ) {
               shouldDisableToolChoice = false;
               this.logStreamDiagnostic(
                 `[${this.name}] upstream rejected tool_choice="none"; retrying without tool_choice`,
@@ -1753,16 +1775,6 @@ export abstract class KodaXAnthropicCompatProvider extends KodaXBaseProvider {
               );
               continue;
             }
-            const fallbackTerms =
-              capability === 'profile'
-                ? ['thinking', 'reasoning_effort', 'budget_tokens', 'adaptive']
-                : capability === 'native-budget'
-                  ? ['budget_tokens', 'thinking']
-                  : capability === 'native-toggle'
-                    ? ['thinking']
-                    : capability === 'native-adaptive'
-                      ? ['adaptive', 'thinking']
-                      : [];
 
             if (!this.shouldFallbackForReasoningError(error, ...fallbackTerms)) {
               throw error;

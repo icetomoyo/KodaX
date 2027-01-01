@@ -716,4 +716,94 @@ describe('createKodaXHost capability-gated prompt surface & workspace probes (FE
     expect(JSON.stringify(history)).not.toContain('managed-runtime-reminder');
     expect(JSON.stringify(history)).not.toContain('todo_create');
   }, 60_000);
+
+  it('hides builtin skill tool on spawned child agents when all admitted skills set disable-model-invocation: true', async () => {
+    const providerName = 'child-empty-skill-provider';
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), 'kodax-host-child-skill-')));
+    cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+    vi.stubEnv('KODAX_CAPABILITY_GATING_HOST_TEST_KEY', 'offline-test');
+
+    const home = path.join(root, 'home');
+    const workspace = path.join(root, 'workspace');
+    const hiddenSkillDir = path.join(workspace, '.agents', 'skills', 'hidden-only');
+    mkdirSync(hiddenSkillDir, { recursive: true });
+    writeFileSync(
+      path.join(hiddenSkillDir, 'SKILL.md'),
+      '---\nname: hidden-only\ndescription: User-only skill\ndisable-model-invocation: true\n---\nHIDDEN_BODY\n',
+      'utf8',
+    );
+
+    const observedToolLists: Array<{ readonly isChild: boolean; readonly tools: readonly string[] }> = [];
+    let parentTurn = 0;
+
+    class ChildSkillProbeProvider extends KodaXBaseProvider {
+      readonly name = providerName;
+      readonly supportsThinking = false;
+      protected readonly config: KodaXProviderConfig = {
+        apiKeyEnv: 'KODAX_CAPABILITY_GATING_HOST_TEST_KEY',
+        model: providerName,
+        supportsThinking: false,
+      };
+      async stream(...args: Parameters<KodaXBaseProvider['stream']>): Promise<KodaXStreamResult> {
+        const [messages, tools] = args;
+        if (tools.some((tool) => tool.name === 'memory_reflect')) {
+          return { textBlocks: [], thinkingBlocks: [], toolBlocks: [] };
+        }
+        const joined = JSON.stringify(messages);
+        const isChild = joined.includes('# Child Agent Task');
+        observedToolLists.push({ isChild, tools: tools.map((t) => t.name) });
+        if (isChild) {
+          return { textBlocks: [{ type: 'text', text: 'child done' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+        }
+        parentTurn += 1;
+        if (parentTurn === 1) {
+          return {
+            textBlocks: [],
+            thinkingBlocks: [],
+            toolBlocks: [{ type: 'tool_use', id: 'spawn_1', name: 'spawn_agent', input: { task_name: 'child-probe', objective: 'Check status' } }],
+            stopReason: 'tool_use',
+          };
+        }
+        return { textBlocks: [{ type: 'text', text: 'parent done' }], thinkingBlocks: [], toolBlocks: [], stopReason: 'end_turn' };
+      }
+    }
+
+    const unregister = registerModelProvider(providerName, () => new ChildSkillProbeProvider());
+    cleanup.push(async () => {
+      await awaitNoteWork(5_000);
+      unregister();
+      vi.unstubAllEnvs();
+    });
+
+    const host = await createKodaXHost({ home, defaultProvider: providerName });
+    cleanup.push(() => host.close());
+    const client = await host.connect({ client: { name: 'child-skill-client', version: '1.0.0' } });
+    cleanup.push(() => client.close());
+
+    const { session } = await client.call('session.create', {
+      requestId: createRequestId(),
+      projectRoot: workspace,
+      policy: { skills: ['hidden-only'] },
+    });
+    await client.call('session.settings.update', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      patch: { permissionMode: 'full-access', provider: providerName, model: providerName, toolMode: 'direct' },
+    });
+
+    const submit = await client.call('input.submit', {
+      requestId: createRequestId(),
+      sessionId: session.id,
+      text: 'Spawn a child agent now.',
+    });
+    const settled = await client.call('run.wait', { runId: submit.input.runId!, timeoutMs: 30_000 });
+    expect(settled.run.outcome?.status).toBe('completed');
+
+    const parentCalls = observedToolLists.filter((c) => !c.isChild);
+    const childCalls = observedToolLists.filter((c) => c.isChild);
+    expect(parentCalls.length).toBeGreaterThanOrEqual(1);
+    expect(childCalls.length).toBeGreaterThanOrEqual(1);
+    expect(parentCalls.every((c) => !c.tools.includes('skill'))).toBe(true);
+    expect(childCalls.every((c) => !c.tools.includes('skill'))).toBe(true);
+  }, 60_000);
 });

@@ -388,7 +388,8 @@ rejects `prompt.ephemeral` first with `ephemeral_context_unsupported` (0 Runs).
   `invalid_params` (`ephemeral_blob_mismatch`).
 - **Extended `RunPromptSpec.ephemeral`**: entries accept
   `{ key, text?, images?: [{ blobId, name? }] }` (at least one of `text` or
-  `images` is required), capped at 8 images total per Run (text remains capped
+  `images` is required; optional `name` must not contain Managed Run Context
+  markers, line breaks `\r`/`\n`, or `]`), capped at 8 images total per Run (text remains capped
   at 16 entries / 16,000 characters), keeping `restricted.prompt = 'trusted'`,
   rejection on `SessionPolicy.prompt`, single-Run isolation, no batching, and
   `delivery: 'steer'` rejection.
@@ -475,9 +476,10 @@ negotiated down to revision 12 or earlier reject it with `invalid_params` and
   generation request has been dispatched, implicit resends are forbidden under
   the budget, with one narrow protocol-compatibility exception: on a
   `budget.wrapUpOnLastIter` final turn that sends `tool_choice: 'none'`, an
-  upstream HTTP 400/422 rejection (not a reasoning-parameter, auth, rate-limit,
-  or context-overflow error) may drop `tool_choice` and retry once so the
-  wrap-up turn can still synthesize on gateways that reject `tool_choice: 'none'`.
+  explicit upstream `tool_choice` rejection (not a reasoning-parameter, auth,
+  rate-limit, context-overflow, or unrelated HTTP 400/422 error) may drop
+  `tool_choice` and retry once so the wrap-up turn can still synthesize on
+  gateways that reject `tool_choice: 'none'`.
   Where both `SessionPolicy.budget.maxProviderAttempts` and
   `input.submit.budget.maxProviderAttempts` are set, the lower value holds;
   omitting the field keeps existing retry and recovery defaults unchanged.

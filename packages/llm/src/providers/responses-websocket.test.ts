@@ -235,3 +235,57 @@ it('auto with singleAttempt allows pre-dispatch WS handshake fallback to 1 HTTP 
   expect(brokenLink.send).toHaveBeenCalledTimes(1);
   expect(http).toHaveBeenCalledTimes(1);
 });
+
+it('propagates response.failed error details over WebSocket so tool_choice="none" falls back like SSE, and skips a second WS probe after auto SSE fallback', async () => {
+  const provider = createCustomProvider(config);
+  const tools = [{ name: 'read', description: 'Read file', input_schema: { type: 'object' as const, properties: {} } }];
+
+  // 1. WebSocket response.failed with tool_choice rejection falls back once without tool_choice (parity with SSE).
+  const link = socket([
+    {
+      type: 'response.failed',
+      response: {
+        id: 'resp_ws_fail',
+        status: 'failed',
+        error: { code: 'invalid_request_error', message: "Invalid tool_choice: 'none' is not supported" },
+        output: [],
+      },
+    },
+    complete,
+  ]);
+  const wsRes = await runWithProviderCredential(config.name, 'fixture', () => provider.stream(
+    [{ role: 'user', content: 'Wrap up.' }], tools, 'System', undefined,
+    { transport: 'websocket', toolChoice: 'none', singleAttempt: true, webSocketFactory: async () => link },
+  ));
+  expect(wsRes.textBlocks.map(b => b.text).join('')).toBe('ok');
+  expect(link.send).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(link.send.mock.calls[0]![0])).toMatchObject({ tool_choice: 'none' });
+  expect(JSON.parse(link.send.mock.calls[1]![0])).not.toHaveProperty('tool_choice');
+
+  // 2. transport='auto': after WS handshake fails once and SSE rejects tool_choice='none', retry stays on SSE without a 2nd WS probe.
+  let sseCalls = 0;
+  const http = vi.fn(async () => {
+    sseCalls += 1;
+    const event = sseCalls === 1
+      ? {
+          type: 'response.failed',
+          response: {
+            id: 'resp_sse_fail',
+            status: 'failed',
+            error: { code: 'invalid_request_error', message: "Invalid tool_choice: 'none' is not supported" },
+            output: [],
+          },
+        }
+      : complete;
+    return new Response(`data: ${JSON.stringify(event)}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+  });
+  vi.stubGlobal('fetch', http);
+  const wsFactory = vi.fn<KodaXResponsesSocketFactory>(async () => { throw new Error('upgrade unavailable'); });
+  const autoRes = await runWithProviderCredential(config.name, 'fixture', () => provider.stream(
+    [{ role: 'user', content: 'Wrap up.' }], tools, 'System', undefined,
+    { transport: 'auto', toolChoice: 'none', singleAttempt: true, webSocketFactory: wsFactory },
+  ));
+  expect(autoRes.textBlocks.map(b => b.text).join('')).toBe('ok');
+  expect(wsFactory).toHaveBeenCalledTimes(1);
+  expect(http).toHaveBeenCalledTimes(2);
+});

@@ -43,11 +43,14 @@ export function createManagedRunContextMessage(
       ...metadata,
     };
   }
+  const isReferenceSection = (section: { readonly kind?: 'rule' | 'reference'; readonly content: string }): boolean =>
+    section.kind === 'reference'
+    || (section.kind === undefined && section.content.trimStart().startsWith('<application-reference'));
   const nonReferenceSections = applicationSections
-    .filter((section) => section.kind !== 'reference')
+    .filter((section) => !isReferenceSection(section))
     .map((section) => section.content);
   const referenceSections = applicationSections
-    .filter((section) => section.kind === 'reference')
+    .filter((section) => isReferenceSection(section))
     .map((section) => section.content);
   const emittedSections = referenceSections.length > 0
     ? [...nonReferenceSections, staticText('application-context.reference'), ...referenceSections]

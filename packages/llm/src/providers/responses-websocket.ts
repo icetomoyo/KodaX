@@ -42,7 +42,25 @@ async function* consume(input: Request, session: ResponsesSocketSession, frame: 
     if (response) observeProviderStreamUsage(normalizeResponsesUsage(response.usage));
     if (event.type === 'error') upstreamError(input, event, progress.started, typeof frame.previous_response_id === 'string');
     progress.started = true;
-    if (event.type === 'response.failed' || event.type === 'response.incomplete') { providerStreamEvent(event); throw failure(input.provider, 'generation did not complete.'); }
+    if (event.type === 'response.failed' || event.type === 'response.incomplete') {
+      providerStreamEvent(event);
+      const responseError = event.type === 'response.failed' && response?.error && typeof response.error === 'object'
+        ? response.error as Record<string, unknown>
+        : undefined;
+      const errMessage = typeof responseError?.message === 'string' && responseError.message.trim().length > 0
+        ? responseError.message
+        : undefined;
+      const errCode = typeof responseError?.code === 'string' ? responseError.code : undefined;
+      if (errMessage) {
+        throw new KodaXProviderError(`WebSocket failed: ${errMessage}`, input.provider, {
+          failureCode: 'response_stream_error',
+          stage: 'response_stream',
+          upstreamCode: errCode,
+          retryable: false,
+        });
+      }
+      throw failure(input.provider, 'generation did not complete.');
+    }
     if (event.type === 'response.completed') {
       if (!response || response.status !== 'completed' || response.error) throw failure(input.provider, 'returned an invalid completed response.');
       if (session.cached) {

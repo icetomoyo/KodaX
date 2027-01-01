@@ -92,17 +92,27 @@ export function filterModelToolAliases<T extends KodaXToolDefinition>(tools: rea
 }
 
 /**
- * Returns false only when the resolved model-visible Skill catalog is known to be empty
- * (`allowedSkills: []` or an explicit empty `skillsPrompt`). Omitting both keeps `'skill'`
+ * Returns false when the resolved model-visible Skill catalog is known to be empty
+ * (`allowedSkills: []`, an explicit empty `skillsPrompt`, or a `skillRegistry` whose
+ * admitted skills all disable model invocation). Omitting all three keeps `'skill'`
  * visible for standalone/unit callers that do not pass a catalog snapshot.
  */
 export function hasModelVisibleSkillCatalog(
-  context?: Pick<KodaXContextOptions, 'skillsPrompt' | 'allowedSkills'>,
+  context?: Pick<KodaXContextOptions, 'skillsPrompt' | 'allowedSkills' | 'skillRegistry'>,
 ): boolean {
   if (context?.allowedSkills !== undefined && context.allowedSkills.length === 0) {
     return false;
   }
   if (context?.skillsPrompt !== undefined && context.skillsPrompt.trim().length === 0) {
+    return false;
+  }
+  if (context?.skillsPrompt === undefined && context?.skillRegistry !== undefined) {
+    const allowed = context.allowedSkills !== undefined ? new Set(context.allowedSkills) : undefined;
+    for (const [name, meta] of context.skillRegistry.skills) {
+      if (meta.disableModelInvocation) continue;
+      if (allowed !== undefined && !allowed.has(name)) continue;
+      return true;
+    }
     return false;
   }
   return true;

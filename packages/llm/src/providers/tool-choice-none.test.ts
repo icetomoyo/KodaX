@@ -1761,4 +1761,152 @@ describe('provider toolChoice="none" lenient fallback & replaysHistoricalThinkin
     expect(responsesPayloads[0]?.reasoning).toEqual({ effort: 'high' });
     expect(responsesPayloads[0]?.tool_choice).toBe('none');
   });
+
+  it('does not let tool_choice="none" fallback intercept Anthropic thinking 400, OpenAI stream_options 400, or unrelated 400s under singleAttempt=true', async () => {
+    vi.stubEnv('TEST_STRICT_TC_KEY', 'sk-test');
+    const tools = [{ name: 'read', description: 'Read file', input_schema: { type: 'object', properties: {} } }];
+
+    // 1. Anthropic thinking 400 (not matched by learnRejectedControl) keeps tool_choice='none' on normal fallback and stays 1 call on singleAttempt=true.
+    const makeAnthropic = (name: string) => {
+      const payloads: Array<Record<string, unknown>> = [];
+      const provider = createCustomProvider({
+        name,
+        protocol: 'anthropic',
+        model: 'claude-custom-budget',
+        baseUrl: 'https://local.invalid',
+        apiKeyEnv: 'TEST_STRICT_TC_KEY',
+        supportsThinking: true,
+        reasoningCapability: 'native-budget',
+      });
+      const fakeClient = {
+        messages: {
+          create: vi.fn(async (params: Record<string, unknown>) => {
+            payloads.push(structuredClone(params));
+            if (params.thinking) {
+              throw Object.assign(new Error('thinking unsupported for this model'), { status: 400 });
+            }
+            return {
+              content: [{ type: 'text', text: 'Anthropic thinking fallback ok.' }],
+              stop_reason: 'end_turn',
+              usage: { input_tokens: 20, output_tokens: 5 },
+            };
+          }),
+        },
+      };
+      (provider as unknown as { getClient: () => Promise<typeof fakeClient> }).getClient = async () => fakeClient;
+      return { provider, payloads };
+    };
+
+    const anthNormal = makeAnthropic('anth-thinking-normal');
+    const anthRes = await anthNormal.provider.complete(
+      [{ role: 'user', content: 'Wrap up.' }],
+      tools,
+      'System',
+      true,
+      { toolChoice: 'none' },
+    );
+    expect(anthRes.textBlocks.map(b => b.text).join('')).toBe('Anthropic thinking fallback ok.');
+    expect(anthNormal.payloads).toHaveLength(2);
+    expect(anthNormal.payloads.every(p => (p.tool_choice as { type?: string } | undefined)?.type === 'none')).toBe(true);
+
+    const anthSingle = makeAnthropic('anth-thinking-single');
+    await expect(
+      anthSingle.provider.complete(
+        [{ role: 'user', content: 'Wrap up.' }],
+        tools,
+        'System',
+        true,
+        { toolChoice: 'none', singleAttempt: true },
+      ),
+    ).rejects.toThrow(/thinking unsupported/);
+    expect(anthSingle.payloads).toHaveLength(1);
+
+    // 2. OpenAI Chat stream() stream_options 400 keeps tool_choice='none' on normal fallback and stays 1 call on singleAttempt=true.
+    const makeOpenAIStreamOpts = (name: string) => {
+      const payloads: Array<Record<string, unknown>> = [];
+      const provider = createCustomProvider({
+        name,
+        protocol: 'openai',
+        model: 'qwen-local-streamopts',
+        baseUrl: 'https://local.invalid/v1',
+        apiKeyEnv: 'TEST_STRICT_TC_KEY',
+        supportsThinking: false,
+      });
+      const fakeClient = {
+        chat: {
+          completions: {
+            create: vi.fn(async (params: Record<string, unknown>) => {
+              payloads.push(structuredClone(params));
+              if (params.stream_options) {
+                throw Object.assign(new Error('unsupported parameter: stream_options'), { status: 400 });
+              }
+              return {
+                async *[Symbol.asyncIterator]() {
+                  yield { choices: [{ delta: { content: 'Stream opts fallback ok.' }, finish_reason: 'stop' }] };
+                },
+              };
+            }),
+          },
+        },
+      };
+      (provider as unknown as { getClient: () => Promise<typeof fakeClient> }).getClient = async () => fakeClient;
+      return { provider, payloads };
+    };
+
+    const oaiNormal = makeOpenAIStreamOpts('oai-streamopts-normal');
+    const oaiRes = await oaiNormal.provider.stream(
+      [{ role: 'user', content: 'Wrap up.' }],
+      tools,
+      'System',
+      false,
+      { toolChoice: 'none' },
+    );
+    expect(oaiRes.textBlocks.map(b => b.text).join('')).toBe('Stream opts fallback ok.');
+    expect(oaiNormal.payloads).toHaveLength(2);
+    expect(oaiNormal.payloads.every(p => p.tool_choice === 'none')).toBe(true);
+
+    const oaiSingle = makeOpenAIStreamOpts('oai-streamopts-single');
+    await expect(
+      oaiSingle.provider.stream(
+        [{ role: 'user', content: 'Wrap up.' }],
+        tools,
+        'System',
+        false,
+        { toolChoice: 'none', singleAttempt: true },
+      ),
+    ).rejects.toThrow(/stream_options/);
+    expect(oaiSingle.payloads).toHaveLength(1);
+
+    // 3. Unrelated non-tool_choice HTTP 400 (content policy) under singleAttempt=true stays strictly at 1 HTTP request.
+    const policyPayloads: Array<Record<string, unknown>> = [];
+    const policyProvider = createCustomProvider({
+      name: 'oai-policy-400-single',
+      protocol: 'openai',
+      model: 'qwen-local',
+      baseUrl: 'https://local.invalid/v1',
+      apiKeyEnv: 'TEST_STRICT_TC_KEY',
+      supportsThinking: false,
+    });
+    const fakePolicyClient = {
+      chat: {
+        completions: {
+          create: vi.fn(async (params: Record<string, unknown>) => {
+            policyPayloads.push(structuredClone(params));
+            throw Object.assign(new Error('invalid_request_error: content policy violation'), { status: 400 });
+          }),
+        },
+      },
+    };
+    (policyProvider as unknown as { getClient: () => Promise<typeof fakePolicyClient> }).getClient = async () => fakePolicyClient;
+    await expect(
+      policyProvider.complete(
+        [{ role: 'user', content: 'Wrap up.' }],
+        tools,
+        'System',
+        false,
+        { toolChoice: 'none', singleAttempt: true },
+      ),
+    ).rejects.toThrow(/content policy violation/);
+    expect(policyPayloads).toHaveLength(1);
+  });
 });

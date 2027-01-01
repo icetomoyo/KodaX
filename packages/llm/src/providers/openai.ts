@@ -1061,7 +1061,15 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
           } catch (error) {
             if (retryState.callerCallbackThrew || isCallerCallbackError(error)) throw error;
             const rejected = this.recordReasoningRejection(error, attemptParams, model, trackedOptions, reasoningResolution);
-            if (!rejected && shouldDisableToolChoice && !signal?.aborted && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)) {
+            const isStreamOptionsRejection = includeUsage
+              && this.shouldFallbackForSpecificReasoningError(error, 'stream_options', 'include_usage');
+            if (
+              !rejected
+              && !isStreamOptionsRejection
+              && shouldDisableToolChoice
+              && !signal?.aborted
+              && this.shouldFallbackForToolChoiceNoneError(error, streamOptions?.singleAttempt)
+            ) {
               shouldDisableToolChoice = false;
               delete createParams.tool_choice;
               this.logStreamDiagnostic(
@@ -1080,10 +1088,7 @@ export abstract class KodaXOpenAICompatProvider extends KodaXBaseProvider {
               );
               continue;
             }
-            if (
-              includeUsage &&
-              this.shouldFallbackForSpecificReasoningError(error, 'stream_options', 'include_usage')
-            ) {
+            if (isStreamOptionsRejection) {
               includeUsage = false;
               continue;
             }

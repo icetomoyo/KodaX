@@ -1276,4 +1276,39 @@ describe('FEATURE_345 T01 — tool-capability-gated role prompt', () => {
     expect(withoutSkill).not.toContain('Active skill invocation:');
     expect(withoutSkill).not.toContain(noRepeatSentence);
   });
+
+  it('omits REVIEW BREADTH under kodaxGuidance omit when only generic tools are present, while keeping it for keep mode or explicit repo tools', () => {
+    const decision = {
+      ...buildFallbackRoutingDecision('Please review the security architecture of this desktop workflow'),
+      primaryTask: 'review' as const,
+      complexity: 'systemic' as const,
+    };
+    const renderContext = (availableToolNames: readonly string[], omitGuidance: boolean) => createRolePrompt(
+      'worker',
+      'Please review the security architecture of this desktop workflow',
+      decision,
+      undefined,
+      undefined,
+      'kodax/role/worker',
+      undefined,
+      {
+        ...buildContext({ provider: 'p', model: 'm' }),
+        availableToolNames,
+        omitKodaxGuidance: omitGuidance,
+      },
+      undefined,
+      false,
+      'context',
+    );
+
+    const omitGeneric = renderContext(['bash', 'read', 'grep', 'glob', 'skill'], true);
+    expect(omitGeneric).not.toContain('REVIEW BREADTH:');
+    expect(omitGeneric).not.toContain('dirty-worktree');
+
+    const omitRepo = renderContext(['read', 'changed_diff'], true);
+    expect(omitRepo).toContain('REVIEW BREADTH:');
+
+    const keepGeneric = renderContext(['bash', 'read', 'grep', 'glob'], false);
+    expect(keepGeneric).toContain('REVIEW BREADTH:');
+  });
 });

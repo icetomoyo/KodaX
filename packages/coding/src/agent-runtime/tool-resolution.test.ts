@@ -19,6 +19,39 @@ describe('empty-catalog skill tool hiding (FEATURE_347 E01)', () => {
     expect(hasModelVisibleSkillCatalog({ allowedSkills: [] })).toBe(false);
     expect(hasModelVisibleSkillCatalog({ allowedSkills: [], skillsPrompt: 'stale' })).toBe(false);
     expect(hasModelVisibleSkillCatalog({ allowedSkills: ['disabled-only'], skillsPrompt: '' })).toBe(false);
+
+    // Inspects skillRegistry directly when skillsPrompt is omitted (e.g., spawned child agents or direct callers).
+    const makeRegistry = (entries: Array<[string, { disableModelInvocation?: boolean }]>) => ({
+      skills: new Map(entries.map(([name, meta]) => [name, {
+        name,
+        description: 'demo',
+        path: `/skills/${name}`,
+        skillFilePath: `/skills/${name}/SKILL.md`,
+        source: 'project' as const,
+        ...meta,
+      }])),
+      discover: async () => {},
+      get: () => undefined,
+      loadFull: async () => { throw new Error('unused'); },
+      invoke: async () => { throw new Error('unused'); },
+    });
+    expect(hasModelVisibleSkillCatalog({
+      skillRegistry: makeRegistry([['hidden-only', { disableModelInvocation: true }]]),
+    })).toBe(false);
+    expect(hasModelVisibleSkillCatalog({
+      skillRegistry: makeRegistry([
+        ['hidden-only', { disableModelInvocation: true }],
+        ['visible-one', {}],
+      ]),
+      allowedSkills: ['hidden-only'],
+    })).toBe(false);
+    expect(hasModelVisibleSkillCatalog({
+      skillRegistry: makeRegistry([
+        ['hidden-only', { disableModelInvocation: true }],
+        ['visible-one', {}],
+      ]),
+      allowedSkills: ['visible-one'],
+    })).toBe(true);
   });
 
   it('omits builtin skill from runtime active names and definitions when hasModelVisibleSkills is false', () => {
