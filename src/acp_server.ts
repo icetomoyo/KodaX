@@ -483,7 +483,7 @@ function isAcpToolResultFailure(result: {
     || metadata?.syntheticInterrupted === true
     || metadata?.cancelled === true
     || metadata?.cleanupUnverified === true
-    || isToolResultFailure(result.content)
+    || (result.toolResult?.is_error !== false && isToolResultFailure(result.content))
   );
 }
 

@@ -196,6 +196,7 @@ export type PathReadPolicyVerdict = void | string | false;
 export interface ToolAfterHookOutcome {
   readonly result: StructuredToolResult;
   readonly failedClosed: boolean;
+  readonly aborted?: boolean;
   readonly modified: boolean;
   /**
    * Explicit or content-invalidation update to the recorded tool-result
@@ -379,6 +380,7 @@ function toolAfterCancelledOutcome(payload: ExtensionToolAfterHookContext): Tool
       stopTurn: true,
     },
     failedClosed: true,
+    aborted: true,
     modified: true,
     outputPathUpdate: null,
   };
@@ -2463,11 +2465,12 @@ export class CombinedExtensionRuntime implements ExtensionRuntimeContract {
     abortSignal?: AbortSignal,
     options?: { readonly skipStaticCancelBypass?: boolean },
   ): Promise<ToolAfterHookOutcome> {
+    const initiallyPure = options?.skipStaticCancelBypass !== true && isPureStaticCancelledReceipt(payload);
     const secondaryOutcome = await this.secondary.runToolAfterHook(payload, abortSignal, options);
     if (secondaryOutcome.failedClosed) {
       return secondaryOutcome;
     }
-    const skipPrimaryBypass = options?.skipStaticCancelBypass === true || secondaryOutcome.modified;
+    const skipPrimaryBypass = options?.skipStaticCancelBypass === true || !initiallyPure || secondaryOutcome.modified;
     const primaryOutcome = await this.primary.runToolAfterHook(
       secondaryOutcome.modified ? { ...payload, result: secondaryOutcome.result } : payload,
       abortSignal,

@@ -265,6 +265,18 @@ function isDisambiguatedDupBucket(
   );
 }
 
+function isTierDowngraded(
+  prev: { readonly realCount: number; readonly hadCleanReal: boolean },
+  curr: { readonly realCount: number },
+  inc: ScopedToolResultBucket,
+  checkStrayCleanReal: boolean,
+): boolean {
+  return (
+    prev.realCount > curr.realCount
+    || (checkStrayCleanReal && inc.realCount > 0 && prev.hadCleanReal && curr.realCount <= prev.realCount)
+  );
+}
+
 function tierDowngradesReal(
   inc: ScopedToolResultBucket,
   existingBuckets: readonly ScopedToolResultBucket[],
@@ -281,10 +293,7 @@ function tierDowngradesReal(
       incomingBuckets,
       (b) => matchId(b.toolUseId) && b.outputId === inc.outputId,
     );
-    if (
-      prev.realCount > curr.realCount
-      || (checkStrayCleanReal && inc.realCount > 0 && prev.hadCleanReal && curr.realCount <= prev.realCount)
-    ) {
+    if (isTierDowngraded(prev, curr, inc, checkStrayCleanReal)) {
       return true;
     }
   }
@@ -320,10 +329,7 @@ function tierDowngradesReal(
       currTurnBuckets,
       (b) => hasUnanchoredPrev || b.outputId === undefined || prevOutputIds.has(b.outputId),
     );
-    if (
-      prev.realCount > curr.realCount
-      || (checkStrayCleanReal && inc.realCount > 0 && prev.hadCleanReal && curr.realCount <= prev.realCount)
-    ) {
+    if (isTierDowngraded(prev, curr, inc, checkStrayCleanReal)) {
       return true;
     }
   }
@@ -344,10 +350,7 @@ function tierDowngradesReal(
     incomingBuckets,
     (b) => matchId(b.toolUseId) && b.ordinal === inc.ordinal && areToolResultScopesCompatible(inc, b),
   );
-  return (
-    prevOrd.realCount > currOrd.realCount
-    || (checkStrayCleanReal && inc.realCount > 0 && prevOrd.hadCleanReal && currOrd.realCount <= prevOrd.realCount)
-  );
+  return isTierDowngraded(prevOrd, currOrd, inc, checkStrayCleanReal);
 }
 
 /**
@@ -489,6 +492,48 @@ function hoistScopedToolResults(messages: KodaXMessage[]): {
  *     message-alternation invariant for providers like Kimi; wire-only '...'
  *     is synthesized by the serializer, never persisted)
  */
+interface SeenToolResultLocation {
+  readonly msgIndex: number;
+  readonly blockIndex: number;
+  readonly isSynthetic: boolean;
+}
+
+function replaceSyntheticToolResult(
+  existingLoc: SeenToolResultLocation,
+  block: KodaXToolResultBlock,
+  fixedContent: MessageContentBlock[],
+  fixedMessages: KodaXMessage[],
+  scopeSeenResults: Map<string, SeenToolResultLocation>,
+): boolean {
+  if (!existingLoc.isSynthetic || isSyntheticInterruptedToolResult(block)) {
+    reportToolHistoryDiagnostic('Removed duplicate tool_result for tool_use.', {
+      toolUseId: block.tool_use_id,
+    });
+    return false;
+  }
+  let mutatedPrev = false;
+  if (existingLoc.msgIndex === -1) {
+    fixedContent[existingLoc.blockIndex] = block;
+  } else {
+    const prevMsg = fixedMessages[existingLoc.msgIndex];
+    if (prevMsg && Array.isArray(prevMsg.content)) {
+      const updatedPrevContent = prevMsg.content.slice();
+      updatedPrevContent[existingLoc.blockIndex] = block;
+      fixedMessages[existingLoc.msgIndex] = { ...prevMsg, content: updatedPrevContent };
+      mutatedPrev = true;
+    }
+  }
+  scopeSeenResults.set(block.tool_use_id, {
+    msgIndex: existingLoc.msgIndex,
+    blockIndex: existingLoc.blockIndex,
+    isSynthetic: false,
+  });
+  reportToolHistoryDiagnostic('Deduplicated duplicate tool_result (kept real over synthetic).', {
+    toolUseId: block.tool_use_id,
+  });
+  return mutatedPrev;
+}
+
 export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[] {
   const { messages, reordered } = hoistScopedToolResults(input);
   if (process.env.KODAX_DEBUG_TOOL_HISTORY) {
@@ -515,11 +560,7 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
   // Call ids of the assistant that owns the current pairing scope.
   let scopeCallIds = new Set<string>();
   let scopeRemappedDuplicates = new Map<string, string[]>();
-  let scopeSeenResults = new Map<string, {
-    readonly msgIndex: number;
-    readonly blockIndex: number;
-    readonly isSynthetic: boolean;
-  }>();
+  let scopeSeenResults = new Map<string, SeenToolResultLocation>();
   let pendingSyntheticIds: string[] = [];
 
   for (let i = 0; i < messages.length; i++) {
@@ -687,36 +728,8 @@ export function validateAndFixToolHistory(input: KodaXMessage[]): KodaXMessage[]
               continue;
             }
             blockChanged = true;
-            const currentIsSynthetic = isSyntheticInterruptedToolResult(block);
-            if (existingLoc.isSynthetic && !currentIsSynthetic) {
-              if (existingLoc.msgIndex === -1) {
-                fixedContent[existingLoc.blockIndex] = block;
-                scopeSeenResults.set(block.tool_use_id, {
-                  msgIndex: -1,
-                  blockIndex: existingLoc.blockIndex,
-                  isSynthetic: false,
-                });
-              } else {
-                const prevMsg = fixedMessages[existingLoc.msgIndex];
-                if (prevMsg && Array.isArray(prevMsg.content)) {
-                  const updatedPrevContent = prevMsg.content.slice();
-                  updatedPrevContent[existingLoc.blockIndex] = block;
-                  fixedMessages[existingLoc.msgIndex] = { ...prevMsg, content: updatedPrevContent };
-                  mutated = true;
-                }
-                scopeSeenResults.set(block.tool_use_id, {
-                  msgIndex: existingLoc.msgIndex,
-                  blockIndex: existingLoc.blockIndex,
-                  isSynthetic: false,
-                });
-              }
-              reportToolHistoryDiagnostic('Deduplicated duplicate tool_result (kept real over synthetic).', {
-                toolUseId: block.tool_use_id,
-              });
-            } else {
-              reportToolHistoryDiagnostic('Removed duplicate tool_result for tool_use.', {
-                toolUseId: block.tool_use_id,
-              });
+            if (replaceSyntheticToolResult(existingLoc, block, fixedContent, fixedMessages, scopeSeenResults)) {
+              mutated = true;
             }
             continue;
           }

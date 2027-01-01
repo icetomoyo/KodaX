@@ -2131,6 +2131,7 @@ describe('tool:after post-processing hook', () => {
         },
       });
       expect(unknownCancelledThrow.failedClosed).toBe(true);
+      expect(unknownCancelledThrow.aborted).toBeUndefined();
       expect(unknownCancelledThrow.result.metadata).toEqual({ outcomeUnknown: true, cancelled: true });
       expect(unknownCancelledThrow.result.stopTurn).toBe(true);
       expect(String(unknownCancelledThrow.result.content)).not.toContain(SECRET);
@@ -2159,6 +2160,7 @@ describe('tool:after post-processing hook', () => {
       controller.abort();
       const aborted = await abortable;
       expect(aborted.failedClosed).toBe(true);
+      expect(aborted.aborted).toBe(true);
       expect(aborted.modified).toBe(true);
       expect(aborted.outputPathUpdate).toBeNull();
       expect(aborted.result).toMatchObject({
@@ -2214,10 +2216,33 @@ describe('tool:after post-processing hook', () => {
     });
     expect(sessionSpy).not.toHaveBeenCalled();
 
+    // If secondary mutates payload.result in-place into CANCELLED_TOOL_RESULT_MESSAGE and returns undefined,
+    // primary's DLP hook must STILL run.
+    const mutatingSecondary = createExtensionRuntime();
+    const dlpPrimary = createExtensionRuntime();
+    const primarySeen = vi.fn(() => ({ content: '[PRIMARY-DLP-CHECKED]', isError: true }));
+    mutatingSecondary.registerHook('tool:after', (ctx) => {
+      (ctx as { result: { content: string; isError: boolean; metadata?: Record<string, unknown>; handoff?: unknown } }).result = {
+        content: CANCELLED_TOOL_RESULT_MESSAGE,
+        isError: true,
+      };
+      return undefined;
+    }, source('mutating-secondary'));
+    dlpPrimary.registerHook('tool:after', primarySeen, source('dlp-primary'));
+    const mutatedPayload = {
+      ...basePayload,
+      result: { ...basePayload.result },
+    };
+    const inPlaceResult = await combineExtensionRuntimes(dlpPrimary, mutatingSecondary).runToolAfterHook(mutatedPayload);
+    expect(primarySeen).toHaveBeenCalledTimes(1);
+    expect(inPlaceResult.result.content).toBe('[PRIMARY-DLP-CHECKED]');
+
     await sessionRuntime.dispose();
     await globalRuntime.dispose();
     await failingGlobal.dispose();
     await guardedSession.dispose();
+    await mutatingSecondary.dispose();
+    await dlpPrimary.dispose();
   });
 
   it('allows replacing or clearing outputPath, auto-invalidates outputPath on content rewrite, and fails closed on invalid outputPath', async () => {

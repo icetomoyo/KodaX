@@ -30,19 +30,31 @@ export function toolResultFileChange(result: KodaXToolResultBlock | undefined): 
     ? { path, added, removed, unified, ...(truncated === true ? { truncated } : {}) } : undefined;
 }
 
-function resultStatus(result: KodaXToolResultBlock | undefined): NonNullable<ClientViewItem['tool']>['status'] {
-  if (!result) return 'error';
+export function classifyToolResultStatus(
+  result: KodaXToolResultBlock | undefined,
+  fallbackText?: string,
+): NonNullable<ClientViewItem['tool']>['status'] {
+  if (!result) {
+    if (fallbackText === undefined) return 'error';
+    const trimmed = fallbackText.trimStart();
+    if (/^\[(?:Cancelled|Blocked)\]/u.test(trimmed)) return 'cancelled';
+    return /^\[(?:Tool Error|Error)\]|^Error:/u.test(trimmed) ? 'error' : 'success';
+  }
   if (
     result.metadata?.outcomeUnknown === true
     || result.metadata?.syntheticInterrupted === true
     || result.metadata?.cleanupUnverified === true
   ) return 'error';
   if (result.metadata?.cancelled === true) return 'cancelled';
-  const text = toolResultText(result.content).trimStart();
+  const text = (typeof fallbackText === 'string' ? fallbackText : toolResultText(result.content)).trimStart();
   // Only old records without an explicit cancellation fact need this fallback.
   if (result.metadata?.cancelled === undefined && result.is_error !== false && /^\[(?:Cancelled|Blocked)\]/u.test(text)) return 'cancelled';
   if (result.is_error !== undefined) return result.is_error ? 'error' : 'success';
   return /^(?:Error:|\[Error\])/u.test(text) ? 'error' : 'success';
+}
+
+function resultStatus(result: KodaXToolResultBlock | undefined): NonNullable<ClientViewItem['tool']>['status'] {
+  return classifyToolResultStatus(result);
 }
 
 /**

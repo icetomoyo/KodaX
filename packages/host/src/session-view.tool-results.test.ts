@@ -277,10 +277,18 @@ it('classifies legacy [Cancelled] live results without metadata as cancelled and
     { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 'call_1', name: 'bash', input: { command: 'echo 2' } }] },
     { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 'call_1', content: '[Tool Error] interrupted', is_error: true, metadata: { outcomeUnknown: true, syntheticInterrupted: true } }] },
   ];
-  const restored = restoreSessionViewItems('session', { title: 'Dup', gitRoot: '', messages: dupMessages }, dupMessages)
-    .filter((item) => item.type === 'tool');
+  const dupUiHistory = [
+    { type: 'tool_group' as const, tools: [{ id: 'call_1', name: 'bash', status: 'success' as const, input: { command: 'echo 1' }, output: 'ok 1' }] },
+    { type: 'tool_group' as const, tools: [{ id: 'call_1', name: 'bash', status: 'running' as const, input: { command: 'echo 2' } }] },
+  ];
+  const restored = restoreSessionViewItems(
+    'session',
+    { title: 'Dup', gitRoot: '', messages: dupMessages, uiHistory: dupUiHistory },
+    dupMessages,
+  ).filter((item) => item.type === 'tool');
   expect(restored.map((item) => [item.tool?.callId, item.tool?.status, item.text])).toEqual([
     ['call_1', 'success', 'ok 1'],
     ['call_1', 'error', '[Tool Error] interrupted'],
   ]);
+  expect(new Set(restored.map((item) => item.id)).size).toBe(2);
 });

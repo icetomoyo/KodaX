@@ -134,9 +134,20 @@ export async function executeRunScopedTool(
     );
     const admitted = await admitRunToolImages(ctx, definition.name, result);
     const isError = (result.isError ?? result.metadata?.isError) === true;
+    const outcomeUnknown = result.metadata?.outcomeUnknown === true;
+    const cancelled = result.metadata?.cancelled === true;
+    const stopTurn = result.metadata?.stopTurn === true || cancelled;
+    const metadata = outcomeUnknown || cancelled
+      ? {
+          ...(outcomeUnknown ? { outcomeUnknown: true as const } : {}),
+          ...(cancelled ? { cancelled: true as const } : {}),
+        }
+      : undefined;
     return {
       content: renderRunScopedContent(ctx, definition, admitted),
       ...(isError ? { isError: true } : {}),
+      ...(metadata !== undefined ? { metadata } : {}),
+      ...(stopTurn ? { stopTurn: true } : {}),
       ...(result.endRun ? { endRun: result.endRun } : {}),
       ...(result.handoff ? { handoff: result.handoff } : {}),
       ...(result.haltSerialScope === true ? { haltSerialScope: true } : {}),

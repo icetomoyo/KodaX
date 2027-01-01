@@ -253,8 +253,7 @@ async function executeWithToolAfter(params: ExecuteWithToolAfterParams): Promise
     exec.haltSerialScope = true;
   }
   const readOnlyToolAfterAborted =
-    afterOutcome.failedClosed
-    && afterOutcome.result.metadata?.cancelled === true
+    afterOutcome.aborted === true
     && raw.metadata?.outcomeUnknown !== true
     && !isToolMutation(
       params.name,

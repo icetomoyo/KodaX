@@ -816,11 +816,23 @@ describe('KodaXAcpServer onToolResult status classification (FEATURE_346)', () =
         is_error: false,
       },
     });
+    kodaxOptions.events.onToolResult({
+      id: 'call_read_log_ok',
+      name: 'read',
+      content: '[Error] sample log line inside file',
+      toolResult: {
+        type: 'tool_result',
+        tool_use_id: 'call_read_log_ok',
+        content: '[Error] sample log line inside file',
+        is_error: false,
+      },
+    });
 
     expect(emittedUpdates.map((entry) => [entry.update.toolCallId, entry.update.status])).toEqual([
       ['call_bash_unverified', 'failed'],
       ['call_bash_cleanup_flag_only', 'failed'],
       ['call_bash_ok', 'completed'],
+      ['call_read_log_ok', 'completed'],
     ]);
   });
 });

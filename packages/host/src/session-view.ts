@@ -22,7 +22,7 @@ import type {
 } from '@kodax-ai/coding/client-contract';
 import { createSessionNoticeEvents } from './session-view-notices.js';
 import {
-  canonicalTools, canonicalToolKey, toolResultAttachments, toolResultFileChange, toolResultOutputPath, withoutInternalToolRecords,
+  canonicalTools, canonicalToolKey, classifyToolResultStatus, toolResultAttachments, toolResultFileChange, toolResultOutputPath, withoutInternalToolRecords,
 } from './client-canonical-tools.js';
 import { readItemImage } from './session-view-image.js';
 import { readSavedToolOutput, type SavedToolOutputBoundary } from './tool-output-reader.js';
@@ -540,28 +540,12 @@ export class SessionViewOwner {
         if (!isPrimary(meta)) { childActivity('tool', `${result.name} completed`, meta); return; }
         if (executing.delete(result.id)) publishTools();
         const previous = state.items.find((item) => item.id === toolItemId(result.id));
-        // Status comes from the executor's structured toolResult. Unknown or
-        // synthetic-interrupted outcomes take precedence over cancelled (matching
-        // client-canonical-tools.ts). Text-prefix checks only interpret legacy
-        // history saved without structured cancellation metadata.
-        const trimmedContent = typeof result.content === 'string' ? result.content.trimStart() : '';
-        const metadata = result.toolResult?.metadata;
-        const status =
-          metadata?.outcomeUnknown === true
-          || metadata?.syntheticInterrupted === true
-          || metadata?.cleanupUnverified === true
-            ? 'error'
-            : metadata?.cancelled === true
-              ? 'cancelled'
-              : metadata?.cancelled === undefined
-                && result.toolResult?.is_error !== false
-                && (trimmedContent.startsWith('[Cancelled]') || trimmedContent.startsWith('[Blocked]'))
-                ? 'cancelled'
-                : result.toolResult
-                  ? (result.toolResult.is_error === true ? 'error' : 'success')
-                  : /^\[(?:Tool Error|Error)\]/.test(trimmedContent)
-                    ? 'error'
-                    : 'success';
+        // Status comes from the executor's structured toolResult via the shared
+        // canonical classifier (matching client-canonical-tools.ts).
+        const status = classifyToolResultStatus(
+          result.toolResult,
+          typeof result.content === 'string' ? result.content : '',
+        );
         upsert({ id: toolItemId(result.id), type: 'tool', text: result.content, timestamp: Date.now(),
           ...(result.toolResult ? { attachments: toolResultAttachments(result.toolResult.content) } : {}),
           sourceTurnId: meta?.turnId ?? previous?.sourceTurnId, tool: { ...previous?.tool, resultRecorded: true, callId: result.id, name: result.name, status, endedAt: Date.now(),
@@ -1419,6 +1403,12 @@ export function restoreSessionContentItems(
   const occurrences = new Map<string, number>();
   const toolOccurrences = new Map<string, number>();
   const consumedPersistedTools = new Set<SessionViewItem>();
+  const usedToolItemIds = new Set<string>();
+  const reserveToolItemId = (preferred: string | undefined, fallback: string): string => {
+    const chosen = preferred !== undefined && !usedToolItemIds.has(preferred) ? preferred : fallback;
+    usedToolItemIds.add(chosen);
+    return chosen;
+  };
   const restored = restoreHistoryItemsFromSession({ historyBoundaries, structuredTaskResults: true, historyScope: 'all', messages: historyMessages, uiHistory, committedOutputIds: committedOutputs });
   const projectItem = (item: CreatableHistoryItem): SessionViewItem[] => {
     if (item.type !== 'tool_group' && item.taskResult) {
@@ -1439,15 +1429,16 @@ export function restoreSessionContentItems(
         && candidate.tool.assistantOutputId === tool.assistantOutputId);
       if (previous) consumedPersistedTools.add(previous);
       const canonical = tools.get(canonicalToolKey(tool.id, tool.assistantOutputId, occurrence));
-      if (canonical) return { ...previous, ...canonical, id: previous?.id
-          ?? (tool.assistantOutputId
-            ? outputItemId(sessionId, tool.assistantOutputId, occurrence > 0 ? `tool:${tool.id}:${occurrence}` : `tool:${tool.id}`)
-            : canonical.id),
+      const disambiguatedFallbackId = tool.assistantOutputId
+        ? outputItemId(sessionId, tool.assistantOutputId, occurrence > 0 ? `tool:${tool.id}:${occurrence}` : `tool:${tool.id}`)
+        : (occurrence > 0 ? `tool:${tool.id}:${occurrence}` : `tool:${tool.id}`);
+      if (canonical) return { ...previous, ...canonical,
+        id: reserveToolItemId(previous?.id, tool.assistantOutputId ? disambiguatedFallbackId : canonical.id),
         timestamp: previous?.timestamp ?? item.timestamp,
         tool: { ...previous?.tool, ...canonical.tool!, startedAt: previous?.tool?.startedAt ?? canonical.tool?.startedAt,
           endedAt: previous?.tool?.endedAt ?? canonical.tool?.endedAt } };
-      return previous ? previous
-        : { id: occurrence > 0 ? `tool:${tool.id}:${occurrence}` : `tool:${tool.id}`, type: 'tool', text: String(tool.output ?? tool.error ?? ''), timestamp: item.timestamp,
+      return previous ? { ...previous, id: reserveToolItemId(previous.id, disambiguatedFallbackId) }
+        : { id: reserveToolItemId(undefined, disambiguatedFallbackId), type: 'tool', text: String(tool.output ?? tool.error ?? ''), timestamp: item.timestamp,
         tool: { assistantOutputId: tool.assistantOutputId, callId: tool.id, name: tool.name,
           status: tool.status === 'success' || tool.status === 'error' ? tool.status : 'cancelled',
           inputText: JSON.stringify(tool.input), startedAt: tool.startTime, endedAt: tool.endTime } };

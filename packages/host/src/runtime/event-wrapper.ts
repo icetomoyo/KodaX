@@ -14,7 +14,7 @@ import type { RuntimeContextRecoveryWait, RuntimeEventType, RuntimeRunPhase, Run
 import { workflowEventType } from './workflow-service.js';
 import { boundCompactMemorySeed, type RunnerToolCall } from '@kodax-ai/agent';
 import { type KodaXActivityEventMeta, type KodaXEvents, migrateLegacyWorkMode } from '@kodax-ai/coding';
-import type { ClientHandoffInteractionOptions } from '@kodax-ai/coding/client-contract';
+import type { ClientExecutionTarget, ClientHandoffInteractionOptions } from '@kodax-ai/coding/client-contract';
 import { KODAX_INTERRUPTED_TOOL_RESULT_MARKER, redactScopedProviderCredential } from '@kodax-ai/llm';
 import { randomUUID } from 'node:crypto';
 import { createRunInteractionHooks } from './run-interaction-hooks.js';
@@ -105,12 +105,11 @@ export function wrapKodaXEvents(input: RuntimeEventOptions): {
     runId: record.runId,
     turnId: meta?.turnId ?? record.turnId,
   });
-  const targetFromMeta = (meta?: Partial<KodaXActivityEventMeta>): import('@kodax-ai/coding/client-contract').ClientExecutionTarget =>
+  const targetFromMeta = (meta?: Partial<KodaXActivityEventMeta>): ClientExecutionTarget =>
     (meta?.childAgentId ?? meta?.agentId)?.startsWith('/') && meta?.turnId !== undefined
       ? { kind: 'actor_turn', actorPath: (meta.childAgentId ?? meta.agentId)!, turnId: meta.turnId,
         ...(input.executionTarget?.kind === 'actor_turn' ? {} : { parentRunId: record.runId }) }
       : input.executionTarget ?? { kind: 'run', runId: record.runId };
-  type ClientExecutionTarget = import('@kodax-ai/coding/client-contract').ClientExecutionTarget;
   const toolIdentityQueues = new Map<string, string[]>();
   const startedToolExecutions = new Set<string>();
   const settledToolExecutions = new Set<string>();

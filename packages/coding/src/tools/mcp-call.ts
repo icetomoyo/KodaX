@@ -1,4 +1,4 @@
-import { normalizeMcpCapabilityId } from '@kodax-ai/agent';
+import { emitKodaXDiagnostic, normalizeMcpCapabilityId } from '@kodax-ai/agent';
 import type { CapabilityExecuteOptions } from '@kodax-ai/llm';
 import type { KodaXToolExecutionContext } from '../types.js';
 import type { CapabilityRuntimeContract } from '../extensions/runtime-contract.js';
@@ -103,7 +103,13 @@ export async function classifyMcpExecutionError(
   const safeIsReadOnly = async (): Promise<boolean> => {
     try {
       return await isReadOnly();
-    } catch {
+    } catch (readOnlyError) {
+      // Fail closed to mutating when read-only classification fails, and surface a diagnostic.
+      emitKodaXDiagnostic({
+        source: 'coding:mcp',
+        level: 'warn',
+        message: `Failed to determine read-only status for "${toolLabel}"; treating as mutating: ${readOnlyError instanceof Error ? readOnlyError.message : String(readOnlyError)}`,
+      });
       return false;
     }
   };
