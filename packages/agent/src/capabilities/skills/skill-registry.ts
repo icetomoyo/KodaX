@@ -44,25 +44,19 @@ function catalogText(value: string, limit: number): string {
  * Canonical catalog teaching, the single model-facing source (request views must not
  * restate it). Conditional by design: an unconditional "invoke first" mandate made
  * models hunt for, guess or force a Skill on ordinary requests (beta.5-beta.11 regression).
+ *
+ * FEATURE_347 E05 (`S-Lite`): trimmed from 1,213c to 503c while retaining all 4 causal
+ * invariants; the host-expanded no-repeat rule now lives next to the expanded block in
+ * `formatFullSkillSection`.
  */
 export const SKILL_CATALOG_INSTRUCTIONS = [
-    '## Available Skills',
-    '',
-    'Each Skill below is a playbook for one kind of work.',
-    '',
-    'When the user names a listed Skill, or a Skill\'s description clearly covers what the user asks for, you must invoke it with the `skill` tool before any other tool call or answer on the task. Its instructions shape the whole approach.',
-    '',
-    'A matching Skill comes before any other "first step" or "first tool" rule in your instructions, because the Skill decides how those tools are used.',
-    '',
-    'When no description clearly covers the request, work on it directly and do not mention Skills, because a forced or guessed Skill pulls the work off course.',
-    '',
-    'A slash reference such as "/name" or "/skill:name" is the user invoking that Skill. Call `skill` with that name unless the host has already expanded it. Pass the text after the name as `args`.',
-    '',
-    'An "Active skill invocation" or host-expanded Skill block in the context means the user\'s invocation is complete. Follow that block without calling `skill` for it again, because a second call loads the same instructions twice.',
-    '',
-    'Only the names listed below are available to you; a guessed name fails. Load a Skill through `skill` rather than `read` on its SKILL.md, because `read` bypasses the resolver.',
-    '',
-  ].join('\n');
+  '## Available Skills',
+  '',
+  'When the user names a listed Skill or a description clearly covers the task, call `skill` before any other tool or answer — even before other "first step" rules — because it governs the approach. Pass text after `/name` or `/skill:name` as `args` unless already expanded.',
+  '',
+  'When no description clearly covers the request, work on it directly without mentioning Skills (a forced or guessed Skill derails the work). Only listed names exist; do not `read` SKILL.md (bypasses resolver).',
+  '',
+].join('\n');
 
 interface CatalogLine { readonly line: string; readonly shortened: boolean }
 
@@ -307,19 +301,11 @@ export class SkillRegistry implements ISkillRegistry {
   }
 
   /**
-   * Get skills formatted for system prompt injection.
+   * Get skills formatted for system prompt injection via `formatSkillsSystemPrompt`.
    *
-   * FEATURE_143 (v0.7.36): manifest wording hardened toward Claude
-   * Code-style strong constraints. The previous wording ("when a user
-   * request matches a skill description, use read to load the skill")
-   * was too soft — the LLM treated skill invocation as one option among
-   * many and frequently authored its own answer instead of loading the
-   * SKILL.md instructions. Aligns with the
-   * `c:/Works/claudecode/src/tools/SkillTool/prompt.ts` ruleset:
-   * BLOCKING REQUIREMENT to load the relevant skill BEFORE generating
-   * any other response when a skill matches.
-   *
-   * Filters out skills with disableModelInvocation=true (Issue 056).
+   * Conditional wording routes matched requests through the `skill` tool before other
+   * tools while keeping unmatched requests silent about Skills. Filters out skills with
+   * `disableModelInvocation=true` (Issue 056).
    */
   getSystemPromptSnippet(): string {
     return formatSkillsSystemPrompt(this.list());

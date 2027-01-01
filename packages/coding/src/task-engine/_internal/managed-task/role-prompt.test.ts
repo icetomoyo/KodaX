@@ -1231,4 +1231,49 @@ describe('FEATURE_345 T01 — tool-capability-gated role prompt', () => {
     expect(withoutActor).not.toContain('Language continuity also applies to Actor-event resume summaries');
     expect(withoutActor).not.toContain('When running shell commands');
   });
+
+  it('emits the already-expanded no-repeat rule in workerSkillSection only when skillInvocation is present', () => {
+    const decision = buildFallbackRoutingDecision('/a2ui render sales dashboard');
+    const noRepeatSentence = 'This Skill is already expanded below; follow it without calling `skill` for it again (re-loading duplicates instructions).';
+    const withSkill = createRolePrompt(
+      'worker',
+      '/a2ui render sales dashboard',
+      decision,
+      undefined,
+      undefined,
+      'kodax/role/worker',
+      undefined,
+      {
+        ...buildContext(),
+        originalTask: '/a2ui render sales dashboard',
+        skillInvocation: {
+          name: 'a2ui',
+          path: '/skills/a2ui/SKILL.md',
+          arguments: 'render sales dashboard',
+          expandedContent: '# A2UI\nEmit declarative UI.',
+        },
+      },
+      undefined,
+      false,
+      'context',
+    );
+    expect(withSkill).toContain('Active skill invocation:');
+    expect(withSkill).toContain(noRepeatSentence);
+
+    const withoutSkill = createRolePrompt(
+      'worker',
+      'Answer a plain question.',
+      decision,
+      undefined,
+      undefined,
+      'kodax/role/worker',
+      undefined,
+      buildContext(),
+      undefined,
+      false,
+      'context',
+    );
+    expect(withoutSkill).not.toContain('Active skill invocation:');
+    expect(withoutSkill).not.toContain(noRepeatSentence);
+  });
 });

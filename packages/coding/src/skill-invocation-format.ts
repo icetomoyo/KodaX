@@ -6,6 +6,7 @@ export function formatFullSkillSection(
 ): string {
   return [
     'Full expanded skill (authoritative execution reference):',
+    'This Skill is already expanded below; follow it without calling `skill` for it again (re-loading duplicates instructions).',
     '```markdown',
     skillInvocation.expandedContent.trim(),
     '```',

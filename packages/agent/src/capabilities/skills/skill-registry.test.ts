@@ -56,7 +56,7 @@ describe("SkillRegistry", () => {
     expect(typeof SKILL_CATALOG_INSTRUCTIONS).toBe('string');
     expect(publicCatalogInstructions).toBe(SKILL_CATALOG_INSTRUCTIONS);
     expect(formatted.startsWith(SKILL_CATALOG_INSTRUCTIONS)).toBe(true);
-    expect(createHash('sha256').update(formatted).digest('hex')).toBe('11c37a886d2c196776befdfcaa3798c744dae6f981e4b2d7923e0f61fbde643d');
+    expect(createHash('sha256').update(formatted).digest('hex')).toBe('1c0563aa0bc356af569397187216e776d73d913e6632c4ff5616fa2b264b5086');
     expect(formatted).toContain('- fixture: [target] Match fixture tasks.');
     expect(formatted).not.toContain('explicit-only');
     expect(formatSkillsSystemPrompt([])).toBe('');
@@ -365,19 +365,19 @@ Updated project skill
     const snippet = registry.getSystemPromptSnippet();
 
     // Tool-of-record is the `skill` tool, not `read SKILL.md`.
-    expect(snippet).toContain("`skill` tool");
-    expect(snippet).toContain("invoke it with the `skill` tool");
-    expect(snippet).toContain('Active skill invocation');
-    expect(snippet).toContain('without calling `skill` for it again');
+    expect(snippet).toContain('call `skill` before any other tool or answer');
+    expect(snippet).toContain('do not `read` SKILL.md (bypasses resolver)');
+    // Relocated to `formatFullSkillSection` in FEATURE_347 E05 so unmatched turns don't pay for it.
+    expect(snippet).not.toContain('Active skill invocation');
     // Conditional, with an explicit no-match path: an unconditional "invoke first"
     // mandate made models hunt for or force a Skill on ordinary requests.
     expect(snippet).toContain('When no description clearly covers the request');
-    expect(snippet).toContain('clearly covers what the user asks for, you must invoke it');
+    expect(snippet).toContain('clearly covers the task, call `skill`');
     expect(snippet).not.toContain('BLOCKING REQUIREMENT');
     expect(snippet).not.toMatch(/\bMUST invoke\b|FIRST action/);
     // A matched Skill outranks tool-level "first step" rules; raw slash text carries its args.
-    expect(snippet).toContain('comes before any other "first step" or "first tool" rule');
-    expect(snippet).toContain('Pass the text after the name as `args`');
+    expect(snippet).toContain('even before other "first step" rules');
+    expect(snippet).toContain('Pass text after `/name` or `/skill:name` as `args` unless already expanded.');
 
     // The legacy "Use the read tool" wording is gone — checking
     // negative direction so a future refactor that re-introduces it
