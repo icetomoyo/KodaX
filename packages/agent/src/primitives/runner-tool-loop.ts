@@ -268,6 +268,15 @@ export function isRunnerLlmResult(value: unknown): value is RunnerLlmResult {
   );
 }
 
+export function isAbortLikeError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted && error === signal.reason) return true;
+  return (
+    typeof error === 'object'
+    && error !== null
+    && (error as { readonly name?: unknown }).name === 'AbortError'
+  );
+}
+
 /**
  * Execute one tool call against the agent's declared tools. Emits a
  * ToolCallSpan under `ctx.agentSpan` when tracing is active. Returns a
@@ -324,7 +333,6 @@ export async function executeRunnerToolCall(
     // telemetry, etc.) without threading the id through every layer.
     const executeCtx: RunnerToolContext = { ...ctx, toolCallId: call.id, toolCall: call };
     const result = await tool.execute(call.input, executeCtx);
-    throwIfAborted();
     if (toolSpan) {
       if (result.isError) {
         toolSpan.setError(new Error(typeof result.content === 'string' ? result.content : '[non-text content]'));
@@ -338,7 +346,7 @@ export async function executeRunnerToolCall(
       toolSpan.setError(error);
       toolSpan.end();
     }
-    if (ctx.abortSignal?.aborted) throw error;
+    if (ctx.abortSignal?.aborted && isAbortLikeError(err, ctx.abortSignal)) throw error;
     return { content: `Error: ${error.message}`, isError: true };
   }
 }

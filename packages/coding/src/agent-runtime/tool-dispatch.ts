@@ -943,9 +943,32 @@ export async function runToolDispatch(
     }
   }
   const haltedScopes = new Map<string, { readonly tool: string; readonly reason: 'outcome_unknown' | 'scope_invalidated' }>();
+  const executeIntoResultMap = async (prepared: PreparedToolCall): Promise<void> => {
+    const exec = toolExecution(prepared.call);
+    try {
+      const content = await executePreparedToolCall(input, prepared.call);
+      resultMap.set(exec.resultKey, content);
+    } catch (error) {
+      if (input.abortSignal?.aborted || input.ctx.abortSignal?.aborted) {
+        const bridge = resolveToolBridgeTarget(prepared.call);
+        const toolName = bridge?.ok ? bridge.call.name : prepared.call.name;
+        resultMap.set(
+          exec.resultKey,
+          resolveAbortedPreparedToolCall(input, prepared.call, toolName, Boolean(exec.executionStarted)),
+        );
+        return;
+      }
+      exec.isErrorOverride = true;
+      const message = error instanceof Error ? error.message : String(error);
+      resultMap.set(exec.resultKey, `[Tool Error] ${prepared.call.name}: ${message}`);
+    }
+  };
   const runPreparedWithScope = async (prepared: PreparedToolCall): Promise<void> => {
-    if (input.abortSignal?.aborted) {
-      resultMap.set(toolExecution(prepared.call).resultKey, CANCELLED_TOOL_RESULT_MESSAGE);
+    if (input.abortSignal?.aborted || input.ctx.abortSignal?.aborted) {
+      const exec = toolExecution(prepared.call);
+      exec.cancelled = true;
+      exec.stopTurn = true;
+      resultMap.set(exec.resultKey, CANCELLED_TOOL_RESULT_MESSAGE);
       return;
     }
     const scope = callScopes.get(prepared);
@@ -959,8 +982,7 @@ export async function runToolDispatch(
       );
       return;
     }
-    const content = await executePreparedToolCall(input, prepared.call);
-    resultMap.set(toolExecution(prepared.call).resultKey, content);
+    await executeIntoResultMap(prepared);
     if (scope !== undefined && !haltedScopes.has(scope)) {
       const exec = toolExecution(prepared.call);
       if (exec.outcomeUnknown || exec.haltSerialScope) {
@@ -972,10 +994,7 @@ export async function runToolDispatch(
     }
   };
 
-  const concurrentTasks: Promise<void>[] = parallel.map(async (prepared) => {
-    const content = await executePreparedToolCall(input, prepared.call);
-    resultMap.set(toolExecution(prepared.call).resultKey, content);
-  });
+  const concurrentTasks: Promise<void>[] = parallel.map((prepared) => executeIntoResultMap(prepared));
   for (const queue of scopedQueues.values()) {
     concurrentTasks.push((async () => {
       for (const prepared of queue) {
@@ -984,7 +1003,7 @@ export async function runToolDispatch(
     })());
   }
   if (concurrentTasks.length > 0) {
-    await Promise.all(concurrentTasks);
+    await Promise.allSettled(concurrentTasks);
   }
 
   for (const prepared of serial) {
@@ -1054,6 +1073,30 @@ async function prepareToolBlock(
 
 const BASH_CANCEL_GRACE_MS = 3_000;
 const DEFAULT_CANCEL_GRACE_MS = 750;
+
+function resolveAbortedPreparedToolCall(
+  input: RunToolDispatchInput,
+  call: RunnerToolCall,
+  name: string,
+  entered: boolean,
+): ToolResult {
+  const execution = toolExecution(call);
+  execution.cancelled = true;
+  execution.stopTurn = true;
+  if (!entered || !execution.executionStarted) {
+    return CANCELLED_TOOL_RESULT_MESSAGE;
+  }
+  const mutating = isToolMutation(
+    name,
+    runScopedToolMap(listRunScopedTools(input.ctx.extensionRuntime)),
+  );
+  if (!mutating) {
+    return `[Cancelled] ${name}: Operation cancelled while running (read-only tool; no state modified).`;
+  }
+  execution.outcomeUnknown = true;
+  execution.isErrorOverride = true;
+  return `[Tool Error] ${name}: Operation was interrupted while running — its outcome is unknown and it may still be running or have partially modified state. Inspect files, processes, or external state and wait or stop any running work before retrying.`;
+}
 
 async function executePreparedToolCall(
   input: RunToolDispatchInput,
@@ -1131,11 +1174,8 @@ async function executePreparedToolCall(
       }
     });
   } catch (error) {
-    if (!entered && signal.aborted) {
-      const execution = toolExecution(call);
-      execution.cancelled = true;
-      execution.stopTurn = true;
-      return CANCELLED_TOOL_RESULT_MESSAGE;
+    if (signal.aborted) {
+      return resolveAbortedPreparedToolCall(input, call, name, entered);
     }
     throw error;
   }

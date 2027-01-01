@@ -43,6 +43,7 @@ import {
   buildToolResultMessage,
   executeRunnerToolCall,
   formatRunnerSerialScopeHaltedMessage,
+  isAbortLikeError,
   isRunnerLlmResult,
   requiresSerialToolExecution,
   resolveToolSerialScope,
@@ -695,6 +696,71 @@ async function appendMessageEntry(session: Session, message: AgentMessage): Prom
       ...(message._source !== undefined ? { source: message._source } : {}),
       ...(message.outputId !== undefined ? { outputId: message.outputId } : {}),
     },
+  });
+}
+
+const MAX_TRANSFORM_FALLBACK_INLINE_CHARS = 2_048;
+
+function toRecoverableTranscript(transcript: readonly AgentMessage[]): AgentMessage[] {
+  return transcript[0]?.role === 'system' ? transcript.slice(1) : [...transcript];
+}
+
+function buildCancelledPreStartResult(): RunnerToolResult {
+  return {
+    content: '[Cancelled] Operation cancelled by user',
+    isError: true,
+    metadata: { cancelled: true },
+  };
+}
+
+function buildAbortedInFlightResult(callName: string): RunnerToolResult {
+  return {
+    content:
+      `[Tool Error] ${callName}: Operation was interrupted while executing — its outcome is unknown and it may still be running or have partially modified state. Inspect state and wait or stop any running work before retrying.`,
+    isError: true,
+    metadata: { cancelled: true, outcomeUnknown: true },
+  };
+}
+
+function buildAbortedAfterGuardrailResult(callName: string): RunnerToolResult {
+  return {
+    content:
+      `[Tool Error] ${callName}: Tool finished executing, but post-processing guardrail was interrupted before output could be validated; raw output was withheld and side effects may already have taken effect. Inspect state and wait or stop any running work before retrying.`,
+    isError: true,
+    metadata: { cancelled: true, outcomeUnknown: true },
+  };
+}
+
+function buildTransformFallbackResults(
+  calls: readonly RunnerToolCall[],
+  results: readonly RunnerToolResult[],
+  error: unknown,
+): RunnerToolResult[] {
+  const rawReason = error instanceof Error ? error.message : String(error);
+  const reason = rawReason.length > 160 ? `${rawReason.slice(0, 157)}...` : rawReason;
+  return calls.map((call, index) => {
+    const original = results[index];
+    if (
+      original !== undefined
+      && typeof original.content === 'string'
+      && original.content.length <= MAX_TRANSFORM_FALLBACK_INLINE_CHARS
+    ) {
+      return original;
+    }
+    const detail = original === undefined
+      ? 'no result captured before transform failure'
+      : typeof original.content === 'string'
+        ? `oversized output (${original.content.length} chars) omitted`
+        : `multimodal output (${original.content.length} items) omitted`;
+    return {
+      content:
+        `[Tool Error] ${call.name}: Tool finished executing, but result post-processing failed (${reason}); ${detail}. Side effects may already have taken effect — inspect state before retrying.`,
+      isError: true,
+      metadata: {
+        ...(original?.metadata ?? {}),
+        outcomeUnknown: true,
+      },
+    };
   });
 }
 
@@ -1402,9 +1468,6 @@ async function genericRun<TData>(
     // (FEATURE_184).
     allIterationsWereReanimates = false;
     hadPriorToolTurn = true;
-    const recoverableTranscriptBeforeToolTurn = transcript[0]?.role === 'system'
-      ? transcript.slice(1)
-      : [...transcript];
     let results: RunnerToolResult[] = new Array(toolCalls.length);
     const finalCalls: typeof toolCalls = [...toolCalls];
     const guardrailBlockedIndices = new Set<number>();
@@ -1461,15 +1524,17 @@ async function genericRun<TData>(
     await commitMessage(opts, assistantMessage, transcript);
 
     // v0.7.26 parity (C2): execute tool calls with the legacy concurrency
-    // model — non-bash tools run in parallel (Promise.all), bash tools
+    // model — non-bash tools run in parallel (Promise.allSettled), bash tools
     // run serially. Legacy coding path: agent.ts:2533-2589. Parallelism
     // matters for scout-emitted fan-outs (3 Actor spawns in a
     // single turn should run concurrently, not 3x serial latency).
     // Bash stays serial because shell side-effects can interfere
     // (git checkout followed by git diff, etc.).
+    const callExecutionStarted = new Set<number>();
     const callHaltReasons = new Map<number, 'outcome_unknown' | 'scope_invalidated'>();
+    const hasAfterToolGuardrail = guardrailSlots.tool.some((g) => Boolean(g.afterTool));
+    let firstFatalError: unknown = undefined;
     const executeOneCall = async (index: number): Promise<void> => {
-      throwIfAborted();
       const call = finalCalls[index]!;
       if (guardrailBlockedIndices.has(index)) {
         // Still fire the observer so the REPL sees the blocked call +
@@ -1479,115 +1544,169 @@ async function genericRun<TData>(
         opts.toolObserver?.onToolCall?.(call);
         return;
       }
-      // v0.7.26 parity: fire `onToolCall` BEFORE the execute so the REPL
-      // worker ledger can render the pending tool immediately (matches
-      // legacy timing where events.onToolResult arrived at completion
-      // but the tool name was surfaced live via the tool_use block
-      // streaming).
-      opts.toolObserver?.onToolCall?.(call);
-      // FEATURE_101 (v0.7.31.1) — runtime capability re-clamp.
-      // Applied AFTER guardrail pre-hooks (so guardrails see the
-      // unmodified call) and AFTER the policy beforeTool hook below
-      // — wait, ordered before policy because parent-cap clamp is
-      // a stricter contract than per-tool policy. Skipped when
-      // there's no parent cap set OR no classifier (caller must wire
-      // both for clamp to be meaningful).
-      if (parentCapSet && opts.capabilityClassifier) {
-        const cap = opts.capabilityClassifier(call.name);
-        // Unknown-capability tools: classifier returned undefined.
-        // Conservative interpretation — if the parent only allows a
-        // narrow set, reject unknowns. This mirrors `resolveToolCapability`'s
-        // 'subagent' default for unknown tools (most restrictive tier).
-        if (cap === undefined || !parentCapSet.has(cap)) {
-          const blockedMessage =
-            `Tool "${call.name}" was clamped at runtime: capability `
-            + `'${cap ?? '<unknown>'}' is outside the parent run's allowed set `
-            + `[${[...parentCapSet].join(', ')}]. The admission contract permits `
-            + `this capability at activation cap, but this run was scoped narrower.`;
-          const blockedResult: RunnerToolResult = {
-            content: blockedMessage,
-            isError: true,
-          };
-          results[index] = blockedResult;
-          // Dispatch tool_call observe event so toolPermission.observe
-          // (when registered) sees the rejected attempt — invariants
-          // need visibility into both legal and clamped calls.
-          if (invariantSession) {
-            const dispatch = invariantSession.recordToolCall(call.name, cap);
-            enforceInvariant(dispatch.results);
+      if (opts.abortSignal?.aborted) {
+        results[index] = buildCancelledPreStartResult();
+        return;
+      }
+      try {
+        // v0.7.26 parity: fire `onToolCall` BEFORE the execute so the REPL
+        // worker ledger can render the pending tool immediately (matches
+        // legacy timing where events.onToolResult arrived at completion
+        // but the tool name was surfaced live via the tool_use block
+        // streaming).
+        opts.toolObserver?.onToolCall?.(call);
+        // FEATURE_101 (v0.7.31.1) — runtime capability re-clamp.
+        // Applied AFTER guardrail pre-hooks (so guardrails see the
+        // unmodified call) and AFTER the policy beforeTool hook below
+        // — wait, ordered before policy because parent-cap clamp is
+        // a stricter contract than per-tool policy. Skipped when
+        // there's no parent cap set OR no classifier (caller must wire
+        // both for clamp to be meaningful).
+        if (parentCapSet && opts.capabilityClassifier) {
+          const cap = opts.capabilityClassifier(call.name);
+          // Unknown-capability tools: classifier returned undefined.
+          // Conservative interpretation — if the parent only allows a
+          // narrow set, reject unknowns. This mirrors `resolveToolCapability`'s
+          // 'subagent' default for unknown tools (most restrictive tier).
+          if (cap === undefined || !parentCapSet.has(cap)) {
+            const blockedMessage =
+              `Tool "${call.name}" was clamped at runtime: capability `
+              + `'${cap ?? '<unknown>'}' is outside the parent run's allowed set `
+              + `[${[...parentCapSet].join(', ')}]. The admission contract permits `
+              + `this capability at activation cap, but this run was scoped narrower.`;
+            const blockedResult: RunnerToolResult = {
+              content: blockedMessage,
+              isError: true,
+            };
+            results[index] = blockedResult;
+            // Dispatch tool_call observe event so toolPermission.observe
+            // (when registered) sees the rejected attempt — invariants
+            // need visibility into both legal and clamped calls.
+            if (invariantSession) {
+              const dispatch = invariantSession.recordToolCall(call.name, cap);
+              enforceInvariant(dispatch.results);
+            }
+            return;
+          }
+        }
+        // v0.7.22 parity: plan-mode / accept-edits / extension "tool:before"
+        // policies hook in here. beforeTool returns true (allow), false
+        // (block with default message), or a string (block with that
+        // message as the tool result seen by the LLM).
+        if (opts.toolObserver?.beforeTool) {
+          const verdict = await opts.toolObserver.beforeTool(call);
+          if (opts.abortSignal?.aborted) {
+            results[index] = buildCancelledPreStartResult();
+            return;
+          }
+          if (verdict === false || typeof verdict === 'string' || (typeof verdict === 'object' && verdict !== null)) {
+            const blockedMessage = typeof verdict === 'string'
+              ? verdict
+              : typeof verdict === 'object' && verdict !== null
+                ? verdict.block
+                : `Tool "${call.name}" was blocked by policy.`;
+            const endRun = typeof verdict === 'object' && verdict !== null ? verdict.endRun : undefined;
+            const wrapUpRun = typeof verdict === 'object' && verdict !== null ? verdict.wrapUpRun : undefined;
+            const blockedResult: RunnerToolResult = {
+              content: blockedMessage,
+              isError: true,
+              ...(endRun !== undefined ? { endRun } : {}),
+              ...(wrapUpRun !== undefined ? { wrapUpRun } : {}),
+            };
+            results[index] = blockedResult;
+            return;
+          }
+        }
+        if (opts.abortSignal?.aborted) {
+          results[index] = buildCancelledPreStartResult();
+          return;
+        }
+        let result: RunnerToolResult;
+        callExecutionStarted.add(index);
+        opts.toolObserver?.onToolExecutionStart?.(call);
+        try {
+          result = await executeRunnerToolCall(call, currentAgent, {
+            agent: currentAgent,
+            abortSignal: opts.abortSignal,
+            agentSpan,
+            transcript,
+            toolCallIndex: index,
+          });
+        } finally {
+          opts.toolObserver?.onToolExecutionEnd?.(call);
+        }
+        // Lock scope-invalidating signals BEFORE afterTool guardrails can replace
+        // or redact the result object shown to the model.
+        if (result.metadata?.outcomeUnknown === true) {
+          callHaltReasons.set(index, 'outcome_unknown');
+        } else if (result.haltSerialScope === true) {
+          callHaltReasons.set(index, 'scope_invalidated');
+        }
+        if (hasAfterToolGuardrail) {
+          if (opts.abortSignal?.aborted) {
+            result = buildAbortedAfterGuardrailResult(call.name);
+            callHaltReasons.set(index, 'outcome_unknown');
+          } else {
+            try {
+              // Per-invocation: pass the CURRENT agent (may differ from
+              // startAgent after handoff). Same reasoning as the beforeTool
+              // side above.
+              result = await runToolAfterGuardrails(
+                call,
+                result,
+                guardrailSlots.tool,
+                { ...guardrailCtx, agent: currentAgent, messages: [...transcript] },
+                agentSpan,
+              );
+              if (opts.abortSignal?.aborted) {
+                result = buildAbortedAfterGuardrailResult(call.name);
+                callHaltReasons.set(index, 'outcome_unknown');
+              }
+            } catch (err) {
+              if (opts.abortSignal?.aborted) {
+                result = buildAbortedAfterGuardrailResult(call.name);
+                callHaltReasons.set(index, 'outcome_unknown');
+              } else {
+                throw err;
+              }
+            }
+          }
+        }
+        results[index] = result;
+        // FEATURE_101 (v0.7.31.1): dispatch tool_call observe event to
+        // bound invariants. Capability comes from the injected
+        // classifier when present (coding package wires
+        // resolveToolCapability here); falls through to no-capability
+        // when the SDK consumer does not configure one.
+        if (invariantSession) {
+          const capability = opts.capabilityClassifier?.(call.name);
+          const dispatch = invariantSession.recordToolCall(call.name, capability);
+          enforceInvariant(dispatch.results);
+        }
+      } catch (err) {
+        if (opts.abortSignal?.aborted && isAbortLikeError(err, opts.abortSignal)) {
+          if (callExecutionStarted.has(index)) {
+            results[index] = buildAbortedInFlightResult(call.name);
+            callHaltReasons.set(index, 'outcome_unknown');
+          } else {
+            results[index] = buildCancelledPreStartResult();
           }
           return;
         }
-      }
-      // v0.7.22 parity: plan-mode / accept-edits / extension "tool:before"
-      // policies hook in here. beforeTool returns true (allow), false
-      // (block with default message), or a string (block with that
-      // message as the tool result seen by the LLM).
-      if (opts.toolObserver?.beforeTool) {
-        const verdict = await opts.toolObserver.beforeTool(call);
-        throwIfAborted();
-        if (verdict === false || typeof verdict === 'string' || (typeof verdict === 'object' && verdict !== null)) {
-          const blockedMessage = typeof verdict === 'string'
-            ? verdict
-            : typeof verdict === 'object' && verdict !== null
-              ? verdict.block
-              : `Tool "${call.name}" was blocked by policy.`;
-          const endRun = typeof verdict === 'object' && verdict !== null ? verdict.endRun : undefined;
-          const wrapUpRun = typeof verdict === 'object' && verdict !== null ? verdict.wrapUpRun : undefined;
-          const blockedResult: RunnerToolResult = {
-            content: blockedMessage,
-            isError: true,
-            ...(endRun !== undefined ? { endRun } : {}),
-            ...(wrapUpRun !== undefined ? { wrapUpRun } : {}),
-          };
-          results[index] = blockedResult;
-          return;
+        if (firstFatalError === undefined) firstFatalError = err;
+        if (results[index] === undefined) {
+          const message = err instanceof Error ? err.message : String(err);
+          results[index] = callExecutionStarted.has(index)
+            ? {
+                content: `[Tool Error] ${call.name}: Tool execution completed or failed, but post-execution enforcement threw an error (${message}).`,
+                isError: true,
+                metadata: { outcomeUnknown: true },
+              }
+            : {
+                content: `[Tool Error] ${call.name}: Failed before execution (${message}).`,
+                isError: true,
+              };
         }
-      }
-      let result: RunnerToolResult;
-      opts.toolObserver?.onToolExecutionStart?.(call);
-      try {
-        result = await executeRunnerToolCall(call, currentAgent, {
-          agent: currentAgent,
-          abortSignal: opts.abortSignal,
-          agentSpan,
-          transcript,
-          toolCallIndex: index,
-        });
-      } finally {
-        opts.toolObserver?.onToolExecutionEnd?.(call);
-      }
-      throwIfAborted();
-      // Lock scope-invalidating signals BEFORE afterTool guardrails can replace
-      // or redact the result object shown to the model.
-      if (result.metadata?.outcomeUnknown === true) {
-        callHaltReasons.set(index, 'outcome_unknown');
-      } else if (result.haltSerialScope === true) {
-        callHaltReasons.set(index, 'scope_invalidated');
-      }
-      if (guardrailSlots.tool.length > 0) {
-        // Per-invocation: pass the CURRENT agent (may differ from
-        // startAgent after handoff). Same reasoning as the beforeTool
-        // side above.
-        result = await runToolAfterGuardrails(
-          call,
-          result,
-          guardrailSlots.tool,
-          { ...guardrailCtx, agent: currentAgent, messages: [...transcript] },
-          agentSpan,
-        );
-        throwIfAborted();
-      }
-      results[index] = result;
-      // FEATURE_101 (v0.7.31.1): dispatch tool_call observe event to
-      // bound invariants. Capability comes from the injected
-      // classifier when present (coding package wires
-      // resolveToolCapability here); falls through to no-capability
-      // when the SDK consumer does not configure one.
-      if (invariantSession) {
-        const capability = opts.capabilityClassifier?.(call.name);
-        const dispatch = invariantSession.recordToolCall(call.name, capability);
-        enforceInvariant(dispatch.results);
       }
     };
 
@@ -1627,7 +1746,14 @@ async function genericRun<TData>(
     }
     const haltedScopes = new Map<string, { readonly tool: string; readonly reason: 'outcome_unknown' | 'scope_invalidated' }>();
     const executeWithScopeCheck = async (index: number): Promise<void> => {
-      throwIfAborted();
+      if (opts.abortSignal?.aborted) {
+        if (guardrailBlockedIndices.has(index)) {
+          opts.toolObserver?.onToolCall?.(finalCalls[index]!);
+          return;
+        }
+        results[index] = buildCancelledPreStartResult();
+        return;
+      }
       const scope = callScopes.get(index);
       const halted = scope !== undefined ? haltedScopes.get(scope) : undefined;
       if (scope !== undefined && halted !== undefined) {
@@ -1664,31 +1790,60 @@ async function genericRun<TData>(
       })());
     }
     if (concurrentTasks.length > 0) {
-      await Promise.all(concurrentTasks);
+      const settled = await Promise.allSettled(concurrentTasks);
+      for (const outcome of settled) {
+        if (outcome.status === 'rejected' && firstFatalError === undefined) {
+          firstFatalError = outcome.reason;
+        }
+      }
     }
     for (const i of serialIndices) {
       await executeWithScopeCheck(i);
     }
+    for (let index = 0; index < finalCalls.length; index += 1) {
+      if (results[index] !== undefined) continue;
+      if (opts.abortSignal?.aborted) {
+        results[index] = callExecutionStarted.has(index)
+          ? buildAbortedInFlightResult(finalCalls[index]!.name)
+          : buildCancelledPreStartResult();
+      } else {
+        results[index] = {
+          content: `[Tool Error] ${finalCalls[index]!.name}: Tool settled without producing a result.`,
+          isError: true,
+          metadata: { outcomeUnknown: true },
+        };
+      }
+    }
     if (opts.toolResultBatchTransform) {
-      let transformed: readonly RunnerToolResult[];
       try {
-        transformed = await opts.toolResultBatchTransform({
+        const transformed = await opts.toolResultBatchTransform({
           calls: finalCalls,
           results,
           transcript,
         });
+        if (!Array.isArray(transformed) || transformed.length !== finalCalls.length) {
+          throw new Error(
+            'Runner toolResultBatchTransform must preserve one result per tool call in the original order.',
+          );
+        }
+        results = [...transformed];
       } catch (error) {
+        const fallbackResults = buildTransformFallbackResults(finalCalls, results, error);
+        for (let index = 0; index < finalCalls.length; index += 1) {
+          opts.toolObserver?.onToolResult?.(finalCalls[index]!, fallbackResults[index]!);
+        }
+        const fallbackMessage = buildToolResultMessage(finalCalls, fallbackResults);
+        transcript.push(fallbackMessage);
+        try {
+          await commitMessage(opts, fallbackMessage, transcript);
+        } catch {
+          // Best-effort commit so recovery transcript always preserves executed tools.
+        }
         if (error instanceof Error) {
-          attachRunnerRecoveryTranscript(error, recoverableTranscriptBeforeToolTurn);
+          attachRunnerRecoveryTranscript(error, toRecoverableTranscript(transcript));
         }
         throw error;
       }
-      if (!Array.isArray(transformed) || transformed.length !== finalCalls.length) {
-        throw new Error(
-          'Runner toolResultBatchTransform must preserve one result per tool call in the original order.',
-        );
-      }
-      results = [...transformed];
     }
     for (let index = 0; index < finalCalls.length; index += 1) {
       opts.toolObserver?.onToolResult?.(finalCalls[index]!, results[index]!);
@@ -1696,6 +1851,18 @@ async function genericRun<TData>(
     const toolResultMessage = buildToolResultMessage(finalCalls, results);
     transcript.push(toolResultMessage);
     await commitMessage(opts, toolResultMessage, transcript);
+    if (firstFatalError !== undefined) {
+      if (firstFatalError instanceof Error) {
+        attachRunnerRecoveryTranscript(firstFatalError, toRecoverableTranscript(transcript));
+      }
+      throw firstFatalError;
+    }
+    if (opts.abortSignal?.aborted) {
+      const abortErr = new Error('Runner cancelled by caller.');
+      abortErr.name = 'AbortError';
+      attachRunnerRecoveryTranscript(abortErr, toRecoverableTranscript(transcript));
+      throw abortErr;
+    }
 
     // FEATURE_179: compaction hook moved to TOP of the for-loop (above).
     // See compactionHook doc-comment for motivation. This site previously

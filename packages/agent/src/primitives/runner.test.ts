@@ -517,7 +517,7 @@ describe('Runner', () => {
       expect(observedContent).toBe('admitted-result');
     });
 
-    it('attaches the last legal transcript when a batch transform fails', async () => {
+    it('attaches the post-tool transcript with fallback receipts when a batch transform fails', async () => {
       const agent = createAgent({
         name: 'batch-transform-recovery-agent',
         instructions: 'sys',
@@ -540,9 +540,17 @@ describe('Runner', () => {
       }
 
       expect(caught).toBe(capacityError);
-      expect(readRunnerRecoveryTranscript(caught)).toEqual([
-        { role: 'user', content: 'q' },
-      ]);
+      const recovered = readRunnerRecoveryTranscript(caught);
+      expect(recovered).toHaveLength(3);
+      expect(recovered![0]).toEqual({ role: 'user', content: 'q' });
+      expect(recovered![1]).toMatchObject({
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'call-1', name: 'echo', input: { text: 'raw' } }],
+      });
+      expect(recovered![2]).toMatchObject({
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'call-1', content: 'echoed:raw', is_error: false }],
+      });
     });
 
     it('returns tool error content to the LLM when tool is unknown', async () => {
